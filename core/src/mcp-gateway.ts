@@ -562,7 +562,8 @@ export class McpGateway {
     if (!interrupt) return this.forward(service, tool, input, src, local, signal);
     try {
       return await new Promise<GatewayToolResult>((resolve) => {
-        const onInterrupt = () => resolve(text(interrupt.message, true));
+        // A cancelled turn stays "cancelled" even if the PC drops before the forward settles.
+        const onInterrupt = () => resolve(text(signal.aborted ? GATEWAY_MESSAGES.cancelled : interrupt.message, true));
         if (interrupt.signal.aborted) return onInterrupt();
         interrupt.signal.addEventListener("abort", onInterrupt, { once: true });
         // The forward's own signal aborts too, so a remote call stops waiting on the service.

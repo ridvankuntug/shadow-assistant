@@ -11,7 +11,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { createGatewaySdkServers } from "../src/gateway-sdk.js";
 import type { RemoteMcpClient } from "../src/mcp-direct.js";
-import { McpGateway, type GatewayGate, type LocalTool } from "../src/mcp-gateway.js";
+import { GATEWAY_MESSAGES, McpGateway, type GatewayGate, type LocalTool, type ToolAvailability } from "../src/mcp-gateway.js";
 import type { PermissionCallback } from "../src/model-provider.js";
 import { PcStateTracker, type AgentStateReport } from "../src/pc-state.js";
 import { PC_SERVICE, PC_TOOL_MESSAGES, pcToolAvailability, pcToolVisible } from "../src/pc/tool-availability.js";
@@ -141,7 +141,7 @@ for (const leave of ["off", "dev"] as const) {
     const { tracker, gw } = setup({ held: h });
     tracker.report(FULL);
     const p = gw.call(PC_SERVICE, "pc_open_app", {}, allow, ctx());
-    for (let i = 0; i < 20 && h.calls.length === 0; i++) await new Promise((r) => setTimeout(r, 1));
+    for (let i = 0; i < 200 && h.calls.length === 0; i++) await new Promise((r) => setTimeout(r, 1));
     assert.deepEqual(h.calls, ["pc_open_app"], "the call is running");
     if (leave === "off") tracker.disconnected();
     else tracker.enterDev();
@@ -159,13 +159,92 @@ test("full -> no_session while a call runs does not interrupt it; non-PC calls a
   tracker.report(FULL);
   const pc = gw.call(PC_SERVICE, "pc_open_app", {}, allow, ctx());
   const vault = gw.call("shadow-vault", "vault_read", {}, allow, ctx());
-  for (let i = 0; i < 20 && h.calls.length < 1; i++) await new Promise((r) => setTimeout(r, 1));
+  for (let i = 0; i < 200 && h.calls.length < 1; i++) await new Promise((r) => setTimeout(r, 1));
+  assert.deepEqual(h.calls, ["pc_open_app"], "the call is running");
   tracker.report(NO_SESSION);
   h.release();
   assert.deepEqual(await pc, { content: [{ type: "text", text: "ok:pc_open_app" }], isError: false });
   assert.equal((await vault).isError, false);
-  // The interrupt listener is gone once the call ended.
+  gw.close();
+});
+
+/** Remote `shadow-pc` that holds every call until released; counts open interruption watches. */
+function remoteSetup() {
+  const tracker = new PcStateTracker();
+  const inner = pcToolAvailability(tracker);
+  let open = 0;
+  const availability: ToolAvailability = {
+    unavailable: (s, t) => inner.unavailable(s, t),
+    subscribe: (l) => inner.subscribe(l),
+    interruptions(s) {
+      const w = inner.interruptions(s);
+      if (!w) return w;
+      open++;
+      return { ...w, dispose: () => (open--, w.dispose()) };
+    },
+  };
+  const calls: string[] = [];
+  let release: (() => void) | undefined;
+  const remote: RemoteMcpClient = {
+    listTools: async () => ({ tools: ["pc_sleep", "pc_open_app"].map((name) => ({ name, inputSchema: { type: "object" } })) }),
+    // Ignores its signal: the result only comes on release (a service that answers late).
+    callTool: async (_s, tool) => {
+      calls.push(tool);
+      await new Promise<void>((r) => (release = r));
+      return { text: `ok:${tool}`, isError: false };
+    },
+  };
+  const gw = new McpGateway({ availability, sources: [{ kind: "remote", service: PC_SERVICE, client: remote }] });
+  return { tracker, gw, calls, open: () => open, release: () => release?.() };
+}
+
+test("remote PC service: a hidden tool is refused before and after the confirmation", async () => {
+  const { tracker, gw, calls } = remoteSetup();
+  await gw.warm();
+  let asked = 0;
+  const counting: GatewayGate = async (n, i, c) => (asked++, allow(n, i, c));
+  let r = await gw.call(PC_SERVICE, "pc_sleep", {}, counting, ctx());
+  assert.match(r.content[0]?.text ?? "", /Bilgisayar kapalı\./);
+  assert.equal(asked, 0, "refused before the gate");
+  tracker.report(FULL);
+  const dropping: GatewayGate = async (n, i, c) => (tracker.report(NO_SESSION), allow(n, i, c));
+  r = await gw.call(PC_SERVICE, "pc_open_app", {}, dropping, ctx());
+  assert.match(r.content[0]?.text ?? "", /Bilgisayarda oturum açık değil\./);
+  assert.deepEqual(calls, [], "nothing reached the service");
+  gw.close();
+});
+
+test("the interruption watch is disposed when a call ends, normally or interrupted", async () => {
+  const { tracker, gw, calls, open, release } = remoteSetup();
+  await gw.warm();
+  tracker.report(FULL);
+  const ok = gw.call(PC_SERVICE, "pc_open_app", {}, allow, ctx());
+  for (let i = 0; i < 200 && calls.length < 1; i++) await new Promise((r) => setTimeout(r, 1));
+  assert.equal(open(), 1);
+  release();
+  assert.equal((await ok).isError, false);
+  assert.equal(open(), 0, "disposed after a normal end");
+  const cut = gw.call(PC_SERVICE, "pc_open_app", {}, allow, ctx());
+  for (let i = 0; i < 200 && calls.length < 2; i++) await new Promise((r) => setTimeout(r, 1));
   tracker.disconnected();
+  assert.equal((await cut).content[0]?.text, PC_TOOL_MESSAGES.interrupted);
+  assert.equal(open(), 0, "disposed after an interruption");
+  release();
+  gw.close();
+});
+
+test("a cancelled call stays cancelled when the PC drops before the service answers", async () => {
+  const { tracker, gw, calls, release } = remoteSetup();
+  await gw.warm();
+  tracker.report(FULL);
+  const ac = new AbortController();
+  const p = gw.call(PC_SERVICE, "pc_open_app", {}, allow, { signal: ac.signal, toolUseID: "t" });
+  for (let i = 0; i < 200 && calls.length < 1; i++) await new Promise((r) => setTimeout(r, 1));
+  assert.deepEqual(calls, ["pc_open_app"]);
+  ac.abort();
+  tracker.disconnected();
+  assert.deepEqual(await p, { content: [{ type: "text", text: GATEWAY_MESSAGES.cancelled }], isError: true });
+  release();
   gw.close();
 });
 
@@ -184,7 +263,7 @@ test("a remote PC call: the interruption aborts the forwarded call's signal", as
   await gw.warm();
   tracker.report(FULL);
   const p = gw.call(PC_SERVICE, "pc_open_app", {}, allow, ctx());
-  for (let i = 0; i < 20 && !seen; i++) await new Promise((r) => setTimeout(r, 1));
+  for (let i = 0; i < 200 && !seen; i++) await new Promise((r) => setTimeout(r, 1));
   assert.ok(seen);
   tracker.disconnected();
   const r = await p;
@@ -207,7 +286,7 @@ test("a live SDK session gets tools/list_changed on a state change and lists the
   });
   assert.deepEqual((await client.listTools()).tools, []);
   tracker.report(NO_SESSION);
-  for (let i = 0; i < 20 && notified === 0; i++) await new Promise((r) => setTimeout(r, 5));
+  for (let i = 0; i < 200 && notified === 0; i++) await new Promise((r) => setTimeout(r, 5));
   assert.equal(notified, 1);
   assert.deepEqual(
     (await client.listTools()).tools.map((t) => t.name),
