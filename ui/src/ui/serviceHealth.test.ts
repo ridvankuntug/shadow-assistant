@@ -39,6 +39,8 @@ describe("serviceReason", () => {
     expect(serviceReason(item("x", "down", "timeout"))).toBe("yanıt vermiyor (zaman aşımı)");
     expect(serviceReason(item("x", "down", "unreachable"))).toBe("ulaşılamıyor");
     expect(serviceReason(item("x", "down", "unauthorized"))).toBe("erişim anahtarı reddedildi");
+    expect(serviceReason(item("whisper-svc", "down", "pc_off"))).toBe("bilgisayar kapalı");
+    expect(serviceReason(item("tts-svc", "down", "pc_dev"))).toBe("bilgisayar geliştirme kipinde");
     expect(serviceReason(item("x", "down", "http_502"))).toBe("çalışmıyor (HTTP 502)");
     expect(serviceReason(item("x", "down", "weird"))).toBe("çalışmıyor (weird)");
     expect(serviceReason(item("x", "down"))).toBe("çalışmıyor");

@@ -18,6 +18,7 @@ import type {
   NotificationAction,
   NotificationInfo,
   PcPermissionRow,
+  PcState,
   ServerMessage,
   ServerState,
   ServiceHealth,
@@ -221,6 +222,8 @@ export type AssistantState = {
   coreVersion: string | null;
   /** `welcome.warnings` of this connection (T12.3); empty when none. */
   warnings: string[];
+  /** The PC state from the last `pc` frame of this connection (T13.4); null before one (or from a Core without it). */
+  pcState: PcState | null;
   serverState: ServerState;
   capture: CaptureState;
   /**
@@ -311,6 +314,7 @@ export const initialState: AssistantState = {
   features: [],
   coreVersion: null,
   warnings: [],
+  pcState: null,
   serverState: "idle",
   capture: "off",
   playing: null,
@@ -534,6 +538,16 @@ export function rehearsalBand(s: AssistantState): boolean {
  */
 export function versionBaseBand(s: AssistantState): boolean {
   return s.connection.status === "connected" && s.warnings.includes("version_base");
+}
+
+/**
+ * The PC band (T13.4, docs/13 §2.2 "UI band"): connected to a Core with
+ * `pc_status` that reported `off`, `no_session` or `dev`; `full` and "not yet
+ * known" show nothing. The wake button is not part of it (T22.2).
+ */
+export function pcBand(s: AssistantState): Exclude<PcState, "full"> | null {
+  if (s.connection.status !== "connected" || !hasFeature(s, "pc_status")) return null;
+  return s.pcState === null || s.pcState === "full" ? null : s.pcState;
 }
 
 /** The İzinler page and its count may be offered: connected to a Core with the `pc_permissions` feature. */
@@ -922,6 +936,8 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
         features: msg.features ?? [],
         coreVersion: msg.version ?? null,
         warnings: msg.warnings ?? [],
+        // A (possibly different) Core sends its own `pc` right after welcome, if it has the feature.
+        pcState: null,
         serverState: "idle",
         activeTurn: null,
         queuedTurn: null,
@@ -1134,6 +1150,9 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
 
     case "services":
       return { ...s, services: msg.items };
+
+    case "pc":
+      return msg.state === s.pcState ? s : { ...s, pcState: msg.state };
 
     case "voices":
       // Only the answer to the latest request; it still counts after the

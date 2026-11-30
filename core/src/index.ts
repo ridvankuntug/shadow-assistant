@@ -543,8 +543,11 @@ export async function main(): Promise<void> {
       "pc_permissions",
       "names",
       ...rehearsalFeatures(cfg.rehearsal),
+      // Without the agent channel the PC state is never known (always `off`): no feature, no `pc` frame (T13.4).
+      ...(agentConfig.config ? (["pc_status"] as ProtocolFeature[]) : []),
     ],
     serviceHealth: monitor,
+    ...(agentConfig.config ? { pcState } : {}),
     deviceState,
   });
   const { port } = await server.listen(cfg.port, cfg.host);

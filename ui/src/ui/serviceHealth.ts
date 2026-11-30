@@ -24,6 +24,9 @@ const DETAIL_TEXT: Record<string, string> = {
   error: "hata bildiriyor",
   bad_response: "beklenmeyen yanıt",
   not_found: "klasör bulunamadı",
+  // T13.3: the service runs on the PC and is not checked while it is off / in development mode.
+  pc_off: "bilgisayar kapalı",
+  pc_dev: "bilgisayar geliştirme kipinde",
 };
 
 /** Short reason for one item; unknown detail codes are shown as-is. */

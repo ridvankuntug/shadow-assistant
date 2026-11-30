@@ -130,6 +130,10 @@ const VALID: ServerMessage[] = [
   { type: "dev", id: "d2", items: [], open: 0, canManage: true },
   { type: "dev_count", open: 0 },
   { type: "dev_count", open: 7 },
+  { type: "pc", state: "off", since: 1 },
+  { type: "pc", state: "no_session", since: 2 },
+  { type: "pc", state: "full", since: 3 },
+  { type: "pc", state: "dev", since: 4 },
   { type: "welcome", protocol: 1, sessionId: "s2", device: "phone", features: ["dev", "notifications"] },
   {
     type: "notifications",
@@ -199,6 +203,10 @@ describe("parseServerMessage", () => {
     ["dev canManage not boolean", '{"type":"dev","id":"d","items":[],"open":0,"canManage":"yes"}'],
     ["dev without canManage", '{"type":"dev","id":"d","items":[],"open":0}'],
     ["dev_count without open", '{"type":"dev_count"}'],
+    ["pc without state", '{"type":"pc","since":1}'],
+    ["pc state not a string", '{"type":"pc","state":1,"since":1}'],
+    ["pc without since", '{"type":"pc","state":"full"}'],
+    ["pc since not a number", '{"type":"pc","state":"full","since":"1"}'],
     ["dev_count open not a count", '{"type":"dev_count","open":"3"}'],
     ["dev_count negative", '{"type":"dev_count","open":-2}'],
     ["notifications without id", '{"type":"notifications","items":[],"unread":0}'],
@@ -405,6 +413,10 @@ describe("parseServerMessage protocol additions (speech_stream, memory, usage_li
       sessionId: "s",
       device: "d",
     });
+  });
+
+  it("pc (T13.4): an unknown state reads as off; unknown fields are dropped", () => {
+    expect(parseServerMessage('{"type":"pc","state":"sleeping","since":5,"x":1}')).toEqual({ type: "pc", state: "off", since: 5 });
   });
 
   it("error: a malformed retryAt is dropped, the error still counts", () => {

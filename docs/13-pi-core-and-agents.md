@@ -1394,3 +1394,10 @@ that uses it.
   no renotify) and resolves by the normal back rule once the service is `ok`. A
   real `down` after the PC comes back starts the 90 s afresh. Without the agent
   channel nothing changes.
+- 2026-11-30: T13.4 built: the `pc` frame and feature `pc_status` (2.4) and the
+  detail codes `pc_off` / `pc_dev` are in docs/02 (*PC state*, *Features*,
+  *Service health*). The Core sends `pc` after `welcome` + `state` (+ `services`)
+  and on every change of `state` (not on a flags-only change); with the agent
+  channel off there is no feature and no `pc` frame. The UI keeps the state in
+  its store and shows the 2.2 band for `off` / `no_session` / `dev` (no wake
+  button yet, T22.2); `pc_off` / `pc_dev` have Turkish texts.

@@ -13,6 +13,7 @@ import {
   initialState,
   memoryAvailable,
   namesAvailable,
+  pcBand,
   reducer,
   rehearsalBand,
   shouldPlaySpeech,
@@ -806,6 +807,35 @@ describe("rehearsal band (T11.5)", () => {
     expect(rehearsalBand(dropped)).toBe(false);
     const live = run([{ type: "status", ev: { status: "connected", attempt: 0 } }, srv(welcome(["names"]))], dropped);
     expect(rehearsalBand(live)).toBe(false);
+  });
+});
+
+describe("PC band (T13.4)", () => {
+  const welcome = (features: string[] = ["pc_status"]): ServerMessage => ({ type: "welcome", protocol: 1, sessionId: "s", device: "d", features });
+  const pc = (state: "off" | "no_session" | "full" | "dev", since = 1): ServerMessage => ({ type: "pc", state, since });
+
+  it("shows off / no_session / dev, nothing in full or before the first pc frame", () => {
+    expect(pcBand(run([srv(welcome())]))).toBeNull();
+    expect(pcBand(run([srv(welcome()), srv(pc("off"))]))).toBe("off");
+    expect(pcBand(run([srv(welcome()), srv(pc("no_session"))]))).toBe("no_session");
+    expect(pcBand(run([srv(welcome()), srv(pc("dev"))]))).toBe("dev");
+    expect(pcBand(run([srv(welcome()), srv(pc("off")), srv(pc("full", 2))]))).toBeNull();
+    expect(run([srv(welcome()), srv(pc("dev"))]).pcState).toBe("dev");
+  });
+
+  it("needs the feature and a live connection; a new welcome forgets the old state", () => {
+    expect(pcBand(run([srv(welcome(["names"])), srv(pc("off"))]))).toBeNull();
+    const off = run([srv(welcome()), srv(pc("off"))]);
+    const dropped = run([{ type: "status", ev: { status: "reconnecting", attempt: 1 } }], off);
+    expect(pcBand(dropped)).toBeNull();
+    const back = run([{ type: "status", ev: { status: "connected", attempt: 0 } }, srv(welcome())], dropped);
+    expect(back.pcState).toBeNull();
+    expect(pcBand(back)).toBeNull();
+  });
+
+  it("the same state again keeps the state object", () => {
+    const off = run([srv(welcome()), srv(pc("off"))]);
+    expect(run([srv(pc("off", 9))], off)).toBe(off);
   });
 });
 

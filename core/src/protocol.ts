@@ -283,7 +283,9 @@ export type ProtocolFeature =
   /** T4.4b: confirmed device names (`names_list` / `names_delete` → `names`; docs/14 Decision 8). */
   | "names"
   /** T11.5: the Core runs with CORE_REHEARSAL on (notification producers and urgent speech off); clients show a "prova" band. */
-  | "rehearsal";
+  | "rehearsal"
+  /** T13.4 (docs/13 §2.4): the Core sends the PC state as `pc` frames; listed only while the agent channel is configured. */
+  | "pc_status";
 
 export interface HistoryItem {
   id: string;
@@ -539,6 +541,18 @@ export interface NamesFrame {
   items: ConfirmedNameInfo[];
 }
 
+/**
+ * The PC state (T13.4, docs/13 §2.1/§2.4; feature `pc_status`): after
+ * `welcome` + `state` (+ `services`) and to every authenticated socket when
+ * `state` changes. `since`: epoch ms of that change. Clients treat an unknown
+ * `state` as `off`; clients that do not know the frame ignore it.
+ */
+export interface PcFrame {
+  type: "pc";
+  state: "off" | "no_session" | "full" | "dev";
+  since: number;
+}
+
 /** The PC permission badge count changed; to every authenticated socket (feature `pc_permissions`). */
 export interface PcPermissionsCountFrame {
   type: "pc_permissions_count";
@@ -588,6 +602,7 @@ export type ServerFrame =
   | NotificationRemovedFrame
   | PcPermissionsFrame
   | PcPermissionsCountFrame
+  | PcFrame
   | NamesFrame
   /** `retryAt` (epoch ms): only on `usage_limit`, when the reset time is known. */
   | { type: "error"; id?: string; code: ErrorCode; message: string; retryAt?: number }

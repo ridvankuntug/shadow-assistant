@@ -16,6 +16,7 @@ import {
   notificationsUnavailable,
   pcPermissionsAvailable,
   pcPermissionsBadgeCount,
+  pcBand,
   rehearsalBand,
   versionBaseBand,
 } from "./assistant/state.ts";
@@ -53,6 +54,7 @@ import {
   notificationsUnreadText,
   PC_PERMISSIONS_TITLE,
   pcPermissionsUnseenText,
+  PC_BAND_TEXT,
   REHEARSAL_BAND,
   resolvedText,
   versionBaseBandText,
@@ -267,6 +269,7 @@ export default function App({ adapter, controller }: Props) {
   const unreadCount = notificationsBadgeCount(state);
   const inboxUnreadable = notificationsUnavailable(state);
   const pcUnseen = pcPermissionsBadgeCount(state);
+  const pcBandState = pcBand(state);
 
   const status = state.connection.status;
   const unauthorized = status === "unauthorized";
@@ -412,6 +415,8 @@ export default function App({ adapter, controller }: Props) {
         {rehearsalBand(state) && <Band>{REHEARSAL_BAND}</Band>}
         {/* Another X.Y than the Core (T12.3): informs only, the connection stays; a welcome without `version_base` removes it. */}
         {versionBaseBand(state) && <Band>{versionBaseBandText(controller.clientVersion, state.coreVersion)}</Band>}
+        {/* The PC state (T13.4): off / no session / development mode; nothing in `full` or before the first `pc` frame. */}
+        {pcBandState && <Band>{PC_BAND_TEXT[pcBandState]}</Band>}
         <Conversation messages={state.messages} />
 
         {notice && (

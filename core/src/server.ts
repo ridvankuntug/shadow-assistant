@@ -41,6 +41,7 @@ import {
   type ServiceHealth,
 } from "./protocol.js";
 import { originAllowed, tlsOrigins, TLS_MIN_VERSION } from "./listeners.js";
+import type { PcSnapshot } from "./pc-state.js";
 import type { Logger, Session, SessionInfo } from "./session.js";
 import { createStaticHandler } from "./static-files.js";
 import { readCoreVersion, versionBaseDiffers } from "./version.js";
@@ -89,6 +90,18 @@ export interface CoreServerOptions {
    * path. Served on the plain listeners only, never on the TLS listener.
    */
   agent?: AgentChannel;
+  /**
+   * The PC state (T13.4, docs/13 §2.4; PcStateTracker). Present = every
+   * authenticated socket gets a `pc` frame after `welcome` + `state` (+
+   * `services`) and on every change of `state` (a change of the desktop flags
+   * alone sends nothing). Absent (no agent channel) = no `pc` frame at all.
+   */
+  pcState?: PcStateSource;
+}
+
+export interface PcStateSource {
+  snapshot(): PcSnapshot;
+  subscribe(listener: (snapshot: PcSnapshot) => void): () => void;
 }
 
 export interface DeviceStateSink {
@@ -376,6 +389,13 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
   const unsubscribePc = opts.pcPermissionsCount?.subscribe((unseen) => {
     for (const send of authed) send({ type: "pc_permissions_count", unseen });
   });
+  // The PC state (docs/13 §2.4): the frame carries `state` and `since` only, so a flags-only change is not sent.
+  let lastPcState = opts.pcState?.snapshot().state;
+  const unsubscribePcState = opts.pcState?.subscribe((snap) => {
+    if (snap.state === lastPcState) return;
+    lastPcState = snap.state;
+    for (const send of authed) send({ type: "pc", state: snap.state, since: snap.since });
+  });
 
   /**
    * WebSocket upgrade on any listener: only the listener's own paths; with
@@ -503,6 +523,10 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
         send({ type: "state", state: "idle" });
         const items = opts.serviceHealth?.snapshot();
         if (items) send({ type: "services", items });
+        if (opts.pcState) {
+          const pc = opts.pcState.snapshot();
+          send({ type: "pc", state: pc.state, since: pc.since });
+        }
         authed.add(send);
         return;
       }
@@ -571,6 +595,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
       unsubscribeHealth?.();
       unsubscribeDev?.();
       unsubscribePc?.();
+      unsubscribePcState?.();
       authed.clear();
       opts.agent?.close();
       for (const client of wss.clients) client.close(1001, "server shutting down");

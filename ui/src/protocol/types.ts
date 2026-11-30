@@ -132,7 +132,9 @@ export type CoreFeature =
   | "pc_permissions"
   | "names"
   /** T11.5: the Core runs in rehearsal mode (notification producers and urgent speech off): the UI shows the "prova" band. */
-  | "rehearsal";
+  | "rehearsal"
+  /** T13.4: the Core sends the PC state as `pc` frames (docs/02 *PC state*). */
+  | "pc_status";
 export type WelcomeMessage = {
   type: "welcome";
   protocol: number;
@@ -310,6 +312,10 @@ export type PcPermissionsMessage = {
   canManage: boolean;
   available: boolean;
 };
+/** The PC state the Core knows (docs/13 §2.1). */
+export type PcState = "off" | "no_session" | "full" | "dev";
+/** The PC state (T13.4; feature `pc_status`): after welcome and on every change. `since`: epoch ms of the change. */
+export type PcMessage = { type: "pc"; state: PcState; since: number };
 /** PC permission badge count change, broadcast to every authenticated socket. */
 export type PcPermissionsCountMessage = { type: "pc_permissions_count"; unseen: number };
 /** The device a confirmed name points to, as seen when it was confirmed. `areas` may be empty. */
@@ -354,6 +360,7 @@ export type ServerMessage =
   | NotificationRemovedMessage
   | PcPermissionsMessage
   | PcPermissionsCountMessage
+  | PcMessage
   | NamesMessage
   | PongMessage;
 
@@ -376,6 +383,7 @@ const TOOL_STATUSES = ["started", "done", "denied", "error"] as const;
 const RESOLVED_BY = ["button", "voice", "timeout"] as const;
 const SERVICE_STATUSES = ["ok", "loading", "down", "disabled"] as const;
 const DEV_ITEM_TYPES = ["rule", "note"] as const;
+const PC_STATES = ["off", "no_session", "full", "dev"] as const;
 
 function isHistoryItem(v: unknown): v is HistoryItem {
   return (
@@ -779,6 +787,10 @@ export function parseServerMessage(raw: string): ServerMessage | null {
       return toPcPermissions(o);
     case "pc_permissions_count":
       return isCount(o.unseen) ? { type: "pc_permissions_count", unseen: o.unseen } : null;
+    case "pc":
+      // A `state` this client does not know counts as `off` (docs/02 *PC state*); a missing `since` drops the frame.
+      if (!str(o, "state") || !num(o, "since")) return null;
+      return { type: "pc", state: oneOf(o, "state", PC_STATES) ? (o.state as PcState) : "off", since: o.since as number };
     case "names":
       return toNames(o);
     case "pong":
