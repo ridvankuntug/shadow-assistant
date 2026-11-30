@@ -667,15 +667,38 @@ test("T13.3: whisper / tts expected down (pc_off / pc_dev) raise nothing, howeve
   await h.producer.close();
 });
 
-test("T13.3: an open outage is resolved at once when the PC goes off", async () => {
+test("T13.3: an open outage stays as it is while the PC is off; PC flapping with the service still broken never renotifies", async () => {
   const h = await setup();
   await h.shown(0, { "whisper-svc": ["down", "timeout"] });
   await h.to(90 * S);
   assert.equal(h.center.raises.length, 1);
-  await h.shown(100 * S, { "whisper-svc": ["down", "pc_off"] });
+  let at = 100 * S;
+  for (let k = 0; k < 5; k++) {
+    await h.shown(at, { "whisper-svc": ["down", "pc_off"] });
+    await h.to(at + 3 * M);
+    assert.deepEqual(h.center.resolves, [], "not resolved while the PC is off");
+    await h.shown(at + 3 * M, { "whisper-svc": ["down", k % 2 ? "timeout" : "unreachable"] });
+    await h.to(at + 5 * M);
+    at += 5 * M;
+  }
+  assert.ok(h.open("service:whisper-svc"));
+  assert.ok(h.center.raises.slice(1).every((r) => r.renotify === false), "only text updates of the open item");
+  // The service comes back: the normal back rule resolves the item.
+  await h.shown(at, { "whisper-svc": "ok" });
+  await h.to(at + 60 * S);
   assert.deepEqual(h.center.resolves, ["service:whisper-svc"]);
-  assert.equal(h.open("service:whisper-svc"), undefined);
-  assert.equal(h.center.raises.length, 1);
+  await h.producer.close();
+});
+
+test("T13.3: an item adopted at startup (Core restart, PC still off) waits; resolved once the PC is back and the service ok", async () => {
+  const item = { source: SERVICE_SOURCE, key: "service:tts-svc", urgency: "normal" as const, title: "Ses servisi yanıt vermiyor", body: "", createdAt: iso(T0 - M) };
+  const h = await setup({ items: [item], first: { ...ALL_OK, "tts-svc": ["down", "pc_off"] } });
+  await h.to(30 * M);
+  assert.deepEqual(h.center.resolves, []);
+  assert.equal(h.center.raises.length, 0);
+  await h.shown(30 * M, { "tts-svc": "ok" });
+  await h.to(31 * M);
+  assert.deepEqual(h.center.resolves, ["service:tts-svc"]);
   await h.producer.close();
 });
 

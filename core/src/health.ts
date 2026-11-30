@@ -45,9 +45,11 @@
  * check sends no request and reports `down` with detail `pc_off` / `pc_dev`
  * ("expected down"). That result is shown at once (no hysteresis: it is a
  * known state, not a lost check), logged as info, and the notification
- * producer treats it like `disabled` (no outage item). In `no_session` /
- * `full` the services are checked as before. A PC state change runs a round
- * at once (`followPcState`).
+ * producer raises no outage item for it. In `no_session` / `full` the
+ * services are checked as before. A PC state change applies the expected
+ * `down` to the shown status at once (`applyExpected`) and runs a round
+ * (`followPcState`); a result of a check that started before the PC went off
+ * cannot undo it (the round re-reads the state when it ends).
  */
 import { access, constants, mkdir, stat } from "node:fs/promises";
 import { AuthGate } from "./auth-gate.js";
@@ -76,6 +78,11 @@ export interface HealthTarget {
   check?: HealthCheck;
   /** Detail for a disabled service (`not_configured` | `off`). */
   disabledDetail?: string;
+  /**
+   * Detail of an expected `down` right now (`pc_off` / `pc_dev`, T13.3), else undefined. Read
+   * before the check (no request then) and again when the round ends.
+   */
+  expectedDown?: () => string | undefined;
 }
 
 export type FetchFn = typeof fetch;
@@ -129,28 +136,18 @@ export interface PcStateView {
 }
 
 /**
- * Wraps a PC-hosted service's check: while the PC state gives an expected
- * `down`, no request is sent and that result is returned.
+ * On a PC state change (not on a change of the desktop flags only): the
+ * expected `down` is shown at once (`applyExpected`, synchronous, so the
+ * notification producer never acts on a stale `down` after the PC went off),
+ * then a round runs so the return to checking shows without waiting for the
+ * interval. Returns the unsubscribe function.
  */
-export function pcGatedCheck(check: HealthCheck, pc: Pick<PcStateView, "state">): HealthCheck {
-  return async (signal) => {
-    const detail = pcExpectedDownDetail(pc.state);
-    return detail ? { status: "down", detail } : check(signal);
-  };
-}
-
-/**
- * Runs a health round as soon as the PC state changes (not on a change of the
- * desktop flags only), so the expected `down` and the return to checking show
- * without waiting for the interval. A round already running is joined (it may
- * still carry the old state; the next round corrects it). Returns the
- * unsubscribe function.
- */
-export function followPcState(monitor: Pick<HealthMonitor, "checkNow">, pc: PcStateView): () => void {
+export function followPcState(monitor: Pick<HealthMonitor, "checkNow" | "applyExpected">, pc: PcStateView): () => void {
   let last = pc.state;
   return pc.subscribe(({ state }) => {
     if (state === last) return;
     last = state;
+    monitor.applyExpected();
     void monitor.checkNow();
   });
 }
@@ -293,7 +290,7 @@ export function memoryHealthCheck(dir: string): HealthCheck {
  * `authGates` for its `token_env` (shared with other users of that token, e.g.
  * the HA WebSocket client), else with a gate of its own.
  * With `pcState` (only when the agent channel is on), PC-hosted services are
- * not checked while the PC is `off` or `dev` (`pcGatedCheck`, T13.3).
+ * not checked while the PC is `off` or `dev` (`expectedDown`, T13.3).
  */
 export function buildHealthTargets(
   services: readonly ServiceDef[],
@@ -313,8 +310,9 @@ export function buildHealthTargets(
       // Without a health path there is nothing to poll; say so instead of claiming "ok".
       if (!s.health) return { name: s.name, disabledDetail: "not_configured" };
       const check = httpHealthCheck(`${s.url}${s.health}`, fetchFn);
-      const gated = opts.pcState && PC_HOSTED_SERVICES.has(s.name) ? pcGatedCheck(check, opts.pcState) : check;
-      return { name: s.name, check: gated };
+      const pc = opts.pcState;
+      if (!pc || !PC_HOSTED_SERVICES.has(s.name)) return { name: s.name, check };
+      return { name: s.name, check, expectedDown: () => pcExpectedDownDetail(pc.state) };
     }
     if (s.kind === "mcp" && s.url) {
       const token = s.tokenEnv ? env[s.tokenEnv] : undefined;
@@ -377,6 +375,17 @@ export class HealthMonitor {
     return () => this.listeners.delete(listener);
   }
 
+  /**
+   * Shows the expected `down` of every target that has one now (T13.3), without a check, and
+   * tells subscribers when that changed something. No-op before the first round.
+   */
+  applyExpected(): void {
+    const prev = this.current;
+    if (this.closed || !prev) return;
+    const items = prev.map((p, idx) => this.expectedNow(idx) ?? p);
+    this.publish(prev, items);
+  }
+
   /** Runs the first round now and then one round per interval. */
   start(): void {
     if (this.started || this.closed) return;
@@ -419,12 +428,23 @@ export class HealthMonitor {
     this.timer.unref?.();
   }
 
-  private async runOne(t: HealthTarget): Promise<ServiceHealth> {
+  /** The expected `down` of target `idx` right now (failure count reset), or undefined. */
+  private expectedNow(idx: number): ServiceHealth | undefined {
+    const t = this.targets[idx];
+    const detail = t?.check ? safeDetail(t.expectedDown?.()) : undefined;
+    if (!t || !detail) return undefined;
+    this.failures[idx] = 0;
+    return { name: t.name, status: "down", checkedAt: this.now(), detail };
+  }
+
+  private async runOne(t: HealthTarget, idx: number): Promise<ServiceHealth> {
     const check = t.check;
     if (!check) {
       const detail = safeDetail(t.disabledDetail);
       return { name: t.name, status: "disabled", checkedAt: this.now(), ...(detail ? { detail } : {}) };
     }
+    const expected = this.expectedNow(idx);
+    if (expected) return expected;
     const timeout = AbortSignal.timeout(this.timeoutMs);
     const signal = AbortSignal.any([timeout, this.stopper.signal]);
     let result: CheckResult;
@@ -474,10 +494,16 @@ export class HealthMonitor {
   }
 
   private async round(): Promise<void> {
-    const raw = await Promise.all(this.targets.map((t) => this.runOne(t)));
+    const raw = await Promise.all(this.targets.map((t, idx) => this.runOne(t, idx)));
     if (this.closed) return;
     const prev = this.current;
-    const items = raw.map((r, idx) => this.shown(idx, r, prev?.[idx]));
+    // Re-read the expected state: a check that started before the PC went off must not undo it.
+    const items = raw.map((r, idx) => this.expectedNow(idx) ?? this.shown(idx, r, prev?.[idx]));
+    this.publish(prev, items);
+  }
+
+  /** Stores the shown list; logs and broadcasts when a status or detail changed (or on the first one). */
+  private publish(prev: ServiceHealth[] | undefined, items: ServiceHealth[]): void {
     this.current = items;
     const changed =
       !prev ||

@@ -16,11 +16,13 @@
  *   a new outage only updates the item: no new item, no renotify, no speech.
  * - `disabled`, or the service missing from the snapshot → resolve at once.
  * - Expected `down` (detail `pc_off` / `pc_dev`: a PC-hosted service while the
- *   PC is off or in development mode, T13.3) → like `disabled`: nothing is
- *   raised, an item opened before (an outage while the PC was up) is resolved
- *   at once. It is its own status for the timers, so a real `down` after the
- *   PC comes back starts the 90 s afresh (no instant raise from the time the
- *   service was shown `down` because the PC was off).
+ *   PC is off or in development mode, T13.3) → nothing is raised and nothing
+ *   is resolved: an item opened before (an outage while the PC was up) stays
+ *   as it is, so a PC that drops and returns while the service stays broken
+ *   only updates that item (no new item, no renotify); it resolves by the
+ *   normal back rule once the service is `ok`. It is its own status for the
+ *   timers, so a real `down` after the PC comes back starts the 90 s afresh
+ *   (no instant raise from the time it was shown `down` because the PC was off).
  * - Home Assistant only: down for 30 min without a break (counted from the
  *   shown `down`; any other shown status restarts it) → the open item is
  *   re-raised **urgent** with `renotify` (spoken once by NotificationCenter),
@@ -384,7 +386,8 @@ export class ServiceProducer {
   private async step(t: Track, now: number): Promise<number | undefined> {
     const s = t.status;
     if (s === undefined) return undefined; // no round yet: adopted items wait
-    if (s === "disabled" || s === "missing" || s === "expected") return this.resolve(t, now);
+    if (s === "disabled" || s === "missing") return this.resolve(t, now);
+    if (s === "expected") return undefined; // PC off / dev: not an outage; an open item waits (T13.3)
     const dur = now - t.since;
     if (s === "ok") {
       if (!t.open) return undefined;

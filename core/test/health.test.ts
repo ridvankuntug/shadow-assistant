@@ -14,7 +14,6 @@ import {
   HealthMonitor,
   httpHealthCheck,
   mcpHealthCheck,
-  pcGatedCheck,
   publicServiceHealth,
   safeDetail,
   type CheckResult,
@@ -852,7 +851,8 @@ test("T13.3 monitor: an expected down shows at once (no hysteresis, info log); a
   let result: CheckResult = { status: "ok" };
   const infos: string[] = [];
   const warns: string[] = [];
-  const m = new HealthMonitor([{ name: "whisper-svc", check: pcGatedCheck(async () => result, pc) }], { logger: { info: (l) => infos.push(l), warn: (l) => warns.push(l) } });
+  const expectedDown = () => (pc.state === "off" ? "pc_off" : pc.state === "dev" ? "pc_dev" : undefined);
+  const m = new HealthMonitor([{ name: "whisper-svc", check: async () => result, expectedDown }], { logger: { info: (l) => infos.push(l), warn: (l) => warns.push(l) } });
   const shown = () => {
     const s = m.snapshot()?.[0];
     return `${s?.status}${s?.detail ? `:${s.detail}` : ""}`;
@@ -901,7 +901,8 @@ test("T13.3 followPcState: a state change runs a round at once; a desktop-flag c
     pc.state = state;
     for (const l of listeners) l({ state });
   };
-  const stop = followPcState({ checkNow: async () => void rounds++ }, pc);
+  let applied = 0;
+  const stop = followPcState({ checkNow: async () => void rounds++, applyExpected: () => void applied++ }, pc);
   emit("full");
   assert.equal(rounds, 1);
   emit("full"); // locked / fullscreen flag change: same state
@@ -909,7 +910,51 @@ test("T13.3 followPcState: a state change runs a round at once; a desktop-flag c
   emit("off");
   emit("dev");
   assert.equal(rounds, 3);
+  assert.equal(applied, 3, "the expected down is applied before each round");
   stop();
   emit("full");
   assert.equal(rounds, 3);
+});
+
+test("T13.3 monitor: going off during a running check shows pc_off at once, and the stale result does not undo it", async () => {
+  let state: PcStateName = "full";
+  let release: (r: CheckResult) => void = () => {};
+  let calls = 0;
+  const check = () => {
+    calls++;
+    return new Promise<CheckResult>((r) => (release = r));
+  };
+  const m = new HealthMonitor([{ name: "whisper-svc", check, expectedDown: () => (state === "off" ? "pc_off" : undefined) }], { downAfter: 1 });
+  const seen: string[] = [];
+  m.subscribe((items) => seen.push(items.map((i) => `${i.status}${i.detail ? `:${i.detail}` : ""}`).join(",")));
+  const first = m.checkNow();
+  release({ status: "down", detail: "timeout" });
+  await first;
+  assert.deepEqual(seen, ["down:timeout"]);
+  const second = m.checkNow(); // a check in flight
+  state = "off";
+  m.applyExpected();
+  assert.equal(m.snapshot()?.[0]?.detail, "pc_off", "applied synchronously, before the round ends");
+  assert.deepEqual(seen, ["down:timeout", "down:pc_off"]);
+  release({ status: "down", detail: "unreachable" }); // the stale result
+  await second;
+  assert.equal(m.snapshot()?.[0]?.detail, "pc_off");
+  assert.deepEqual(seen, ["down:timeout", "down:pc_off"], "no flip back to a real down");
+  // While off, a round sends no check.
+  await m.checkNow();
+  assert.equal(calls, 2);
+  await m.close();
+});
+
+test("T13.3 monitor: applyExpected before the first round and for targets without expectedDown does nothing", async () => {
+  const m = new HealthMonitor([{ name: "a", check: async () => ({ status: "ok" }) }]);
+  let broadcasts = 0;
+  m.subscribe(() => broadcasts++);
+  m.applyExpected();
+  assert.equal(m.snapshot(), undefined);
+  await m.checkNow();
+  m.applyExpected();
+  assert.equal(broadcasts, 1);
+  assert.equal(m.snapshot()?.[0]?.status, "ok");
+  await m.close();
 });
