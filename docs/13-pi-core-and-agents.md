@@ -442,10 +442,14 @@ keeps the model from offering what cannot run (T13.2).
 
 **Not verified.**
 
-- Whether hiding tools per turn works with the persistent agent session
-  (docs/07 A1): the tool list of a running SDK session may be fixed at start;
-  then a state change needs a session restart or a "PC tools unavailable" gate
-  answer instead. T13.2 checks it first.
+- ~~Whether hiding tools per turn works with the persistent agent session
+  (docs/07 A1).~~ Checked in T13.2 (2026-11-30, SDK 0.3.311 / CLI 2.1.326, one
+  streaming-input query, Haiku): after `tools/list_changed` from the in-process
+  server between two turns the CLI lists again, the next turn's tool set is the
+  new one, and a call to a removed tool is refused by the CLI ("No such tool
+  available") without reaching the server. No session restart is needed; the
+  gateway still refuses a hidden tool at call time (`pc/tool-availability.ts`).
+  A changed tool set invalidates that session's prompt cache once.
 - Whether the T7 speech backend really runs without a session (that is what T7
   measures; `no_session` speech depends on it).
 
@@ -1376,3 +1380,9 @@ that uses it.
   and proposed tasks. Awaiting T10.6.
 - 2026-11-28: T12.2 built (section 6.2 "Built"): the Pi updater, its units and
   offline scenario tests; the rollback notification stays open.
+- 2026-11-30: T13.2 built: `shadow-pc` tools follow the PC state through the
+  gateway's availability hook (`core/src/pc/tool-availability.ts`, table of 2.2;
+  hidden from the list, refused before and after the confirmation, the list
+  re-announced on a state change); a running PC call ends with the 1.5
+  "interrupted" text when the state goes `off` or `dev`. No `shadow-pc` service
+  exists yet (T17.4), so nothing changes for today's tools.

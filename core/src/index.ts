@@ -40,6 +40,7 @@ import { buildOneShotOptions } from "./one-shot.js";
 import { PermissionPolicy } from "./permissions.js";
 import { PC_DIR, PcPermissionStore } from "./pc/permissions.js";
 import { PcStateTracker } from "./pc-state.js";
+import { pcToolAvailability } from "./pc/tool-availability.js";
 import { checkRouterServices } from "./router-config.js";
 import { rehearsalFeatures, startNotificationProducers } from "./rehearsal.js";
 import { PassthroughRouter, TieredRouter, type Router, type TieredRouterOptions } from "./router.js";
@@ -196,7 +197,11 @@ export async function main(): Promise<void> {
   const recordTurnNote: Pick<TurnNotes, "record"> = {
     record: (input) => turnNotes.record(input).finally(() => devTab?.changed()),
   };
+  // The PC state (docs/13 §2.1): the single source for its consumers (T13.2-T13.4); `off` until an agent says hello.
+  const pcState = new PcStateTracker();
   const gateway = new McpGateway({
+    // PC tools follow the PC state: hidden and refused when it cannot run them, cut off on a drop (T13.2).
+    availability: pcToolAvailability(pcState),
     sources: [...buildGatewaySources(cfg, mcpClient, memory, env), ...(deviceService ? [deviceService.source] : [])],
     classifier: policy,
     devNotes: {
@@ -465,8 +470,6 @@ export async function main(): Promise<void> {
     authGate: haAuthGate,
   });
 
-  // The PC state (docs/13 §2.1): the single source for later consumers (T13.2-T13.4); `off` until an agent says hello.
-  const pcState = new PcStateTracker();
   // The agent channel /agent (T13.1): on only with CORE_AGENT_TOKEN and CORE_AGENT_SOURCE; a bad setting leaves it off.
   const coreVersion = readCoreVersion({ env: process.env });
   const agentConfig = loadAgentConfig(env);

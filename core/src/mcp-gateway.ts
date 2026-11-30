@@ -87,8 +87,28 @@ export interface BoundGate {
  */
 export type GatewayGate = PermissionCallback & { bindTurn?: () => BoundGate | undefined; turnId?: string };
 
+/**
+ * Which tools may be offered and run right now (T13.2: the PC tools follow
+ * the PC state, `pc/tool-availability.ts`). Without it every tool is available.
+ */
+export interface ToolAvailability {
+  /** Null when the tool may be offered and called; otherwise the refusal text for the model. */
+  unavailable(service: string, tool: string): string | null;
+  /** Called with a service name when its availability may have changed; returns the unsubscribe function. */
+  subscribe(listener: (service: string) => void): () => void;
+  /**
+   * For one call about to be forwarded: a signal that aborts when the call
+   * cannot get its answer any more (the PC left the channel), with the text the
+   * model gets then. Undefined = such calls are never interrupted. `dispose`
+   * must be called once the call is over.
+   */
+  interruptions(service: string): { signal: AbortSignal; message: string; dispose(): void } | undefined;
+}
+
 export interface McpGatewayOptions {
   sources: readonly GatewaySource[];
+  /** Hides and refuses tools that cannot run right now (T13.2). */
+  availability?: ToolAvailability;
   classifier?: ToolClassifier;
   devNotes?: Pick<DevNotes, "recordCatalog">;
   /** Turn dev-notes: unknown tool names (`missing_capability` / `unknown_tool`). */
@@ -268,6 +288,30 @@ export class McpGateway {
       });
       if (off) this.unsubscribers.push(off);
     }
+    // Availability (PC state, T13.2) changes the offered list: live sessions list again.
+    if (o.availability) {
+      this.unsubscribers.push(
+        o.availability.subscribe((service) => {
+          if (this.sources.has(service) && !this.closed) this.notifyToolsChanged(service);
+        }),
+      );
+    }
+  }
+
+  private notifyToolsChanged(service: string): void {
+    for (const l of [...this.listeners]) {
+      try {
+        l(service);
+      } catch {
+        // a listener must not break the caller
+      }
+    }
+  }
+
+  /** Drops the tools `availability` refuses right now. */
+  private offered(service: string, tools: GatewayTool[]): GatewayTool[] {
+    const a = this.o.availability;
+    return a ? tools.filter((t) => a.unavailable(service, t.name) === null) : tools;
   }
 
   /** Service names in source order (one presented server per service). */
@@ -292,15 +336,16 @@ export class McpGateway {
    * list older than the TTL is refreshed in the background, and a real change
    * reaches live sessions through `onToolsChanged`. Only a service that was
    * never listed is fetched in line; that throws if the service is down.
+   * Tools `availability` refuses right now are left out (T13.2).
    */
   async listTools(service: string, signal?: AbortSignal): Promise<GatewayTool[]> {
     const src = this.sources.get(service);
     if (!src) return [];
-    if (src.kind === "local") return src.tools.map(localToolDef);
+    if (src.kind === "local") return this.offered(service, src.tools.map(localToolDef));
     const cached = this.cache.get(service);
-    if (!cached) return (await this.refresh(src, signal)).tools;
+    if (!cached) return this.offered(service, (await this.refresh(src, signal)).tools);
     if (this.now() - cached.fetchedAt >= (this.o.listTtlMs ?? DEFAULT_LIST_TTL_MS)) this.backgroundRefresh(src);
-    return cached.tools;
+    return this.offered(service, cached.tools);
   }
 
   /**
@@ -414,13 +459,7 @@ export class McpGateway {
     // was down got an empty list and must ask again.
     if (!previous || previous.fingerprint !== entry.fingerprint) {
       if (previous) this.o.log?.("info", `[shadow-core] gateway: ${src.service} tool list changed (${tools.length} tools)`);
-      for (const l of [...this.listeners]) {
-        try {
-          l(src.service);
-        } catch {
-          // a listener must not break the refresh
-        }
-      }
+      this.notifyToolsChanged(src.service);
     }
     return entry;
   }
@@ -485,6 +524,9 @@ export class McpGateway {
       if (!known) return this.unknownTool(service, tool, bound.turnId);
       if (!bound.isCurrent()) return text(GATEWAY_MESSAGES.noTurn, true);
     }
+    // A known tool that cannot run now (PC state, T13.2): refused before any confirmation.
+    const refusedBefore = this.o.availability?.unavailable(service, tool);
+    if (refusedBefore) return text(refusedBefore, true);
 
     // 2) The Core's permission gate (confirm, cancel, read-only, tier services…).
     let decision;
@@ -511,8 +553,38 @@ export class McpGateway {
       }
     }
     if (decision.updatedInput) input = decision.updatedInput;
+    // The state may have changed while the confirmation was open.
+    const refusedAfter = this.o.availability?.unavailable(service, tool);
+    if (refusedAfter) return text(refusedAfter, true);
 
-    // 3) Forward.
+    // 3) Forward, ended early when the call cannot get its answer any more (T13.2).
+    const interrupt = this.o.availability?.interruptions(service);
+    if (!interrupt) return this.forward(service, tool, input, src, local, signal);
+    try {
+      return await new Promise<GatewayToolResult>((resolve) => {
+        const onInterrupt = () => resolve(text(interrupt.message, true));
+        if (interrupt.signal.aborted) return onInterrupt();
+        interrupt.signal.addEventListener("abort", onInterrupt, { once: true });
+        // The forward's own signal aborts too, so a remote call stops waiting on the service.
+        this.forward(service, tool, input, src, local, AbortSignal.any([signal, interrupt.signal])).then(
+          (r) => resolve(interrupt.signal.aborted && !signal.aborted ? text(interrupt.message, true) : r),
+          () => resolve(text(GATEWAY_MESSAGES.failed(tool), true)),
+        );
+      });
+    } finally {
+      interrupt.dispose();
+    }
+  }
+
+  /** Step 3 of `call`: runs an approved call. Never throws. */
+  private async forward(
+    service: string,
+    tool: string,
+    input: Record<string, unknown>,
+    src: GatewaySource,
+    local: LocalTool | undefined,
+    signal: AbortSignal,
+  ): Promise<GatewayToolResult> {
     if (local) {
       const parsed = z.object(local.shape).safeParse(input);
       if (!parsed.success) return text(GATEWAY_MESSAGES.invalidArgs(tool, zodSummary(parsed.error)), true);
