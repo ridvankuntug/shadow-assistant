@@ -10,14 +10,17 @@ import { AUTH_HOLD_START_MS, AuthGate } from "../src/auth-gate.js";
 import {
   buildHealthTargets,
   type FetchFn,
+  followPcState,
   HealthMonitor,
   httpHealthCheck,
   mcpHealthCheck,
+  pcGatedCheck,
   publicServiceHealth,
   safeDetail,
   type CheckResult,
   type HealthTarget,
 } from "../src/health.js";
+import type { PcStateName } from "../src/pc-state.js";
 import type { ServerFrame, ServiceHealth } from "../src/protocol.js";
 import { createCoreServer, isLoopbackAddress } from "../src/server.js";
 import { parseServices } from "../src/services.js";
@@ -311,7 +314,7 @@ test("monitor: timeout and unreachable become down without leaking the error tex
 });
 
 test("safeDetail: vocabulary and http_<status> pass, anything else becomes error", () => {
-  for (const d of ["timeout", "unreachable", "unauthorized", "error", "bad_response", "not_found", "not_configured", "off", "http_404", "http_503"]) {
+  for (const d of ["timeout", "unreachable", "unauthorized", "error", "bad_response", "not_found", "not_configured", "off", "pc_off", "pc_dev", "http_404", "http_503"]) {
     assert.equal(safeDetail(d), d);
   }
   assert.equal(safeDetail(undefined), undefined);
@@ -789,4 +792,124 @@ test("server: dev_count reaches every authenticated socket, not an unauthenticat
     await server.close();
   }
   assert.equal(listeners.size, 0);
+});
+
+// ------------------------------------------------------------------ PC-hosted services (T13.3)
+
+const PC_YAML = (url: string) => `
+services:
+  - name: whisper-svc
+    kind: http
+    url: ${url}
+    health: /health
+  - name: tts-svc
+    kind: http
+    url: ${url}
+    health: /health
+  - name: other-svc
+    kind: http
+    url: ${url}
+    health: /health
+`;
+
+test("T13.3: whisper-svc / tts-svc send no request while the PC is off or dev (pc_off / pc_dev); checked in no_session / full", async () => {
+  const urls: string[] = [];
+  const fetchFn: FetchFn = async (input) => {
+    urls.push(String(input));
+    return new Response(JSON.stringify({ status: "ok" }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  const pc = { state: "off" as PcStateName };
+  const cfg = parseServices(PC_YAML("http://pc.test"), {});
+  const m = new HealthMonitor(buildHealthTargets(cfg.services, {}, { fetchFn, pcState: pc }), { downAfter: 1 });
+  const row = () => m.snapshot()?.map((i) => `${i.name}:${i.status}${i.detail ? `:${i.detail}` : ""}`);
+  await m.checkNow();
+  assert.deepEqual(row(), ["whisper-svc:down:pc_off", "tts-svc:down:pc_off", "other-svc:ok"]);
+  assert.equal(urls.length, 1, "only the service that is not PC-hosted was asked");
+  pc.state = "dev";
+  await m.checkNow();
+  assert.deepEqual(row(), ["whisper-svc:down:pc_dev", "tts-svc:down:pc_dev", "other-svc:ok"]);
+  assert.equal(urls.length, 2);
+  for (const state of ["no_session", "full"] as const) {
+    pc.state = state;
+    urls.length = 0;
+    await m.checkNow();
+    assert.deepEqual(row(), ["whisper-svc:ok", "tts-svc:ok", "other-svc:ok"], state);
+    assert.equal(urls.length, 3, state);
+  }
+  await m.close();
+
+  // Without pcState (agent channel off) nothing is gated, as before.
+  urls.length = 0;
+  const plain = new HealthMonitor(buildHealthTargets(cfg.services, {}, { fetchFn }));
+  await plain.checkNow();
+  assert.deepEqual(plain.snapshot()?.map((i) => i.status), ["ok", "ok", "ok"]);
+  assert.equal(urls.length, 3);
+  await plain.close();
+});
+
+test("T13.3 monitor: an expected down shows at once (no hysteresis, info log); a real failure after it shows at once; the count restarts", async () => {
+  const pc = { state: "full" as PcStateName };
+  let result: CheckResult = { status: "ok" };
+  const infos: string[] = [];
+  const warns: string[] = [];
+  const m = new HealthMonitor([{ name: "whisper-svc", check: pcGatedCheck(async () => result, pc) }], { logger: { info: (l) => infos.push(l), warn: (l) => warns.push(l) } });
+  const shown = () => {
+    const s = m.snapshot()?.[0];
+    return `${s?.status}${s?.detail ? `:${s.detail}` : ""}`;
+  };
+  await m.checkNow();
+  assert.equal(shown(), "ok");
+  pc.state = "off";
+  await m.checkNow();
+  assert.equal(shown(), "down:pc_off", "shown at once, not held as ok");
+  assert.ok(infos.some((l) => /whisper-svc down \(pc_off\)/.test(l)));
+  assert.deepEqual(warns, [], "an expected down is not warned");
+  // PC back, service not up yet: down is already shown, so the real failure shows at once.
+  pc.state = "full";
+  result = { status: "down", detail: "unreachable" };
+  await m.checkNow();
+  assert.equal(shown(), "down:unreachable");
+  assert.match(warns.at(-1) ?? "", /whisper-svc down \(unreachable\)/);
+  // Up, then one lost check: held as ok again (the expected down did not count as a failure).
+  result = { status: "ok" };
+  await m.checkNow();
+  pc.state = "off";
+  await m.checkNow();
+  pc.state = "full";
+  result = { status: "down", detail: "timeout" };
+  await m.checkNow();
+  assert.equal(shown(), "down:timeout", "after an expected down, down is already shown");
+  result = { status: "ok" };
+  await m.checkNow();
+  result = { status: "down", detail: "timeout" };
+  await m.checkNow();
+  assert.equal(shown(), "ok", "one failure after ok is still held");
+  await m.close();
+});
+
+test("T13.3 followPcState: a state change runs a round at once; a desktop-flag change alone does not", async () => {
+  let rounds = 0;
+  const listeners = new Set<(s: { state: PcStateName }) => void>();
+  const pc = {
+    state: "off" as PcStateName,
+    subscribe(l: (s: { state: PcStateName }) => void) {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+  };
+  const emit = (state: PcStateName) => {
+    pc.state = state;
+    for (const l of listeners) l({ state });
+  };
+  const stop = followPcState({ checkNow: async () => void rounds++ }, pc);
+  emit("full");
+  assert.equal(rounds, 1);
+  emit("full"); // locked / fullscreen flag change: same state
+  assert.equal(rounds, 1);
+  emit("off");
+  emit("dev");
+  assert.equal(rounds, 3);
+  stop();
+  emit("full");
+  assert.equal(rounds, 3);
 });

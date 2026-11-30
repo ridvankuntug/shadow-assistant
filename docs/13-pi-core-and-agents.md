@@ -1386,3 +1386,9 @@ that uses it.
   re-announced on a state change); a running PC call ends with the 1.5
   "interrupted" text when the state goes `off` or `dev`. No `shadow-pc` service
   exists yet (T17.4), so nothing changes for today's tools.
+- 2026-11-30: T13.3 built: with the agent channel on, whisper-svc / tts-svc are
+  not checked while the PC is `off` / `dev` and show `down` with `pc_off` /
+  `pc_dev` at once (`core/src/health.ts`, `pcGatedCheck`; a PC state change runs
+  a round). The service producer treats that like `disabled`: no outage item,
+  and an item opened while the PC was up is resolved. A real `down` after the PC
+  comes back starts the 90 s afresh. Without the agent channel nothing changes.

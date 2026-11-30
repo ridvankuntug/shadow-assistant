@@ -22,7 +22,7 @@ import { ClaudeLoginMonitor, credentialsFile, fileCheckOff } from "./claude-logi
 import { ServiceProducer } from "./service-producer.js";
 import { AuthGate } from "./auth-gate.js";
 import { createHaAlerts } from "./ha-producer.js";
-import { buildHealthTargets, HealthMonitor, publicServiceHealth } from "./health.js";
+import { buildHealthTargets, followPcState, HealthMonitor, publicServiceHealth } from "./health.js";
 import { learnPolicy, learnTargetFilter } from "./learn/extract.js";
 import { loadListenerConfig } from "./listeners.js";
 import { LEARNED_RULES_DIR, LearnedRuleStore } from "./learn/store.js";
@@ -433,16 +433,23 @@ export async function main(): Promise<void> {
   // One hold-off for a rejected HA_CORE_TOKEN (T20.1), shared by the HA health check and the HA WebSocket
   // client: HA counts each rejected token as a failed login (ip_ban), so neither retries it every round.
   const haAuthGate = new AuthGate();
+  // Read before the health targets: with the agent channel on, whisper-svc / tts-svc follow the PC state (T13.3).
+  const agentConfig = loadAgentConfig(env);
+  for (const w of agentConfig.warnings) logger.warn(`[shadow-core] ${w}`);
   // Built after the vault check above so a missing vault dir reads as disabled.
   const monitor = new HealthMonitor(buildHealthTargets(cfg.services.services, env, {
       vaultDir: cfg.vaultDir,
       ...(memory ? { memoryDir } : {}),
       authGates: new Map([["HA_CORE_TOKEN", haAuthGate]]),
+      // Without the agent channel the PC state never leaves `off`: no gate, the services are checked as before.
+      ...(agentConfig.config ? { pcState } : {}),
     }), {
     intervalMs: cfg.healthIntervalMs,
     timeoutMs: cfg.healthTimeoutMs,
     logger,
   });
+  // A PC state change shows the expected down (or the return to checking) without waiting for the interval.
+  if (agentConfig.config) followPcState(monitor, pcState);
   // Service producer (docs/09 (b)): notifications from the monitor's shown status; adoption reads the store directly.
   const serviceProducer = new ServiceProducer({
     monitor,
@@ -472,8 +479,6 @@ export async function main(): Promise<void> {
 
   // The agent channel /agent (T13.1): on only with CORE_AGENT_TOKEN and CORE_AGENT_SOURCE; a bad setting leaves it off.
   const coreVersion = readCoreVersion({ env: process.env });
-  const agentConfig = loadAgentConfig(env);
-  for (const w of agentConfig.warnings) logger.warn(`[shadow-core] ${w}`);
   const agentChannel = agentConfig.config
     ? new AgentChannel({
         config: agentConfig.config,

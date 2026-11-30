@@ -655,3 +655,46 @@ test("HA: the urgent re-raise also happens on an item kept open by the flap guar
   assert.equal(h.center.items.size, 1);
   await h.producer.close();
 });
+
+// ------------------------------------------------------------------ PC-hosted services (T13.3)
+
+test("T13.3: whisper / tts expected down (pc_off / pc_dev) raise nothing, however long", async () => {
+  const h = await setup();
+  await h.shown(0, { "whisper-svc": ["down", "pc_off"], "tts-svc": ["down", "pc_dev"] });
+  await h.to(2 * 60 * M);
+  assert.equal(h.center.raises.length, 0);
+  assert.equal(h.timers.pending.size, 0, "no deadline armed for an expected down");
+  await h.producer.close();
+});
+
+test("T13.3: an open outage is resolved at once when the PC goes off", async () => {
+  const h = await setup();
+  await h.shown(0, { "whisper-svc": ["down", "timeout"] });
+  await h.to(90 * S);
+  assert.equal(h.center.raises.length, 1);
+  await h.shown(100 * S, { "whisper-svc": ["down", "pc_off"] });
+  assert.deepEqual(h.center.resolves, ["service:whisper-svc"]);
+  assert.equal(h.open("service:whisper-svc"), undefined);
+  assert.equal(h.center.raises.length, 1);
+  await h.producer.close();
+});
+
+test("T13.3: PC back with the service still down: the 90 s start at the real down, not at pc_off", async () => {
+  const h = await setup({ first: { ...ALL_OK, "whisper-svc": ["down", "pc_off"] } });
+  await h.shown(30 * M, { "whisper-svc": ["down", "unreachable"] });
+  await h.to(30 * M + 89 * S);
+  assert.equal(h.center.raises.length, 0, "no instant raise from the pc_off period");
+  await h.to(30 * M + 90 * S);
+  assert.equal(h.center.raises.length, 1);
+  assert.equal(h.center.raises[0]!.body, "Servise bağlanılamadı.");
+  await h.producer.close();
+});
+
+test("T13.3: PC back and the service starts within 90 s: nothing raised", async () => {
+  const h = await setup({ first: { ...ALL_OK, "tts-svc": ["down", "pc_dev"] } });
+  await h.shown(10 * M, { "tts-svc": ["down", "unreachable"] });
+  await h.shown(10 * M + 30 * S, { "tts-svc": "ok" });
+  await h.to(20 * M);
+  assert.equal(h.center.raises.length, 0);
+  await h.producer.close();
+});

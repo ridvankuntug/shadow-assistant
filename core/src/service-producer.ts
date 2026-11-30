@@ -15,6 +15,12 @@
  *   the back window is 15 min. While the item is open (back window included),
  *   a new outage only updates the item: no new item, no renotify, no speech.
  * - `disabled`, or the service missing from the snapshot → resolve at once.
+ * - Expected `down` (detail `pc_off` / `pc_dev`: a PC-hosted service while the
+ *   PC is off or in development mode, T13.3) → like `disabled`: nothing is
+ *   raised, an item opened before (an outage while the PC was up) is resolved
+ *   at once. It is its own status for the timers, so a real `down` after the
+ *   PC comes back starts the 90 s afresh (no instant raise from the time the
+ *   service was shown `down` because the PC was off).
  * - Home Assistant only: down for 30 min without a break (counted from the
  *   shown `down`; any other shown status restarts it) → the open item is
  *   re-raised **urgent** with `renotify` (spoken once by NotificationCenter),
@@ -43,6 +49,7 @@
  * codes are mapped.
  */
 import type { NotificationItem, NotificationUrgency, RaiseInput, RaiseResult } from "./notifications.js";
+import { isExpectedDown } from "./health.js";
 import type { ServiceHealth, ServiceHealthStatus } from "./protocol.js";
 import type { Logger } from "./session.js";
 
@@ -156,8 +163,11 @@ interface Open {
 interface Track {
   readonly name: string;
   readonly def: CoveredService;
-  /** Shown status; `missing` = not in the snapshot (removed from services.yaml); undefined before the first round. */
-  status: ServiceHealthStatus | "missing" | undefined;
+  /**
+   * Shown status; `missing` = not in the snapshot (removed from services.yaml); `expected` = an
+   * expected `down` (PC off / dev, T13.3); undefined before the first round.
+   */
+  status: ServiceHealthStatus | "missing" | "expected" | undefined;
   detail: string | undefined;
   /** When the shown status last changed (a detail change does not count). */
   since: number;
@@ -273,7 +283,7 @@ export class ServiceProducer {
     const byName = new Map(items.map((i) => [i.name, i]));
     for (const t of this.tracks.values()) {
       const h = byName.get(t.name);
-      const status = h ? h.status : "missing";
+      const status = !h ? "missing" : isExpectedDown(h) ? "expected" : h.status;
       if (status !== t.status) {
         t.status = status;
         t.since = now;
@@ -374,7 +384,7 @@ export class ServiceProducer {
   private async step(t: Track, now: number): Promise<number | undefined> {
     const s = t.status;
     if (s === undefined) return undefined; // no round yet: adopted items wait
-    if (s === "disabled" || s === "missing") return this.resolve(t, now);
+    if (s === "disabled" || s === "missing" || s === "expected") return this.resolve(t, now);
     const dur = now - t.since;
     if (s === "ok") {
       if (!t.open) return undefined;

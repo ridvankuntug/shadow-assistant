@@ -39,10 +39,20 @@
  *
  * `detail` is a short code from a fixed vocabulary; error messages (which can
  * contain URLs) are never copied into it.
+ *
+ * PC-hosted services (T13.3, docs/13 §2.2): whisper-svc and tts-svc run on the
+ * PC. With the agent channel on, while the PC state is `off` or `dev` their
+ * check sends no request and reports `down` with detail `pc_off` / `pc_dev`
+ * ("expected down"). That result is shown at once (no hysteresis: it is a
+ * known state, not a lost check), logged as info, and the notification
+ * producer treats it like `disabled` (no outage item). In `no_session` /
+ * `full` the services are checked as before. A PC state change runs a round
+ * at once (`followPcState`).
  */
 import { access, constants, mkdir, stat } from "node:fs/promises";
 import { AuthGate } from "./auth-gate.js";
 import type { ServiceHealth, ServiceHealthStatus } from "./protocol.js";
+import type { PcStateName } from "./pc-state.js";
 import type { ServiceDef } from "./services.js";
 
 export const DEFAULT_HEALTH_INTERVAL_MS = 30_000;
@@ -87,12 +97,62 @@ const DETAIL_CODES = new Set([
   "not_found",
   "not_configured",
   "off",
+  "pc_off",
+  "pc_dev",
 ]);
 const HTTP_DETAIL = /^http_[1-5][0-9]{2}$/;
 
 export function safeDetail(detail: string | undefined): string | undefined {
   if (detail === undefined || detail === "") return undefined;
   return DETAIL_CODES.has(detail) || HTTP_DETAIL.test(detail) ? detail : "error";
+}
+
+/** Services that run on the PC (docs/13 §2.2): expected down while the PC is `off` or `dev`. */
+export const PC_HOSTED_SERVICES: ReadonlySet<string> = new Set(["whisper-svc", "tts-svc"]);
+
+/** The detail of an expected `down` of a PC-hosted service, by PC state; undefined = check it. */
+export function pcExpectedDownDetail(state: PcStateName): "pc_off" | "pc_dev" | undefined {
+  if (state === "off") return "pc_off";
+  if (state === "dev") return "pc_dev";
+  return undefined;
+}
+
+/** Whether a shown status is an expected `down` (PC off / in development mode), not an outage. */
+export function isExpectedDown(h: { status: ServiceHealthStatus | "unknown"; detail?: string }): boolean {
+  return h.status === "down" && (h.detail === "pc_off" || h.detail === "pc_dev");
+}
+
+/** The part of PcStateTracker the health side reads. */
+export interface PcStateView {
+  readonly state: PcStateName;
+  subscribe(listener: (snapshot: { state: PcStateName }) => void): () => void;
+}
+
+/**
+ * Wraps a PC-hosted service's check: while the PC state gives an expected
+ * `down`, no request is sent and that result is returned.
+ */
+export function pcGatedCheck(check: HealthCheck, pc: Pick<PcStateView, "state">): HealthCheck {
+  return async (signal) => {
+    const detail = pcExpectedDownDetail(pc.state);
+    return detail ? { status: "down", detail } : check(signal);
+  };
+}
+
+/**
+ * Runs a health round as soon as the PC state changes (not on a change of the
+ * desktop flags only), so the expected `down` and the return to checking show
+ * without waiting for the interval. A round already running is joined (it may
+ * still carry the old state; the next round corrects it). Returns the
+ * unsubscribe function.
+ */
+export function followPcState(monitor: Pick<HealthMonitor, "checkNow">, pc: PcStateView): () => void {
+  let last = pc.state;
+  return pc.subscribe(({ state }) => {
+    if (state === last) return;
+    last = state;
+    void monitor.checkNow();
+  });
 }
 
 /** Entry of `services` in `GET /health`: name, flag, status and the short detail code only. */
@@ -232,11 +292,19 @@ export function memoryHealthCheck(dir: string): HealthCheck {
  * Every MCP check holds a rejected token off (T20.1): with the gate of
  * `authGates` for its `token_env` (shared with other users of that token, e.g.
  * the HA WebSocket client), else with a gate of its own.
+ * With `pcState` (only when the agent channel is on), PC-hosted services are
+ * not checked while the PC is `off` or `dev` (`pcGatedCheck`, T13.3).
  */
 export function buildHealthTargets(
   services: readonly ServiceDef[],
   env: NodeJS.ProcessEnv,
-  opts: { vaultDir?: string; memoryDir?: string; fetchFn?: FetchFn; authGates?: ReadonlyMap<string, AuthGate> } = {},
+  opts: {
+    vaultDir?: string;
+    memoryDir?: string;
+    fetchFn?: FetchFn;
+    authGates?: ReadonlyMap<string, AuthGate>;
+    pcState?: Pick<PcStateView, "state">;
+  } = {},
 ): HealthTarget[] {
   const fetchFn = opts.fetchFn ?? fetch;
   return services.map((s): HealthTarget => {
@@ -244,7 +312,9 @@ export function buildHealthTargets(
     if (s.kind === "http" && s.url) {
       // Without a health path there is nothing to poll; say so instead of claiming "ok".
       if (!s.health) return { name: s.name, disabledDetail: "not_configured" };
-      return { name: s.name, check: httpHealthCheck(`${s.url}${s.health}`, fetchFn) };
+      const check = httpHealthCheck(`${s.url}${s.health}`, fetchFn);
+      const gated = opts.pcState && PC_HOSTED_SERVICES.has(s.name) ? pcGatedCheck(check, opts.pcState) : check;
+      return { name: s.name, check: gated };
     }
     if (s.kind === "mcp" && s.url) {
       const token = s.tokenEnv ? env[s.tokenEnv] : undefined;
@@ -385,10 +455,12 @@ export class HealthMonitor {
   /**
    * The status to show for one check result: a `down` result is held back
    * (the previous status, with the new `checkedAt`) until `downAfter` in a
-   * row, unless `down` is already shown or nothing was shown yet.
+   * row, unless `down` is already shown or nothing was shown yet. An expected
+   * `down` (PC off / dev) is shown at once and is not a failure; a real
+   * failure right after it is shown at once too (`down` is already shown).
    */
   private shown(idx: number, raw: ServiceHealth, prev: ServiceHealth | undefined): ServiceHealth {
-    if (raw.status !== "down") {
+    if (raw.status !== "down" || isExpectedDown(raw)) {
       this.failures[idx] = 0;
       return raw;
     }
@@ -419,7 +491,7 @@ export class HealthMonitor {
       if (p && p.status === i.status && p.detail === i.detail) continue;
       if (!p && i.status === "ok") continue;
       const line = `[shadow-core] health: ${i.name} ${i.status}${i.detail ? ` (${i.detail})` : ""}`;
-      if (i.status === "down") this.opts.logger?.warn(line);
+      if (i.status === "down" && !isExpectedDown(i)) this.opts.logger?.warn(line);
       else this.opts.logger?.info(line);
     }
     for (const l of [...this.listeners]) {
