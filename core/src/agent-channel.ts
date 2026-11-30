@@ -50,6 +50,22 @@ export const AGENT_HELLO_TIMEOUT_MS = 5_000;
 export const AGENT_PING_INTERVAL_MS = 5_000;
 /** Three missed ping rounds (docs/13 §1.4). */
 export const AGENT_PONG_TIMEOUT_MS = 15_000;
+/**
+ * Sockets past the source check but before a valid hello. Each may buffer up to one
+ * MAX_AGENT_FRAME_BYTES frame for at most the hello timeout; the cap bounds that memory.
+ * More upgrades get 503 until one settles (the service retries with backoff).
+ */
+export const MAX_PENDING_AGENTS = 2;
+/** After our close frame, a peer that does not finish the close handshake is cut off. */
+export const AGENT_CLOSE_GRACE_MS = 1_000;
+
+/** Closes with `code`, and terminates the socket if the peer has not closed within the grace time. */
+function closeSocket(ws: WebSocket, code: number, reason: string): void {
+  ws.close(code, reason);
+  const kill = setTimeout(() => ws.terminate(), AGENT_CLOSE_GRACE_MS);
+  kill.unref();
+  ws.once("close", () => clearTimeout(kill));
+}
 export const CLOSE_AGENT_UNAUTHORIZED = 4401;
 export const CLOSE_AGENT_PROTOCOL = 4400;
 export const CLOSE_AGENT_REPLACED = 4409;
@@ -235,6 +251,8 @@ function rawToString(data: RawData): string {
 export class AgentChannel {
   private active: Connection | null = null;
   private closing = false;
+  /** Upgraded sockets without a valid hello yet (MAX_PENDING_AGENTS). */
+  private pendingCount = 0;
 
   constructor(private readonly opts: AgentChannelOptions) {}
 
@@ -248,8 +266,25 @@ export class AgentChannel {
     return this.active ? { ...this.active.info, capabilities: [...this.active.info.capabilities] } : null;
   }
 
+  /**
+   * Whether another unauthenticated socket may be upgraded (server.ts answers 503 otherwise).
+   * `accept` counts it: ws's handleUpgrade calls back synchronously (no verifyClient), so no
+   * second upgrade can slip in between this check and the count.
+   */
+  hasPendingRoom(): boolean {
+    return this.pendingCount < MAX_PENDING_AGENTS;
+  }
+
   /** Takes one upgraded socket (source and Origin already checked). */
   accept(ws: WebSocket): void {
+    this.pendingCount += 1;
+    let pending = true;
+    /** The socket stops counting as pending: authenticated, rejected or closed. */
+    const settle = () => {
+      if (!pending) return;
+      pending = false;
+      this.pendingCount -= 1;
+    };
     const { logger } = this.opts;
     const send = (frame: AgentServerFrame) => {
       if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(frame));
@@ -258,8 +293,9 @@ export class AgentChannel {
     let done = false;
     const reject = (code: number, error: "unauthorized" | "bad_request" | "internal", message: string) => {
       done = true;
+      settle();
       send({ type: "error", code: error, message });
-      ws.close(code, error);
+      closeSocket(ws, code, error);
     };
     let conn: Connection | null = null;
     let pingTimer: NodeJS.Timeout | undefined;
@@ -330,6 +366,7 @@ export class AgentChannel {
           );
           return;
         }
+        settle();
         conn = {
           ws,
           info: { ...(hello.version ? { version: hello.version } : {}), capabilities: hello.capabilities, connectedAt: Date.now() },
@@ -338,7 +375,7 @@ export class AgentChannel {
         this.active = conn;
         if (previous) {
           logger.info("[shadow-core] agent replaced by a new connection");
-          previous.ws.close(CLOSE_AGENT_REPLACED, "replaced");
+          closeSocket(previous.ws, CLOSE_AGENT_REPLACED, "replaced");
         }
         // No valid report in the hello: the channel is up, so the PC is on; nothing more is known.
         this.opts.state.report(hello.state ?? { session: "none", tray: false, pc: null });
@@ -397,7 +434,7 @@ export class AgentChannel {
           drop(`bye: ${frame.reason}`);
           done = true;
           stopTimers();
-          ws.close(1000, "bye");
+          closeSocket(ws, 1000, "bye");
           return;
         case "ignored":
           return;
@@ -405,10 +442,19 @@ export class AgentChannel {
     });
 
     ws.on("close", (code: number) => {
+      settle();
       stopTimers();
       drop(`closed ${code}`);
     });
-    ws.on("error", (err: Error) => logger.warn(`[shadow-core] agent socket error: ${err.message}`));
+    // docs/13 §1.4: a socket error drops the channel at once, without waiting for a close.
+    ws.on("error", (err: Error) => {
+      logger.warn(`[shadow-core] agent socket error: ${err.message}`);
+      done = true;
+      settle();
+      stopTimers();
+      drop("socket error");
+      ws.terminate();
+    });
   }
 
   /** Server shutdown: no new agents; the current one is closed (1001). The PC state is left as is. */
@@ -416,7 +462,7 @@ export class AgentChannel {
     this.closing = true;
     const current = this.active;
     this.active = null;
-    current?.ws.close(1001, "server shutting down");
+    if (current) closeSocket(current.ws, 1001, "server shutting down");
   }
 
   private get pongTimeoutMs(): number {

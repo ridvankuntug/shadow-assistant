@@ -422,6 +422,11 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
       refuseUpgrade(socket, "403 Forbidden");
       return;
     }
+    if (!agent.hasPendingRoom()) {
+      opts.logger.warn("[shadow-core] refused /agent: too many connections waiting for agent_hello");
+      refuseUpgrade(socket, "503 Service Unavailable");
+      return;
+    }
     server.handleUpgrade(req, socket, head, (ws) => agent.accept(ws));
   };
 

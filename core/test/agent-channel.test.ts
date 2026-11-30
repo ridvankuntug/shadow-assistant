@@ -465,3 +465,29 @@ test("shutdown: the agent is closed with 1001", async () => {
   assert.equal((await a.closed).code, 1001);
   await closing;
 });
+
+test("pending cap: more than two sockets waiting for agent_hello get 503; a settled one frees its slot", async () => {
+  const h = await start({ helloTimeoutMs: 5_000, pongTimeoutMs: 60_000 });
+  const w1 = await open(`ws://127.0.0.1:${h.port}/agent`);
+  const w2 = await open(`ws://127.0.0.1:${h.port}/agent`);
+  assert.equal(await refusedStatus(open(`ws://127.0.0.1:${h.port}/agent`)), 503);
+  assert.ok(h.logs.some((l) => l.includes("too many connections waiting")));
+  const t1 = track(w1);
+  w1.send(hello({ token: "wrong" }));
+  assert.equal((await t1.closed).code, 4401);
+  const a = await connectAgent(h);
+  assert.equal(h.state.state, "full");
+  w2.terminate();
+  a.ws.close();
+  await until(() => h.state.state === "off");
+});
+
+test("socket error: an invalid frame from the agent drops the channel at once", async () => {
+  const h = await start({ pongTimeoutMs: 60_000 });
+  const a = await connectAgent(h);
+  // A text frame that is not UTF-8: ws on the Core side raises an error.
+  a.ws.send(Buffer.from([0xff, 0xfe, 0xfd]), { binary: false });
+  await until(() => h.state.state === "off", 500);
+  assert.ok(h.logs.some((l) => l.includes("agent socket error")));
+  await a.closed;
+});
