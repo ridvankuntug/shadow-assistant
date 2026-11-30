@@ -1,6 +1,7 @@
 /**
  * HTTP + WebSocket server: `GET /health`, `POST /device/state` (T11, see
- * `handleDeviceState`) and the `/ws` endpoint.
+ * `handleDeviceState`), the `/ws` endpoint and, when configured, the agent
+ * channel `/agent` (T13.1, agent-channel.ts) on the plain listeners only.
  *
  * Listeners (docs/13 §4.2, T11.6): `listen` binds the first plain listener
  * (`http`), `listenPlain` further plain addresses with the same routes, and
@@ -22,6 +23,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createServer as createHttpsServer } from "node:https";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
+import { AGENT_PATH, MAX_AGENT_FRAME_BYTES, type AgentChannel } from "./agent-channel.js";
 import { authenticate, type DeviceTokens } from "./auth.js";
 import {
   MAX_DEVICE_STATE_BYTES,
@@ -82,6 +84,11 @@ export interface CoreServerOptions {
   deviceStateBodyTimeoutMs?: number;
   /** Clock for the reading time checks of `POST /device/state`. */
   now?: () => number;
+  /**
+   * The agent channel (T13.1). Absent = `/agent` answers 404 like any unknown
+   * path. Served on the plain listeners only, never on the TLS listener.
+   */
+  agent?: AgentChannel;
 }
 
 export interface DeviceStateSink {
@@ -133,7 +140,10 @@ export interface CoreServer {
   close(): Promise<void>;
 }
 
-/** Upgrade paths per listener kind. `/agent` (T13) is added to PLAIN_UPGRADE_PATHS only (docs/13 §4.1: never on TLS). */
+/**
+ * Upgrade paths per listener kind. `/agent` (T13.1) is routed before these sets, on the plain
+ * listeners only and only with `CoreServerOptions.agent` (docs/13 §4.1: never on TLS).
+ */
 export const PLAIN_UPGRADE_PATHS: ReadonlySet<string> = new Set(["/ws"]);
 export const TLS_UPGRADE_PATHS: ReadonlySet<string> = new Set(["/ws"]);
 
@@ -338,12 +348,17 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
       if (!refuseFirst) res.writeContinue();
       onRequest(req, res);
     });
-    server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => onUpgrade(req, socket, head, PLAIN_UPGRADE_PATHS));
+    server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+      if (opts.agent && agentWss && (req.url ?? "/").split("?")[0] === AGENT_PATH) onAgentUpgrade(req, socket, head, opts.agent, agentWss);
+      else onUpgrade(req, socket, head, PLAIN_UPGRADE_PATHS);
+    });
     servers.push(server);
     return server;
   };
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
+  /** The agent's own server: its frame limit is larger (docs/13 §1.1). */
+  const agentWss = opts.agent ? new WebSocketServer({ noServer: true, maxPayload: MAX_AGENT_FRAME_BYTES }) : undefined;
   /** Open sessions; close() waits for their records to be flushed. */
   const sessions = new Set<Session>();
   /** Set by close(): no new upgrades or sessions are accepted from then on. */
@@ -384,6 +399,30 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
       return;
     }
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
+  };
+
+  /**
+   * `/agent` on a plain listener (docs/13 §1.2): the source address and the
+   * absence of an `Origin` header are checked before the upgrade (403);
+   * the token and protocol after it, in AgentChannel. Neither the address nor
+   * any header value is logged.
+   */
+  const onAgentUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer, agent: AgentChannel, server: WebSocketServer) => {
+    if (shuttingDown) {
+      refuseUpgrade(socket, "503 Service Unavailable");
+      return;
+    }
+    if (!agent.sourceAllowed(req.socket.remoteAddress)) {
+      opts.logger.warn("[shadow-core] refused /agent: source address is not CORE_AGENT_SOURCE");
+      refuseUpgrade(socket, "403 Forbidden");
+      return;
+    }
+    if (req.headers.origin !== undefined) {
+      opts.logger.warn("[shadow-core] refused /agent: request has an Origin header");
+      refuseUpgrade(socket, "403 Forbidden");
+      return;
+    }
+    server.handleUpgrade(req, socket, head, (ws) => agent.accept(ws));
   };
 
   const http = createPlain();
@@ -528,11 +567,14 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
       unsubscribeDev?.();
       unsubscribePc?.();
       authed.clear();
+      opts.agent?.close();
       for (const client of wss.clients) client.close(1001, "server shutting down");
       await Promise.all([...sessions].map((s) => s.close("server_shutdown").catch(() => {})));
       // Peers that never answered the close handshake would keep http.close() waiting.
       for (const client of wss.clients) client.terminate();
+      for (const client of agentWss?.clients ?? []) client.terminate();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
+      if (agentWss) await new Promise<void>((resolve) => agentWss.close(() => resolve()));
       // A listener that never bound (listen failed or was not called) has nothing to close.
       await Promise.all(servers.map((s) => (s.listening ? new Promise<void>((resolve) => s.close(() => resolve())) : undefined)));
     },

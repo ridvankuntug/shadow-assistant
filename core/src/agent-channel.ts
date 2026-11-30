@@ -1,0 +1,425 @@
+/**
+ * The agent channel `/agent` (docs/13 §1, T13.1): the PC service's one
+ * outbound WebSocket to the Core. This module owns its configuration, its
+ * frames and the per-connection logic; server.ts routes the upgrade here.
+ *
+ * Who may connect (docs/13 §1.2), in this order, all before a session exists:
+ * 1. Source address before the upgrade (server.ts, `sourceAllowed`): exactly
+ *    `CORE_AGENT_SOURCE` (one IPv4 address, also in its IPv4-mapped IPv6
+ *    form); no `Origin` header. Otherwise `403` and no upgrade. Only the plain
+ *    listeners route `/agent`; the TLS listener never does.
+ * 2. `agent_hello` within 5 s with a token equal to `CORE_AGENT_TOKEN`
+ *    (constant time over sha256 digests, like auth.ts). Wrong or late:
+ *    `error unauthorized`, close 4401.
+ * 3. `agentProtocol` equal to AGENT_PROTOCOL_VERSION, else `error bad_request`,
+ *    close 4400 (M3).
+ *
+ * Configuration (`loadAgentConfig`): the endpoint is on only when both
+ * `CORE_AGENT_TOKEN` (at least 32 characters; on the Pi a credstore
+ * credential) and `CORE_AGENT_SOURCE` are set and valid. Otherwise `/agent`
+ * answers 404 like an unknown path and the start log says why. A bad or
+ * partial setting does not stop the Core: the endpoint is optional, and a
+ * refusing start would make the Pi updater roll back every release.
+ *
+ * After the handshake: one agent at a time (a new one replaces the old, 4409
+ * `replaced`); the Core pings every 5 s and drops the channel 15 s after the
+ * last matching pong; close, socket error and `agent_bye` drop it at once.
+ * Every drop turns the PC state (pc-state.ts) to `off`, unless the service
+ * announced the development switch (`agent_mode`), which keeps `dev`.
+ *
+ * The token is never logged, never echoed and never kept in clear text.
+ */
+import { createHash, timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
+import type { RawData, WebSocket } from "ws";
+import type { AgentStateReport, PcDesktopState, PcStateTracker } from "./pc-state.js";
+import { versionBaseDiffers } from "./version.js";
+
+export const AGENT_PATH = "/agent";
+export const AGENT_PROTOCOL_VERSION = 1;
+/** docs/13 §1.2; the same floor as install-core.sh's AGENT_TOKEN_MIN. */
+export const MIN_AGENT_TOKEN_LENGTH = 32;
+/**
+ * Longest token compared at all: the credential cap (credentials.ts MAX_CREDENTIAL_BYTES), which is
+ * also all install-core.sh set-secret allows for CORE_AGENT_TOKEN.
+ */
+export const MAX_AGENT_TOKEN_LENGTH = 4096;
+/** docs/13 §1.1: a 25 MB speech body in base64 is about 34 MB. */
+export const MAX_AGENT_FRAME_BYTES = 40 * 1024 * 1024;
+export const AGENT_HELLO_TIMEOUT_MS = 5_000;
+export const AGENT_PING_INTERVAL_MS = 5_000;
+/** Three missed ping rounds (docs/13 §1.4). */
+export const AGENT_PONG_TIMEOUT_MS = 15_000;
+export const CLOSE_AGENT_UNAUTHORIZED = 4401;
+export const CLOSE_AGENT_PROTOCOL = 4400;
+export const CLOSE_AGENT_REPLACED = 4409;
+export const AGENT_CAPABILITIES = ["power", "desktop", "voice", "mirror"] as const;
+export type AgentCapability = (typeof AGENT_CAPABILITIES)[number];
+export const AGENT_BYE_REASONS = ["sleep", "shutdown", "restart", "stopping", "update"] as const;
+const MAX_REQUEST_ID_CHARS = 128;
+const MAX_VERSION_CHARS = 64;
+
+export interface AgentConfig {
+  /** sha256 of CORE_AGENT_TOKEN; the clear value is not kept. */
+  tokenDigest: Buffer;
+  /** CORE_AGENT_SOURCE: one IPv4 address. */
+  source: string;
+}
+
+export interface AgentConfigResult {
+  /** Absent: the endpoint is off. */
+  config?: AgentConfig;
+  /** Start-log lines; never hold the token. */
+  warnings: string[];
+}
+
+function digest(value: string): Buffer {
+  return createHash("sha256").update(value, "utf8").digest();
+}
+
+/** Reads CORE_AGENT_TOKEN and CORE_AGENT_SOURCE; any problem leaves the endpoint off with a warning. */
+export function loadAgentConfig(env: NodeJS.ProcessEnv): AgentConfigResult {
+  const token = env.CORE_AGENT_TOKEN?.trim() ?? "";
+  const source = env.CORE_AGENT_SOURCE?.trim() ?? "";
+  if (token === "" && source === "") return { warnings: [] };
+  const off = (why: string): AgentConfigResult => ({ warnings: [`${why}; /agent stays off`] });
+  if (token === "") return off("CORE_AGENT_SOURCE is set but CORE_AGENT_TOKEN is not");
+  if (source === "") return off("CORE_AGENT_TOKEN is set but CORE_AGENT_SOURCE is not");
+  if (token.length < MIN_AGENT_TOKEN_LENGTH) return off(`CORE_AGENT_TOKEN is shorter than ${MIN_AGENT_TOKEN_LENGTH} characters`);
+  if (token.length > MAX_AGENT_TOKEN_LENGTH) return off(`CORE_AGENT_TOKEN is longer than ${MAX_AGENT_TOKEN_LENGTH} characters`);
+  // The value is not echoed: the message stays the same whatever was typed.
+  if (isIP(source) !== 4 || source === "0.0.0.0") return off("CORE_AGENT_SOURCE must be one IPv4 address (not 0.0.0.0)");
+  return { config: { tokenDigest: digest(token), source }, warnings: [] };
+}
+
+/** Whether a socket's peer is the configured agent address (plain or IPv4-mapped IPv6 form); headers are never read. */
+export function agentSourceAllowed(remoteAddress: string | undefined, source: string): boolean {
+  return remoteAddress === source || remoteAddress === `::ffff:${source}`;
+}
+
+/** Constant-time token check: both sides are hashed to a fixed length first. */
+export function agentTokenMatches(config: AgentConfig, presented: unknown): boolean {
+  if (typeof presented !== "string" || presented.length === 0 || presented.length > MAX_AGENT_TOKEN_LENGTH) return false;
+  return timingSafeEqual(digest(presented), config.tokenDigest);
+}
+
+// ---------------------------------------------------------------- frames
+
+export interface AgentHelloFrame {
+  type: "agent_hello";
+  /** Unchecked here: the token is compared first, the protocol only afterwards (docs/13 §1.2 order). */
+  token: unknown;
+  agentProtocol: unknown;
+  version?: string;
+  capabilities: AgentCapability[];
+  /** Null when the hello carried no valid report. */
+  state: AgentStateReport | null;
+}
+
+export type AgentFrame =
+  | AgentHelloFrame
+  | { type: "agent_state"; report: AgentStateReport }
+  | { type: "pong"; n: number }
+  | { type: "agent_bye"; reason: string }
+  | { type: "agent_mode"; requestId: string; mode: string }
+  | { type: "ignored" };
+
+export type AgentParseResult = { ok: true; frame: AgentFrame } | { ok: false; message: string; requestId?: string };
+
+export type AgentServerFrame =
+  | { type: "agent_welcome"; agentProtocol: number; version: string; role: "prod" | "dev"; warnings?: ["version_base"] }
+  | { type: "ping"; n: number }
+  | { type: "agent_mode_ack"; requestId: string }
+  | { type: "error"; requestId?: string; code: "unauthorized" | "bad_request" | "internal"; message: string };
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function parseDesktop(v: unknown): PcDesktopState | null {
+  if (!isObject(v)) return null;
+  const { locked, fullscreen, gameMode } = v;
+  if (typeof locked !== "boolean" || typeof fullscreen !== "boolean" || typeof gameMode !== "boolean") return null;
+  return { locked, fullscreen, gameMode };
+}
+
+/** A state report (docs/13 §1.6); null when `session` or `tray` is invalid. An invalid `pc` is read as null. */
+export function parseStateReport(v: unknown): AgentStateReport | null {
+  if (!isObject(v)) return null;
+  if (v.session !== "none" && v.session !== "active") return null;
+  if (typeof v.tray !== "boolean") return null;
+  return { session: v.session, tray: v.tray, pc: v.tray ? parseDesktop(v.pc) : null };
+}
+
+/** Parses one text frame of the agent. Unknown types are `ignored` (docs/13 §1.9). */
+export function parseAgentFrame(raw: string): AgentParseResult {
+  let v: unknown;
+  try {
+    v = JSON.parse(raw);
+  } catch {
+    return { ok: false, message: "frame is not valid JSON" };
+  }
+  if (!isObject(v) || typeof v.type !== "string") return { ok: false, message: "frame has no type" };
+  switch (v.type) {
+    case "agent_hello": {
+      const capabilities = Array.isArray(v.capabilities)
+        ? AGENT_CAPABILITIES.filter((c) => (v.capabilities as unknown[]).includes(c))
+        : [];
+      const version = typeof v.version === "string" && v.version.length <= MAX_VERSION_CHARS ? v.version : undefined;
+      return {
+        ok: true,
+        frame: { type: "agent_hello", token: v.token, agentProtocol: v.agentProtocol, ...(version ? { version } : {}), capabilities, state: parseStateReport(v.state) },
+      };
+    }
+    case "agent_state": {
+      const report = parseStateReport(v);
+      return report ? { ok: true, frame: { type: "agent_state", report } } : { ok: false, message: "agent_state: invalid session or tray" };
+    }
+    case "pong":
+      return Number.isSafeInteger(v.n) ? { ok: true, frame: { type: "pong", n: v.n as number } } : { ok: false, message: "pong: n must be an integer" };
+    case "agent_bye": {
+      const reason = (AGENT_BYE_REASONS as readonly unknown[]).includes(v.reason) ? (v.reason as string) : "unknown";
+      return { ok: true, frame: { type: "agent_bye", reason } };
+    }
+    case "agent_mode": {
+      if (typeof v.requestId !== "string" || v.requestId === "" || v.requestId.length > MAX_REQUEST_ID_CHARS) {
+        return { ok: false, message: "agent_mode: invalid requestId" };
+      }
+      if (typeof v.mode !== "string") return { ok: false, message: "agent_mode: mode must be a string", requestId: v.requestId };
+      return { ok: true, frame: { type: "agent_mode", requestId: v.requestId, mode: v.mode } };
+    }
+    default:
+      return { ok: true, frame: { type: "ignored" } };
+  }
+}
+
+// ---------------------------------------------------------------- channel
+
+export interface AgentChannelLogger {
+  info(msg: string): void;
+  warn(msg: string): void;
+}
+
+export interface AgentChannelOptions {
+  config: AgentConfig;
+  state: PcStateTracker;
+  logger: AgentChannelLogger;
+  /** The Core's release version, sent in `agent_welcome`. */
+  version: string;
+  /** `prod` (Pi) or `dev` (development Core). */
+  role: "prod" | "dev";
+  helloTimeoutMs?: number;
+  pingIntervalMs?: number;
+  pongTimeoutMs?: number;
+}
+
+/** What is known of the authenticated agent (for later consumers: T13.2, T15). */
+export interface AgentInfo {
+  version?: string;
+  capabilities: AgentCapability[];
+  /** Epoch ms of the welcome. */
+  connectedAt: number;
+}
+
+interface Connection {
+  ws: WebSocket;
+  info: AgentInfo;
+}
+
+function rawToString(data: RawData): string {
+  if (Buffer.isBuffer(data)) return data.toString("utf8");
+  if (Array.isArray(data)) return Buffer.concat(data).toString("utf8");
+  return Buffer.from(data).toString("utf8");
+}
+
+export class AgentChannel {
+  private active: Connection | null = null;
+  private closing = false;
+
+  constructor(private readonly opts: AgentChannelOptions) {}
+
+  /** The configured source rule (checked by server.ts before the upgrade). */
+  sourceAllowed(remoteAddress: string | undefined): boolean {
+    return agentSourceAllowed(remoteAddress, this.opts.config.source);
+  }
+
+  /** The authenticated agent, or null. */
+  agent(): AgentInfo | null {
+    return this.active ? { ...this.active.info, capabilities: [...this.active.info.capabilities] } : null;
+  }
+
+  /** Takes one upgraded socket (source and Origin already checked). */
+  accept(ws: WebSocket): void {
+    const { logger } = this.opts;
+    const send = (frame: AgentServerFrame) => {
+      if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(frame));
+    };
+    /** Set once the socket is being closed by us: later frames are not looked at. */
+    let done = false;
+    const reject = (code: number, error: "unauthorized" | "bad_request" | "internal", message: string) => {
+      done = true;
+      send({ type: "error", code: error, message });
+      ws.close(code, error);
+    };
+    let conn: Connection | null = null;
+    let pingTimer: NodeJS.Timeout | undefined;
+    let deadline: NodeJS.Timeout | undefined;
+    let sent = 0;
+    let matched = 0;
+
+    const stopTimers = () => {
+      clearTimeout(helloTimer);
+      clearInterval(pingTimer);
+      clearTimeout(deadline);
+    };
+    /** This connection stops being the agent channel; the PC state follows. */
+    const drop = (why: string) => {
+      if (conn === null || this.active !== conn) return;
+      this.active = null;
+      logger.info(`[shadow-core] agent disconnected (${why})`);
+      this.opts.state.disconnected();
+    };
+    const armDeadline = () => {
+      clearTimeout(deadline);
+      deadline = setTimeout(() => {
+        logger.warn(`[shadow-core] agent: no pong for ${Math.round(this.pongTimeoutMs / 1000)} s`);
+        drop("pong timeout");
+        done = true;
+        stopTimers();
+        ws.terminate();
+      }, this.pongTimeoutMs);
+    };
+
+    const helloTimer = setTimeout(() => {
+      logger.warn("[shadow-core] rejected agent: no agent_hello in time");
+      reject(CLOSE_AGENT_UNAUTHORIZED, "unauthorized", "hello timeout");
+    }, this.opts.helloTimeoutMs ?? AGENT_HELLO_TIMEOUT_MS);
+
+    if (this.closing) {
+      clearTimeout(helloTimer);
+      reject(1001, "internal", "server shutting down");
+      return;
+    }
+
+    ws.on("message", (data: RawData, isBinary: boolean) => {
+      if (done) return;
+      if (conn === null) {
+        clearTimeout(helloTimer);
+        const parsed = isBinary ? null : parseAgentFrame(rawToString(data));
+        if (parsed === null || !parsed.ok || parsed.frame.type !== "agent_hello") {
+          logger.warn("[shadow-core] rejected agent: first frame is not agent_hello");
+          reject(CLOSE_AGENT_UNAUTHORIZED, "unauthorized", "agent_hello required");
+          return;
+        }
+        if (this.closing) {
+          reject(1001, "internal", "server shutting down");
+          return;
+        }
+        const hello = parsed.frame;
+        if (!agentTokenMatches(this.opts.config, hello.token)) {
+          logger.warn("[shadow-core] rejected agent: invalid agent token");
+          reject(CLOSE_AGENT_UNAUTHORIZED, "unauthorized", "invalid token");
+          return;
+        }
+        if (hello.agentProtocol !== AGENT_PROTOCOL_VERSION) {
+          logger.warn("[shadow-core] rejected agent: unsupported agentProtocol");
+          reject(
+            CLOSE_AGENT_PROTOCOL,
+            "bad_request",
+            `unsupported agentProtocol; server speaks ${AGENT_PROTOCOL_VERSION}`,
+          );
+          return;
+        }
+        conn = {
+          ws,
+          info: { ...(hello.version ? { version: hello.version } : {}), capabilities: hello.capabilities, connectedAt: Date.now() },
+        };
+        const previous = this.active;
+        this.active = conn;
+        if (previous) {
+          logger.info("[shadow-core] agent replaced by a new connection");
+          previous.ws.close(CLOSE_AGENT_REPLACED, "replaced");
+        }
+        // No valid report in the hello: the channel is up, so the PC is on; nothing more is known.
+        this.opts.state.report(hello.state ?? { session: "none", tray: false, pc: null });
+        logger.info(`[shadow-core] agent connected (version ${hello.version ?? "unknown"}, pc ${this.opts.state.state})`);
+        send({
+          type: "agent_welcome",
+          agentProtocol: AGENT_PROTOCOL_VERSION,
+          version: this.opts.version,
+          role: this.opts.role,
+          ...(versionBaseDiffers(this.opts.version, hello.version) ? { warnings: ["version_base"] as ["version_base"] } : {}),
+        });
+        pingTimer = setInterval(() => {
+          sent += 1;
+          send({ type: "ping", n: sent });
+        }, this.opts.pingIntervalMs ?? AGENT_PING_INTERVAL_MS);
+        armDeadline();
+        return;
+      }
+
+      if (isBinary) {
+        send({ type: "error", code: "bad_request", message: "binary frames are not supported" });
+        return;
+      }
+      const parsed = parseAgentFrame(rawToString(data));
+      if (!parsed.ok) {
+        send({ type: "error", ...(parsed.requestId ? { requestId: parsed.requestId } : {}), code: "bad_request", message: parsed.message });
+        return;
+      }
+      const frame = parsed.frame;
+      switch (frame.type) {
+        case "agent_hello":
+          send({ type: "error", code: "bad_request", message: "already authenticated" });
+          return;
+        case "pong":
+          // Only an answer to a ping actually sent, and newer than the last one counted.
+          if (frame.n > matched && frame.n <= sent) {
+            matched = frame.n;
+            armDeadline();
+          }
+          return;
+        case "agent_state":
+          // `dev` ends only with a new agent's hello (docs/13 §2.3); a report racing the switch is ignored.
+          if (this.active === conn && this.opts.state.state !== "dev") this.opts.state.report(frame.report);
+          return;
+        case "agent_mode":
+          if (frame.mode !== "dev") {
+            send({ type: "error", requestId: frame.requestId, code: "bad_request", message: "unknown mode" });
+            return;
+          }
+          if (this.active !== conn) return;
+          this.opts.state.enterDev();
+          logger.info("[shadow-core] agent: development switch announced; pc state dev");
+          send({ type: "agent_mode_ack", requestId: frame.requestId });
+          return;
+        case "agent_bye":
+          drop(`bye: ${frame.reason}`);
+          done = true;
+          stopTimers();
+          ws.close(1000, "bye");
+          return;
+        case "ignored":
+          return;
+      }
+    });
+
+    ws.on("close", (code: number) => {
+      stopTimers();
+      drop(`closed ${code}`);
+    });
+    ws.on("error", (err: Error) => logger.warn(`[shadow-core] agent socket error: ${err.message}`));
+  }
+
+  /** Server shutdown: no new agents; the current one is closed (1001). The PC state is left as is. */
+  close(): void {
+    this.closing = true;
+    const current = this.active;
+    this.active = null;
+    current?.ws.close(1001, "server shutting down");
+  }
+
+  private get pongTimeoutMs(): number {
+    return this.opts.pongTimeoutMs ?? AGENT_PONG_TIMEOUT_MS;
+  }
+}

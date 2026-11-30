@@ -725,7 +725,7 @@ this section has been run on the Pi yet. The PC Core (section 3) is unchanged.
 | `/etc/systemd/system/shadow-core.service` | The unit (`deploy/linux/shadow-core.service`) | `root:root 0644` |
 | `/etc/systemd/system/shadow-core.service.d/local.conf` | Machine-specific drop-in, written by the script: `User=`, one `LoadCredential=` per device or agent token | `root:root 0644` |
 | `/etc/shadow-assistant/core.env` | Settings, no secret (`deploy/linux/core.env.example`); created once, never overwritten | `root:root 0644` |
-| `/etc/credstore/shadow-core.<VARIABLE>` | One secret per file: `HA_CORE_TOKEN`, `DEVICE_TOKEN_<NAME>`, later `CORE_AGENT_TOKEN` | `root:root 0600` (folder `0700`) |
+| `/etc/credstore/shadow-core.<VARIABLE>` | One secret per file: `HA_CORE_TOKEN`, `DEVICE_TOKEN_<NAME>`, `CORE_AGENT_TOKEN` (the `/agent` channel; with `CORE_AGENT_SOURCE` in `core.env`, see `core.env.example`) | `root:root 0600` (folder `0700`) |
 | `/opt/shadow-assistant/core/releases/<version>/`, `current` | Core releases (repository layout, `core/dist/index.js`); `current` is a symlink to one of them | root, read-only for the service |
 | `/var/lib/shadow-assistant/` | `StateDirectory`: `data/` (`SHADOW_DATA_DIR`), `vault/` (`SHADOW_VAULT_DIR`), `claude/` (`CLAUDE_CONFIG_DIR`: the Claude login and the CLI's state, see "Claude login") | `<user>`, `0700` |
 | `/usr/local/sbin/shadow-core-tls` | The TLS script (`deploy/linux/shadow-core-tls.sh`), see "HTTPS certificate" | `root:root 0755` |

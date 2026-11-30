@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getSessionInfo, query } from "@anthropic-ai/claude-agent-sdk";
 import { SdkAgentRunner, subprocessEnv } from "./agent.js";
+import { AgentChannel, loadAgentConfig } from "./agent-channel.js";
 import { loadDeviceTokens } from "./auth.js";
 import { loadCredentials } from "./credentials.js";
 import { loadConfig, loadDotEnv, loadPronunciationsFile, REPO_ROOT, type CoreConfig } from "./config.js";
@@ -38,6 +39,7 @@ import { HaUrgencyStore, haUrgencyFeedback } from "./ha-urgency.js";
 import { buildOneShotOptions } from "./one-shot.js";
 import { PermissionPolicy } from "./permissions.js";
 import { PC_DIR, PcPermissionStore } from "./pc/permissions.js";
+import { PcStateTracker } from "./pc-state.js";
 import { checkRouterServices } from "./router-config.js";
 import { rehearsalFeatures, startNotificationProducers } from "./rehearsal.js";
 import { PassthroughRouter, TieredRouter, type Router, type TieredRouterOptions } from "./router.js";
@@ -48,6 +50,7 @@ import { onShutdownSignal, runShutdown, SHUTDOWN_SIGNALS } from "./shutdown.js";
 import { PiperTtsClient, WhisperClient } from "./speech.js";
 import { UsageLog } from "./usage-log.js";
 import { VaultReader, vaultTools } from "./vault.js";
+import { readCoreVersion } from "./version.js";
 
 const logger: Logger = {
   info: (m) => console.log(m),
@@ -462,8 +465,27 @@ export async function main(): Promise<void> {
     authGate: haAuthGate,
   });
 
+  // The PC state (docs/13 §2.1): the single source for later consumers (T13.2-T13.4); `off` until an agent says hello.
+  const pcState = new PcStateTracker();
+  // The agent channel /agent (T13.1): on only with CORE_AGENT_TOKEN and CORE_AGENT_SOURCE; a bad setting leaves it off.
+  const coreVersion = readCoreVersion({ env: process.env });
+  const agentConfig = loadAgentConfig(env);
+  for (const w of agentConfig.warnings) logger.warn(`[shadow-core] ${w}`);
+  const agentChannel = agentConfig.config
+    ? new AgentChannel({
+        config: agentConfig.config,
+        state: pcState,
+        logger,
+        version: coreVersion,
+        // docs/13 §7.7: the development Core starts with SHADOW_ROLE=dev.
+        role: env.SHADOW_ROLE?.trim() === "dev" ? "dev" : "prod",
+      })
+    : undefined;
+
   const server = createCoreServer({
     tokens,
+    version: coreVersion,
+    agent: agentChannel,
     logger,
     createSession: (info, send) =>
       new Session(
