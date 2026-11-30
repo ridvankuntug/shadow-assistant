@@ -6,7 +6,7 @@
 #       releases/<version>/; root:root, read-only for the service)
 #   /etc/shadow-assistant/core.env                 settings, no secret (root:root 0644)
 #   /etc/credstore/shadow-core.<VARIABLE>          one secret per file (root:root 0600,
-#       dir 0700): HA_CORE_TOKEN, DEVICE_TOKEN_<NAME>, later CORE_AGENT_TOKEN (T13)
+#       dir 0700): HA_CORE_TOKEN, DEVICE_TOKEN_<NAME>, CORE_AGENT_TOKEN (/agent)
 #   /etc/systemd/system/shadow-core.service.d/local.conf
 #       machine-specific drop-in (root:root 0644), see below
 # State: /var/lib/shadow-assistant/ (StateDirectory, owned by <user>) with data/

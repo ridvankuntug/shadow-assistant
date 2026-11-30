@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { connect as netConnect, type Socket } from "node:net";
 import { after, test } from "node:test";
 import { WebSocket } from "ws";
 import {
@@ -490,4 +491,51 @@ test("socket error: an invalid frame from the agent drops the channel at once", 
   await until(() => h.state.state === "off", 500);
   assert.ok(h.logs.some((l) => l.includes("agent socket error")));
   await a.closed;
+});
+
+/**
+ * A raw client that upgrades `/agent`, sends one text frame and then ignores everything,
+ * including the Core's close frame (no close handshake, no FIN): only the Core's terminate ends it.
+ */
+function rawAgent(port: number, text: string): Promise<{ sock: Socket; ended: Promise<void> }> {
+  return new Promise((resolve, reject) => {
+    const sock = netConnect(port, "127.0.0.1");
+    sock.on("error", () => {});
+    const ended = new Promise<void>((r) => sock.on("close", () => r()));
+    sock.once("connect", () =>
+      sock.write(
+        `GET /agent HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${Buffer.alloc(16, 7).toString("base64")}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      ),
+    );
+    let head = "";
+    const onData = (d: Buffer) => {
+      head += d.toString("latin1");
+      if (!head.includes("\r\n\r\n")) return;
+      sock.off("data", onData);
+      if (!head.startsWith("HTTP/1.1 101")) return reject(new Error(head.split("\r\n")[0]));
+      const payload = Buffer.from(text, "utf8");
+      assert.ok(payload.length < 126);
+      const mask = Buffer.from([1, 2, 3, 4]);
+      const masked = Buffer.from(payload.map((b, i) => b ^ (mask[i % 4] as number)));
+      sock.write(Buffer.concat([Buffer.from([0x81, 0x80 | payload.length]), mask, masked]));
+      resolve({ sock, ended });
+    };
+    sock.on("data", onData);
+  });
+}
+
+test("pending cap: a rejected socket that ignores the close keeps its slot until it is cut off", async () => {
+  const h = await start({ helloTimeoutMs: 5_000, pongTimeoutMs: 60_000 });
+  const raw = await rawAgent(h.port, JSON.stringify({ type: "agent_hello", agentProtocol: 1, token: "wrong" }));
+  await until(() => h.logs.some((l) => l.includes("invalid agent token")));
+  const w2 = await open(`ws://127.0.0.1:${h.port}/agent`);
+  // The rejected peer has not closed: it still counts, so a third socket is refused.
+  assert.equal(await refusedStatus(open(`ws://127.0.0.1:${h.port}/agent`)), 503);
+  // The Core cuts it off after the close grace; then its slot is free again.
+  await raw.ended;
+  const a = await connectAgent(h);
+  assert.equal(h.state.state, "full");
+  w2.terminate();
+  a.ws.close();
+  await until(() => h.state.state === "off");
 });

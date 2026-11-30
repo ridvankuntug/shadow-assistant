@@ -293,7 +293,8 @@ export class AgentChannel {
     let done = false;
     const reject = (code: number, error: "unauthorized" | "bad_request" | "internal", message: string) => {
       done = true;
-      settle();
+      // The slot stays counted until the socket's close event: a peer that ignores our close
+      // frame keeps buffering until closeSocket's terminate, and must not free room for more.
       send({ type: "error", code: error, message });
       closeSocket(ws, code, error);
     };
