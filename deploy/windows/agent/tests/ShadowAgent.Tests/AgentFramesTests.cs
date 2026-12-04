@@ -52,7 +52,7 @@ public sealed class AgentFramesTests
     [Theory]
     [InlineData("""{"type":"core_status","version":"0.2.61"}""", "core_status")]
     [InlineData("""{"type":"agent_mode_ack","requestId":"m-1"}""", "agent_mode_ack")]
-    [InlineData("""{"type":"pc_request","requestId":"r"}""", "pc_request")]
+    [InlineData("""{"type":"http_request","requestId":"h-1"}""", "http_request")]
     public void Other_types_are_ignored(string json, string type)
     {
         Assert.Equal(type, Assert.IsType<AgentInbound.Ignored>(AgentFrames.Parse(json)).Type);

@@ -4,7 +4,7 @@ using Microsoft.Extensions.Hosting.WindowsServices;
 using Microsoft.Extensions.Logging;
 using ShadowAgent;
 
-// ShadowAgent: the PC system service (docs/13 §1, §8; T14.2). Runs as the Windows service
+// ShadowAgent: the PC system service (docs/13 §1, §3, §8; T14.2-T14.5). Runs as the Windows service
 // "ShadowAgent" (NT SERVICE\ShadowAgent, install-agent.ps1); started by hand it runs in the
 // console with the same code, e.g. `ShadowAgent.exe --data-dir C:\tmp\agent-test` against a
 // folder holding agent\agent.json and agent\agent.token.
@@ -27,6 +27,26 @@ builder.Services.AddSingleton(paths);
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<IAgentSocketFactory, ClientAgentSocketFactory>();
 builder.Services.AddSingleton<IAuditLog, EventLogAudit>();
+// The PC side (T14.3, T14.4): console session, power calls, session notifications, tray pipe.
+builder.Services.AddSingleton<IConsoleSessionSource, WtsConsoleSessionSource>();
+builder.Services.AddSingleton<IPowerActions, WindowsPowerActions>();
+builder.Services.AddSingleton<SessionEvents>();
+// Session notifications reach a service only through its control handler; started by hand
+// (console) there are none and the 5 s poll alone follows the console.
+if (WindowsServiceHelpers.IsWindowsService()) builder.Services.AddSingleton<IHostLifetime, SessionAwareServiceLifetime>();
+builder.Services.AddSingleton(sp => new PipeServer(
+    new PipeServerOptions(),
+    sp.GetRequiredService<IConsoleSessionSource>(),
+    new PipePeerInspector(),
+    InstalledTrayImageCheck.ForServiceDirectory(AppContext.BaseDirectory),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILoggerFactory>().CreateLogger("ShadowAgent.Pipe"),
+    sp.GetRequiredService<IAuditLog>()));
+builder.Services.AddSingleton(sp => new AgentPcParts(
+    sp.GetRequiredService<IConsoleSessionSource>(),
+    sp.GetRequiredService<IPowerActions>(),
+    sp.GetRequiredService<SessionEvents>(),
+    sp.GetRequiredService<PipeServer>()));
 builder.Services.AddHostedService<AgentWorker>();
 
 builder.Build().Run();

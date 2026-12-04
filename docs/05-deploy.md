@@ -1475,9 +1475,10 @@ Rules:
 ## 8. PC agent service (in progress)
 
 Design: [docs/13](13-pi-core-and-agents.md) sections 1, 6.4 and 8. The service
-connects the PC to the Core on the Pi (`ws://<pi-lan-ip>:<core-port>/agent`);
-in this release it only holds the connection (T14.2): no power commands, no
-tray link yet. Details of its behaviour:
+connects the PC to the Core on the Pi (`ws://<pi-lan-ip>:<core-port>/agent`),
+runs the power commands (T14.3), opens the tray pipe
+`\\.\pipe\ShadowAssistant.Agent` and reports the session and tray state
+(T14.4); the tray side of the pipe comes with T16. Details of its behaviour:
 [deploy/windows/agent/README.md](../deploy/windows/agent/README.md). The PC
 Core of section 3 is unchanged. Nothing in this section has been run on a
 machine yet; the scripts were checked with `-WhatIf` only.
@@ -1488,7 +1489,7 @@ machine yet; the scripts were checked with `-WhatIf` only.
 | `%ProgramData%\ShadowAssistant\agent\agent.json` | Pi LAN address and Core port | Administrators, SYSTEM: full; service: read |
 | `%ProgramData%\ShadowAssistant\agent\agent.token` | Agent token, DPAPI (LocalMachine) | Administrators, SYSTEM: full; service: read |
 | `%ProgramData%\ShadowAssistant\logs\agent.log` | Service log, 10 MB x 5 | Administrators, SYSTEM: full; service: modify; Users: read |
-| Event log, Application, source `ShadowAgent` | Channel connected / dropped / refused | |
+| Event log, Application, source `ShadowAgent` | Channel connected / dropped / refused, pipe client refused, power actions, rejected commands | |
 
 ### Install
 

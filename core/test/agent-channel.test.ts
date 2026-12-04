@@ -149,6 +149,7 @@ interface Harness {
   port: number;
   state: PcStateTracker;
   logs: string[];
+  agent: AgentChannel | undefined;
 }
 
 const servers: CoreServer[] = [];
@@ -187,7 +188,7 @@ async function start(over: Partial<AgentChannelOptions> & { source?: string; wit
   });
   servers.push(server);
   const { port } = await server.listen(0, "127.0.0.1");
-  return { server, port, state, logs };
+  return { server, port, state, logs, agent };
 }
 
 /** Opens a WebSocket; rejects with the HTTP status of a refused upgrade. */
@@ -537,5 +538,145 @@ test("pending cap: a rejected socket that ignores the close keeps its slot until
   assert.equal(h.state.state, "full");
   w2.terminate();
   a.ws.close();
+  await until(() => h.state.state === "off");
+});
+
+// ---------------------------------------------------------------- commands (T14.3 / T14.4, docs/13 §1.5, §1.7)
+
+test("frames: pc_response is parsed with a known code only; interrupted and timeout never come from the PC", () => {
+  assert.deepEqual(parseAgentFrame('{"type":"pc_response","requestId":"r-1","ok":true,"code":"done","data":{"n":1}}'), {
+    ok: true,
+    frame: { type: "pc_response", response: { requestId: "r-1", ok: true, code: "done", data: { n: 1 } } },
+  });
+  assert.deepEqual(parseAgentFrame('{"type":"pc_response","requestId":"r-1","ok":false,"code":"no_session","data":null}'), {
+    ok: true,
+    frame: { type: "pc_response", response: { requestId: "r-1", ok: false, code: "no_session" } },
+  });
+  for (const code of ["interrupted", "timeout", "teleported", 5]) {
+    const r = parseAgentFrame(JSON.stringify({ type: "pc_response", requestId: "r-2", ok: false, code }));
+    assert.deepEqual(r, { ok: false, message: "pc_response: unknown code", requestId: "r-2" }, String(code));
+  }
+  assert.equal(parseAgentFrame('{"type":"pc_response","requestId":"","ok":true,"code":"done"}').ok, false);
+  assert.equal(parseAgentFrame(`{"type":"pc_response","requestId":"${"r".repeat(129)}","ok":true,"code":"done"}`).ok, false);
+  assert.equal(parseAgentFrame('{"type":"pc_response","requestId":"r-3","ok":"yes","code":"done"}').ok, false);
+});
+
+test("request: no agent -> interrupted at once, nothing sent", async () => {
+  const h = await start();
+  const r = await h.agent!.request({ op: "run", action: "pc_lock" });
+  assert.equal(r.ok, false);
+  assert.equal(r.code, "interrupted");
+});
+
+test("request: pc_request goes out with a fresh requestId; the matching pc_response resolves it", async () => {
+  const h = await start({ pongTimeoutMs: 60_000 });
+  const a = await connectAgent(h);
+  const pending = h.agent!.request({ op: "run", action: "pc_volume", target: "", params: { op: "set", percent: 30 } });
+  const sent = await a.next("pc_request");
+  assert.match(sent.requestId as string, /^r-[A-Za-z0-9_-]{1,126}$/);
+  assert.deepEqual({ ...sent, requestId: "x" }, { type: "pc_request", requestId: "x", op: "run", action: "pc_volume", target: "", params: { op: "set", percent: 30 } });
+  // An answer to another id matches nothing and is dropped.
+  a.ws.send(JSON.stringify({ type: "pc_response", requestId: "r-other", ok: true, code: "done" }));
+  a.ws.send(JSON.stringify({ type: "pc_response", requestId: sent.requestId, ok: true, code: "done", data: { level: 30 } }));
+  assert.deepEqual(await pending, { requestId: sent.requestId, ok: true, code: "done", data: { level: 30 } });
+  assert.ok(h.logs.some((l) => l.includes("pc_response for no open request")));
+  // A second, ops-only request: no action / target / params fields on the wire.
+  const apps = h.agent!.request({ op: "apps" });
+  const sentApps = await a.next("pc_request");
+  assert.deepEqual(Object.keys(sentApps).sort(), ["op", "requestId", "type"]);
+  assert.notEqual(sentApps.requestId, sent.requestId);
+  a.ws.send(JSON.stringify({ type: "pc_response", requestId: sentApps.requestId, ok: false, code: "no_session" }));
+  assert.equal((await apps).code, "no_session");
+  a.ws.close();
+  await until(() => h.state.state === "off");
+});
+
+test("request: no answer in time -> timeout; a late answer is dropped", async () => {
+  const h = await start({ pongTimeoutMs: 60_000 });
+  const a = await connectAgent(h);
+  const pending = h.agent!.request({ op: "run", action: "pc_sleep" }, { timeoutMs: 80 });
+  const sent = await a.next("pc_request");
+  const r = await pending;
+  assert.deepEqual(r, { requestId: sent.requestId, ok: false, code: "timeout" });
+  a.ws.send(JSON.stringify({ type: "pc_response", requestId: sent.requestId, ok: true, code: "done" }));
+  await until(() => h.logs.some((l) => l.includes("pc_response for no open request")));
+  assert.equal(h.state.state, "full", "a late answer does not disturb the channel");
+  a.ws.close();
+  await until(() => h.state.state === "off");
+});
+
+test("request: an invalid pc_response is a bad_request error and leaves the request open until its timeout", async () => {
+  const h = await start({ pongTimeoutMs: 60_000 });
+  const a = await connectAgent(h);
+  const pending = h.agent!.request({ op: "run", action: "pc_lock" }, { timeoutMs: 150 });
+  const sent = await a.next("pc_request");
+  a.ws.send(JSON.stringify({ type: "pc_response", requestId: sent.requestId, ok: false, code: "interrupted" }));
+  assert.deepEqual(await a.next("error"), { type: "error", requestId: sent.requestId, code: "bad_request", message: "pc_response: unknown code" });
+  assert.equal((await pending).code, "timeout");
+  a.ws.close();
+  await until(() => h.state.state === "off");
+});
+
+test("request: a drop, agent_bye or shutdown ends every open request with interrupted", async () => {
+  // Socket closed.
+  {
+    const h = await start({ pongTimeoutMs: 60_000 });
+    const a = await connectAgent(h);
+    const one = h.agent!.request({ op: "run", action: "pc_open_app", target: "steam" });
+    const two = h.agent!.request({ op: "games" });
+    await a.next("pc_request");
+    await a.next("pc_request");
+    a.ws.terminate();
+    assert.deepEqual([(await one).code, (await two).code], ["interrupted", "interrupted"]);
+    await until(() => h.state.state === "off");
+  }
+  // Planned goodbye.
+  {
+    const h = await start({ pongTimeoutMs: 60_000 });
+    const a = await connectAgent(h);
+    const one = h.agent!.request({ op: "run", action: "pc_media", params: { op: "next" } });
+    await a.next("pc_request");
+    a.ws.send(JSON.stringify({ type: "agent_bye", reason: "sleep" }));
+    assert.equal((await one).code, "interrupted");
+  }
+  // Missed pongs.
+  {
+    const h = await start({ pongTimeoutMs: 150 });
+    const a = await connectAgent(h, {}, false);
+    const one = h.agent!.request({ op: "run", action: "pc_lock" }, { timeoutMs: 5_000 });
+    await a.next("pc_request");
+    assert.equal((await one).code, "interrupted");
+    await a.closed;
+  }
+  // Core shutdown.
+  {
+    const h = await start({ pongTimeoutMs: 60_000 });
+    servers.splice(servers.indexOf(h.server), 1);
+    const a = await connectAgent(h);
+    const one = h.agent!.request({ op: "run", action: "pc_lock" });
+    await a.next("pc_request");
+    const closing = h.server.close();
+    assert.equal((await one).code, "interrupted");
+    await closing;
+  }
+});
+
+test("request: a replacing agent (4409) interrupts the old one's open requests and cannot answer them", async () => {
+  const h = await start({ pongTimeoutMs: 60_000 });
+  const first = await connectAgent(h);
+  const old = h.agent!.request({ op: "run", action: "pc_restart" });
+  const sent = await first.next("pc_request");
+  const second = await connectAgent(h);
+  assert.deepEqual(await old, { requestId: sent.requestId, ok: false, code: "interrupted" });
+  assert.equal((await first.closed).code, 4409);
+  // The new agent answering the old id matches nothing.
+  second.ws.send(JSON.stringify({ type: "pc_response", requestId: sent.requestId, ok: true, code: "done" }));
+  await until(() => h.logs.some((l) => l.includes("pc_response for no open request")));
+  // Requests now go to the new agent.
+  const next = h.agent!.request({ op: "apps" });
+  const sentNew = await second.next("pc_request");
+  second.ws.send(JSON.stringify({ type: "pc_response", requestId: sentNew.requestId, ok: true, code: "done", data: [] }));
+  assert.deepEqual(await next, { requestId: sentNew.requestId, ok: true, code: "done", data: [] });
+  second.ws.close();
   await until(() => h.state.state === "off");
 });

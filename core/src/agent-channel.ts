@@ -27,9 +27,15 @@
  * Every drop turns the PC state (pc-state.ts) to `off`, unless the service
  * announced the development switch (`agent_mode`), which keeps `dev`.
  *
+ * Commands (docs/13 §1.7, T14.3/T14.4): `request()` sends one `pc_request`
+ * and resolves with the matching `pc_response` of the same connection, or
+ * with `timeout` after 10 s, or with `interrupted` when that connection ends
+ * first (drop, `agent_bye`, replacement 4409, shutdown). Nothing is retried
+ * or queued (§1.5); `interrupted` and `timeout` are produced here only.
+ *
  * The token is never logged, never echoed and never kept in clear text.
  */
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import type { RawData, WebSocket } from "ws";
 import type { AgentStateReport, PcDesktopState, PcStateTracker } from "./pc-state.js";
@@ -74,6 +80,31 @@ export type AgentCapability = (typeof AGENT_CAPABILITIES)[number];
 export const AGENT_BYE_REASONS = ["sleep", "shutdown", "restart", "stopping", "update"] as const;
 const MAX_REQUEST_ID_CHARS = 128;
 const MAX_VERSION_CHARS = 64;
+/** docs/13 §1.7 (docs/11): the Core waits this long for every `pc_request`, then `timeout`, no retry. */
+export const AGENT_REQUEST_TIMEOUT_MS = 10_000;
+export const PC_REQUEST_OPS = ["run", "apps", "games"] as const;
+export type PcRequestOp = (typeof PC_REQUEST_OPS)[number];
+/** Codes the PC side may answer with (docs/11 plus docs/13 §1.7). */
+export const PC_RESPONSE_CODES = ["done", "not_found", "locked", "unsupported", "failed", "no_session", "already_locked", "rejected"] as const;
+/** The PC side's codes plus the two only the Core produces. */
+export type PcResponseCode = (typeof PC_RESPONSE_CODES)[number] | "interrupted" | "timeout";
+
+/** One command for the PC (docs/13 §1.7); the channel adds the `requestId`. */
+export interface PcRequest {
+  op: PcRequestOp;
+  /** Required for `run` (a docs/11 action, e.g. `pc_open_app`). */
+  action?: string;
+  target?: string;
+  params?: Record<string, unknown>;
+}
+
+/** The answer to one `request()`. */
+export interface PcResponse {
+  requestId: string;
+  ok: boolean;
+  code: PcResponseCode;
+  data?: unknown;
+}
 
 export interface AgentConfig {
   /** sha256 of CORE_AGENT_TOKEN; the clear value is not kept. */
@@ -138,6 +169,7 @@ export type AgentFrame =
   | { type: "pong"; n: number }
   | { type: "agent_bye"; reason: string }
   | { type: "agent_mode"; requestId: string; mode: string }
+  | { type: "pc_response"; response: PcResponse }
   | { type: "ignored" };
 
 export type AgentParseResult = { ok: true; frame: AgentFrame } | { ok: false; message: string; requestId?: string };
@@ -146,6 +178,7 @@ export type AgentServerFrame =
   | { type: "agent_welcome"; agentProtocol: number; version: string; role: "prod" | "dev"; warnings?: ["version_base"] }
   | { type: "ping"; n: number }
   | { type: "agent_mode_ack"; requestId: string }
+  | { type: "pc_request"; requestId: string; op: PcRequestOp; action?: string; target?: string; params?: Record<string, unknown> }
   | { type: "error"; requestId?: string; code: "unauthorized" | "bad_request" | "internal"; message: string };
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -204,6 +237,16 @@ export function parseAgentFrame(raw: string): AgentParseResult {
       if (typeof v.mode !== "string") return { ok: false, message: "agent_mode: mode must be a string", requestId: v.requestId };
       return { ok: true, frame: { type: "agent_mode", requestId: v.requestId, mode: v.mode } };
     }
+    case "pc_response": {
+      if (typeof v.requestId !== "string" || v.requestId === "" || v.requestId.length > MAX_REQUEST_ID_CHARS) {
+        return { ok: false, message: "pc_response: invalid requestId" };
+      }
+      const requestId = v.requestId;
+      if (typeof v.ok !== "boolean") return { ok: false, message: "pc_response: ok must be a boolean", requestId };
+      if (!(PC_RESPONSE_CODES as readonly unknown[]).includes(v.code)) return { ok: false, message: "pc_response: unknown code", requestId };
+      const response: PcResponse = { requestId, ok: v.ok, code: v.code as PcResponseCode, ...(v.data !== undefined && v.data !== null ? { data: v.data } : {}) };
+      return { ok: true, frame: { type: "pc_response", response } };
+    }
     default:
       return { ok: true, frame: { type: "ignored" } };
   }
@@ -240,6 +283,15 @@ export interface AgentInfo {
 interface Connection {
   ws: WebSocket;
   info: AgentInfo;
+  /** Open `pc_request`s of this connection by requestId; only this connection's answers match them. */
+  pending: Map<string, (response: PcResponse) => void>;
+}
+
+/** Ends every open request of `conn` with `interrupted` (docs/13 §1.5): the command may have run. */
+function interruptPending(conn: Connection): void {
+  const open = [...conn.pending];
+  conn.pending.clear();
+  for (const [requestId, settle] of open) settle({ requestId, ok: false, code: "interrupted" });
 }
 
 function rawToString(data: RawData): string {
@@ -311,7 +363,10 @@ export class AgentChannel {
     };
     /** This connection stops being the agent channel; the PC state follows. */
     const drop = (why: string) => {
-      if (conn === null || this.active !== conn) return;
+      if (conn === null) return;
+      // Also for a replaced connection: its open requests can no longer be answered.
+      interruptPending(conn);
+      if (this.active !== conn) return;
       this.active = null;
       logger.info(`[shadow-core] agent disconnected (${why})`);
       this.opts.state.disconnected();
@@ -371,11 +426,13 @@ export class AgentChannel {
         conn = {
           ws,
           info: { ...(hello.version ? { version: hello.version } : {}), capabilities: hello.capabilities, connectedAt: Date.now() },
+          pending: new Map(),
         };
         const previous = this.active;
         this.active = conn;
         if (previous) {
           logger.info("[shadow-core] agent replaced by a new connection");
+          interruptPending(previous);
           closeSocket(previous.ws, CLOSE_AGENT_REPLACED, "replaced");
         }
         // No valid report in the hello: the channel is up, so the PC is on; nothing more is known.
@@ -431,6 +488,17 @@ export class AgentChannel {
           logger.info("[shadow-core] agent: development switch announced; pc state dev");
           send({ type: "agent_mode_ack", requestId: frame.requestId });
           return;
+        case "pc_response": {
+          const settle = conn.pending.get(frame.response.requestId);
+          if (settle === undefined) {
+            // Late (after its timeout) or never asked: nothing waits for it.
+            logger.warn("[shadow-core] agent: pc_response for no open request dropped");
+            return;
+          }
+          conn.pending.delete(frame.response.requestId);
+          settle(frame.response);
+          return;
+        }
         case "agent_bye":
           drop(`bye: ${frame.reason}`);
           done = true;
@@ -463,7 +531,50 @@ export class AgentChannel {
     this.closing = true;
     const current = this.active;
     this.active = null;
-    if (current) closeSocket(current.ws, 1001, "server shutting down");
+    if (current) {
+      interruptPending(current);
+      closeSocket(current.ws, 1001, "server shutting down");
+    }
+  }
+
+  /**
+   * Sends one `pc_request` to the current agent (docs/13 §1.7) and resolves with its
+   * `pc_response`. Never rejects: `timeout` after `timeoutMs` (default 10 s; a later answer is
+   * dropped), `interrupted` when the connection ends first (drop, bye, replacement, shutdown)
+   * or when there is no agent to send to (only a call racing a state change gets that far: the
+   * PC tools are hidden while the channel is down). Nothing is retried or queued.
+   */
+  request(req: PcRequest, opts: { timeoutMs?: number } = {}): Promise<PcResponse> {
+    const requestId = `r-${randomUUID()}`;
+    const conn = this.active;
+    if (conn === null || conn.ws.readyState !== conn.ws.OPEN) {
+      return Promise.resolve({ requestId, ok: false, code: "interrupted" });
+    }
+    const frame: AgentServerFrame = {
+      type: "pc_request",
+      requestId,
+      op: req.op,
+      ...(req.action !== undefined ? { action: req.action } : {}),
+      ...(req.target !== undefined ? { target: req.target } : {}),
+      ...(req.params !== undefined ? { params: req.params } : {}),
+    };
+    return new Promise<PcResponse>((resolve) => {
+      const timer = setTimeout(() => {
+        if (conn.pending.delete(requestId)) resolve({ requestId, ok: false, code: "timeout" });
+      }, opts.timeoutMs ?? AGENT_REQUEST_TIMEOUT_MS);
+      conn.pending.set(requestId, (response) => {
+        clearTimeout(timer);
+        resolve(response);
+      });
+      conn.ws.send(JSON.stringify(frame), (err) => {
+        if (!err) return;
+        // Not sent: the socket is going away, and its drop interrupts the rest.
+        const settle = conn.pending.get(requestId);
+        if (settle === undefined) return;
+        conn.pending.delete(requestId);
+        settle({ requestId, ok: false, code: "interrupted" });
+      });
+    });
   }
 
   private get pongTimeoutMs(): number {

@@ -61,7 +61,7 @@ public sealed class EventLogAudit(ILogger<EventLogAudit> log) : IAuditLog
 
     public void Write(AuditEvent kind, string message)
     {
-        var type = kind == AuditEvent.Connected ? EventLogEntryType.Information : EventLogEntryType.Warning;
+        var type = kind is AuditEvent.Connected or AuditEvent.PowerAction ? EventLogEntryType.Information : EventLogEntryType.Warning;
         try
         {
             EventLog.WriteEntry(Source, message, type, (int)kind);

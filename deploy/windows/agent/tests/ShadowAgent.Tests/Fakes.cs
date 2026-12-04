@@ -136,11 +136,23 @@ internal sealed class FakeSocket : IAgentSocket
         return Task.CompletedTask;
     }
 
+    /// <summary>When set, the first send waits for this task before it counts as sent (a hello that is slow to go out).</summary>
+    public Task? HoldFirstSend { get; set; }
+    private int _sends;
+
     public Task SendTextAsync(string text, CancellationToken ct)
     {
         if (Aborted) throw new WebSocketException("aborted");
+        if (HoldFirstSend is { } hold && Interlocked.Increment(ref _sends) == 1)
+            return HoldThenRecordAsync(hold, text);
         Sent.Enqueue(text);
         return Task.CompletedTask;
+    }
+
+    private async Task HoldThenRecordAsync(Task hold, string text)
+    {
+        await hold.ConfigureAwait(false);
+        Sent.Enqueue(text);
     }
 
     /// <summary>

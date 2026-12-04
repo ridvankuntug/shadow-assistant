@@ -12,7 +12,7 @@ namespace ShadowAgent;
 /// <summary>docs/13 §1.6 report. <c>pc</c> is null while <c>tray</c> is false.</summary>
 public sealed record AgentStateReport(string Session, bool Tray, PcDesktopState? Pc)
 {
-    /// <summary>The narrowest report: no console session, no tray (this release, before T14.4/T14.5).</summary>
+    /// <summary>The narrowest report: no console session, no tray (the link's default without a state source).</summary>
     public static readonly AgentStateReport NoSession = new("none", false, null);
 }
 
@@ -45,6 +45,12 @@ public abstract record AgentInbound
 
     /// <summary><c>error</c>: the Core's code and message (the Core never echoes the token, so both are safe to log, truncated).</summary>
     public sealed record Error(string Code, string Message, string? RequestId) : AgentInbound;
+
+    /// <summary>A <c>pc_request</c> that passed the docs/13 §8.5 checks (<see cref="PcCommandRules"/>).</summary>
+    public sealed record PcRequest(PcCommand Command) : AgentInbound;
+
+    /// <summary>A <c>pc_request</c> with a usable <c>requestId</c> that failed §8.5: answered <c>rejected</c>, nothing runs.</summary>
+    public sealed record PcRejected(string RequestId, string Reason) : AgentInbound;
 
     /// <summary>A type this release does not handle (unknown frames are ignored, docs/13 §1.9).</summary>
     public sealed record Ignored(string Type) : AgentInbound;
@@ -97,6 +103,20 @@ public static class AgentFrames
     {
         w.WriteString("type", "agent_bye");
         w.WriteString("reason", reason);
+    });
+
+    /// <summary><c>pc_response</c> (docs/13 §1.7); <c>data</c> only when present.</summary>
+    public static string PcResponse(PcReply reply) => Write(w =>
+    {
+        w.WriteString("type", "pc_response");
+        w.WriteString("requestId", reply.RequestId);
+        w.WriteBoolean("ok", reply.Ok);
+        w.WriteString("code", reply.Code);
+        if (reply.Data is { } data)
+        {
+            w.WritePropertyName("data");
+            data.WriteTo(w);
+        }
     });
 
     private static void WriteState(Utf8JsonWriter w, AgentStateReport s)
@@ -176,6 +196,8 @@ public static class AgentFrames
                     var requestId = ShortString(o, "requestId", 128);
                     return new AgentInbound.Error(code, message, requestId);
                 }
+                case "pc_request":
+                    return PcCommandRules.Check(o);
                 default:
                     return new AgentInbound.Ignored(type.Length <= MaxShortChars ? type : type[..MaxShortChars] + "…");
             }

@@ -1436,3 +1436,27 @@ that uses it.
   service does not open the pipe yet (no message handling before T14.4).
   Tested on real pipes in one process (30 tests); not run as the service
   account.
+- 2026-12-04: T14.3 and T14.4 built (`deploy/windows/agent/`, README
+  "Behaviour"; `core/src/agent-channel.ts`). Core: `AgentChannel.request()`
+  sends a `pc_request` with its own `requestId` and resolves with the
+  matching `pc_response` of the same connection, `timeout` after 10 s, or
+  `interrupted` on drop, `agent_bye`, replacement (4409) or shutdown (and
+  when no agent is connected); not yet wired to model tools (`shadow-pc`,
+  T17.4). Service: the pipe opens at start; `pipe_hello` / `pipe_welcome`,
+  `link`, `tray_state` -> `agent_state.pc`, desktop commands to the tray
+  (9 s, then `failed`), `pc_lock` -> `already_locked` (`ok:true`) and the
+  rest -> `no_session` without a tray; `session` from the session
+  notifications (`OnSessionChange`, which also calls
+  `PipeServer.NotifyConsoleChanged()`) plus a 5 s poll; power by
+  `SetSuspendState` / `InitiateShutdown` behind `IPowerActions` (tests use a
+  fake). Choices not fixed above: the 8.5 parameter schemas per action (README
+  "Commands"; `pc_find` / `pc_status` are not accepted from the Core); the
+  console session is read again right before a command goes to the tray, and
+  a mismatch answers as without a tray and drops the pipe connection;
+  `InitiateShutdown` uses `SHUTDOWN_FORCE_OTHERS` (from session 0 the console
+  user is "another user"; apps cannot veto); after the goodbye of a power
+  action the service reconnects after 30 s, not at once; a service stop
+  within the 2 s cancels the action; `core_status` to the tray, the
+  development switch and mirror messages are not handled yet (dropped).
+  Tested with a fake tray on a real pipe and a scripted Core socket; the power
+  calls and the session notifications have not run on a machine.

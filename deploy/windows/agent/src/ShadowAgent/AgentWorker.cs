@@ -24,7 +24,16 @@ public static partial class AgentVersion
 }
 
 /// <summary>
-/// The service body: read agent.json and the token, then run the agent channel until stop.
+/// The PC side of the service (T14.3, T14.4): who is at the console, the power calls, the
+/// session notifications and the tray pipe. Without it (tests of the connection alone) the
+/// service reports no session, no tray, no capabilities and answers commands
+/// <c>unsupported</c>.
+/// </summary>
+public sealed record AgentPcParts(IConsoleSessionSource Console, IPowerActions Power, ISessionEvents Events, PipeServer Pipe, TrayHubOptions? Tray = null);
+
+/// <summary>
+/// The service body: open the tray pipe and watch the console session, read agent.json and the
+/// token, then run the agent channel until stop.
 /// </summary>
 /// <remarks>
 /// A missing or bad configuration does not stop the process. Exiting would hand the problem
@@ -39,18 +48,85 @@ public sealed class AgentWorker(
     TimeProvider time,
     IAgentSocketFactory sockets,
     IAuditLog audit,
-    ILoggerFactory loggers) : BackgroundService
+    ILoggerFactory loggers,
+    AgentPcParts? pc = null) : BackgroundService
 {
     public static readonly TimeSpan ConfigRetry = TimeSpan.FromSeconds(60);
 
     private readonly ILogger _log = loggers.CreateLogger("ShadowAgent.Worker");
 
-    /// <summary>The running link (null until the configuration is usable); T14.5 will read its status.</summary>
+    /// <summary>The running link (null until the configuration is usable).</summary>
     public AgentLink? Link { get; private set; }
+
+    /// <summary>The tray side (null without <see cref="AgentPcParts"/>).</summary>
+    public TrayHub? Tray { get; private set; }
+
+    /// <summary>The PC report (null without <see cref="AgentPcParts"/>).</summary>
+    public AgentStateSource? State { get; private set; }
+
+    /// <summary>Power commands (null until the link runs, or without <see cref="AgentPcParts"/>).</summary>
+    public PowerController? Power { get; private set; }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _log.LogInformation("ShadowAgent {Version} starting (data {Data})", AgentVersion.Current, paths.DataRoot);
+        // The pipe and the session watch start before the configuration is read: the tray shows
+        // "Pi'ye ulaşılamıyor" (link connecting), not "service not running", while it is missing.
+        var background = new List<Task>();
+        if (pc is not null)
+        {
+            var tray = new TrayHub(pc.Tray ?? new TrayHubOptions { Version = AgentVersion.Current }, pc.Console, time, loggers.CreateLogger("ShadowAgent.Tray"));
+            State = new AgentStateSource(pc.Console, tray, loggers.CreateLogger("ShadowAgent.State"));
+            Tray = tray;
+            tray.ConsoleMismatch += pc.Pipe.NotifyConsoleChanged;
+            pc.Events.Changed += OnSessionChange;
+            background.Add(Guard("pipe server", pc.Pipe.RunAsync(tray.HandleAsync, stoppingToken)));
+            background.Add(Guard("session poll", State.RunAsync(time, stoppingToken)));
+        }
+        try
+        {
+            await RunLinkAsync(stoppingToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (pc is not null) pc.Events.Changed -= OnSessionChange;
+            await Task.WhenAll(background).ConfigureAwait(false);
+        }
+        _log.LogInformation("ShadowAgent stopped");
+    }
+
+    /// <summary>
+    /// A session notification: the console user may have changed. The pipe server drops a tray
+    /// of a user who left (and rebuilds its ACL) first, then the report follows.
+    /// </summary>
+    private void OnSessionChange(SessionChange change)
+    {
+        _log.LogInformation("session notification: {Change}", change);
+        try
+        {
+            pc!.Pipe.NotifyConsoleChanged();
+        }
+        catch (Exception e)
+        {
+            _log.LogError("pipe server console check failed: {Error}", AgentLink.Describe(e));
+        }
+        State?.Refresh();
+    }
+
+    private async Task Guard(string what, Task task)
+    {
+        try
+        {
+            await task.ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            _log.LogError("{What} ended with an error: {Error}", what, AgentLink.Describe(e));
+        }
+    }
+
+    private async Task RunLinkAsync(CancellationToken stoppingToken)
+    {
         AgentConfigResult config;
         string? lastProblem = null;
         while (true)
@@ -74,16 +150,36 @@ public sealed class AgentWorker(
         }
         if (lastProblem is not null) _log.LogInformation("configuration is usable now");
 
+        var tray = Tray;
+        var state = State;
+        PowerController? power = null;
+        CommandRouter? router = null;
+        if (pc is not null)
+        {
+            power = new PowerController(pc.Power, time, loggers.CreateLogger("ShadowAgent.Power"), audit, stoppingToken);
+            router = new CommandRouter(tray!, power, new RequestMemory(time), loggers.CreateLogger("ShadowAgent.Commands"), audit);
+        }
         var link = new AgentLink(
             new AgentLinkOptions
             {
                 Endpoint = config.Settings!.AgentUri,
                 Token = config.Token!,
                 Version = AgentVersion.Current,
+                // docs/13 §1.3: power always (the service runs it), desktop while a tray is attached.
+                Capabilities = state is null ? () => [] : () => state.Current.Tray ? ["power", "desktop"] : ["power"],
+                State = state is null ? () => AgentStateReport.NoSession : () => state.Current,
+                Requests = router is null ? null : router.HandleAsync,
             },
             sockets, time, Random.Shared.NextDouble, loggers.CreateLogger("ShadowAgent.Link"), audit);
+        if (power is not null) power.SayBye = link.ByeAsync;
+        if (tray is not null)
+        {
+            link.StatusChanged += s => tray.SetLink(s.ToPipeLink());
+            tray.SetLink(link.Status.ToPipeLink());
+        }
+        if (state is not null) state.Changed += report => { _ = link.PublishStateAsync(); };
+        Power = power;
         Link = link;
         await link.RunAsync(stoppingToken).ConfigureAwait(false);
-        _log.LogInformation("ShadowAgent stopped");
     }
 }

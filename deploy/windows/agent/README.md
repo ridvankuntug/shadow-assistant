@@ -6,10 +6,12 @@ section 1, section 8). Install and remove it with `..\install-agent.ps1` and
 `..\uninstall-agent.ps1`; steps in
 [docs/05 section 8](../../../docs/05-deploy.md#8-pc-agent-service-in-progress).
 
-State: T14.1, T14.2 (connection) and T14.5 (pipe security: the pipe server
-class with its ACL and peer checks, and the tray's connect-and-check helper).
-The service does not open the pipe yet: the message handling that uses it,
-session watching and power commands come with T14.3 / T14.4; no mirror yet.
+State: T14.1, T14.2 (connection), T14.5 (pipe security: the pipe server
+class with its ACL and peer checks, and the tray's connect-and-check helper),
+T14.3 (power commands) and T14.4 (session watching, `agent_state`, the pipe
+messages and desktop commands through the tray). The service opens the pipe
+at start. Not yet: `core_status` to the tray, the development switch, mirror,
+speech forwarding.
 
 ## Layout
 
@@ -17,8 +19,8 @@ session watching and power commands come with T14.3 / T14.4; no mirror yet.
 | --- | --- |
 | `ShadowAgent.slnx`, `Directory.Build.props` | Solution; one version for every project, read from the repo-root `VERSION` at build time (`-p:ShadowVersion=X.Y.<n>` for a release build) |
 | `src/Shadow.Pipe/` | Class library, `net10.0`, no WinForms / ASP.NET: the tray <-> service pipe contract of docs/13 3.1-3.2 (message records, 4-byte little-endian framing with the 8 MiB limit, fixed-schema serialisation) and the tray's connect-and-check helper (`PipeClient.cs`, Windows-only). The tray can take it later by `ProjectReference` |
-| `src/ShadowAgent/` | The service: configuration and DPAPI token (`AgentConfig.cs`), agent channel frames (`AgentFrames.cs`), the connection loop (`AgentLink.cs`), reconnect timing (`ReconnectPolicy.cs`), rotating file log and event-log audit (`Logging.cs`, `RotatingLog.cs`), host (`Program.cs`, `AgentWorker.cs`), pipe server and its security (`PipeServer.cs`, `PipeAcl.cs`, `PipeClientCheck.cs`, `ConsoleSession.cs`, `PipeNative.cs`) |
-| `tests/ShadowAgent.Tests/` | xUnit: pipe framing and messages, agent frames, configuration, the connection loop under a manual clock and a scripted socket, an integration test against the real Core, and pipe security on real named pipes (`PipeSecurityTests`) |
+| `src/ShadowAgent/` | The service: configuration and DPAPI token (`AgentConfig.cs`), agent channel frames (`AgentFrames.cs`), the connection loop (`AgentLink.cs`), reconnect timing (`ReconnectPolicy.cs`), rotating file log and event-log audit (`Logging.cs`, `RotatingLog.cs`), host (`Program.cs`, `AgentWorker.cs`), pipe server and its security (`PipeServer.cs`, `PipeAcl.cs`, `PipeClientCheck.cs`, `ConsoleSession.cs`, `PipeNative.cs`), command checks (`PcCommands.cs`), power (`Power.cs`), routing and requestId memory (`CommandRouter.cs`), the pipe messages (`TrayHub.cs`), session notifications and the PC report (`SessionState.cs`) |
+| `tests/ShadowAgent.Tests/` | xUnit: pipe framing and messages, agent frames, configuration, the connection loop under a manual clock and a scripted socket, an integration test against the real Core, pipe security on real named pipes (`PipeSecurityTests`), command checks (`PcCommandRulesTests`), routing and power with a fake power call (`CommandRouterTests`), the link's commands and reports (`AgentLinkPcTests`), and the whole service body with a fake tray on a real pipe (`TrayIntegrationTests`) |
 | `tests/core-harness/agent-core.mts` | Starts the real `core/src` agent channel on 127.0.0.1 for the integration test |
 
 The agent channel frames (`agent_hello`, `agent_welcome`, `ping`/`pong`,
@@ -55,8 +57,9 @@ token) and checks hello -> welcome, ping -> pong, `agent_bye`, a wrong token
   every 60 s for good) and fill the logs; a fixed file is picked up without a
   restart.
 - **Connection** (docs/13 1.3-1.4): `ws://<host>:<port>/agent`; `agent_hello`
-  with `agentProtocol:1`, the token, the build version, `capabilities: []` and
-  `state: {session:"none", tray:false, pc:null}`. `agent_welcome`'s `role`
+  with `agentProtocol:1`, the token, the build version, `capabilities`
+  (`power`, plus `desktop` while a tray is attached) and the current `state`
+  (below). `agent_welcome`'s `role`
   (`prod` -> link target `pi`, `dev` -> `dev`) and `warnings` are logged and
   kept in `AgentLink.Status`, which maps to the pipe `link` message
   (`connected` / `connecting` / `rejected`).
@@ -75,12 +78,69 @@ token) and checks hello -> welcome, ping -> pong, `agent_bye`, a wrong token
   refusal, logs a warning and shows `connecting` (the token is fine).
 - **Stop.** On a service stop the service sends `agent_bye`
   `reason:"stopping"`, closes (1000) and waits up to 2 s for the Core's close.
+- **PC report** (docs/13 1.6, `SessionState.cs`): `session` is `active` when
+  a user is signed in at the console (`IConsoleSessionSource`, read again on
+  every session notification and every 5 s), `tray` when a verified tray that
+  sent `pipe_hello` is attached in that same console session, `pc` its last
+  `tray_state` (null without a tray or before the first one). Session
+  notifications come from the service control handler
+  (`SessionAwareServiceLifetime`: `CanHandleSessionChangeEvent`,
+  `OnSessionChange`); each one also calls `PipeServer.NotifyConsoleChanged()`,
+  which drops the tray of a user who left (a lock is no change). A change of
+  the report goes out as `agent_state` at once; the hello carries the report
+  of its moment.
+- **Commands** (docs/13 1.7, 8.5): every `pc_request` is checked first
+  (`PcCommandRules`): `op` `run` / `apps` / `games`; `requestId` 1-128
+  `[A-Za-z0-9_-]` (otherwise there is nobody to answer: logged, audited,
+  dropped); `action` from the docs/11 catalogue that the PC executes
+  (`pc_find` / `pc_status` are the Core's); `target` at most 256 characters,
+  required for app / site / search / title / game actions, absent for power,
+  lock, volume and media; `params` only the action's keys, typed and bounded
+  (`pc_volume` `{op, percent 0-100 with set only}`, `pc_media` `{op}`,
+  `pc_youtube` `{service}`, `pc_watch` `{service, season?, episode?}`, nothing
+  else); a key given twice is refused. A failure is `rejected` and runs
+  nothing. Every `requestId` is remembered 10 min (at most 4096): a repeat
+  gets the first answer. The tray gets a message rebuilt from the checked
+  fields, never the Core's frame.
+- **Power** (`pc_sleep`, `pc_shutdown`, `pc_restart`): answered `done` at
+  once; 2 s later `agent_bye` with `sleep` / `shutdown` / `restart`, close,
+  then `SetSuspendState` (sleep) or `InitiateShutdown` (power off / restart,
+  `SHUTDOWN_FORCE_OTHERS`, grace 0) with `SeShutdownPrivilege` enabled in the
+  token. At most one per 60 s (a second is `rejected`, also when the first
+  failed). After the goodbye the service connects again after 30 s, so a
+  sleep or shutdown in progress does not bring the PC back on the Pi. A
+  service stop within the 2 s cancels the action. An accepted action runs
+  even if its `done` did not reach the Core (the Core then reports
+  `interrupted`: "may have run", docs/13 1.5). The event log gets one entry
+  per outcome (accepted, then failed / not started when that happens). Tests
+  use a fake (`IPowerActions`); the real calls run only in the installed
+  service.
+- **Through the tray:** `pc_lock` (without a tray `already_locked`,
+  `ok:true`) and every other action, `apps`, `games` (without a tray
+  `no_session` at once, no queue). Right before sending, the console session
+  is read again: if it is no longer the tray's, the command is answered as
+  without a tray and the pipe connection is dropped. A user switch in the
+  microseconds between that check and the write can still reach the old
+  user's tray; the switch's notification then drops it. The service waits 9 s
+  for the tray's `pc_response` (then `failed`); a tray that leaves fails its
+  open commands at once. The log names requestId, op, action and code only.
+- **Pipe messages** (docs/13 3.1-3.2, `TrayHub.cs`): the first message must
+  be `pipe_hello` within 10 s; another `pipeProtocol` closes the pipe without
+  a welcome; then `pipe_welcome` (protocol 1, the service version) and `link`
+  (`pi`, `target`, `warnings`), again on every change. `tray_state` feeds the
+  report, `pc_response` answers an open command of this connection. Unknown
+  and invalid messages are logged and dropped; `dev_switch` and the mirror
+  messages are dropped as not handled yet. The pipe opens at service start,
+  also while the configuration is still missing (the tray then sees
+  `connecting`).
 - **Frames.** Binary frames close with 1003, frames above 40 MiB with 1009;
   unknown types are ignored, unreadable frames are logged and dropped.
 - **Logs.** `%ProgramData%\ShadowAssistant\logs\agent.log`, rotated at 10 MB,
   5 old files (the tray's `RotatingLog`, copied because T14.2 does not touch
   the tray). Windows event log, source `ShadowAgent`: channel connected (1000),
-  dropped (1001, also 4409), refused (1002) only. Never the token, never frame
+  dropped (1001, also 4409 and the goodbye before a power action), refused
+  (1002), pipe client refused (1003), power action accepted / refused / not
+  started / failed (1004), rejected `pc_request` (1005). Never the token, never frame
   bodies; `AgentToken.ToString()` is `AgentToken(***)` and the tests check
   every log line and audit entry of every scenario for the token.
 
@@ -138,6 +198,12 @@ token) and checks hello -> welcome, ping -> pong, `agent_bye`, a wrong token
   to the installation folder.
 
 ## Not verified
+
+- The power calls as the service account (`SeShutdownPrivilege` under a
+  restricted SID), and `SetSuspendState` on a Modern Standby (S0) machine,
+  where it can fail or hibernate instead; the `done` is sent before the call.
+- Session notifications through `SessionAwareServiceLifetime` (only the
+  reaction to them is tested, with `SessionEvents`).
 
 - The service has not been installed on a machine yet: `install-agent.ps1` and
   `uninstall-agent.ps1` were only run with `-WhatIf`.

@@ -32,6 +32,10 @@ public enum AuditEvent
     Rejected = 1002,
     /// <summary>A pipe client failed the docs/13 §8.4 check and was disconnected (T14.5).</summary>
     PipeClientRefused = 1003,
+    /// <summary>A power action accepted, refused (rate limit), not started or failed (T14.3).</summary>
+    PowerAction = 1004,
+    /// <summary>A frame from the Core failed the §8.5 checks (T14.3, T14.4).</summary>
+    FrameRejected = 1005,
 }
 
 /// <summary>Audit sink (the event log in the service, a list in tests). Never given tokens or bodies.</summary>
@@ -45,10 +49,19 @@ public sealed class AgentLinkOptions
     public required Uri Endpoint { get; init; }
     public required AgentToken Token { get; init; }
     public required string Version { get; init; }
-    /// <summary>What goes into <c>capabilities</c>; empty in this release (power is T14.3).</summary>
-    public IReadOnlyList<string> Capabilities { get; init; } = [];
-    /// <summary>The PC report for <c>agent_hello.state</c>.</summary>
+    /// <summary>What goes into <c>capabilities</c>, read at each hello (<c>desktop</c> only while a tray is attached).</summary>
+    public Func<IReadOnlyList<string>> Capabilities { get; init; } = () => [];
+    /// <summary>The PC report for <c>agent_hello.state</c> and every <c>agent_state</c> (<see cref="AgentLink.PublishStateAsync"/>).</summary>
     public Func<AgentStateReport> State { get; init; } = () => AgentStateReport.NoSession;
+    /// <summary>
+    /// Answers a <see cref="AgentInbound.PcRequest"/> or <see cref="AgentInbound.PcRejected"/>
+    /// (docs/13 §1.7). Runs off the receive loop, so pings keep being answered while a command
+    /// waits for the tray. Null: every command is answered <c>unsupported</c> (rejected ones
+    /// <c>rejected</c>).
+    /// </summary>
+    public Func<AgentInbound, CancellationToken, Task<PcReply>>? Requests { get; init; }
+    /// <summary>After a planned goodbye for a power action (<see cref="AgentLink.ByeAsync"/>), wait this long before connecting again.</summary>
+    public TimeSpan AfterGoodbye { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>docs/13 §1.4: the service closes its side after this long without a <c>ping</c>.</summary>
     public TimeSpan PingTimeout { get; init; } = TimeSpan.FromSeconds(15);
@@ -86,6 +99,8 @@ public sealed class AgentLink
         Dropped,
         Rejected,
         Replaced,
+        /// <summary>We said goodbye with a reason other than stopping (a power action).</summary>
+        Goodbye,
     }
 
     private readonly record struct SessionEnd(EndKind Kind, string Why, TimeSpan ConnectedFor = default);
@@ -98,6 +113,17 @@ public sealed class AgentLink
     private readonly IAuditLog _audit;
     private readonly object _gate = new();
     private AgentLinkStatus _status = AgentLinkStatus.Initial;
+    // One sender at a time on the socket (ClientWebSocket allows one send in flight): the loop's
+    // pongs and closes, state reports and command answers from other threads.
+    private readonly SemaphoreSlim _send = new(1, 1);
+    // The session that may be written to from outside the loop: set once agent_hello is sent,
+    // cleared when the session ends. Guarded by _gate.
+    private IAgentSocket? _live;
+    private TaskCompletionSource<string>? _byeRequest;
+    private TaskCompletionSource? _sessionEnded;
+    // The last report sent on the live session (hello or agent_state). Guarded by _send.
+    private AgentStateReport? _stateSent;
+    private CancellationToken _stop;
 
     public AgentLink(AgentLinkOptions opts, IAgentSocketFactory sockets, TimeProvider time, Func<double> random, ILogger log, IAuditLog audit)
     {
@@ -120,6 +146,7 @@ public sealed class AgentLink
     /// <summary>Runs until <paramref name="stop"/>; on stop a welcomed session gets <c>agent_bye</c> <c>stopping</c>.</summary>
     public async Task RunAsync(CancellationToken stop)
     {
+        _stop = stop;
         var attempt = 0;
         while (!stop.IsCancellationRequested)
         {
@@ -135,6 +162,13 @@ public sealed class AgentLink
                     _log.LogWarning("Core refused the agent ({Why}); retrying every {Minutes} min", end.Why, delay.TotalMinutes);
                     _audit.Write(AuditEvent.Rejected, $"Core refused the agent channel ({end.Why}); retry in {delay.TotalMinutes:0} min");
                     SetStatus(_ => AgentLinkStatus.Initial with { Pi = LinkPi.Rejected });
+                    break;
+                case EndKind.Goodbye:
+                    attempt = 0;
+                    delay = _opts.AfterGoodbye;
+                    _log.LogInformation("agent channel closed for {Why} (agent_bye sent); reconnecting in {Seconds:0} s", end.Why, delay.TotalSeconds);
+                    _audit.Write(AuditEvent.Dropped, $"agent channel closed by the service (agent_bye {end.Why})");
+                    SetStatus(_ => AgentLinkStatus.Initial);
                     break;
                 case EndKind.Replaced:
                     attempt = 0;
@@ -198,10 +232,35 @@ public sealed class AgentLink
             return new SessionEnd(EndKind.Failed, Describe(e));
         }
 
+        var byeSignal = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sessionEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
-            var hello = AgentFrames.Hello(_opts.Token, _opts.Version, _opts.Capabilities, _opts.State(), _opts.AgentProtocol);
-            await SendAsync(socket, hello).ConfigureAwait(false);
+            await _send.WaitAsync(stop).ConfigureAwait(false);
+            try
+            {
+                // The state is read under the send gate: a report published from now on is
+                // compared with exactly what the hello carried, and goes out after it.
+                var state = _opts.State();
+                var hello = AgentFrames.Hello(_opts.Token, _opts.Version, _opts.Capabilities(), state, _opts.AgentProtocol);
+                using (var cts = new CancellationTokenSource(_opts.SendTimeout, _time))
+                    await socket.SendTextAsync(hello, cts.Token).ConfigureAwait(false);
+                _stateSent = state;
+                lock (_gate)
+                {
+                    _live = socket;
+                    _byeRequest = byeSignal;
+                    _sessionEnded = sessionEnded;
+                }
+            }
+            finally
+            {
+                _send.Release();
+            }
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            return new SessionEnd(EndKind.Stopped, "stopping");
         }
         catch (Exception e)
         {
@@ -239,6 +298,11 @@ public sealed class AgentLink
                     timer = Task.CompletedTask;
                     first = stopSignal.Task;
                 }
+                else if (byeSignal.Task.IsCompleted)
+                {
+                    timer = Task.CompletedTask;
+                    first = byeSignal.Task;
+                }
                 else if (remaining <= TimeSpan.Zero)
                 {
                     first = timer = Task.CompletedTask;
@@ -246,17 +310,26 @@ public sealed class AgentLink
                 else
                 {
                     timer = Task.Delay(remaining, _time, timerCts.Token);
-                    // Same priority on a tie: stop, then the watchdog, then a frame.
-                    first = await Task.WhenAny(stopSignal.Task, timer, receive).ConfigureAwait(false);
+                    first = await Task.WhenAny(stopSignal.Task, byeSignal.Task, timer, receive).ConfigureAwait(false);
+                    // Same priority on a tie: stop, then a goodbye, then the watchdog, then a frame.
+                    if (stop.IsCancellationRequested) first = stopSignal.Task;
+                    else if (byeSignal.Task.IsCompleted) first = byeSignal.Task;
                 }
                 timerCts.Cancel();
 
                 if (first == stopSignal.Task)
                 {
-                    await SayByeAsync(socket, welcomed, receive).ConfigureAwait(false);
+                    await SayByeAsync(socket, welcomed, receive, ByeReason.Stopping).ConfigureAwait(false);
                     receive = null;
                     if (welcomed) _log.LogInformation("agent channel closed: service stopping (agent_bye sent)");
                     return new SessionEnd(EndKind.Stopped, "stopping");
+                }
+                if (first == byeSignal.Task)
+                {
+                    var reason = byeSignal.Task.Result;
+                    await SayByeAsync(socket, welcomed, receive, reason).ConfigureAwait(false);
+                    receive = null;
+                    return End(EndKind.Goodbye, reason);
                 }
                 if (first == timer)
                 {
@@ -302,7 +375,8 @@ public sealed class AgentLink
                         return End(Lost(), "frame too large");
                 }
 
-                switch (AgentFrames.Parse(r.Text ?? ""))
+                var inbound = AgentFrames.Parse(r.Text ?? "");
+                switch (inbound)
                 {
                     case AgentInbound.Welcome w when !welcomed:
                         if (w.AgentProtocol != AgentFrames.Protocol)
@@ -327,7 +401,7 @@ public sealed class AgentLink
                     case AgentInbound.Ping p:
                         try
                         {
-                            await SendAsync(socket, AgentFrames.Pong(p.N)).ConfigureAwait(false);
+                            await SendGatedAsync(socket, AgentFrames.Pong(p.N)).ConfigureAwait(false);
                         }
                         catch (Exception e)
                         {
@@ -338,6 +412,17 @@ public sealed class AgentLink
                         break;
                     case AgentInbound.Error e:
                         _log.LogWarning("Core error frame: {Code} {Message}", e.Code, e.Message);
+                        break;
+                    case AgentInbound.PcRequest or AgentInbound.PcRejected when welcomed:
+                        StartRequest(socket, inbound);
+                        break;
+                    case AgentInbound.PcRequest or AgentInbound.PcRejected:
+                        _log.LogWarning("pc_request before agent_welcome dropped");
+                        break;
+                    case AgentInbound.Invalid bad when bad.Reason.StartsWith("pc_request:", StringComparison.Ordinal):
+                        // No usable requestId: there is nobody to answer (docs/13 §8.5).
+                        _log.LogWarning("unreadable pc_request from the Core dropped: {Reason}", bad.Reason);
+                        _audit.Write(AuditEvent.FrameRejected, $"pc_request dropped: {bad.Reason}.");
                         break;
                     case AgentInbound.Invalid bad:
                         _log.LogWarning("unreadable frame from the Core dropped: {Reason}", bad.Reason);
@@ -350,6 +435,16 @@ public sealed class AgentLink
         }
         finally
         {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_live, socket))
+                {
+                    _live = null;
+                    _byeRequest = null;
+                    _sessionEnded = null;
+                }
+            }
+            sessionEnded.TrySetResult();
             if (receive is not null)
             {
                 socket.Abort();
@@ -360,17 +455,32 @@ public sealed class AgentLink
     }
 
     /// <summary>docs/13 §1.4 planned goodbye: <c>agent_bye</c>, our close, then wait briefly for the Core's close.</summary>
-    private async Task SayByeAsync(IAgentSocket socket, bool welcomed, Task<AgentReceive> pending)
+    private async Task SayByeAsync(IAgentSocket socket, bool welcomed, Task<AgentReceive> pending, string reason)
     {
         try
         {
-            if (welcomed)
+            // Bounded: a send stuck in another thread must not hold the goodbye (the abort below ends it).
+            using (var gate = new CancellationTokenSource(_opts.ByeTimeout, _time))
+                await _send.WaitAsync(gate.Token).ConfigureAwait(false);
+            try
             {
+                if (welcomed)
+                {
+                    using (var cts = new CancellationTokenSource(_opts.ByeTimeout, _time))
+                        await socket.SendTextAsync(AgentFrames.Bye(reason), cts.Token).ConfigureAwait(false);
+                }
                 using (var cts = new CancellationTokenSource(_opts.ByeTimeout, _time))
-                    await socket.SendTextAsync(AgentFrames.Bye(ByeReason.Stopping), cts.Token).ConfigureAwait(false);
+                    await socket.CloseOutputAsync(1000, welcomed ? "bye" : "stopping", cts.Token).ConfigureAwait(false);
             }
-            using (var cts = new CancellationTokenSource(_opts.ByeTimeout, _time))
-                await socket.CloseOutputAsync(1000, welcomed ? "bye" : "stopping", cts.Token).ConfigureAwait(false);
+            finally
+            {
+                // Nothing more goes out on this session: a late answer or report is dropped, not sent on a closed output.
+                lock (_gate)
+                {
+                    if (ReferenceEquals(_live, socket)) _live = null;
+                }
+                _send.Release();
+            }
             using var wait = new CancellationTokenSource();
             await Task.WhenAny(pending, Task.Delay(_opts.ByeTimeout, _time, wait.Token)).ConfigureAwait(false);
             wait.Cancel();
@@ -386,10 +496,19 @@ public sealed class AgentLink
         }
     }
 
-    private async Task SendAsync(IAgentSocket socket, string text)
+    /// <summary>One send under the send gate, bounded by <see cref="AgentLinkOptions.SendTimeout"/> (waiting for the gate included).</summary>
+    private async Task SendGatedAsync(IAgentSocket socket, string text)
     {
         using var cts = new CancellationTokenSource(_opts.SendTimeout, _time);
-        await socket.SendTextAsync(text, cts.Token).ConfigureAwait(false);
+        await _send.WaitAsync(cts.Token).ConfigureAwait(false);
+        try
+        {
+            await socket.SendTextAsync(text, cts.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            _send.Release();
+        }
     }
 
     private async Task TryCloseAsync(IAgentSocket socket, int code, string reason)
@@ -397,11 +516,132 @@ public sealed class AgentLink
         try
         {
             using var cts = new CancellationTokenSource(_opts.ByeTimeout, _time);
-            await socket.CloseOutputAsync(code, reason, cts.Token).ConfigureAwait(false);
+            await _send.WaitAsync(cts.Token).ConfigureAwait(false);
+            try
+            {
+                await socket.CloseOutputAsync(code, reason, cts.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _send.Release();
+            }
         }
         catch (Exception e)
         {
             _log.LogDebug("close failed: {Error}", Describe(e));
+        }
+    }
+
+    /// <summary>
+    /// Sends <c>agent_state</c> with the current <see cref="AgentLinkOptions.State"/> if a session
+    /// is up and the Core does not have that report yet (docs/13 §1.6 "on every change"). Safe
+    /// from any thread; concurrent calls send at most the latest report. A failed send aborts
+    /// the session (the reconnect's hello carries the state).
+    /// </summary>
+    public async Task PublishStateAsync()
+    {
+        IAgentSocket? socket = null;
+        try
+        {
+            using var cts = new CancellationTokenSource(_opts.SendTimeout, _time);
+            // The gate first, then the session: a hello being sent right now holds the gate, so
+            // a change during it is compared with what the hello carried once it is out, never lost.
+            await _send.WaitAsync(cts.Token).ConfigureAwait(false);
+            try
+            {
+                lock (_gate) socket = _live;
+                if (socket is null) return;
+                var state = _opts.State();
+                if (state.Equals(_stateSent)) return;
+                await socket.SendTextAsync(AgentFrames.State(state), cts.Token).ConfigureAwait(false);
+                _stateSent = state;
+                _log.LogInformation("agent_state sent (session {Session}, tray {Tray})", state.Session, state.Tray);
+            }
+            finally
+            {
+                _send.Release();
+            }
+        }
+        catch (Exception e)
+        {
+            _log.LogWarning("agent_state not sent ({Error}); dropping the session", Describe(e));
+            socket?.Abort();
+        }
+    }
+
+    /// <summary>
+    /// Planned goodbye before a power action (docs/13 §1.4): the live session sends
+    /// <c>agent_bye</c> with <paramref name="reason"/>, closes, and the link waits
+    /// <see cref="AgentLinkOptions.AfterGoodbye"/> before connecting again. Completes when the
+    /// session has ended (at once without a session).
+    /// </summary>
+    public Task ByeAsync(string reason)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(reason);
+        TaskCompletionSource<string>? request;
+        TaskCompletionSource? ended;
+        lock (_gate)
+        {
+            request = _byeRequest;
+            ended = _sessionEnded;
+        }
+        if (request is null || ended is null) return Task.CompletedTask;
+        request.TrySetResult(reason);
+        return ended.Task;
+    }
+
+    /// <summary>Answers one command off the receive loop; the answer goes out only on the session it came in on.</summary>
+    private void StartRequest(IAgentSocket socket, AgentInbound frame)
+    {
+        var requestId = frame is AgentInbound.PcRequest pr ? pr.Command.RequestId : ((AgentInbound.PcRejected)frame).RequestId;
+        var handler = _opts.Requests;
+        var stop = _stop;
+        _ = Task.Run(async () =>
+        {
+            PcReply reply;
+            try
+            {
+                reply = handler is not null
+                    ? await handler(frame, stop).ConfigureAwait(false)
+                    : PcReply.Fail(requestId, frame is AgentInbound.PcRejected ? PcCodes.Rejected : PcCodes.Unsupported);
+            }
+            catch (Exception e)
+            {
+                _log.LogError("pc_request {RequestId} failed in the service: {Error}", requestId, Describe(e));
+                reply = PcReply.Fail(requestId, PcCodes.Failed);
+            }
+            await SendReplyAsync(socket, reply).ConfigureAwait(false);
+        });
+    }
+
+    private async Task SendReplyAsync(IAgentSocket socket, PcReply reply)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(_opts.SendTimeout, _time);
+            await _send.WaitAsync(cts.Token).ConfigureAwait(false);
+            try
+            {
+                lock (_gate)
+                {
+                    if (!ReferenceEquals(_live, socket))
+                    {
+                        // The Core has already ended this request with "interrupted" (docs/13 §1.5).
+                        _log.LogWarning("pc_response {RequestId} ({Code}) not sent: its session has ended", reply.RequestId, reply.Code);
+                        return;
+                    }
+                }
+                await socket.SendTextAsync(AgentFrames.PcResponse(reply), cts.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _send.Release();
+            }
+        }
+        catch (Exception e)
+        {
+            _log.LogWarning("pc_response {RequestId} not sent ({Error}); dropping the session", reply.RequestId, Describe(e));
+            socket.Abort();
         }
     }
 
