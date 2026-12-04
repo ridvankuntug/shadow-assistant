@@ -30,6 +30,8 @@ public enum AuditEvent
     Connected = 1000,
     Dropped = 1001,
     Rejected = 1002,
+    /// <summary>A pipe client failed the docs/13 §8.4 check and was disconnected (T14.5).</summary>
+    PipeClientRefused = 1003,
 }
 
 /// <summary>Audit sink (the event log in the service, a list in tests). Never given tokens or bodies.</summary>

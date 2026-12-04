@@ -6,17 +6,19 @@ section 1, section 8). Install and remove it with `..\install-agent.ps1` and
 `..\uninstall-agent.ps1`; steps in
 [docs/05 section 8](../../../docs/05-deploy.md#8-pc-agent-service-in-progress).
 
-State: T14.1 and T14.2 (connection only). No power commands, no session
-watching, no pipe server, no mirror yet (T14.3-T14.9).
+State: T14.1, T14.2 (connection) and T14.5 (pipe security: the pipe server
+class with its ACL and peer checks, and the tray's connect-and-check helper).
+The service does not open the pipe yet: the message handling that uses it,
+session watching and power commands come with T14.3 / T14.4; no mirror yet.
 
 ## Layout
 
 | Path | What |
 | --- | --- |
 | `ShadowAgent.slnx`, `Directory.Build.props` | Solution; one version for every project, read from the repo-root `VERSION` at build time (`-p:ShadowVersion=X.Y.<n>` for a release build) |
-| `src/Shadow.Pipe/` | Class library, `net10.0`, no WinForms / ASP.NET / Windows-only API: the tray <-> service pipe contract of docs/13 3.1-3.2 (message records, 4-byte little-endian framing with the 8 MiB limit, fixed-schema serialisation). The tray can take it later by `ProjectReference`. No pipe server here (T14.5) |
-| `src/ShadowAgent/` | The service: configuration and DPAPI token (`AgentConfig.cs`), agent channel frames (`AgentFrames.cs`), the connection loop (`AgentLink.cs`), reconnect timing (`ReconnectPolicy.cs`), rotating file log and event-log audit (`Logging.cs`, `RotatingLog.cs`), host (`Program.cs`, `AgentWorker.cs`) |
-| `tests/ShadowAgent.Tests/` | xUnit: pipe framing and messages, agent frames, configuration, the connection loop under a manual clock and a scripted socket, and an integration test against the real Core |
+| `src/Shadow.Pipe/` | Class library, `net10.0`, no WinForms / ASP.NET: the tray <-> service pipe contract of docs/13 3.1-3.2 (message records, 4-byte little-endian framing with the 8 MiB limit, fixed-schema serialisation) and the tray's connect-and-check helper (`PipeClient.cs`, Windows-only). The tray can take it later by `ProjectReference` |
+| `src/ShadowAgent/` | The service: configuration and DPAPI token (`AgentConfig.cs`), agent channel frames (`AgentFrames.cs`), the connection loop (`AgentLink.cs`), reconnect timing (`ReconnectPolicy.cs`), rotating file log and event-log audit (`Logging.cs`, `RotatingLog.cs`), host (`Program.cs`, `AgentWorker.cs`), pipe server and its security (`PipeServer.cs`, `PipeAcl.cs`, `PipeClientCheck.cs`, `ConsoleSession.cs`, `PipeNative.cs`) |
+| `tests/ShadowAgent.Tests/` | xUnit: pipe framing and messages, agent frames, configuration, the connection loop under a manual clock and a scripted socket, an integration test against the real Core, and pipe security on real named pipes (`PipeSecurityTests`) |
 | `tests/core-harness/agent-core.mts` | Starts the real `core/src` agent channel on 127.0.0.1 for the integration test |
 
 The agent channel frames (`agent_hello`, `agent_welcome`, `ping`/`pong`,
@@ -82,6 +84,59 @@ token) and checks hello -> welcome, ping -> pong, `agent_bye`, a wrong token
   bodies; `AgentToken.ToString()` is `AgentToken(***)` and the tests check
   every log line and audit entry of every scenario for the token.
 
+## Pipe security (T14.5, docs/13 3.1 and 8.4)
+
+- **Pipe.** `\\.\pipe\ShadowAssistant.Agent`, created with
+  `CreateNamedPipe`: byte mode, one instance (a second tray gets "pipe busy"),
+  `PIPE_REJECT_REMOTE_CLIENTS` and `FILE_FLAG_FIRST_PIPE_INSTANCE` (if another
+  process holds the name, the service does not join its pipe; it logs and
+  tries again every 5 s). Between two clients the instance is disconnected
+  and reused, so the name stays held.
+- **ACL** (`PipeAcl`), protected, owner the service: deny NETWORK; service SID
+  full; the active console user read/write (no `CreateNewInstance`); nobody
+  else. With no user at the console only the service is in it.
+- **Console user** (`IConsoleSessionSource`, `WtsConsoleSessionSource`):
+  `WTSGetActiveConsoleSessionId`, the session must be active, its user and
+  domain names are looked up to a SID (`WTSQueryUserToken` would need
+  `SeTcbPrivilege`). The server compares it every 5 s with the user its ACL
+  was built for; on a change (sign-out, user switch; a lock is no change) it
+  closes the connection and creates the pipe again.
+  `PipeServer.NotifyConsoleChanged()` does the same at once (for the session
+  events of T14.4).
+- **Client check** before anything is read (`PipeClientVerifier`): the token
+  read by impersonation (the tray connects at identification level) must be
+  the console user's and in the console session;
+  `GetNamedPipeClientSessionId` must be the console session; the image of
+  `GetNamedPipeClientProcessId` must be an installed tray: the path Windows
+  recorded when the process started (NT form, compared as a string,
+  case-insensitive) equals `ShadowTray.exe` next to the service or in any
+  `releases\<version>\` (an old tray still runs from its release folder
+  right after an update). Strings on purpose, not "the file the path opens
+  now": the recorded path is fixed at process start, while a user can
+  retarget a junction of their own afterwards. The image
+  path is read with `QueryFullProcessImageName`, or, when the service account
+  may not open the user's process, with
+  `NtQuerySystemInformation(SystemProcessIdInformation)`, which needs no
+  handle; so docs/13 8.4's pipe-secret fallback is not needed. This step is
+  defence in depth: code already running as the console user can inject into
+  the real tray; the boundary is the token check and the ACL. A refused
+  client (also one whose inspection failed) is disconnected, logged and
+  written to the event log (1003).
+- **Server check** (tray side, `PipeClient.ConnectAsync` +
+  `InstalledServiceCheck`): after connecting and before writing, the pipe's
+  owner must be the service SID (`NT SERVICE\ShadowAgent`) and
+  `GetNamedPipeServerProcessId` must be the process the service control
+  manager reports for `ShadowAgent`; otherwise the pipe is closed and
+  `PipeServerRejectedException` says why.
+- **Tests** (`PipeSecurityTests`, real pipes in the test process, no service
+  installed): exact ACL content on the live pipe, remote clients refused by
+  the pipe mode (through `\\<this machine>\pipe\`, skipped with a note when
+  the Server service is not reachable), wrong image, other session, other
+  user, not the console user, nobody at the console, second client, console
+  change by notification and by polling, a notification without a change
+  keeps the tray, name squatting, failed server check, a junction retargeted
+  to the installation folder.
+
 ## Not verified
 
 - The service has not been installed on a machine yet: `install-agent.ps1` and
@@ -91,3 +146,8 @@ token) and checks hello -> welcome, ping -> pong, `agent_bye`, a wrong token
   file.
 - That the SCM, `sc sidtype restricted` and the image path behave as expected
   with the `current` junction (docs/13 6.4 "Not verified").
+- The pipe checks as the real service account: that `NT SERVICE\ShadowAgent`
+  can query the console session's user name, look it up and read an
+  identification-level client token, and that the image lookup without a
+  process handle works from that account (the tests run as the signed-in
+  user).

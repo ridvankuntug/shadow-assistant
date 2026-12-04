@@ -107,14 +107,20 @@ function New-ExactAcl([object[]] $Grants, [switch] $Directory) {
     return $acl
 }
 
-# Why $Acl is not exactly $Grants (owner, protection, every ACE), or $null when it is. Pure.
+# Why $Acl is not exactly $Grants, or $null when it is. Pure. Exact means: owner, protection,
+# and per granted SID exactly one allow entry whose rights equal the grant (no more, no fewer)
+# and whose inheritance and propagation flags are what New-ExactAcl writes for it (folder:
+# ContainerInherit+ObjectInherit, or None for -ThisFolderOnly; file: None; propagation None).
+# Whether the ACL is a folder's is read from its type (DirectorySecurity), as Get-Acl returns it.
 function Get-AclMismatch($Acl, [object[]] $Grants) {
     $owner = $Acl.GetOwner([Security.Principal.SecurityIdentifier])
     if ($null -eq $owner -or @($AdminsSid, $SystemSid) -notcontains $owner.Value) {
         return "owner is $owner, not Administrators or SYSTEM"
     }
     if (-not $Acl.AreAccessRulesProtected) { return 'inheritance from the parent is not disabled' }
-    # SYNCHRONIZE is added by the system to file rights; it grants nothing on its own.
+    $isDirectory = $Acl -is [Security.AccessControl.DirectorySecurity]
+    # SYNCHRONIZE is added by the system to file rights; it grants nothing on its own, so it is
+    # left out on both sides.
     $sync = [int][Security.AccessControl.FileSystemRights]::Synchronize
     $seen = @{}
     foreach ($rule in $Acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
@@ -123,9 +129,19 @@ function Get-AclMismatch($Acl, [object[]] $Grants) {
         if ($rule.AccessControlType -ne 'Allow') { return "deny entry for $sid" }
         $grant = @($Grants | Where-Object { $_.Sid -eq $sid })
         if ($grant.Count -eq 0) { return "entry for $sid, which is not in the allow-list" }
-        $extra = [int]$rule.FileSystemRights -band -bnot ([int]$grant[0].Rights -bor $sync)
-        if ($extra) { return "entry for $sid has more rights than $($grant[0].Rights)" }
+        if ($seen.ContainsKey($sid)) { return "more than one entry for $sid" }
         $seen[$sid] = $true
+        $have = [int]$rule.FileSystemRights -band -bnot $sync
+        $want = [int]$grant[0].Rights -band -bnot $sync
+        if ($have -band -bnot $want) { return "entry for $sid has more rights than $($grant[0].Rights) ($($rule.FileSystemRights))" }
+        if ($want -band -bnot $have) { return "entry for $sid has fewer rights than $($grant[0].Rights) ($($rule.FileSystemRights))" }
+        $inherit = if ($isDirectory -and $grant[0].Inherit) { 'ContainerInherit, ObjectInherit' } else { 'None' }
+        if ($rule.InheritanceFlags -ne [Security.AccessControl.InheritanceFlags]$inherit) {
+            return "entry for $sid has inheritance flags $($rule.InheritanceFlags), not $inherit"
+        }
+        if ($rule.PropagationFlags -ne [Security.AccessControl.PropagationFlags]::None) {
+            return "entry for $sid has propagation flags $($rule.PropagationFlags), not None"
+        }
     }
     foreach ($g in $Grants) {
         if (-not $seen.ContainsKey($g.Sid)) { return "no entry for $($g.Sid)" }

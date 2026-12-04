@@ -91,7 +91,74 @@ Test 'mismatch: a deny entry, a missing grant' {
     Assert ((Get-AclMismatch $acl $fileGrants) -like "no entry for $svcSid") 'missing grant accepted'
 }
 
+Test 'mismatch: fewer rights than granted' {
+    $acl = New-ExactAcl -Grants $fileGrants
+    $wider = $full + @(New-AclGrant $svcSid ReadAndExecute)
+    Assert ((Get-AclMismatch $acl $wider) -like "*$svcSid has fewer rights*") 'missing rights accepted'
+}
+
+Test 'mismatch: an inheriting entry where this-folder-only is expected, and the reverse' {
+    $inheriting = $full + @(New-AclGrant $svcSid ReadAndExecute)
+    $acl = New-ExactAcl -Grants $inheriting -Directory
+    Assert ((Get-AclMismatch $acl $dirGrants) -like "*$svcSid has inheritance flags ContainerInherit, ObjectInherit*") 'inheriting entry accepted'
+    $acl = New-ExactAcl -Grants $dirGrants -Directory
+    Assert ((Get-AclMismatch $acl $inheriting) -like "*$svcSid has inheritance flags None*") 'this-folder-only entry accepted'
+}
+
+Test 'mismatch: only-container or only-object inheritance on a folder' {
+    foreach ($flags in @('ContainerInherit', 'ObjectInherit')) {
+        $acl = New-ExactAcl -Grants $dirGrants -Directory
+        $acl.PurgeAccessRules([Security.Principal.SecurityIdentifier]::new($AdminsSid))
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            [Security.Principal.SecurityIdentifier]::new($AdminsSid), 'FullControl', $flags, 'None', 'Allow'))
+        Assert ((Get-AclMismatch $acl $dirGrants) -like "*$AdminsSid has inheritance flags $flags*") "$flags accepted"
+    }
+}
+
+Test 'mismatch: propagation flags' {
+    foreach ($propagation in @('InheritOnly', 'NoPropagateInherit')) {
+        $acl = New-ExactAcl -Grants $dirGrants -Directory
+        $acl.PurgeAccessRules([Security.Principal.SecurityIdentifier]::new($AdminsSid))
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            [Security.Principal.SecurityIdentifier]::new($AdminsSid), 'FullControl', 'ContainerInherit, ObjectInherit', $propagation, 'Allow'))
+        Assert ((Get-AclMismatch $acl $dirGrants) -like "*$AdminsSid has propagation flags $propagation*") "$propagation accepted"
+    }
+}
+
+Test 'mismatch: a second entry for a granted principal' {
+    $acl = New-ExactAcl -Grants $dirGrants -Directory
+    # Same SID again, inherit-only with full control: the folder's children would get it. SDDL, because
+    # AddAccessRule merges entries of one SID; a DACL on disk can hold both.
+    $acl.SetSecurityDescriptorSddlForm($acl.GetSecurityDescriptorSddlForm('All') + "(A;OICIIO;FA;;;$svcSid)")
+    Assert (@($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -eq $svcSid }).Count -eq 2) 'setup: not two entries'
+    Assert ((Get-AclMismatch $acl $dirGrants) -like "more than one entry for $svcSid") 'second entry accepted'
+}
+
 # ------------------------------------------------------------------ writing replaces the DACL
+
+Test 'written folder and file ACLs read back exactly (only the owner differs without elevation)' {
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ('shadow-acl-test-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $dir | Out-Null
+    $file = Join-Path $dir 'agent.token'
+    [IO.File]::WriteAllBytes($file, [byte[]](1, 2, 3))
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    try {
+        foreach ($case in @(
+                @{ Path = $file; Grants = $fileGrants + @(New-AclGrant $me FullControl); Directory = $false },
+                @{ Path = $dir; Grants = $dirGrants + @(New-AclGrant $me FullControl); Directory = $true })) {
+            $acl = New-ExactAcl -Grants $case.Grants -Directory:$case.Directory
+            $acl.SetOwner([Security.Principal.SecurityIdentifier]::new($me))
+            Set-Acl -LiteralPath $case.Path -AclObject $acl
+            $back = Get-Acl -LiteralPath $case.Path
+            Assert (($back -is [Security.AccessControl.DirectorySecurity]) -eq $case.Directory) "type of $($case.Path)"
+            # Setting the owner to Administrators needs elevation; check everything else.
+            $back.SetOwner([Security.Principal.SecurityIdentifier]::new($AdminsSid))
+            $why = Get-AclMismatch $back $case.Grants
+            Assert ($null -eq $why) "$($case.Path): $why"
+        }
+    }
+    finally { Remove-Item -LiteralPath $dir -Recurse -Force }
+}
 
 Test 'writing the ACL drops an explicit entry of a principal that is not granted' {
     $dir = Join-Path ([IO.Path]::GetTempPath()) ('shadow-acl-test-' + [Guid]::NewGuid().ToString('N'))

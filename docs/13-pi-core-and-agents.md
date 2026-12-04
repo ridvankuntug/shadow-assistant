@@ -1249,7 +1249,9 @@ security test).
 **Not verified.**
 
 - `PROCESS_QUERY_LIMITED_INFORMATION` on a user process from a virtual service
-  account (decides 8.4 step 2).
+  account (decides 8.4 step 2). Since T14.5 it no longer decides it: when the
+  handle is refused, the image path is read without one (progress log
+  2026-12-04).
 - `SetSuspendState` / `InitiateShutdown` from a service with only
   `SeShutdownPrivilege` under a restricted SID.
 - Event-log source registration by the installer.
@@ -1413,3 +1415,24 @@ that uses it.
   `connecting`; a missing or bad configuration keeps the service running and
   re-reads it every 60 s instead of exiting into the recovery loop. Tested
   against the real agent channel on loopback; not yet installed on a PC.
+- 2026-12-04: T14.5 built (`deploy/windows/agent/`, README "Pipe security"):
+  the pipe server class (`CreateNamedPipe` with `PIPE_REJECT_REMOTE_CLIENTS`,
+  `FILE_FLAG_FIRST_PIPE_INSTANCE`, one instance reused between clients), the
+  ACL of 8.4 plus a deny for NETWORK, the client check of 8.4 and the tray's
+  server check in `Shadow.Pipe` (`PipeClient`). Choices not fixed above: the
+  console user comes from WTS (session state, user and domain name -> SID)
+  behind an interface, checked every 5 s and on `NotifyConsoleChanged()` (the
+  hook for T14.4's session events, which recreates the pipe only if the
+  console user really changed); 8.4 step 2 compares the recorded image path
+  as a string with the tray next to the service or in any kept
+  `releases\<version>\` (so an old tray right after an update still gets its
+  `pipe_welcome`; never "the file the recorded path opens now", which a
+  user's junction retargeted after the start could redirect; defence in
+  depth only, the boundary is step 1 and
+  the ACL), and reads the image with `NtQuerySystemInformation`
+  (`SystemProcessIdInformation`) when the service may not open the process,
+  so the per-boot pipe secret is not built; the tray's server check is pipe
+  owner = service SID and server PID = the SCM's PID of `ShadowAgent`. The
+  service does not open the pipe yet (no message handling before T14.4).
+  Tested on real pipes in one process (30 tests); not run as the service
+  account.
