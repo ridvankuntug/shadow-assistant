@@ -188,10 +188,13 @@ public sealed class TrayIntegrationTests : IAsyncDisposable
         await tray.SendAsync(new PipeTrayState(new PcDesktopState(true, false, true)));
         await WaitFrameAsync(s, "agent_state", e => IsState(e, "active", true, locked: true) && e.GetProperty("pc").GetProperty("gameMode").GetBoolean(), "pc from tray_state");
 
-        // Unknown and unhandled messages are logged and dropped; the connection stays.
+        // Unknown messages are logged and dropped; the connection stays. A development switch
+        // without a development Core in agent.json is refused without asking the Pi.
         await tray.Writer.WriteAsync(System.Text.Encoding.UTF8.GetBytes("""{"type":"tray_teleport"}"""));
         await tray.SendAsync(new PipeDevSwitch(true));
-        await Wait.UntilAsync(() => _log.Lines.Any(l => l.Contains("unknown type tray_teleport")) && _log.Lines.Any(l => l.Contains("dev_switch is not handled")), "dropped");
+        Assert.Equal(new PipeDevSwitchResult(true, false, "not_configured"), await tray.NextAsync<PipeDevSwitchResult>());
+        await Wait.UntilAsync(() => _log.Lines.Any(l => l.Contains("unknown type tray_teleport")), "dropped");
+        Assert.Empty(Frames(s, "agent_mode"));
         Assert.NotNull(_worker.Tray!.Tray);
 
         // The tray leaves: tray false, pc null.
@@ -350,5 +353,76 @@ public sealed class TrayIntegrationTests : IAsyncDisposable
         Assert.Empty(tray.All.OfType<PipePcRequest>());
         await tray.EndedAsync(); // and the pipe server dropped it
         Assert.Empty(tray.All.OfType<PipePcRequest>());
+    }
+    /// <summary>agent.json with a development Core on loopback (read when the worker starts).</summary>
+    private void WithDevCore() =>
+        File.WriteAllText(new AgentPaths(_dir).SettingsFile, """{"pi":{"host":"192.0.2.10","port":8700},"dev":{"port":8710}}""");
+
+    /// <summary>Tray attached, switch turned on, Pi acked, development Core welcomed: returns the tray and the development socket.</summary>
+    private async Task<(FakeTray Tray, FakeSocket Dev)> SwitchOnAsync(FakeSocket pi)
+    {
+        var tray = await AttachAsync();
+        await tray.NextAsync<PipeLink>();
+        await WaitFrameAsync(pi, "agent_state", e => IsState(e, "active", true), "tray attached");
+
+        await tray.SendAsync(new PipeDevSwitch(true));
+        await WaitFrameAsync(pi, "agent_mode", e => e.GetProperty("mode").GetString() == "dev", "agent_mode");
+        Assert.Empty(tray.All.OfType<PipeDevSwitchResult>()); // nothing before the Pi answers
+        var id = Frames(pi, "agent_mode").Single().GetProperty("requestId").GetString();
+        pi.PushText($$"""{"type":"agent_mode_ack","requestId":"{{id}}"}""");
+        Assert.Equal(new PipeDevSwitchResult(true, true), await tray.NextAsync<PipeDevSwitchResult>());
+
+        await Wait.UntilAsync(() => pi.Closes.Contains((4000, "dev_mode")), "Pi closed with 4000");
+        await Wait.UntilAsync(() => _sockets.Count == 2 && !_sockets[1].Sent.IsEmpty, "hello to the development Core");
+        var dev = _sockets[1];
+        Assert.Equal(new Uri("ws://127.0.0.1:8710/agent"), dev.ConnectedTo);
+        dev.PushText("""{"type":"agent_welcome","agentProtocol":1,"version":"0.2.61","role":"dev"}""");
+        await Wait.UntilAsync(() => tray.All.Contains(new PipeLink(LinkPi.Connected, LinkTarget.Dev)), "tray sees the development link");
+        return (tray, dev);
+    }
+
+    [Fact]
+    public async Task Dev_switch_asks_the_Pi_first_switches_after_the_ack_and_returns_when_the_tray_leaves()
+    {
+        WithDevCore();
+        var pi = await StartAsync();
+        var (tray, dev) = await SwitchOnAsync(pi);
+
+        await tray.DisposeAsync();
+        await Wait.UntilAsync(() => dev.Closes.Contains((1000, "back_to_pi")), "development session closed");
+        await Wait.UntilAsync(() => _sockets.Count == 3 && !_sockets[2].Sent.IsEmpty, "hello to the Pi");
+        Assert.Equal(new Uri("ws://192.0.2.10:8700/agent"), _sockets[2].ConnectedTo);
+        Assert.True(IsState(Frames(_sockets[2], "agent_hello").Single().GetProperty("state"), "active", false));
+        Assert.False(_worker.Link!.DevMode);
+    }
+
+    [Fact]
+    public async Task Dev_switch_off_and_a_sign_out_both_return_to_the_Pi()
+    {
+        WithDevCore();
+        var pi = await StartAsync();
+        var (tray, dev) = await SwitchOnAsync(pi);
+
+        await tray.SendAsync(new PipeDevSwitch(false));
+        Assert.Equal(new PipeDevSwitchResult(false, true), await tray.NextAsync<PipeDevSwitchResult>());
+        await Wait.UntilAsync(() => _sockets.Count == 3 && !_sockets[2].Sent.IsEmpty, "hello to the Pi");
+        Assert.Equal(new Uri("ws://192.0.2.10:8700/agent"), _sockets[2].ConnectedTo);
+        _sockets[2].PushText("""{"type":"agent_welcome","agentProtocol":1,"version":"0.2.61","role":"prod"}""");
+        await Wait.UntilAsync(() => tray.All.Count(m => m.Equals(new PipeLink(LinkPi.Connected, LinkTarget.Pi))) >= 2, "tray sees the Pi again");
+
+        // On again, then the user signs out: back to the Pi without the tray asking.
+        await tray.SendAsync(new PipeDevSwitch(true));
+        await WaitFrameAsync(_sockets[2], "agent_mode", _ => true, "second agent_mode");
+        var id = Frames(_sockets[2], "agent_mode").Single().GetProperty("requestId").GetString();
+        _sockets[2].PushText($$"""{"type":"agent_mode_ack","requestId":"{{id}}"}""");
+        await Wait.UntilAsync(() => tray.All.OfType<PipeDevSwitchResult>().Count() == 3, "result of the second switch-on");
+        Assert.Equal(new PipeDevSwitchResult(true, true), tray.All.OfType<PipeDevSwitchResult>().Last());
+        await Wait.UntilAsync(() => _sockets.Count == 4 && !_sockets[3].Sent.IsEmpty, "hello to the development Core");
+
+        _console.Session = null;
+        _events.Raise(new SessionChange(6, MySession));
+        await Wait.UntilAsync(() => _sockets.Count == 5 && !_sockets[4].Sent.IsEmpty, "hello to the Pi after sign-out");
+        Assert.Equal(new Uri("ws://192.0.2.10:8700/agent"), _sockets[4].ConnectedTo);
+        Assert.True(IsState(Frames(_sockets[4], "agent_hello").Single().GetProperty("state"), "none", false));
     }
 }

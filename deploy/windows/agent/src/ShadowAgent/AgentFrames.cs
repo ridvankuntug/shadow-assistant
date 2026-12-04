@@ -52,6 +52,9 @@ public abstract record AgentInbound
     /// <summary>A <c>pc_request</c> with a usable <c>requestId</c> that failed §8.5: answered <c>rejected</c>, nothing runs.</summary>
     public sealed record PcRejected(string RequestId, string Reason) : AgentInbound;
 
+    /// <summary><c>agent_mode_ack</c>: the Core recorded the development switch (docs/13 §2.3).</summary>
+    public sealed record ModeAck(string RequestId) : AgentInbound;
+
     /// <summary>A type this release does not handle (unknown frames are ignored, docs/13 §1.9).</summary>
     public sealed record Ignored(string Type) : AgentInbound;
 
@@ -103,6 +106,14 @@ public static class AgentFrames
     {
         w.WriteString("type", "agent_bye");
         w.WriteString("reason", reason);
+    });
+
+    /// <summary><c>agent_mode</c> (docs/13 §2.3): announces the development switch; the only mode is <c>dev</c>.</summary>
+    public static string Mode(string requestId) => Write(w =>
+    {
+        w.WriteString("type", "agent_mode");
+        w.WriteString("requestId", requestId);
+        w.WriteString("mode", "dev");
     });
 
     /// <summary><c>pc_response</c> (docs/13 §1.7); <c>data</c> only when present.</summary>
@@ -198,6 +209,10 @@ public static class AgentFrames
                 }
                 case "pc_request":
                     return PcCommandRules.Check(o);
+                case "agent_mode_ack":
+                    return ShortString(o, "requestId", 128) is { Length: > 0 } ackId
+                        ? new AgentInbound.ModeAck(ackId)
+                        : new AgentInbound.Invalid("agent_mode_ack: invalid requestId");
                 default:
                     return new AgentInbound.Ignored(type.Length <= MaxShortChars ? type : type[..MaxShortChars] + "…");
             }

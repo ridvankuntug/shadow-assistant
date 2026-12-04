@@ -420,6 +420,31 @@ until the service returns. If the PC really goes off while the switch is on, the
 Pi still shows `dev`: manual wake stays available (P2), only the suggestion is
 hidden.
 
+**Built (T14.7, 2026-12-04).** Choices the steps above leave open, taken in the
+safe direction:
+
+- The development Core's address is `agent.json` `dev.port`; the host is always
+  `127.0.0.1` (1.2). No `dev.port`: `dev_switch_result` `code:"not_configured"`,
+  the Pi is not asked. A bad `dev` section only turns the switch off.
+- Other result codes besides `no_ack` (3.2, additive): `no_session` (no user at
+  the console, or no tray attached in the console session), `failed` (an error
+  in the service). No Pi session at all is `no_ack` (the Pi did not
+  acknowledge; O5 says the tray should not send then anyway).
+- A **late ack** (after the 5 s, or after the tray that asked left) means the
+  Pi holds `dev` while the service stays on the Pi; only a new hello ends it, so
+  the service closes the Pi session (1000 `mode_reset`) and reconnects at once.
+- There is no "mode back" frame: step 5 is the reconnect alone. The development
+  session closes with 1000 `back_to_pi` (no `agent_bye`). The return also cuts
+  a backoff or 5 min refusal wait of the development Core short.
+- "Session ended" = the PC report shows no console session or no attached tray
+  (sign-out, user change); a lock is no change. The switch lives in the
+  service's memory: a service restart starts on the Pi.
+- `link.target` is `dev` from the ack on, also while the development Core is
+  still being reached (or refuses), so the tray shows the switch (T16.4).
+- If the development Core is not running, the service keeps retrying loopback
+  with the normal backoff while the Pi shows `dev`, until the switch is turned
+  off, the tray leaves or the session ends (open question, see below).
+
 ### 2.4 Protocol to clients (T13.4)
 
 New client frame, feature `pc_status` (additive, protocol stays 1):
@@ -1330,7 +1355,12 @@ security test).
 
 ### Open questions
 
-None at the time of writing; new ones are added here.
+- **T14.7 (2026-12-04): development Core not reachable while the switch is on.**
+  2.3 lists only switch off / tray gone / session end as the way back, so the
+  service keeps trying the loopback `/agent` and the Pi keeps `dev` (PC tools
+  hidden, speech off) for as long as the development Core is down or refuses.
+  Alternative: return to the Pi on its own after N failed attempts. Not built;
+  the user decides.
 
 ## Not verified (summary)
 
@@ -1489,3 +1519,12 @@ that uses it.
   which side to update and adds one warning per connection on
   `version_base`. Core: no change (its `agent_welcome` already carries
   `version` and `warnings`).
+- 2026-12-04: T14.7 built (`deploy/windows/agent/`, README "Development
+  switch"; 2.3 "Built"): `dev_switch` from the tray -> `agent_mode` `dev` on the
+  welcomed Pi session -> with the matching ack within 5 s close 4000
+  `dev_mode` and connect to `ws://127.0.0.1:<dev.port>/agent` at once; no ack:
+  `no_ack`, no switch. Back to the Pi on switch off, the tray leaving, or a PC
+  report without a console session or tray; a late ack renews the Pi session.
+  Core: no change (`agent_mode` / `agent_mode_ack` and the kept `dev` were
+  there since T13.1); checked end to end against the real `AgentChannel` in
+  the integration test. Not run against a real development Core.

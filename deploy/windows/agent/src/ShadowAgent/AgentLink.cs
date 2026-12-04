@@ -7,21 +7,26 @@ namespace ShadowAgent;
 /// State of the agent channel as the tray will see it (docs/13 §3.2 <c>link</c>): phase, which
 /// Core answered (<c>role</c> of <c>agent_welcome</c>) and its warnings.
 /// </summary>
-public sealed record AgentLinkStatus(LinkPi Pi, string? Role, IReadOnlyList<string> Warnings, DateTimeOffset? ConnectedSince, string? CoreVersion)
+/// <param name="Dev">The channel points at the development Core (development switch on, docs/13 §2.3).</param>
+public sealed record AgentLinkStatus(LinkPi Pi, string? Role, IReadOnlyList<string> Warnings, DateTimeOffset? ConnectedSince, string? CoreVersion, bool Dev = false)
 {
     public static readonly AgentLinkStatus Initial = new(LinkPi.Connecting, null, [], null, null);
 
-    /// <summary><c>dev</c> only when a development Core welcomed us; otherwise the Pi.</summary>
-    public LinkTarget Target => Role == "dev" ? LinkTarget.Dev : LinkTarget.Pi;
+    /// <summary>
+    /// <c>dev</c> while the development switch is on (also while still connecting to the
+    /// development Core, so the tray shows the switch, T16.4) or when a development Core
+    /// welcomed us; otherwise the Pi.
+    /// </summary>
+    public LinkTarget Target => Dev || Role == "dev" ? LinkTarget.Dev : LinkTarget.Pi;
 
     /// <summary>The pipe <c>link</c> message for this state (sent by T14.5).</summary>
     public PipeLink ToPipeLink() => new(Pi, Target, Warnings.Count > 0 ? Warnings : null);
 
     public bool Equals(AgentLinkStatus? other) =>
         other is not null && Pi == other.Pi && Role == other.Role && ConnectedSince == other.ConnectedSince &&
-        CoreVersion == other.CoreVersion && Warnings.SequenceEqual(other.Warnings);
+        CoreVersion == other.CoreVersion && Dev == other.Dev && Warnings.SequenceEqual(other.Warnings);
 
-    public override int GetHashCode() => HashCode.Combine(Pi, Role, ConnectedSince, CoreVersion, Warnings.Count);
+    public override int GetHashCode() => HashCode.Combine(Pi, Role, ConnectedSince, CoreVersion, Dev, Warnings.Count);
 }
 
 /// <summary>Entries of the Windows event log (docs/13 §8.6): channel connect / drop / reject only.</summary>
@@ -69,6 +74,8 @@ public sealed class AgentLinkOptions
     /// <summary>Bound of every send, and of each step of the goodbye on stop.</summary>
     public TimeSpan SendTimeout { get; init; } = TimeSpan.FromSeconds(5);
     public TimeSpan ByeTimeout { get; init; } = TimeSpan.FromSeconds(2);
+    /// <summary>docs/13 §2.3: no <c>agent_mode_ack</c> within this time and the service does not switch.</summary>
+    public TimeSpan ModeAckTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
     /// <summary>Only the integration test changes this, to see the Core's 4400 end to end.</summary>
     internal int AgentProtocol { get; init; } = AgentFrames.Protocol;
@@ -81,6 +88,22 @@ public sealed class AgentLinkOptions
 /// under a fake clock in tests.
 /// </summary>
 /// <remarks>
+/// <para>
+/// Development switch (docs/13 §2.3, T14.7): <see cref="EnterDevAsync"/> sends
+/// <c>agent_mode</c> on the welcomed Pi session and, only when the matching
+/// <c>agent_mode_ack</c> arrives within <see cref="AgentLinkOptions.ModeAckTimeout"/>, points the
+/// link at the development Core: the Pi session closes with 4000 <c>dev_mode</c> and the next
+/// session goes to the loopback endpoint at once. <see cref="ReturnToPi"/> points it back; the
+/// development session closes and the next hello to the Pi ends <c>dev</c> there (the Pi keeps
+/// <c>dev</c> until a new agent's hello, whatever the close code). The target is kept in memory
+/// only: a service restart always starts on the Pi.
+/// </para>
+/// <para>
+/// An <c>agent_mode_ack</c> that arrives on a Pi session with no switch waiting for it (it came
+/// after the 5 s, or after the switch request was given up) means the Pi holds <c>dev</c> while
+/// the service stays on the Pi, and only a new hello ends that: the session is closed and the
+/// link reconnects to the Pi at once.
+/// </para>
 /// 4409 (<c>replaced</c>): the Core accepted another agent with the same token after us. One
 /// service per PC means that is a second machine or a stray test agent, not our own reconnect
 /// (a reconnect of ours replaces a socket we already gave up). Reconnecting at once would make
@@ -104,6 +127,17 @@ public sealed class AgentLink
         Replaced,
         /// <summary>We said goodbye with a reason other than stopping (a power action).</summary>
         Goodbye,
+        /// <summary>The target changed (development switch) or the Pi's <c>dev</c> had to be reset: connect again at once.</summary>
+        Switched,
+    }
+
+    /// <summary>One <c>agent_mode</c> waiting for its ack on <see cref="Socket"/>.</summary>
+    private sealed class PendingMode(string id, IAgentSocket socket, Uri dev)
+    {
+        public string Id { get; } = id;
+        public IAgentSocket Socket { get; } = socket;
+        public Uri Dev { get; } = dev;
+        public TaskCompletionSource<bool> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     private readonly record struct SessionEnd(EndKind Kind, string Why, TimeSpan ConnectedFor = default);
@@ -127,6 +161,15 @@ public sealed class AgentLink
     // The last report sent on the live session (hello or agent_state). Guarded by _send.
     private AgentStateReport? _stateSent;
     private CancellationToken _stop;
+    // Development switch, all guarded by _gate. _devTarget: null = the Pi. _retarget is
+    // cancelled (and replaced) whenever the target changes or the Pi session must be renewed;
+    // each session and the wait after it watch the token they started with.
+    private Uri? _devTarget;
+    private CancellationTokenSource _retarget = new();
+    private bool _liveWelcomed;
+    private bool _liveDev;
+    private PendingMode? _mode;
+    private long _modeSeq;
 
     public AgentLink(AgentLinkOptions opts, IAgentSocketFactory sockets, TimeProvider time, Func<double> random, ILogger log, IAuditLog audit)
     {
@@ -143,6 +186,12 @@ public sealed class AgentLink
         get { lock (_gate) return _status; }
     }
 
+    /// <summary>True while the development switch is on (the link targets the development Core).</summary>
+    public bool DevMode
+    {
+        get { lock (_gate) return _devTarget is not null; }
+    }
+
     /// <summary>Raised on every status change, on the link's own thread. A throwing handler is logged and ignored.</summary>
     public event Action<AgentLinkStatus>? StatusChanged;
 
@@ -153,7 +202,16 @@ public sealed class AgentLink
         var attempt = 0;
         while (!stop.IsCancellationRequested)
         {
-            var end = await SessionAsync(stop).ConfigureAwait(false);
+            Uri endpoint;
+            bool dev;
+            CancellationToken retarget;
+            lock (_gate)
+            {
+                endpoint = _devTarget ?? _opts.Endpoint;
+                dev = _devTarget is not null;
+                retarget = _retarget.Token;
+            }
+            var end = await SessionAsync(endpoint, dev, retarget, stop).ConfigureAwait(false);
             if (end.Kind == EndKind.Stopped || stop.IsCancellationRequested) break;
 
             TimeSpan delay;
@@ -164,21 +222,28 @@ public sealed class AgentLink
                     delay = ReconnectPolicy.RefusedRetry;
                     _log.LogWarning("Core refused the agent ({Why}); retrying every {Minutes} min", end.Why, delay.TotalMinutes);
                     _audit.Write(AuditEvent.Rejected, $"Core refused the agent channel ({end.Why}); retry in {delay.TotalMinutes:0} min");
-                    SetStatus(_ => AgentLinkStatus.Initial with { Pi = LinkPi.Rejected });
+                    SetStatus(_ => Idle(LinkPi.Rejected));
                     break;
                 case EndKind.Goodbye:
                     attempt = 0;
                     delay = _opts.AfterGoodbye;
                     _log.LogInformation("agent channel closed for {Why} (agent_bye sent); reconnecting in {Seconds:0} s", end.Why, delay.TotalSeconds);
                     _audit.Write(AuditEvent.Dropped, $"agent channel closed by the service (agent_bye {end.Why})");
-                    SetStatus(_ => AgentLinkStatus.Initial);
+                    SetStatus(_ => Idle());
+                    break;
+                case EndKind.Switched:
+                    attempt = 0;
+                    delay = TimeSpan.Zero;
+                    _log.LogInformation("agent channel to {Endpoint} closed: {Why}; connecting to {Next}", endpoint, end.Why, DevMode ? "the development Core" : "the Pi");
+                    _audit.Write(AuditEvent.Dropped, $"agent channel closed by the service ({end.Why})");
+                    SetStatus(_ => Idle());
                     break;
                 case EndKind.Replaced:
                     attempt = 0;
                     delay = ReconnectPolicy.RefusedRetry;
                     _log.LogWarning("another agent replaced this one on the Core (4409); retrying in {Minutes} min", delay.TotalMinutes);
                     _audit.Write(AuditEvent.Dropped, $"agent channel replaced by another agent (4409); retry in {delay.TotalMinutes:0} min");
-                    SetStatus(_ => AgentLinkStatus.Initial);
+                    SetStatus(_ => Idle());
                     break;
                 default:
                     if (end.Kind == EndKind.Dropped)
@@ -190,7 +255,7 @@ public sealed class AgentLink
                     // A refusal sticks until a welcome: a network error in between does not
                     // speed the 5 min rhythm up (docs/13 §1.4).
                     var rejected = Status.Pi == LinkPi.Rejected;
-                    if (!rejected) SetStatus(_ => AgentLinkStatus.Initial);
+                    if (!rejected) SetStatus(_ => Idle());
                     delay = rejected ? ReconnectPolicy.RefusedRetry : _policy.Delay(attempt);
                     if (!rejected) attempt++;
                     if (end.Kind == EndKind.Failed)
@@ -198,29 +263,51 @@ public sealed class AgentLink
                     break;
             }
 
+            if (delay > TimeSpan.Zero && retarget.IsCancellationRequested)
+            {
+                // The target changed while this session ended: the old wait (backoff, refusal) was for the old target.
+                attempt = 0;
+                delay = TimeSpan.Zero;
+                SetStatus(_ => Idle());
+            }
+            if (delay <= TimeSpan.Zero) continue;
+            using var wait = CancellationTokenSource.CreateLinkedTokenSource(stop, retarget);
             try
             {
-                await Task.Delay(delay, _time, stop).ConfigureAwait(false);
+                await Task.Delay(delay, _time, wait.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+                break;
             }
             catch (OperationCanceledException)
             {
-                break;
+                // The development switch moved the target during the wait: connect there now.
+                attempt = 0;
+                SetStatus(_ => Idle());
             }
         }
     }
 
-    private async Task<SessionEnd> SessionAsync(CancellationToken stop)
+    /// <summary>The not-connected status for the current target (<paramref name="pi"/> connecting or rejected).</summary>
+    private AgentLinkStatus Idle(LinkPi pi = LinkPi.Connecting) => AgentLinkStatus.Initial with { Pi = pi, Dev = DevMode };
+
+    private async Task<SessionEnd> SessionAsync(Uri endpoint, bool dev, CancellationToken retarget, CancellationToken stop)
     {
         using var socket = _sockets.Create();
         try
         {
             using var timeout = new CancellationTokenSource(_opts.ConnectTimeout, _time);
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(stop, timeout.Token);
-            await socket.ConnectAsync(_opts.Endpoint, linked.Token).ConfigureAwait(false);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(stop, timeout.Token, retarget);
+            await socket.ConnectAsync(endpoint, linked.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
         {
             return new SessionEnd(EndKind.Stopped, "stopping");
+        }
+        catch (OperationCanceledException) when (retarget.IsCancellationRequested)
+        {
+            return new SessionEnd(EndKind.Switched, "target changed while connecting");
         }
         catch (OperationCanceledException)
         {
@@ -252,6 +339,8 @@ public sealed class AgentLink
                 lock (_gate)
                 {
                     _live = socket;
+                    _liveWelcomed = false;
+                    _liveDev = dev;
                     _byeRequest = byeSignal;
                     _sessionEnded = sessionEnded;
                 }
@@ -272,6 +361,8 @@ public sealed class AgentLink
 
         var stopSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var stopReg = stop.Register(() => stopSignal.TrySetResult());
+        var retargetSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var retargetReg = retarget.Register(() => retargetSignal.TrySetResult());
 
         var welcomed = false;
         var connectedAt = DateTimeOffset.MinValue;
@@ -306,6 +397,11 @@ public sealed class AgentLink
                     timer = Task.CompletedTask;
                     first = byeSignal.Task;
                 }
+                else if (retarget.IsCancellationRequested)
+                {
+                    timer = Task.CompletedTask;
+                    first = retargetSignal.Task;
+                }
                 else if (remaining <= TimeSpan.Zero)
                 {
                     first = timer = Task.CompletedTask;
@@ -313,16 +409,17 @@ public sealed class AgentLink
                 else
                 {
                     timer = Task.Delay(remaining, _time, timerCts.Token);
-                    first = await Task.WhenAny(stopSignal.Task, byeSignal.Task, timer, receive).ConfigureAwait(false);
-                    // Same priority on a tie: stop, then a goodbye, then the watchdog, then a frame.
+                    first = await Task.WhenAny(stopSignal.Task, byeSignal.Task, retargetSignal.Task, timer, receive).ConfigureAwait(false);
+                    // Same priority on a tie: stop, then a goodbye, then a target change, then the watchdog, then a frame.
                     if (stop.IsCancellationRequested) first = stopSignal.Task;
                     else if (byeSignal.Task.IsCompleted) first = byeSignal.Task;
+                    else if (retarget.IsCancellationRequested) first = retargetSignal.Task;
                 }
                 timerCts.Cancel();
 
                 if (first == stopSignal.Task)
                 {
-                    await SayByeAsync(socket, welcomed, receive, ByeReason.Stopping).ConfigureAwait(false);
+                    await EndSessionAsync(socket, receive, welcomed ? ByeReason.Stopping : null, 1000, welcomed ? "bye" : "stopping").ConfigureAwait(false);
                     receive = null;
                     if (welcomed) _log.LogInformation("agent channel closed: service stopping (agent_bye sent)");
                     return new SessionEnd(EndKind.Stopped, "stopping");
@@ -330,9 +427,25 @@ public sealed class AgentLink
                 if (first == byeSignal.Task)
                 {
                     var reason = byeSignal.Task.Result;
-                    await SayByeAsync(socket, welcomed, receive, reason).ConfigureAwait(false);
+                    await EndSessionAsync(socket, receive, welcomed ? reason : null, 1000, welcomed ? "bye" : "stopping").ConfigureAwait(false);
                     receive = null;
                     return End(EndKind.Goodbye, reason);
+                }
+                if (first == retargetSignal.Task)
+                {
+                    // docs/13 §2.3 step 4: leaving the Pi for the development Core closes with
+                    // 4000 dev_mode. Every other case (back to the Pi, a reset of the Pi's dev,
+                    // a switch on and off again before this session noticed) closes plainly; the
+                    // next hello tells the Pi where the PC is.
+                    bool toDev;
+                    lock (_gate) toDev = _devTarget is not null;
+                    var (code, why) = !dev && toDev
+                        ? (AgentCloseCodes.DevMode, "dev_mode")
+                        : (1000, dev ? "back_to_pi" : "mode_reset");
+                    await EndSessionAsync(socket, receive, null, code, why).ConfigureAwait(false);
+                    receive = null;
+                    return End(EndKind.Switched, !dev && toDev ? "development switch on (4000 dev_mode)"
+                        : dev ? "development switch off" : "Pi session renewed to end its dev state");
                 }
                 if (first == timer)
                 {
@@ -390,20 +503,24 @@ public sealed class AgentLink
                                 $"protocol: the Core speaks agentProtocol {w.AgentProtocol}, this agent {_opts.AgentProtocol}; update the older side");
                         }
                         welcomed = true;
+                        lock (_gate)
+                        {
+                            if (ReferenceEquals(_live, socket)) _liveWelcomed = true;
+                        }
                         connectedAt = _time.GetUtcNow();
                         deadline = connectedAt + _opts.PingTimeout;
                         var warnings = w.Warnings.Count > 0 ? string.Join(",", w.Warnings) : "none";
                         _log.LogInformation("agent channel connected to {Endpoint} (role {Role}, Core {Version}, warnings {Warnings})",
-                            _opts.Endpoint, w.Role, w.Version, warnings);
+                            endpoint, w.Role, w.Version, warnings);
                         _audit.Write(AuditEvent.Connected,
-                            $"agent channel connected to {_opts.Endpoint} (role {w.Role}, Core {w.Version}, warnings {warnings})");
+                            $"agent channel connected to {endpoint} (role {w.Role}, Core {w.Version}, warnings {warnings})");
                         // M3 (docs/13 §6.1): another X.Y is accepted, never a refusal. One warning per
                         // welcomed session (a second welcome is ignored below), so a reconnect warns again.
                         if (w.Warnings.Contains(VersionBaseWarning))
                             _log.LogWarning("Core {CoreVersion} and agent {AgentVersion} differ in X.Y (version_base); the channel keeps working, update the older side",
                                 w.Version, _opts.Version);
                         // Logged first, then announced: a listener sees the change after the record of it.
-                        SetStatus(_ => new AgentLinkStatus(LinkPi.Connected, w.Role, w.Warnings, connectedAt, w.Version));
+                        SetStatus(_ => new AgentLinkStatus(LinkPi.Connected, w.Role, w.Warnings, connectedAt, w.Version, dev));
                         break;
                     case AgentInbound.Welcome:
                         _log.LogDebug("second agent_welcome ignored");
@@ -422,6 +539,11 @@ public sealed class AgentLink
                         break;
                     case AgentInbound.Error e:
                         _log.LogWarning("Core error frame: {Code} {Message}", e.Code, e.Message);
+                        // An error naming the waiting agent_mode: the Core will not ack it, fail now.
+                        if (e.RequestId is { } errId) FailMode(socket, errId);
+                        break;
+                    case AgentInbound.ModeAck ack:
+                        OnModeAck(socket, dev, ack.RequestId);
                         break;
                     case AgentInbound.PcRequest or AgentInbound.PcRejected when welcomed:
                         StartRequest(socket, inbound);
@@ -450,8 +572,16 @@ public sealed class AgentLink
                 if (ReferenceEquals(_live, socket))
                 {
                     _live = null;
+                    _liveWelcomed = false;
                     _byeRequest = null;
                     _sessionEnded = null;
+                }
+                // A switch request on this session gets no ack any more (the reconnect's hello
+                // ends a dev the Pi may have recorded).
+                if (_mode is { } m && ReferenceEquals(m.Socket, socket))
+                {
+                    _mode = null;
+                    m.Result.TrySetResult(false);
                 }
             }
             sessionEnded.TrySetResult();
@@ -464,8 +594,12 @@ public sealed class AgentLink
         }
     }
 
-    /// <summary>docs/13 §1.4 planned goodbye: <c>agent_bye</c>, our close, then wait briefly for the Core's close.</summary>
-    private async Task SayByeAsync(IAgentSocket socket, bool welcomed, Task<AgentReceive> pending, string reason)
+    /// <summary>
+    /// Ends a session from our side: <c>agent_bye</c> with <paramref name="bye"/> when given
+    /// (docs/13 §1.4 planned goodbye), our close with <paramref name="code"/>, then a short wait
+    /// for the Core's close.
+    /// </summary>
+    private async Task EndSessionAsync(IAgentSocket socket, Task<AgentReceive> pending, string? bye, int code, string closeReason)
     {
         try
         {
@@ -474,13 +608,13 @@ public sealed class AgentLink
                 await _send.WaitAsync(gate.Token).ConfigureAwait(false);
             try
             {
-                if (welcomed)
+                if (bye is not null)
                 {
                     using (var cts = new CancellationTokenSource(_opts.ByeTimeout, _time))
-                        await socket.SendTextAsync(AgentFrames.Bye(reason), cts.Token).ConfigureAwait(false);
+                        await socket.SendTextAsync(AgentFrames.Bye(bye), cts.Token).ConfigureAwait(false);
                 }
                 using (var cts = new CancellationTokenSource(_opts.ByeTimeout, _time))
-                    await socket.CloseOutputAsync(1000, welcomed ? "bye" : "stopping", cts.Token).ConfigureAwait(false);
+                    await socket.CloseOutputAsync(code, closeReason, cts.Token).ConfigureAwait(false);
             }
             finally
             {
@@ -598,6 +732,152 @@ public sealed class AgentLink
         if (request is null || ended is null) return Task.CompletedTask;
         request.TrySetResult(reason);
         return ended.Task;
+    }
+
+    /// <summary>
+    /// docs/13 §2.3 steps 2-4: sends <c>agent_mode</c> <c>dev</c> on the welcomed Pi session and
+    /// waits up to <see cref="AgentLinkOptions.ModeAckTimeout"/> for its ack. True: the Pi
+    /// acknowledged and the link now targets <paramref name="devEndpoint"/> (the Pi session
+    /// closes with 4000, the development session follows at once). False: no Pi session, the
+    /// send failed, the session ended, the Core answered an error, or no ack in time; the link
+    /// stays on the Pi. True at once when the switch is already on.
+    /// </summary>
+    public async Task<bool> EnterDevAsync(Uri devEndpoint, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(devEndpoint);
+        PendingMode pending;
+        lock (_gate)
+        {
+            if (_devTarget is not null) return true;
+            if (_live is null || !_liveWelcomed || _liveDev || _mode is not null) return false;
+            pending = new PendingMode($"m-{++_modeSeq}", _live, devEndpoint);
+            _mode = pending;
+        }
+        try
+        {
+            using var cts = new CancellationTokenSource(_opts.SendTimeout, _time);
+            await _send.WaitAsync(cts.Token).ConfigureAwait(false);
+            try
+            {
+                bool live;
+                lock (_gate) live = ReferenceEquals(_live, pending.Socket);
+                if (live)
+                {
+                    await pending.Socket.SendTextAsync(AgentFrames.Mode(pending.Id), cts.Token).ConfigureAwait(false);
+                    _log.LogInformation("agent_mode dev {RequestId} sent; waiting for the Pi's ack", pending.Id);
+                }
+                else
+                {
+                    FailMode(pending.Socket, pending.Id);
+                }
+            }
+            finally
+            {
+                _send.Release();
+            }
+        }
+        catch (Exception e)
+        {
+            // Same rule as every other send: a failed or stuck send drops the session (its
+            // reconnect's hello ends a dev the Pi may have recorded from a partial frame).
+            _log.LogWarning("agent_mode not sent ({Error}); dropping the session", Describe(e));
+            pending.Socket.Abort();
+            FailMode(pending.Socket, pending.Id);
+        }
+        try
+        {
+            await pending.Result.Task.WaitAsync(_opts.ModeAckTimeout, _time, ct).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is TimeoutException or OperationCanceledException)
+        {
+            // No ack in time (or stopping). A late ack renews the Pi session (OnModeAck).
+        }
+        lock (_gate)
+        {
+            if (ReferenceEquals(_mode, pending))
+            {
+                _mode = null;
+                pending.Result.TrySetResult(false);
+            }
+        }
+        var ok = pending.Result.Task.Result;
+        if (ok) _log.LogInformation("Pi acknowledged the development switch ({RequestId}); switching to {Endpoint}", pending.Id, devEndpoint);
+        else _log.LogWarning("Pi did not acknowledge the development switch ({RequestId}) within {Seconds:0} s; staying on the Pi",
+            pending.Id, _opts.ModeAckTimeout.TotalSeconds);
+        return ok;
+    }
+
+    /// <summary>
+    /// docs/13 §2.3 step 5: points the link back at the Pi (switch off, tray gone, session
+    /// ended). The development session closes and the link connects to the Pi at once; its
+    /// hello ends <c>dev</c> there. Nothing happens when the switch is off.
+    /// </summary>
+    public void ReturnToPi(string why)
+    {
+        CancellationTokenSource? old;
+        lock (_gate)
+        {
+            if (_devTarget is null) return;
+            old = RetargetLocked(null);
+        }
+        _log.LogInformation("development switch off ({Why}); returning to the Pi", why);
+        // Not disposed: sessions and waits may still hold its token (no timer, nothing to release).
+        old.Cancel();
+    }
+
+    /// <summary>Sets the target and replaces the retarget token; the caller cancels the returned old one outside the lock.</summary>
+    private CancellationTokenSource RetargetLocked(Uri? dev)
+    {
+        _devTarget = dev;
+        var old = _retarget;
+        _retarget = new CancellationTokenSource();
+        return old;
+    }
+
+    private void OnModeAck(IAgentSocket socket, bool dev, string requestId)
+    {
+        CancellationTokenSource? old = null;
+        var stray = false;
+        lock (_gate)
+        {
+            if (_mode is { } p && ReferenceEquals(p.Socket, socket) && p.Id == requestId)
+            {
+                // Target and result together, under the lock: whoever sees "acknowledged" also
+                // sees the new target, so an immediate ReturnToPi cannot be lost.
+                _mode = null;
+                old = RetargetLocked(p.Dev);
+                p.Result.TrySetResult(true);
+            }
+            else if (!dev && _devTarget is null && ReferenceEquals(_live, socket))
+            {
+                // The Pi recorded dev for a switch we gave up: only a new hello ends it.
+                stray = true;
+                old = RetargetLocked(null);
+            }
+        }
+        if (stray)
+        {
+            _log.LogWarning("agent_mode_ack {RequestId} with no switch waiting for it; reconnecting to the Pi so it leaves dev", requestId);
+        }
+        else if (old is null)
+        {
+            _log.LogDebug("agent_mode_ack {RequestId} ignored", requestId);
+            return;
+        }
+        old!.Cancel();
+    }
+
+    /// <summary>The Core answered the waiting <c>agent_mode</c> with an error (or it could not be sent).</summary>
+    private void FailMode(IAgentSocket socket, string requestId)
+    {
+        lock (_gate)
+        {
+            if (_mode is { } p && ReferenceEquals(p.Socket, socket) && p.Id == requestId)
+            {
+                _mode = null;
+                p.Result.TrySetResult(false);
+            }
+        }
     }
 
     /// <summary>Answers one command off the receive loop; the answer goes out only on the session it came in on.</summary>

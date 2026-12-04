@@ -19,11 +19,22 @@ public sealed record AgentPaths(string DataRoot)
     public string LogDir => Path.Combine(DataRoot, "logs");
 }
 
-/// <summary>Contents of <c>agent.json</c> this release uses: the Pi's LAN address and Core port.</summary>
-public sealed record AgentSettings(IPAddress PiHost, int PiPort)
+/// <summary>
+/// Contents of <c>agent.json</c> this release uses: the Pi's LAN address and Core port, and the
+/// optional port of the development Core (T14.7).
+/// </summary>
+/// <param name="DevPort">The development Core's port on loopback; null: no development switch.</param>
+/// <param name="DevProblem">Why a present <c>dev</c> section was not usable (safe to log); null otherwise.</param>
+public sealed record AgentSettings(IPAddress PiHost, int PiPort, int? DevPort = null, string? DevProblem = null)
 {
     /// <summary><c>ws://&lt;pi-lan-ip&gt;:&lt;core-port&gt;/agent</c> (docs/13 §1.1).</summary>
     public Uri AgentUri => new($"ws://{PiHost}:{PiPort}/agent");
+
+    /// <summary>
+    /// <c>ws://127.0.0.1:&lt;dev-port&gt;/agent</c>: the development Core's <c>/agent</c>, always on
+    /// loopback (docs/13 §1.2, §2.3: it accepts only <c>127.0.0.1</c>). Null without a dev port.
+    /// </summary>
+    public Uri? DevAgentUri => DevPort is { } p ? new Uri($"ws://127.0.0.1:{p}/agent") : null;
 }
 
 /// <summary>Result of <see cref="AgentConfigLoader.Load"/>: either both parts or a problem safe to log.</summary>
@@ -76,9 +87,12 @@ public static class AgentConfigLoader
     }
 
     /// <summary>
-    /// <c>{"pi":{"host":"192.0.2.10","port":8700}}</c>. <c>host</c> must be an IPv4 address: the
-    /// service connects to the Pi's LAN address, never a name (docs/13 §1.1). Unknown fields
-    /// are ignored (later releases add the speech allow-list, tray path, dev Core address).
+    /// <c>{"pi":{"host":"192.0.2.10","port":8700},"dev":{"port":8710}}</c>. <c>host</c> must be an
+    /// IPv4 address: the service connects to the Pi's LAN address, never a name (docs/13 §1.1).
+    /// <c>dev</c> is optional (T14.7): only a port, the host is always loopback. A bad <c>dev</c>
+    /// section does not make the file unusable (the Pi link matters more than the development
+    /// switch); it is reported in <see cref="AgentSettings.DevProblem"/> and the switch stays off.
+    /// Unknown fields are ignored (later releases add the speech allow-list, tray path).
     /// </summary>
     public static AgentSettings? ParseSettings(ReadOnlySpan<byte> json, string file, out string? problem)
     {
@@ -113,8 +127,18 @@ public static class AgentConfigLoader
                 problem = $"{file}: \"pi.port\" must be an integer 1-65535";
                 return null;
             }
+            int? devPort = null;
+            string? devProblem = null;
+            if (root.TryGetProperty("dev", out var dev))
+            {
+                if (dev.ValueKind == JsonValueKind.Object && dev.TryGetProperty("port", out var devPortEl) &&
+                    devPortEl.ValueKind == JsonValueKind.Number && devPortEl.TryGetInt32(out var dp) && dp is >= 1 and <= 65535)
+                    devPort = dp;
+                else
+                    devProblem = $"{file}: \"dev.port\" must be an integer 1-65535; the development switch is off";
+            }
             problem = null;
-            return new AgentSettings(host, port);
+            return new AgentSettings(host, port, devPort, devProblem);
         }
         catch (JsonException)
         {

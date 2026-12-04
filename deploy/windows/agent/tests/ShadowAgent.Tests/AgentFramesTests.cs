@@ -49,9 +49,17 @@ public sealed class AgentFramesTests
         Assert.Equal(("unauthorized", "invalid token", (string?)null), (e.Code, e.Message, e.RequestId));
     }
 
+    [Fact]
+    public void Agent_mode_and_its_ack()
+    {
+        Assert.Equal("""{"type":"agent_mode","requestId":"m-1","mode":"dev"}""", AgentFrames.Mode("m-1"));
+        Assert.Equal("m-1", Assert.IsType<AgentInbound.ModeAck>(AgentFrames.Parse("""{"type":"agent_mode_ack","requestId":"m-1"}""")).RequestId);
+        Assert.IsType<AgentInbound.Invalid>(AgentFrames.Parse("""{"type":"agent_mode_ack"}"""));
+        Assert.IsType<AgentInbound.Invalid>(AgentFrames.Parse("""{"type":"agent_mode_ack","requestId":""}"""));
+    }
+
     [Theory]
     [InlineData("""{"type":"core_status","version":"0.2.61"}""", "core_status")]
-    [InlineData("""{"type":"agent_mode_ack","requestId":"m-1"}""", "agent_mode_ack")]
     [InlineData("""{"type":"http_request","requestId":"h-1"}""", "http_request")]
     public void Other_types_are_ignored(string json, string type)
     {

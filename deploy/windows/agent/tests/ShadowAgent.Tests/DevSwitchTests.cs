@@ -1,0 +1,306 @@
+using System.Text.Json;
+using Shadow.Pipe;
+using ShadowAgent;
+
+namespace ShadowAgent.Tests;
+
+/// <summary>
+/// The development switch (docs/13 §2.3, T14.7): <see cref="AgentLink.EnterDevAsync"/> /
+/// <see cref="AgentLink.ReturnToPi"/> and <see cref="DevSwitchController"/>, under a manual clock
+/// with scripted sockets. No real Core, no real development Core.
+/// </summary>
+public sealed class DevSwitchTests : IAsyncDisposable
+{
+    private static readonly Uri Pi = new("ws://192.0.2.10:8700/agent");
+    private static readonly Uri Dev = new("ws://127.0.0.1:8710/agent");
+    // A duration no other timer of the link uses, so the test can fire exactly this one.
+    private static readonly TimeSpan AckTimeout = TimeSpan.FromSeconds(7);
+    private static readonly AgentStateReport Full = new("active", true, new PcDesktopState(false, false, false));
+
+    private readonly ManualTime _time = new();
+    private readonly FakeSocketFactory _sockets;
+    private readonly ListLogger _log = new();
+    private readonly ListAudit _audit = new();
+    private readonly CancellationTokenSource _stop = new();
+    private readonly AgentLink _link;
+    private volatile AgentStateReport _state = Full;
+    private Task? _run;
+
+    public DevSwitchTests()
+    {
+        _sockets = new FakeSocketFactory(_time);
+        Assert.True(AgentToken.TryCreate(AgentLinkTests.TokenValue, out var token, out _));
+        _link = new AgentLink(
+            new AgentLinkOptions
+            {
+                Endpoint = Pi,
+                Token = token!,
+                Version = "0.2.57",
+                State = () => _state,
+                ModeAckTimeout = AckTimeout,
+            },
+            _sockets, _time, () => 0.5, _log, _audit);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _stop.Cancel();
+        if (_run is not null) await _run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.DoesNotContain(_log.Lines, l => l.Contains(AgentLinkTests.TokenValue, StringComparison.Ordinal));
+    }
+
+    /// <summary>Waits for socket <paramref name="index"/>'s hello and welcomes it with <paramref name="role"/>.</summary>
+    private async Task<FakeSocket> WelcomeAsync(int index, string role = "prod")
+    {
+        _run ??= Task.Run(() => _link.RunAsync(_stop.Token));
+        await Wait.UntilAsync(() => _sockets.Count > index && Frames(_sockets[index], "agent_hello").Count == 1, $"hello on socket {index}");
+        var s = _sockets[index];
+        s.PushText($$"""{"type":"agent_welcome","agentProtocol":1,"version":"0.2.61","role":"{{role}}"}""");
+        await Wait.UntilAsync(() => _link.Status.Pi == LinkPi.Connected && _link.Status.ConnectedSince is not null && _sockets.Count == index + 1, $"welcomed on socket {index}");
+        return s;
+    }
+
+    private static List<JsonElement> Frames(FakeSocket s, string type) =>
+        s.Sent.Select(t => JsonDocument.Parse(t).RootElement).Where(e => e.GetProperty("type").GetString() == type).ToList();
+
+    private static async Task<string> ModeRequestAsync(FakeSocket s)
+    {
+        await Wait.UntilAsync(() => Frames(s, "agent_mode").Count == 1, "agent_mode");
+        var mode = Frames(s, "agent_mode").Single();
+        Assert.Equal("dev", mode.GetProperty("mode").GetString());
+        return mode.GetProperty("requestId").GetString()!;
+    }
+
+    private static void Ack(FakeSocket s, string id) => s.PushText($$"""{"type":"agent_mode_ack","requestId":"{{id}}"}""");
+
+    /// <summary>Switch on and connect the development Core (socket 1): the common start of the return tests.</summary>
+    private async Task<FakeSocket> SwitchedAsync()
+    {
+        var pi = await WelcomeAsync(0);
+        var enter = _link.EnterDevAsync(Dev, CancellationToken.None);
+        Ack(pi, await ModeRequestAsync(pi));
+        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
+        return await WelcomeAsync(1, "dev");
+    }
+
+    // ---------------------------------------------------------------- AgentLink
+
+    [Fact]
+    public async Task After_the_ack_the_Pi_closes_with_4000_and_the_link_connects_to_the_development_Core_at_once()
+    {
+        var pi = await WelcomeAsync(0);
+        var enter = _link.EnterDevAsync(Dev, CancellationToken.None);
+        var id = await ModeRequestAsync(pi);
+        Assert.False(enter.IsCompleted);
+        Assert.Equal(1, _sockets.Count); // nothing switches before the ack
+
+        Ack(pi, id);
+        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(_link.DevMode);
+        await Wait.UntilAsync(() => pi.Closes.Contains((4000, "dev_mode")), "4000 dev_mode");
+        Assert.DoesNotContain(Frames(pi, "agent_bye"), _ => true); // a close, not a goodbye (the Pi keeps dev)
+
+        // No backoff: the development session is opened without moving the clock.
+        await Wait.UntilAsync(() => _sockets.Count == 2 && Frames(_sockets[1], "agent_hello").Count == 1, "hello to the development Core");
+        Assert.Equal(Dev, _sockets[1].ConnectedTo);
+        Assert.Equal(new PipeLink(LinkPi.Connecting, LinkTarget.Dev), _link.Status.ToPipeLink());
+
+        _sockets[1].PushText("""{"type":"agent_welcome","agentProtocol":1,"version":"0.2.61","role":"dev"}""");
+        await Wait.UntilAsync(() => _link.Status.Pi == LinkPi.Connected, "welcomed by the development Core");
+        Assert.Equal(new PipeLink(LinkPi.Connected, LinkTarget.Dev), _link.Status.ToPipeLink());
+    }
+
+    [Fact]
+    public async Task No_ack_in_time_means_no_switch_and_a_late_ack_renews_the_Pi_session_so_its_dev_ends()
+    {
+        var pi = await WelcomeAsync(0);
+        var enter = _link.EnterDevAsync(Dev, CancellationToken.None);
+        var id = await ModeRequestAsync(pi);
+        await _time.FireAsync(AckTimeout);
+        Assert.False(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(_link.DevMode);
+        Assert.Empty(pi.Closes);
+        Assert.Equal(1, _sockets.Count);
+        Assert.Equal(new PipeLink(LinkPi.Connected, LinkTarget.Pi), _link.Status.ToPipeLink());
+
+        // The Pi acks after all: it now holds dev for a PC that did not switch. Only a new hello
+        // ends that, so the service closes and connects to the Pi again at once.
+        Ack(pi, id);
+        await Wait.UntilAsync(() => pi.Closes.Contains((1000, "mode_reset")), "mode_reset close");
+        await Wait.UntilAsync(() => _sockets.Count == 2 && Frames(_sockets[1], "agent_hello").Count == 1, "new hello");
+        Assert.Equal(Pi, _sockets[1].ConnectedTo);
+        Assert.False(_link.DevMode);
+    }
+
+    [Fact]
+    public async Task Without_a_welcomed_Pi_session_the_switch_fails_at_once_and_sends_nothing()
+    {
+        Assert.False(await _link.EnterDevAsync(Dev, CancellationToken.None)); // not even running
+
+        var noWelcome = new FakeSocket();
+        _sockets.Enqueue(noWelcome);
+        _run = Task.Run(() => _link.RunAsync(_stop.Token));
+        await Wait.UntilAsync(() => Frames(noWelcome, "agent_hello").Count == 1, "hello");
+        Assert.False(await _link.EnterDevAsync(Dev, CancellationToken.None));
+        Assert.Empty(Frames(noWelcome, "agent_mode"));
+        Assert.False(_link.DevMode);
+    }
+
+    [Fact]
+    public async Task An_error_naming_the_agent_mode_or_a_drop_fails_the_switch_without_waiting()
+    {
+        var pi = await WelcomeAsync(0);
+        var enter = _link.EnterDevAsync(Dev, CancellationToken.None);
+        var id = await ModeRequestAsync(pi);
+        pi.PushText($$"""{"type":"error","requestId":"{{id}}","code":"bad_request","message":"unknown mode"}""");
+        Assert.False(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(_link.DevMode);
+
+        enter = _link.EnterDevAsync(Dev, CancellationToken.None);
+        await Wait.UntilAsync(() => Frames(pi, "agent_mode").Count == 2, "second agent_mode");
+        pi.PushClose(1006);
+        Assert.False(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(_link.DevMode);
+    }
+
+    [Fact]
+    public async Task Return_to_Pi_closes_the_development_session_and_the_next_hello_goes_to_the_Pi()
+    {
+        var dev = await SwitchedAsync();
+        _link.ReturnToPi("test");
+        Assert.False(_link.DevMode);
+        await Wait.UntilAsync(() => dev.Closes.Contains((1000, "back_to_pi")), "back_to_pi close");
+        await Wait.UntilAsync(() => _sockets.Count == 3 && Frames(_sockets[2], "agent_hello").Count == 1, "hello to the Pi");
+        Assert.Equal(Pi, _sockets[2].ConnectedTo);
+        Assert.Equal(LinkTarget.Pi, _link.Status.ToPipeLink().Target);
+
+        _link.ReturnToPi("again"); // already on the Pi: nothing
+        await Task.Delay(50);
+        Assert.Equal(3, _sockets.Count);
+    }
+
+    [Fact]
+    public async Task Return_to_Pi_cuts_the_5_min_wait_after_a_refusing_development_Core()
+    {
+        var pi = await WelcomeAsync(0);
+        var enter = _link.EnterDevAsync(Dev, CancellationToken.None);
+        Ack(pi, await ModeRequestAsync(pi));
+        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
+        await Wait.UntilAsync(() => _sockets.Count == 2 && Frames(_sockets[1], "agent_hello").Count == 1, "hello to the development Core");
+        _sockets[1].PushClose(4401);
+        await _time.WaitArmedAsync(ReconnectPolicy.RefusedRetry);
+        Assert.Equal(new PipeLink(LinkPi.Rejected, LinkTarget.Dev), _link.Status.ToPipeLink());
+
+        _link.ReturnToPi("test");
+        await Wait.UntilAsync(() => _sockets.Count == 3 && Frames(_sockets[2], "agent_hello").Count == 1, "hello to the Pi without the 5 min");
+        Assert.Equal(Pi, _sockets[2].ConnectedTo);
+        Assert.Equal(new PipeLink(LinkPi.Connecting, LinkTarget.Pi), _link.Status.ToPipeLink());
+    }
+
+    // ---------------------------------------------------------------- DevSwitchController
+
+    private DevSwitchController Controller(Uri? dev = null) => new(_link, dev, () => _state, _log);
+
+    private static DevSwitchRequest On(CancellationToken trayGone = default) => new(true, new ConsoleSession(1, new System.Security.Principal.SecurityIdentifier("S-1-5-18")), trayGone);
+
+    private static DevSwitchRequest Off() => On() with { On = false };
+
+    [Fact]
+    public async Task Controller_refuses_without_a_development_Core_or_without_a_console_session_and_never_asks_the_Pi()
+    {
+        var pi = await WelcomeAsync(0);
+        Assert.Equal(new PipeDevSwitchResult(true, false, "not_configured"), await Controller(null).HandleAsync(On()));
+
+        _state = new AgentStateReport("none", false, null);
+        Assert.Equal(new PipeDevSwitchResult(true, false, "no_session"), await Controller(Dev).HandleAsync(On()));
+        _state = new AgentStateReport("active", false, null);
+        Assert.Equal(new PipeDevSwitchResult(true, false, "no_session"), await Controller(Dev).HandleAsync(On()));
+
+        Assert.Empty(Frames(pi, "agent_mode"));
+        Assert.Equal(new PipeDevSwitchResult(false, true), await Controller(Dev).HandleAsync(Off()));
+    }
+
+    [Fact]
+    public async Task Controller_answers_no_ack_when_the_Pi_does_not_acknowledge_and_stays_on_the_Pi()
+    {
+        var pi = await WelcomeAsync(0);
+        var result = Controller(Dev).HandleAsync(On());
+        await ModeRequestAsync(pi);
+        await _time.FireAsync(AckTimeout);
+        Assert.Equal(new PipeDevSwitchResult(true, false, "no_ack"), await result.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(_link.DevMode);
+        Assert.Equal(1, _sockets.Count);
+    }
+
+    [Fact]
+    public async Task Controller_switches_after_the_ack_and_returns_when_turned_off()
+    {
+        var pi = await WelcomeAsync(0);
+        var c = Controller(Dev);
+        var result = c.HandleAsync(On());
+        Ack(pi, await ModeRequestAsync(pi));
+        Assert.Equal(new PipeDevSwitchResult(true, true), await result.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(_link.DevMode);
+        await WelcomeAsync(1, "dev");
+
+        Assert.Equal(new PipeDevSwitchResult(true, true), await c.HandleAsync(On())); // already on: no second agent_mode
+        Assert.Single(Frames(pi, "agent_mode"));
+
+        Assert.Equal(new PipeDevSwitchResult(false, true), await c.HandleAsync(Off()));
+        Assert.False(_link.DevMode);
+        await Wait.UntilAsync(() => _sockets.Count == 3 && _sockets[2].ConnectedTo == Pi, "back on the Pi");
+    }
+
+    [Fact]
+    public async Task Controller_returns_to_the_Pi_when_the_tray_that_turned_it_on_leaves()
+    {
+        var pi = await WelcomeAsync(0);
+        using var tray = new CancellationTokenSource();
+        var result = Controller(Dev).HandleAsync(On(tray.Token));
+        Ack(pi, await ModeRequestAsync(pi));
+        Assert.Equal(new PipeDevSwitchResult(true, true), await result.WaitAsync(TimeSpan.FromSeconds(5)));
+        var dev = await WelcomeAsync(1, "dev");
+
+        tray.Cancel();
+        Assert.False(_link.DevMode);
+        await Wait.UntilAsync(() => dev.Closes.Contains((1000, "back_to_pi")), "development session closed");
+        await Wait.UntilAsync(() => _sockets.Count == 3 && _sockets[2].ConnectedTo == Pi, "back on the Pi");
+    }
+
+    [Fact]
+    public async Task Controller_returns_to_the_Pi_when_the_console_session_ends()
+    {
+        var pi = await WelcomeAsync(0);
+        var c = Controller(Dev);
+        var result = c.HandleAsync(On());
+        Ack(pi, await ModeRequestAsync(pi));
+        Assert.Equal(new PipeDevSwitchResult(true, true), await result.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        c.OnStateChanged(new AgentStateReport("active", true, null)); // a lock or a tray_state: no change
+        Assert.True(_link.DevMode);
+
+        _state = new AgentStateReport("none", false, null);
+        c.OnStateChanged(_state);
+        Assert.False(_link.DevMode);
+        await Wait.UntilAsync(() => _sockets.Count >= 2 && _sockets[^1].ConnectedTo == Pi && Frames(_sockets[^1], "agent_hello").Count == 1, "hello to the Pi");
+        var hello = Frames(_sockets[^1], "agent_hello").Single();
+        Assert.Equal("none", hello.GetProperty("state").GetProperty("session").GetString()); // this hello ends dev on the Pi
+    }
+
+    [Fact]
+    public async Task Controller_does_not_stay_in_dev_when_the_tray_left_while_waiting_for_the_ack()
+    {
+        var pi = await WelcomeAsync(0);
+        using var tray = new CancellationTokenSource();
+        var result = Controller(Dev).HandleAsync(On(tray.Token));
+        var id = await ModeRequestAsync(pi);
+        tray.Cancel();
+        Assert.Equal(new PipeDevSwitchResult(true, false, "no_ack"), await result.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(_link.DevMode);
+
+        // The Pi recorded dev anyway: its late ack renews the Pi session.
+        Ack(pi, id);
+        await Wait.UntilAsync(() => pi.Closes.Contains((1000, "mode_reset")), "mode_reset close");
+        await Wait.UntilAsync(() => _sockets.Count == 2 && _sockets[1].ConnectedTo == Pi, "back on the Pi");
+    }
+}

@@ -33,7 +33,9 @@ public sealed record TrayInfo(ConsoleSession Console, PcDesktopState? Pc);
 /// <c>pipe_hello</c> with this <c>pipeProtocol</c>; another protocol closes the pipe without a
 /// welcome. Every message is parsed against the fixed schema of <c>Shadow.Pipe</c>; unknown
 /// and invalid messages are logged and dropped, and so are the known types this release does
-/// not handle (<c>dev_switch</c>, mirror; T14.7, T14.6). <c>core_status</c> is not sent yet.
+/// not handle (mirror, T14.6). <c>core_status</c> is not sent yet. <c>dev_switch</c> goes to
+/// <see cref="DevSwitch"/> off the read loop (it waits up to 5 s for the Pi) and its
+/// <c>dev_switch_result</c> goes back to the same connection.
 /// </para>
 /// <para>
 /// A forwarded command never reaches a tray whose user has left the console: right before
@@ -84,6 +86,13 @@ public sealed class TrayHub
 
     /// <summary>Raised when a command found the tray's console session gone (the pipe server should drop the connection now).</summary>
     public event Action? ConsoleMismatch;
+
+    /// <summary>
+    /// Handles the tray's <c>dev_switch</c> (T14.7; <see cref="DevSwitchController.HandleAsync"/>).
+    /// Null until the agent channel runs: switching on then answers <c>no_ack</c> (the Pi was not
+    /// asked), switching off <c>ok</c>.
+    /// </summary>
+    public Func<DevSwitchRequest, Task<PipeDevSwitchResult>>? DevSwitch { get; set; }
 
     /// <summary>The attached tray, or null.</summary>
     public TrayInfo? Tray
@@ -217,6 +226,9 @@ public sealed class TrayHub
                 case PipeHello:
                     _log.LogWarning("second pipe_hello from the tray ignored");
                     break;
+                case PipeDevSwitch d:
+                    StartDevSwitch(peer, d.On);
+                    break;
                 default:
                     _log.LogInformation("tray message {Type} is not handled by this release; dropped", parsed.Type);
                     break;
@@ -280,6 +292,36 @@ public sealed class TrayHub
         {
             peer.Open.TryRemove(command.RequestId, out _);
         }
+    }
+
+    private void StartDevSwitch(Peer peer, bool on)
+    {
+        var handler = DevSwitch;
+        _log.LogInformation("tray asks for the development switch {State}", on ? "on" : "off");
+        _ = Task.Run(async () =>
+        {
+            PipeDevSwitchResult result;
+            try
+            {
+                result = handler is not null
+                    ? await handler(new DevSwitchRequest(on, peer.Console, peer.Ct)).ConfigureAwait(false)
+                    : on ? new PipeDevSwitchResult(true, false, DevSwitchCodes.NoAck) : new PipeDevSwitchResult(false, true);
+            }
+            catch (Exception e)
+            {
+                _log.LogError("development switch failed: {Error}", AgentLink.Describe(e));
+                result = new PipeDevSwitchResult(on, false, DevSwitchCodes.Failed);
+            }
+            _log.LogInformation("dev_switch_result on {On} ok {Ok} code {Code}", result.On, result.Ok, result.Code ?? "-");
+            try
+            {
+                await peer.Writer.WriteAsync(result, peer.Ct).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                _log.LogDebug("dev_switch_result not sent ({Error})", AgentLink.Describe(e));
+            }
+        });
     }
 
     /// <summary>Sends the latest link state to <paramref name="peer"/> unless it already has it.</summary>

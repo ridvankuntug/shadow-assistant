@@ -49,6 +49,36 @@ public sealed class AgentConfigTests : IDisposable
         Assert.Equal(8700, s!.PiPort);
     }
 
+    [Fact]
+    public void The_development_Core_port_is_optional_and_always_on_loopback()
+    {
+        var none = AgentConfigLoader.ParseSettings("""{"pi":{"host":"192.0.2.10","port":8700}}"""u8, "agent.json", out var problem);
+        Assert.Null(problem);
+        Assert.Null(none!.DevAgentUri);
+        Assert.Null(none.DevProblem);
+
+        var dev = AgentConfigLoader.ParseSettings("""{"pi":{"host":"192.0.2.10","port":8700},"dev":{"port":8710,"host":"192.0.2.99"}}"""u8, "agent.json", out problem);
+        Assert.Null(problem);
+        Assert.Equal(new Uri("ws://127.0.0.1:8710/agent"), dev!.DevAgentUri); // a host in the file is not used
+        Assert.Null(dev.DevProblem);
+    }
+
+    [Theory]
+    [InlineData("""{"dev":{"port":0}}""")]
+    [InlineData("""{"dev":{"port":"8710"}}""")]
+    [InlineData("""{"dev":{"port":70000}}""")]
+    [InlineData("""{"dev":8710}""")]
+    [InlineData("""{"dev":{}}""")]
+    public void A_bad_development_section_turns_the_switch_off_but_keeps_the_Pi_link(string devPart)
+    {
+        var json = """{"pi":{"host":"192.0.2.10","port":8700},""" + devPart[1..];
+        var s = AgentConfigLoader.ParseSettings(System.Text.Encoding.UTF8.GetBytes(json), "agent.json", out var problem);
+        Assert.Null(problem);
+        Assert.Equal(8700, s!.PiPort);
+        Assert.Null(s.DevAgentUri);
+        Assert.Contains("dev.port", s.DevProblem);
+    }
+
     [Theory]
     [InlineData("", "not valid JSON")]
     [InlineData("[]", "not a JSON object")]

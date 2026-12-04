@@ -75,6 +75,36 @@ public sealed class CoreIntegrationTests
         AssertNoToken(log, audit, core);
     }
 
+    [CoreFact]
+    public async Task Development_switch_against_the_core_ack_dev_kept_after_4000_and_ended_by_the_next_hello()
+    {
+        // Two local Cores: "pi" stands for the Pi, "dev" for the development Core (both on loopback, test only).
+        await using var pi = await CoreHarness.StartAsync();
+        await using var dev = await CoreHarness.StartAsync();
+        var (link, log, audit, stop, run) = StartLink(pi.Port, Token);
+        await Wait.UntilAsync(() => link.Status.Pi == LinkPi.Connected, "connected to the pi core", 10_000);
+        await pi.WaitForAsync("PC no_session");
+
+        Assert.True(await link.EnterDevAsync(new Uri($"ws://127.0.0.1:{dev.Port}/agent"), CancellationToken.None));
+        await pi.WaitForAsync("PC dev");
+        await pi.WaitForAsync("agent disconnected (closed 4000)");
+        await dev.WaitForAsync("PC no_session");
+        await Wait.UntilAsync(() => link.Status.Pi == LinkPi.Connected, "connected to the dev core", 10_000);
+        Assert.Equal(LinkTarget.Dev, link.Status.Target);
+        // The Pi keeps dev after the close (docs/13 §2.3, Q7): no "PC off".
+        Assert.DoesNotContain(pi.Lines, l => l == "PC off");
+
+        link.ReturnToPi("test");
+        await Wait.UntilAsync(() => pi.Lines.Count(l => l == "PC no_session") == 2, "the new hello ends dev on the pi core", 10_000);
+        await Wait.UntilAsync(() => link.Status.Pi == LinkPi.Connected, "connected to the pi core again", 10_000);
+        Assert.False(link.DevMode);
+
+        stop.Cancel();
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
+        AssertNoToken(log, audit, pi);
+        AssertNoToken(log, audit, dev);
+    }
+
     private static (AgentLink, ListLogger, ListAudit, CancellationTokenSource, Task) StartLink(int port, string token, int protocol = AgentFrames.Protocol)
     {
         Assert.True(AgentToken.TryCreate(token, out var t, out _));

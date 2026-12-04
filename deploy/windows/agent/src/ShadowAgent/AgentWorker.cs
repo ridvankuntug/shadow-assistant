@@ -67,6 +67,9 @@ public sealed class AgentWorker(
     /// <summary>Power commands (null until the link runs, or without <see cref="AgentPcParts"/>).</summary>
     public PowerController? Power { get; private set; }
 
+    /// <summary>The development switch (null until the link runs, or without <see cref="AgentPcParts"/>).</summary>
+    public DevSwitchController? DevSwitch { get; private set; }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _log.LogInformation("ShadowAgent {Version} starting (data {Data})", AgentVersion.Current, paths.DataRoot);
@@ -149,6 +152,7 @@ public sealed class AgentWorker(
             }
         }
         if (lastProblem is not null) _log.LogInformation("configuration is usable now");
+        if (config.Settings!.DevProblem is { } devProblem) _log.LogWarning("{Problem}", devProblem);
 
         var tray = Tray;
         var state = State;
@@ -176,6 +180,14 @@ public sealed class AgentWorker(
         {
             link.StatusChanged += s => tray.SetLink(s.ToPipeLink());
             tray.SetLink(link.Status.ToPipeLink());
+        }
+        if (tray is not null && state is not null)
+        {
+            // docs/13 §2.3 (T14.7): the switch, and the return to the Pi when the session ends.
+            var devSwitch = new DevSwitchController(link, config.Settings.DevAgentUri, () => state.Current, loggers.CreateLogger("ShadowAgent.DevSwitch"));
+            state.Changed += devSwitch.OnStateChanged;
+            tray.DevSwitch = devSwitch.HandleAsync;
+            DevSwitch = devSwitch;
         }
         if (state is not null) state.Changed += report => { _ = link.PublishStateAsync(); };
         Power = power;

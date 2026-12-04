@@ -47,8 +47,9 @@ token) and checks hello -> welcome, ping -> pong, `agent_bye`, a wrong token
 ## Behaviour
 
 - **Files.** `%ProgramData%\ShadowAssistant\agent\agent.json`
-  (`{"pi":{"host":"<pi-lan-ipv4>","port":<core-port>}}`; the host must be an
-  IPv4 address, never a name) and `agent.token` (DPAPI, LocalMachine scope,
+  (`{"pi":{"host":"<pi-lan-ipv4>","port":<core-port>},"dev":{"port":<dev-core-port>}}`;
+  the host must be an IPv4 address, never a name; `dev` is optional, see
+  "Development switch") and `agent.token` (DPAPI, LocalMachine scope,
   written by the installer). Read once at start: after changing them, restart
   the service.
 - **Missing or bad configuration.** The service keeps running, logs the
@@ -135,11 +136,41 @@ token) and checks hello -> welcome, ping -> pong, `agent_bye`, a wrong token
   be `pipe_hello` within 10 s; another `pipeProtocol` closes the pipe without
   a welcome; then `pipe_welcome` (protocol 1, the service version) and `link`
   (`pi`, `target`, `warnings`), again on every change. `tray_state` feeds the
-  report, `pc_response` answers an open command of this connection. Unknown
-  and invalid messages are logged and dropped; `dev_switch` and the mirror
-  messages are dropped as not handled yet. The pipe opens at service start,
+  report, `pc_response` answers an open command of this connection,
+  `dev_switch` is answered with `dev_switch_result` (below). Unknown and
+  invalid messages are logged and dropped; the mirror messages are dropped as
+  not handled yet. The pipe opens at service start,
   also while the configuration is still missing (the tray then sees
   `connecting`).
+- **Development switch** (docs/13 2.3, T14.7; `DevSwitch.cs`,
+  `AgentLink.EnterDevAsync` / `ReturnToPi`). The development Core's `/agent`
+  is `ws://127.0.0.1:<dev.port>/agent` (always loopback; the same agent
+  token, K10). `install-agent.ps1` does not write `dev` yet: add it to
+  `agent.json` by hand and restart the service. A bad `dev` section is logged
+  and only turns the switch off; the Pi link is not affected. `dev_switch
+  {on:true}` from the attached tray, with a user at the console: the service
+  sends `agent_mode` `dev` on the welcomed Pi session and waits 5 s for the
+  matching `agent_mode_ack`. With the ack: the Pi session closes with 4000
+  `dev_mode` (no `agent_bye`; the Pi keeps `dev`), the link connects to the
+  development Core at once, `link.target` is `dev` from now on (also while
+  still connecting), and the tray gets `{on:true, ok:true}`. Without it
+  (no Pi session, an `error` for the request, the session dropped, 5 s
+  passed): nothing switches, `{on:true, ok:false, code:"no_ack"}`. Other
+  codes: `not_configured` (no `dev.port`), `no_session` (no user at the
+  console or no tray attached in the console session), `failed` (an
+  exception in the service). An ack that arrives after the 5 s (the Pi then
+  holds `dev` for a PC that did not switch) closes the Pi session (1000
+  `mode_reset`) and reconnects at once: only a new `agent_hello` ends `dev` on
+  the Pi. **Back to the Pi** on `dev_switch {on:false}` (`{on:false,
+  ok:true}`), when the tray that turned it on leaves, and when the PC report
+  shows no console session or no tray (sign-out, user change; a lock is no
+  change): the development session closes (1000 `back_to_pi`) and the link
+  connects to the Pi at once (a 5 min refusal wait of the development Core is
+  cut short); its hello ends `dev` there. The switch is in memory only: a
+  service restart always starts on the Pi. A power command from the
+  development Core is executed like one from the Pi (docs/13 7.7 gives it the
+  same `/agent`); after its goodbye the service reconnects to whatever the
+  switch points at.
 - **Frames.** Binary frames close with 1003, frames above 40 MiB with 1009;
   unknown types are ignored, unreadable frames are logged and dropped.
 - **Logs.** `%ProgramData%\ShadowAssistant\logs\agent.log`, rotated at 10 MB,
