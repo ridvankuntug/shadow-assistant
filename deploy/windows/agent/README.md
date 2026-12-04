@@ -158,7 +158,9 @@ token) and checks hello -> welcome, ping -> pong, `agent_bye`, a wrong token
   passed): nothing switches, `{on:true, ok:false, code:"no_ack"}`. Other
   codes: `not_configured` (no `dev.port`), `no_session` (no user at the
   console or no tray attached in the console session), `failed` (an
-  exception in the service). An ack that arrives after the 5 s (the Pi then
+  exception in the service). Requests of one tray connection are applied in
+  the order sent (an `off` right after an `on` waits for the `on`'s answer,
+  then wins). An ack that arrives after the 5 s (the Pi then
   holds `dev` for a PC that did not switch) closes the Pi session (1000
   `mode_reset`) and reconnects at once: only a new `agent_hello` ends `dev` on
   the Pi. **Back to the Pi** on `dev_switch {on:false}` (`{on:false,

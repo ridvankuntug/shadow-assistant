@@ -132,11 +132,13 @@ public sealed class AgentLink
     }
 
     /// <summary>One <c>agent_mode</c> waiting for its ack on <see cref="Socket"/>.</summary>
-    private sealed class PendingMode(string id, IAgentSocket socket, Uri dev)
+    private sealed class PendingMode(string id, IAgentSocket socket, Uri dev, DateTimeOffset deadline)
     {
         public string Id { get; } = id;
         public IAgentSocket Socket { get; } = socket;
         public Uri Dev { get; } = dev;
+        /// <summary>An ack processed at or after this moment is late, even if the waiter has not cleaned up yet.</summary>
+        public DateTimeOffset Deadline { get; } = deadline;
         public TaskCompletionSource<bool> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
@@ -750,7 +752,7 @@ public sealed class AgentLink
         {
             if (_devTarget is not null) return true;
             if (_live is null || !_liveWelcomed || _liveDev || _mode is not null) return false;
-            pending = new PendingMode($"m-{++_modeSeq}", _live, devEndpoint);
+            pending = new PendingMode($"m-{++_modeSeq}", _live, devEndpoint, _time.GetUtcNow() + _opts.ModeAckTimeout);
             _mode = pending;
         }
         try
@@ -800,7 +802,8 @@ public sealed class AgentLink
                 pending.Result.TrySetResult(false);
             }
         }
-        var ok = pending.Result.Task.Result;
+        // Awaited, not read: a matched ack completes it just outside the lock (OnModeAck).
+        var ok = await pending.Result.Task.ConfigureAwait(false);
         if (ok) _log.LogInformation("Pi acknowledged the development switch ({RequestId}); switching to {Endpoint}", pending.Id, devEndpoint);
         else _log.LogWarning("Pi did not acknowledge the development switch ({RequestId}) within {Seconds:0} s; staying on the Pi",
             pending.Id, _opts.ModeAckTimeout.TotalSeconds);
@@ -821,6 +824,7 @@ public sealed class AgentLink
             old = RetargetLocked(null);
         }
         _log.LogInformation("development switch off ({Why}); returning to the Pi", why);
+        SetStatus(_ => Idle());
         // Not disposed: sessions and waits may still hold its token (no timer, nothing to release).
         old.Cancel();
     }
@@ -837,16 +841,27 @@ public sealed class AgentLink
     private void OnModeAck(IAgentSocket socket, bool dev, string requestId)
     {
         CancellationTokenSource? old = null;
+        PendingMode? matched = null;
+        PendingMode? late = null;
         var stray = false;
         lock (_gate)
         {
             if (_mode is { } p && ReferenceEquals(p.Socket, socket) && p.Id == requestId)
             {
-                // Target and result together, under the lock: whoever sees "acknowledged" also
-                // sees the new target, so an immediate ReturnToPi cannot be lost.
                 _mode = null;
-                old = RetargetLocked(p.Dev);
-                p.Result.TrySetResult(true);
+                if (_time.GetUtcNow() < p.Deadline)
+                {
+                    // The target is set under the lock: a ReturnToPi after this sees it, so it cannot be lost.
+                    matched = p;
+                    old = RetargetLocked(p.Dev);
+                }
+                else
+                {
+                    // The 5 s have passed and the waiter has not cleaned up yet: as late as any later ack.
+                    late = p;
+                    stray = true;
+                    old = RetargetLocked(null);
+                }
             }
             else if (!dev && _devTarget is null && ReferenceEquals(_live, socket))
             {
@@ -855,6 +870,14 @@ public sealed class AgentLink
                 old = RetargetLocked(null);
             }
         }
+        if (matched is not null)
+        {
+            // docs/13 §2.3: link.target is dev from the ack on. Published before the result, so
+            // whoever acts on "acknowledged" (the tray's dev_switch_result) already has it.
+            SetStatus(_ => Idle());
+            matched.Result.TrySetResult(true);
+        }
+        late?.Result.TrySetResult(false);
         if (stray)
         {
             _log.LogWarning("agent_mode_ack {RequestId} with no switch waiting for it; reconnecting to the Pi so it leaves dev", requestId);

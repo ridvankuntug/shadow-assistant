@@ -397,6 +397,29 @@ public sealed class TrayIntegrationTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Dev_switch_on_then_off_back_to_back_is_applied_in_order()
+    {
+        WithDevCore();
+        var pi = await StartAsync();
+        var tray = await AttachAsync();
+        await tray.NextAsync<PipeLink>();
+        await WaitFrameAsync(pi, "agent_state", e => IsState(e, "active", true), "tray attached");
+
+        await tray.SendAsync(new PipeDevSwitch(true));
+        await tray.SendAsync(new PipeDevSwitch(false));
+        await WaitFrameAsync(pi, "agent_mode", _ => true, "agent_mode");
+        await Task.Delay(100); // real time: the "off" has arrived and must wait for the "on"
+        Assert.Empty(tray.All.OfType<PipeDevSwitchResult>());
+        var id = Frames(pi, "agent_mode").Single().GetProperty("requestId").GetString();
+        pi.PushText($$"""{"type":"agent_mode_ack","requestId":"{{id}}"}""");
+
+        Assert.Equal(new PipeDevSwitchResult(true, true), await tray.NextAsync<PipeDevSwitchResult>());
+        Assert.Equal(new PipeDevSwitchResult(false, true), await tray.NextAsync<PipeDevSwitchResult>());
+        Assert.False(_worker.Link!.DevMode); // the last request wins
+        await Wait.UntilAsync(() => _sockets.Count >= 2 && _sockets[^1].ConnectedTo == new Uri("ws://192.0.2.10:8700/agent") && !_sockets[^1].Sent.IsEmpty, "back on the Pi");
+    }
+
+    [Fact]
     public async Task Dev_switch_off_and_a_sign_out_both_return_to_the_Pi()
     {
         WithDevCore();

@@ -62,6 +62,8 @@ public sealed class TrayHub
         public PcDesktopState? Pc { get; set; }
         public ConcurrentDictionary<string, TaskCompletionSource<PcReply>> Open { get; } = new(StringComparer.Ordinal);
         public SemaphoreSlim LinkGate { get; } = new(1, 1);
+        /// <summary>The last <c>dev_switch</c> of this connection; the next one runs after it (only the read loop sets it).</summary>
+        public Task DevSwitchTail { get; set; } = Task.CompletedTask;
         public PipeLink? LinkSent { get; set; }
     }
 
@@ -294,12 +296,20 @@ public sealed class TrayHub
         }
     }
 
+    /// <summary>
+    /// Runs one <c>dev_switch</c> off the read loop, but after the previous one of the same
+    /// connection: an "on" then "off" is applied in that order (the last request wins), even
+    /// though the "off" then waits for the "on"'s ack or its 5 s.
+    /// </summary>
     private void StartDevSwitch(Peer peer, bool on)
     {
         var handler = DevSwitch;
         _log.LogInformation("tray asks for the development switch {State}", on ? "on" : "off");
-        _ = Task.Run(async () =>
+        var previous = peer.DevSwitchTail;
+        peer.DevSwitchTail = Task.Run(async () =>
         {
+            // The previous run catches everything itself; it never faults.
+            await previous.ConfigureAwait(false);
             PipeDevSwitchResult result;
             try
             {

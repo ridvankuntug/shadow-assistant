@@ -97,6 +97,7 @@ public sealed class DevSwitchTests : IAsyncDisposable
         Ack(pi, id);
         Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.True(_link.DevMode);
+        Assert.Equal(LinkTarget.Dev, _link.Status.ToPipeLink().Target); // published before the result
         await Wait.UntilAsync(() => pi.Closes.Contains((4000, "dev_mode")), "4000 dev_mode");
         Assert.DoesNotContain(Frames(pi, "agent_bye"), _ => true); // a close, not a goodbye (the Pi keeps dev)
 
@@ -126,6 +127,24 @@ public sealed class DevSwitchTests : IAsyncDisposable
         // The Pi acks after all: it now holds dev for a PC that did not switch. Only a new hello
         // ends that, so the service closes and connects to the Pi again at once.
         Ack(pi, id);
+        await Wait.UntilAsync(() => pi.Closes.Contains((1000, "mode_reset")), "mode_reset close");
+        await Wait.UntilAsync(() => _sockets.Count == 2 && Frames(_sockets[1], "agent_hello").Count == 1, "new hello");
+        Assert.Equal(Pi, _sockets[1].ConnectedTo);
+        Assert.False(_link.DevMode);
+    }
+
+    [Fact]
+    public async Task An_ack_processed_at_the_deadline_is_late_even_before_the_waiter_cleaned_up()
+    {
+        var pi = await WelcomeAsync(0);
+        var enter = _link.EnterDevAsync(Dev, CancellationToken.None);
+        var id = await ModeRequestAsync(pi);
+        await _time.WaitArmedAsync(AckTimeout);
+        // Time reaches the deadline and the ack is queued at once: whichever of the waiter and the
+        // receive loop gets there first, the outcome is "no ack" and a renewed Pi session.
+        _time.Advance(AckTimeout);
+        Ack(pi, id);
+        Assert.False(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
         await Wait.UntilAsync(() => pi.Closes.Contains((1000, "mode_reset")), "mode_reset close");
         await Wait.UntilAsync(() => _sockets.Count == 2 && Frames(_sockets[1], "agent_hello").Count == 1, "new hello");
         Assert.Equal(Pi, _sockets[1].ConnectedTo);
