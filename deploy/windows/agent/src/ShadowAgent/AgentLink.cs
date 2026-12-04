@@ -186,6 +186,8 @@ public sealed class AgentLink
     // Timestamp since which the development Core has not been reached (switch on, or its welcomed
     // session ended); null while a development session is welcomed or the switch is off.
     private long? _devTroubleSince;
+    // Counts switches to the development Core (each accepted ack); guarded by _gate.
+    private long _devGeneration;
 
     public AgentLink(AgentLinkOptions opts, IAgentSocketFactory sockets, TimeProvider time, Func<double> random, ILogger log, IAuditLog audit)
     {
@@ -200,6 +202,12 @@ public sealed class AgentLink
     public AgentLinkStatus Status
     {
         get { lock (_gate) return _status; }
+    }
+
+    /// <summary>Number of switches to the development Core so far; a notice about an older switch is stale once it changed.</summary>
+    public long DevGeneration
+    {
+        get { lock (_gate) return _devGeneration; }
     }
 
     /// <summary>True while the development switch is on (the link targets the development Core).</summary>
@@ -367,9 +375,13 @@ public sealed class AgentLink
     private async Task<SessionEnd> SessionAsync(Uri endpoint, bool dev, CancellationToken retarget, CancellationToken stop)
     {
         using var socket = _sockets.Create();
+        // A development session not yet welcomed lives at most until the unreachable limit: its
+        // connect and its welcome wait are cut to what is left (null: the clock does not run).
+        var devLeft = dev ? DevUnreachableRemaining() : null;
         try
         {
-            using var timeout = new CancellationTokenSource(_opts.ConnectTimeout, _time);
+            var connectFor = devLeft is { } left && left < _opts.ConnectTimeout ? left : _opts.ConnectTimeout;
+            using var timeout = new CancellationTokenSource(connectFor, _time);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(stop, timeout.Token, retarget);
             await socket.ConnectAsync(endpoint, linked.Token).ConfigureAwait(false);
         }
@@ -439,7 +451,7 @@ public sealed class AgentLink
         var welcomed = false;
         var connectedAt = DateTimeOffset.MinValue;
         // One deadline for the welcome and then for each ping (docs/13 §1.4).
-        var deadline = _time.GetUtcNow() + _opts.PingTimeout;
+        var deadline = _time.GetUtcNow() + (devLeft is { } welcomeLeft && welcomeLeft < _opts.PingTimeout ? welcomeLeft : _opts.PingTimeout);
         Task<AgentReceive>? receive = null;
         SessionEnd End(EndKind kind, string why) =>
             new(kind, why, welcomed ? _time.GetUtcNow() - connectedAt : TimeSpan.Zero);
@@ -574,13 +586,24 @@ public sealed class AgentLink
                             return End(EndKind.Rejected,
                                 $"protocol: the Core speaks agentProtocol {w.AgentProtocol}, this agent {_opts.AgentProtocol}; update the older side");
                         }
-                        welcomed = true;
+                        var tooLate = false;
                         lock (_gate)
                         {
-                            if (ReferenceEquals(_live, socket)) _liveWelcomed = true;
-                            // The development Core is reached: its unreachable clock stops.
-                            if (dev && _devTarget is not null) _devTroubleSince = null;
+                            // The development Core is reached: its unreachable clock stops, unless
+                            // the limit has already passed (then the switch ends, as decided).
+                            if (dev && _devTarget is not null && _devTroubleSince is { } since)
+                            {
+                                if (_time.GetElapsedTime(since) >= _opts.DevUnreachableLimit) tooLate = true;
+                                else _devTroubleSince = null;
+                            }
+                            if (!tooLate && ReferenceEquals(_live, socket)) _liveWelcomed = true;
                         }
+                        if (tooLate)
+                        {
+                            await TryCloseAsync(socket, 1000, "dev_unreachable").ConfigureAwait(false);
+                            return End(EndKind.Failed, $"development Core welcomed after the {_opts.DevUnreachableLimit.TotalSeconds:0} s limit");
+                        }
+                        welcomed = true;
                         connectedAt = _time.GetUtcNow();
                         deadline = connectedAt + _opts.PingTimeout;
                         var warnings = w.Warnings.Count > 0 ? string.Join(",", w.Warnings) : "none";
@@ -907,6 +930,7 @@ public sealed class AgentLink
         _devTarget = dev;
         // The unreachable clock starts with the switch (nothing welcomed yet) and stops on the way back.
         _devTroubleSince = dev is null ? null : _time.GetTimestamp();
+        if (dev is not null) _devGeneration++;
         var old = _retarget;
         _retarget = new CancellationTokenSource();
         return old;

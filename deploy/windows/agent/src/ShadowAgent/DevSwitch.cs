@@ -49,8 +49,11 @@ public sealed class DevSwitchController
 
     /// <param name="devEndpoint">The development Core's loopback <c>/agent</c>; null: not configured.</param>
     /// <param name="state">The current PC report (<see cref="AgentStateSource.Current"/>).</param>
-    /// <param name="notify">Sends an unasked <c>dev_switch_result</c> to the attached tray (<see cref="TrayHub.NotifyDevSwitch"/>).</param>
-    public DevSwitchController(AgentLink link, Uri? devEndpoint, Func<AgentStateReport> state, ILogger log, Action<PipeDevSwitchResult>? notify = null)
+    /// <param name="notify">
+    /// Sends an unasked <c>dev_switch_result</c> to the attached tray (<see cref="TrayHub.NotifyDevSwitch"/>);
+    /// the second argument says, at the moment of sending, whether the notice is still current.
+    /// </param>
+    public DevSwitchController(AgentLink link, Uri? devEndpoint, Func<AgentStateReport> state, ILogger log, Action<PipeDevSwitchResult, Func<bool>>? notify = null)
     {
         _link = link ?? throw new ArgumentNullException(nameof(link));
         _devEndpoint = devEndpoint;
@@ -61,7 +64,11 @@ public sealed class DevSwitchController
         _link.DevAbandoned += _ =>
         {
             StopWatch();
-            notify?.Invoke(new PipeDevSwitchResult(false, false, DevSwitchCodes.DevUnreachable));
+            // Stale once the switch went on again (a newer generation) by the time it is sent: a
+            // successful "on" queued before it must not be followed by an old "off".
+            var generation = _link.DevGeneration;
+            notify?.Invoke(new PipeDevSwitchResult(false, false, DevSwitchCodes.DevUnreachable),
+                () => _link.DevGeneration == generation && !_link.DevMode);
         };
     }
 

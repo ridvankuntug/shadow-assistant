@@ -421,6 +421,22 @@ public sealed class TrayIntegrationTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_stale_unasked_dev_switch_result_is_dropped_at_sending_time()
+    {
+        WithDevCore();
+        await StartAsync();
+        var tray = await AttachAsync();
+        await tray.NextAsync<PipeLink>();
+        await Wait.UntilAsync(() => _worker.Tray?.Tray is not null, "tray attached");
+        var checks = 0;
+        _worker.Tray!.NotifyDevSwitch(new PipeDevSwitchResult(false, false, "dev_unreachable"), () => { Interlocked.Increment(ref checks); return false; });
+        await tray.SendAsync(new PipeDevSwitch(false));
+        Assert.Equal(new PipeDevSwitchResult(false, true), await tray.NextAsync<PipeDevSwitchResult>());
+        Assert.Equal(1, checks);
+        Assert.DoesNotContain(tray.All.OfType<PipeDevSwitchResult>(), r => r.Code == "dev_unreachable");
+    }
+
+    [Fact]
     public async Task Dev_switch_on_then_off_back_to_back_is_applied_in_order()
     {
         WithDevCore();

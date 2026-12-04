@@ -349,15 +349,56 @@ public sealed class DevSwitchTests : IAsyncDisposable
         await Wait.UntilAsync(() => _sockets.Count == 3 && _sockets[2].ConnectedTo == Pi, "back on the Pi");
     }
 
+    [Fact]
+    public async Task A_development_attempt_started_near_the_limit_is_cut_at_60_s_and_a_later_welcome_does_not_keep_dev()
+    {
+        // The development Core accepts the socket but never welcomes in time: every attempt waits
+        // for its welcome. The attempt that starts at ~50 s must give up at 60 s, not at 65 s.
+        var pi = await WelcomeAsync(0);
+        var start = _time.GetUtcNow();
+        var enter = _link.EnterDevAsync(Dev, CancellationToken.None);
+        Ack(pi, await ModeRequestAsync(pi));
+        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        FakeSocket? late = null;
+        for (var round = 0; round < 40 && PiAgain() is null; round++)
+        {
+            var count = _sockets.Count;
+            await Wait.UntilAsync(() => PiAgain() is not null || (_sockets.Count >= 2 && Frames(_sockets[_sockets.Count - 1], "agent_hello").Count == 1 && _time.Armed().Count > 0),
+                "an attempt waiting, or the Pi");
+            if (PiAgain() is not null) break;
+            await Task.Delay(20); // real time: short send timers are gone, the welcome wait is armed
+            var last = _sockets[_sockets.Count - 1];
+            if ((_time.GetUtcNow() - start).TotalSeconds >= 45) late ??= last;
+            _time.Advance(_time.Armed().Min());
+        }
+        var back = PiAgain();
+        Assert.NotNull(back);
+        Assert.InRange((back!.ConnectedAt - start).TotalSeconds, 60, 60.5);
+        Assert.NotNull(late);
+        // That attempt's welcome comes now, at ~65 s: too late, nothing changes.
+        late!.PushText("""{"type":"agent_welcome","agentProtocol":1,"version":"0.2.61","role":"dev"}""");
+        await Task.Delay(50);
+        Assert.False(_link.DevMode);
+        Assert.Equal(LinkTarget.Pi, _link.Status.ToPipeLink().Target);
+
+        FakeSocket? PiAgain()
+        {
+            for (var i = 1; i < _sockets.Count; i++)
+                if (_sockets[i].ConnectedTo == Pi) return _sockets[i];
+            return null;
+        }
+    }
+
     // ---------------------------------------------------------------- DevSwitchController
 
-    private DevSwitchController Controller(Uri? dev = null, Action<PipeDevSwitchResult>? notify = null) => new(_link, dev, () => _state, _log, notify);
+    private DevSwitchController Controller(Uri? dev = null, Action<PipeDevSwitchResult, Func<bool>>? notify = null) => new(_link, dev, () => _state, _log, notify);
 
     [Fact]
     public async Task Controller_tells_the_tray_when_the_development_Core_was_not_reached()
     {
         var told = new System.Collections.Concurrent.ConcurrentQueue<PipeDevSwitchResult>();
-        var c = Controller(Dev, told.Enqueue);
+        var c = Controller(Dev, (r, _) => told.Enqueue(r));
         var pi = await WelcomeAsync(0);
         var result = c.HandleAsync(On());
         Ack(pi, await ModeRequestAsync(pi));
@@ -369,6 +410,30 @@ public sealed class DevSwitchTests : IAsyncDisposable
         await Wait.UntilAsync(() => !told.IsEmpty, "unasked result");
         Assert.Equal(new PipeDevSwitchResult(false, false, "dev_unreachable"), Assert.Single(told));
         Assert.False(_link.DevMode);
+    }
+
+    [Fact]
+    public async Task The_dev_unreachable_notice_turns_stale_once_the_switch_is_on_again()
+    {
+        Func<bool>? current = null;
+        var c = Controller(Dev, (_, still) => current = still);
+        var pi = await WelcomeAsync(0);
+        var result = c.HandleAsync(On());
+        Ack(pi, await ModeRequestAsync(pi));
+        Assert.Equal(new PipeDevSwitchResult(true, true), await result.WaitAsync(TimeSpan.FromSeconds(5)));
+        await Wait.UntilAsync(() => _sockets.Count == 2 && Frames(_sockets[1], "agent_hello").Count == 1, "hello to the development Core");
+        _sockets[1].PushClose(4401);
+        await _time.WaitArmedAsync(TimeSpan.FromSeconds(60));
+        _time.Advance(TimeSpan.FromSeconds(60));
+        await Wait.UntilAsync(() => current is not null, "notice");
+        Assert.True(current!()); // still the latest news: the switch is off
+
+        // The user turns it on again before the notice went out: the notice must be dropped.
+        var pi2 = await WelcomeAsync(2);
+        var again = c.HandleAsync(On());
+        Ack(pi2, await ModeRequestAsync(pi2));
+        Assert.Equal(new PipeDevSwitchResult(true, true), await again.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(current());
     }
 
     private static DevSwitchRequest On(CancellationToken trayGone = default) => new(true, new ConsoleSession(1, new System.Security.Principal.SecurityIdentifier("S-1-5-18")), trayGone);

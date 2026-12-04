@@ -445,9 +445,11 @@ safe direction:
   question):** with the switch on and no welcome from the development Core for
   60 s (counted from the switch, or from the drop of a welcomed development
   session; a goodbye before a power action does not start it) the service
-  returns to the Pi on its own. Backoff and refusal waits are cut to that limit.
-  The tray gets an unasked `dev_switch_result {on:false, ok:false,
-  code:"dev_unreachable"}` plus `link.target:"pi"`.
+  returns to the Pi on its own. Backoff and refusal waits, and the connect and
+  welcome wait of an attempt, are cut to that limit; a welcome after it is
+  closed. The tray gets an unasked `dev_switch_result {on:false, ok:false,
+  code:"dev_unreachable"}` plus `link.target:"pi"`; the notice is dropped if
+  the switch was turned on again before it went out (switch generation).
 - The 5 s are measured on the monotonic clock; an ack processed when they have
   passed is late even if the timer's continuation has not run yet.
 
@@ -1534,3 +1536,5 @@ that uses it.
   Same day, after the user's decision: the return after 60 s without the
   development Core (`dev_unreachable` to the tray), the ack deadline on the
   monotonic clock, and status announcements to the tray in change order.
+  2026-12-05 (user decision): the 60 s also bound an attempt's connect and
+  welcome wait, and a stale `dev_unreachable` notice is dropped.

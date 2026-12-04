@@ -174,7 +174,8 @@ token) and checks hello -> welcome, ping -> pong, `agent_bye`, a wrong token
   development Core for 60 s (from the switch, or from the drop of its
   session; a goodbye before a power action does not start the count) returns
   the link to the Pi on its own; waits are cut to that limit (also the 5 min
-  after a refusal). The tray gets an unasked `dev_switch_result {on:false,
+  after a refusal, and the connect and welcome wait of an attempt; a welcome
+  after the limit is closed, not kept). The tray gets an unasked `dev_switch_result {on:false,
   ok:false, code:"dev_unreachable"}` and `link.target:"pi"`; the event log
   records it (1001). A welcomed development session is never cut, however
   long it lasts. The ack's 5 s are measured on the monotonic clock (a change

@@ -312,19 +312,29 @@ public sealed class TrayHub
     /// Sends an unasked <c>dev_switch_result</c> (e.g. <c>dev_unreachable</c>) to the attached tray,
     /// after any result still on its way, so it cannot overtake one. Nothing without a tray.
     /// </summary>
-    public void NotifyDevSwitch(PipeDevSwitchResult result)
+    /// <param name="stillCurrent">Checked right before sending (after the results ahead of it); false drops the notice as stale.</param>
+    public void NotifyDevSwitch(PipeDevSwitchResult result, Func<bool> stillCurrent)
     {
         ArgumentNullException.ThrowIfNull(result);
+        ArgumentNullException.ThrowIfNull(stillCurrent);
         Peer? peer;
         lock (_gate) peer = _peer;
         if (peer is null) return;
-        _log.LogInformation("dev_switch_result on {On} ok {Ok} code {Code} (unasked)", result.On, result.Ok, result.Code ?? "-");
-        lock (peer) peer.DevSwitchTail = WriteAfterAsync(peer.DevSwitchTail, peer, result);
+        lock (peer) peer.DevSwitchTail = WriteAfterAsync(peer.DevSwitchTail, peer, result, stillCurrent);
     }
 
-    private async Task WriteAfterAsync(Task previous, Peer peer, PipeDevSwitchResult result)
+    private async Task WriteAfterAsync(Task previous, Peer peer, PipeDevSwitchResult result, Func<bool> stillCurrent)
     {
         await previous.ConfigureAwait(false);
+        bool current;
+        try { current = stillCurrent(); }
+        catch (Exception) { current = false; }
+        if (!current)
+        {
+            _log.LogInformation("unasked dev_switch_result {Code} dropped: the switch changed since", result.Code ?? "-");
+            return;
+        }
+        _log.LogInformation("dev_switch_result on {On} ok {Ok} code {Code} (unasked)", result.On, result.Ok, result.Code ?? "-");
         try
         {
             await peer.Writer.WriteAsync(result, peer.Ct).ConfigureAwait(false);
