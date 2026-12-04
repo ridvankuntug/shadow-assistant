@@ -16,15 +16,27 @@ internal sealed class ManualTime : TimeProvider
     private readonly object _gate = new();
     private readonly List<ManualTimer> _timers = [];
     private DateTimeOffset _now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    private TimeSpan _wallShift;
 
+    /// <summary>The wall clock: monotonic time plus every <see cref="ShiftWallClock"/>.</summary>
     public override DateTimeOffset GetUtcNow()
     {
-        lock (_gate) return _now;
+        lock (_gate) return _now + _wallShift;
     }
 
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
-    public override long GetTimestamp() => GetUtcNow().UtcTicks;
+    /// <summary>Monotonic: moved only by <see cref="Advance"/>, never by <see cref="ShiftWallClock"/>.</summary>
+    public override long GetTimestamp()
+    {
+        lock (_gate) return _now.UtcTicks;
+    }
+
+    /// <summary>Moves the wall clock only (an NTP correction or the user setting the time); timers and timestamps keep going.</summary>
+    public void ShiftWallClock(TimeSpan by)
+    {
+        lock (_gate) _wallShift += by;
+    }
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {

@@ -169,7 +169,17 @@ token) and checks hello -> welcome, ping -> pong, `agent_bye`, a wrong token
   change): the development session closes (1000 `back_to_pi`) and the link
   connects to the Pi at once (a 5 min refusal wait of the development Core is
   cut short); its hello ends `dev` there. The switch is in memory only: a
-  service restart always starts on the Pi. A power command from the
+  service restart always starts on the Pi. **Development Core not reached**
+  (user decision 2026-12-04): with the switch on, no welcome from the
+  development Core for 60 s (from the switch, or from the drop of its
+  session; a goodbye before a power action does not start the count) returns
+  the link to the Pi on its own; waits are cut to that limit (also the 5 min
+  after a refusal). The tray gets an unasked `dev_switch_result {on:false,
+  ok:false, code:"dev_unreachable"}` and `link.target:"pi"`; the event log
+  records it (1001). A welcomed development session is never cut, however
+  long it lasts. The ack's 5 s are measured on the monotonic clock (a change
+  of the Windows time does not move them), and status changes reach the tray
+  in the order they were made. A power command from the
   development Core is executed like one from the Pi (docs/13 7.7 gives it the
   same `/agent`); after its goodbye the service reconnects to whatever the
   switch points at.

@@ -184,7 +184,7 @@ public sealed class AgentWorker(
         if (tray is not null && state is not null)
         {
             // docs/13 §2.3 (T14.7): the switch, and the return to the Pi when the session ends.
-            var devSwitch = new DevSwitchController(link, config.Settings.DevAgentUri, () => state.Current, loggers.CreateLogger("ShadowAgent.DevSwitch"));
+            var devSwitch = new DevSwitchController(link, config.Settings.DevAgentUri, () => state.Current, loggers.CreateLogger("ShadowAgent.DevSwitch"), tray.NotifyDevSwitch);
             state.Changed += devSwitch.OnStateChanged;
             tray.DevSwitch = devSwitch.HandleAsync;
             DevSwitch = devSwitch;

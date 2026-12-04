@@ -76,6 +76,11 @@ public sealed class AgentLinkOptions
     public TimeSpan ByeTimeout { get; init; } = TimeSpan.FromSeconds(2);
     /// <summary>docs/13 §2.3: no <c>agent_mode_ack</c> within this time and the service does not switch.</summary>
     public TimeSpan ModeAckTimeout { get; init; } = TimeSpan.FromSeconds(5);
+    /// <summary>
+    /// User decision 2026-12-04 (T14.7): with the switch on, the development Core not reached (no
+    /// welcome) for this long returns the link to the Pi on its own (<see cref="AgentLink.DevAbandoned"/>).
+    /// </summary>
+    public TimeSpan DevUnreachableLimit { get; init; } = TimeSpan.FromSeconds(60);
 
     /// <summary>Only the integration test changes this, to see the Core's 4400 end to end.</summary>
     internal int AgentProtocol { get; init; } = AgentFrames.Protocol;
@@ -132,13 +137,17 @@ public sealed class AgentLink
     }
 
     /// <summary>One <c>agent_mode</c> waiting for its ack on <see cref="Socket"/>.</summary>
-    private sealed class PendingMode(string id, IAgentSocket socket, Uri dev, DateTimeOffset deadline)
+    private sealed class PendingMode(string id, IAgentSocket socket, Uri dev, long started)
     {
         public string Id { get; } = id;
         public IAgentSocket Socket { get; } = socket;
         public Uri Dev { get; } = dev;
-        /// <summary>An ack processed at or after this moment is late, even if the waiter has not cleaned up yet.</summary>
-        public DateTimeOffset Deadline { get; } = deadline;
+        /// <summary>
+        /// <see cref="TimeProvider.GetTimestamp"/> at creation (monotonic, like the waiter's timer; a
+        /// change of the wall clock moves neither). An ack processed when the ack timeout has
+        /// elapsed since then is late, even if the waiter has not cleaned up yet.
+        /// </summary>
+        public long Started { get; } = started;
         public TaskCompletionSource<bool> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
@@ -151,6 +160,8 @@ public sealed class AgentLink
     private readonly ILogger _log;
     private readonly IAuditLog _audit;
     private readonly object _gate = new();
+    // Serialises status changes with their announcement (SetStatus). Taken before _gate, never inside it.
+    private readonly object _publish = new();
     private AgentLinkStatus _status = AgentLinkStatus.Initial;
     // One sender at a time on the socket (ClientWebSocket allows one send in flight): the loop's
     // pongs and closes, state reports and command answers from other threads.
@@ -172,6 +183,9 @@ public sealed class AgentLink
     private bool _liveDev;
     private PendingMode? _mode;
     private long _modeSeq;
+    // Timestamp since which the development Core has not been reached (switch on, or its welcomed
+    // session ended); null while a development session is welcomed or the switch is off.
+    private long? _devTroubleSince;
 
     public AgentLink(AgentLinkOptions opts, IAgentSocketFactory sockets, TimeProvider time, Func<double> random, ILogger log, IAuditLog audit)
     {
@@ -194,7 +208,13 @@ public sealed class AgentLink
         get { lock (_gate) return _devTarget is not null; }
     }
 
-    /// <summary>Raised on every status change, on the link's own thread. A throwing handler is logged and ignored.</summary>
+    /// <summary>
+    /// Raised (with the reason) when the link left the development Core on its own because it was
+    /// not reached for <see cref="AgentLinkOptions.DevUnreachableLimit"/>. A throwing handler is logged and ignored.
+    /// </summary>
+    public event Action<string>? DevAbandoned;
+
+    /// <summary>Raised on every status change, in the order of the changes. A throwing handler is logged and ignored.</summary>
     public event Action<AgentLinkStatus>? StatusChanged;
 
     /// <summary>Runs until <paramref name="stop"/>; on stop a welcomed session gets <c>agent_bye</c> <c>stopping</c>.</summary>
@@ -204,6 +224,7 @@ public sealed class AgentLink
         var attempt = 0;
         while (!stop.IsCancellationRequested)
         {
+            if (AbandonDevIfUnreachable()) attempt = 0;
             Uri endpoint;
             bool dev;
             CancellationToken retarget;
@@ -215,6 +236,15 @@ public sealed class AgentLink
             }
             var end = await SessionAsync(endpoint, dev, retarget, stop).ConfigureAwait(false);
             if (end.Kind == EndKind.Stopped || stop.IsCancellationRequested) break;
+            if (dev && end.Kind is EndKind.Failed or EndKind.Dropped or EndKind.Rejected or EndKind.Replaced)
+            {
+                // Not reached (or lost): the unreachable clock runs from the switch or from this drop.
+                // A goodbye (power action) does not start it: the PC may sleep for hours.
+                lock (_gate)
+                {
+                    if (_devTarget is not null) _devTroubleSince ??= _time.GetTimestamp();
+                }
+            }
 
             TimeSpan delay;
             switch (end.Kind)
@@ -273,6 +303,10 @@ public sealed class AgentLink
                 SetStatus(_ => Idle());
             }
             if (delay <= TimeSpan.Zero) continue;
+            // Never wait past the unreachable limit (a 5 min refusal wait included): the check at
+            // the top of the loop then returns to the Pi.
+            if (DevUnreachableRemaining() is { } remaining && remaining < delay) delay = remaining;
+            if (delay <= TimeSpan.Zero) continue;
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(stop, retarget);
             try
             {
@@ -289,6 +323,42 @@ public sealed class AgentLink
                 SetStatus(_ => Idle());
             }
         }
+    }
+
+    /// <summary>Time left before the development Core counts as unreachable; null when the clock does not run.</summary>
+    private TimeSpan? DevUnreachableRemaining()
+    {
+        lock (_gate)
+        {
+            if (_devTarget is null || _devTroubleSince is not { } since) return null;
+            var left = _opts.DevUnreachableLimit - _time.GetElapsedTime(since);
+            return left > TimeSpan.Zero ? left : TimeSpan.Zero;
+        }
+    }
+
+    /// <summary>The development Core was not reached for the limit: back to the Pi, and say so (<see cref="DevAbandoned"/>).</summary>
+    private bool AbandonDevIfUnreachable()
+    {
+        CancellationTokenSource old;
+        lock (_gate)
+        {
+            if (_devTarget is null || _devTroubleSince is not { } since || _time.GetElapsedTime(since) < _opts.DevUnreachableLimit) return false;
+            old = RetargetLocked(null);
+        }
+        var why = $"development Core not reached for {_opts.DevUnreachableLimit.TotalSeconds:0} s";
+        _log.LogWarning("{Why}; returning to the Pi", why);
+        _audit.Write(AuditEvent.Dropped, $"development switch ended by the service ({why})");
+        SetStatus(_ => Idle());
+        old.Cancel();
+        try
+        {
+            DevAbandoned?.Invoke(why);
+        }
+        catch (Exception e)
+        {
+            _log.LogError("dev abandoned listener failed: {Error}", Describe(e));
+        }
+        return true;
     }
 
     /// <summary>The not-connected status for the current target (<paramref name="pi"/> connecting or rejected).</summary>
@@ -508,6 +578,8 @@ public sealed class AgentLink
                         lock (_gate)
                         {
                             if (ReferenceEquals(_live, socket)) _liveWelcomed = true;
+                            // The development Core is reached: its unreachable clock stops.
+                            if (dev && _devTarget is not null) _devTroubleSince = null;
                         }
                         connectedAt = _time.GetUtcNow();
                         deadline = connectedAt + _opts.PingTimeout;
@@ -752,7 +824,7 @@ public sealed class AgentLink
         {
             if (_devTarget is not null) return true;
             if (_live is null || !_liveWelcomed || _liveDev || _mode is not null) return false;
-            pending = new PendingMode($"m-{++_modeSeq}", _live, devEndpoint, _time.GetUtcNow() + _opts.ModeAckTimeout);
+            pending = new PendingMode($"m-{++_modeSeq}", _live, devEndpoint, _time.GetTimestamp());
             _mode = pending;
         }
         try
@@ -833,6 +905,8 @@ public sealed class AgentLink
     private CancellationTokenSource RetargetLocked(Uri? dev)
     {
         _devTarget = dev;
+        // The unreachable clock starts with the switch (nothing welcomed yet) and stops on the way back.
+        _devTroubleSince = dev is null ? null : _time.GetTimestamp();
         var old = _retarget;
         _retarget = new CancellationTokenSource();
         return old;
@@ -849,7 +923,7 @@ public sealed class AgentLink
             if (_mode is { } p && ReferenceEquals(p.Socket, socket) && p.Id == requestId)
             {
                 _mode = null;
-                if (_time.GetUtcNow() < p.Deadline)
+                if (_time.GetElapsedTime(p.Started) < _opts.ModeAckTimeout)
                 {
                     // The target is set under the lock: a ReturnToPi after this sees it, so it cannot be lost.
                     matched = p;
@@ -958,22 +1032,33 @@ public sealed class AgentLink
         }
     }
 
+    /// <summary>
+    /// Changes the status and announces it. Since T14.7 statuses are set from more than the
+    /// link's loop (the ack, <see cref="ReturnToPi"/>), so change and announcement happen under one
+    /// publish lock: listeners see the changes in the order they were made, and an older one
+    /// (e.g. <c>dev</c>) can never arrive after a newer one (<c>pi</c>) and stay. Listeners must
+    /// not wait for another thread that sets a status (the tray's listener only stores and
+    /// starts a send).
+    /// </summary>
     private void SetStatus(Func<AgentLinkStatus, AgentLinkStatus> change)
     {
-        AgentLinkStatus next;
-        lock (_gate)
+        lock (_publish)
         {
-            next = change(_status);
-            if (next.Equals(_status)) return;
-            _status = next;
-        }
-        try
-        {
-            StatusChanged?.Invoke(next);
-        }
-        catch (Exception e)
-        {
-            _log.LogError("status listener failed: {Error}", Describe(e));
+            AgentLinkStatus next;
+            lock (_gate)
+            {
+                next = change(_status);
+                if (next.Equals(_status)) return;
+                _status = next;
+            }
+            try
+            {
+                StatusChanged?.Invoke(next);
+            }
+            catch (Exception e)
+            {
+                _log.LogError("status listener failed: {Error}", Describe(e));
+            }
         }
     }
 

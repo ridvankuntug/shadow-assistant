@@ -397,6 +397,30 @@ public sealed class TrayIntegrationTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task An_unreachable_development_Core_sends_the_tray_back_to_the_Pi_with_dev_unreachable()
+    {
+        WithDevCore();
+        var pi = await StartAsync();
+        var tray = await AttachAsync();
+        await tray.NextAsync<PipeLink>();
+        await WaitFrameAsync(pi, "agent_state", e => IsState(e, "active", true), "tray attached");
+        await tray.SendAsync(new PipeDevSwitch(true));
+        await WaitFrameAsync(pi, "agent_mode", _ => true, "agent_mode");
+        var id = Frames(pi, "agent_mode").Single().GetProperty("requestId").GetString();
+        pi.PushText($$"""{"type":"agent_mode_ack","requestId":"{{id}}"}""");
+        Assert.Equal(new PipeDevSwitchResult(true, true), await tray.NextAsync<PipeDevSwitchResult>());
+        await Wait.UntilAsync(() => _sockets.Count == 2 && !_sockets[1].Sent.IsEmpty, "hello to the development Core");
+
+        _sockets[1].PushClose(4401); // the development Core refuses
+        await _time.WaitArmedAsync(TimeSpan.FromSeconds(60));
+        _time.Advance(TimeSpan.FromSeconds(60));
+        Assert.Equal(new PipeDevSwitchResult(false, false, "dev_unreachable"), await tray.NextAsync<PipeDevSwitchResult>());
+        await Wait.UntilAsync(() => _sockets.Count == 3 && !_sockets[2].Sent.IsEmpty, "hello to the Pi");
+        Assert.Equal(new Uri("ws://192.0.2.10:8700/agent"), _sockets[2].ConnectedTo);
+        await Wait.UntilAsync(() => tray.All.OfType<PipeLink>().LastOrDefault()?.Target == LinkTarget.Pi, "tray link back to pi");
+    }
+
+    [Fact]
     public async Task Dev_switch_on_then_off_back_to_back_is_applied_in_order()
     {
         WithDevCore();

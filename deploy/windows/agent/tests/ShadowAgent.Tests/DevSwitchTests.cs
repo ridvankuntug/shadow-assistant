@@ -199,7 +199,7 @@ public sealed class DevSwitchTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Return_to_Pi_cuts_the_5_min_wait_after_a_refusing_development_Core()
+    public async Task Return_to_Pi_cuts_the_refusal_wait_of_the_development_Core_short()
     {
         var pi = await WelcomeAsync(0);
         var enter = _link.EnterDevAsync(Dev, CancellationToken.None);
@@ -207,18 +207,169 @@ public sealed class DevSwitchTests : IAsyncDisposable
         Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
         await Wait.UntilAsync(() => _sockets.Count == 2 && Frames(_sockets[1], "agent_hello").Count == 1, "hello to the development Core");
         _sockets[1].PushClose(4401);
-        await _time.WaitArmedAsync(ReconnectPolicy.RefusedRetry);
+        await _time.WaitArmedAsync(TimeSpan.FromSeconds(60)); // the 5 min refusal wait, capped by the unreachable limit
         Assert.Equal(new PipeLink(LinkPi.Rejected, LinkTarget.Dev), _link.Status.ToPipeLink());
 
         _link.ReturnToPi("test");
-        await Wait.UntilAsync(() => _sockets.Count == 3 && Frames(_sockets[2], "agent_hello").Count == 1, "hello to the Pi without the 5 min");
+        await Wait.UntilAsync(() => _sockets.Count == 3 && Frames(_sockets[2], "agent_hello").Count == 1, "hello to the Pi without waiting");
         Assert.Equal(Pi, _sockets[2].ConnectedTo);
         Assert.Equal(new PipeLink(LinkPi.Connecting, LinkTarget.Pi), _link.Status.ToPipeLink());
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public async Task The_ack_deadline_is_monotonic_a_wall_clock_change_does_not_move_it(int hours)
+    {
+        var pi = await WelcomeAsync(0);
+        var enter = _link.EnterDevAsync(Dev, CancellationToken.None);
+        var id = await ModeRequestAsync(pi);
+        _time.ShiftWallClock(TimeSpan.FromHours(hours));
+        Ack(pi, id); // within the 7 s of monotonic time: accepted, whatever the wall clock says
+        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.DoesNotContain((1000, "mode_reset"), pi.Closes);
+    }
+
+    [Fact]
+    public async Task Status_announcements_keep_the_order_of_the_changes_across_threads()
+    {
+        // The ack publishes dev on the receive loop; a ReturnToPi from another thread publishes pi.
+        // The dev listener call is held: the pi announcement must wait and come after it, so the
+        // last one a listener (the tray) saw is the current status, never the older dev.
+        var seen = new System.Collections.Concurrent.ConcurrentQueue<AgentLinkStatus>();
+        var holding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new ManualResetEventSlim();
+        _link.StatusChanged += st =>
+        {
+            if (st.Dev && !holding.Task.IsCompleted)
+            {
+                holding.TrySetResult();
+                release.Wait(TimeSpan.FromSeconds(5));
+            }
+            seen.Enqueue(st);
+        };
+        var pi = await WelcomeAsync(0);
+        var enter = _link.EnterDevAsync(Dev, CancellationToken.None);
+        Ack(pi, await ModeRequestAsync(pi));
+        await holding.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var back = Task.Run(() => _link.ReturnToPi("test"));
+        await Task.Delay(100); // real time: ReturnToPi has changed the target and waits to announce
+        release.Set();
+        await back.WaitAsync(TimeSpan.FromSeconds(5));
+        await enter.WaitAsync(TimeSpan.FromSeconds(5));
+        await Wait.UntilAsync(() => _sockets.Count >= 2 && _sockets[^1].ConnectedTo == Pi, "back on the Pi");
+        var order = seen.ToArray();
+        var devAt = Array.FindIndex(order, x => x.Dev);
+        var piAt = Array.FindLastIndex(order, x => !x.Dev);
+        Assert.True(devAt >= 0 && piAt > devAt, string.Join(" | ", order.Select(x => $"{x.Pi}/{x.Target}")));
+        Assert.Equal(_link.Status, order[^1]);
+        Assert.Equal(LinkTarget.Pi, order[^1].Target);
+    }
+
+    // ---------------------------------------------------------------- development Core unreachable
+
+    private async Task<FakeSocket> SwitchedNotWelcomedAsync()
+    {
+        var pi = await WelcomeAsync(0);
+        var enter = _link.EnterDevAsync(Dev, CancellationToken.None);
+        Ack(pi, await ModeRequestAsync(pi));
+        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
+        await Wait.UntilAsync(() => _sockets.Count == 2 && Frames(_sockets[1], "agent_hello").Count == 1, "hello to the development Core");
+        return _sockets[1];
+    }
+
+    [Fact]
+    public async Task A_refusing_development_Core_returns_the_link_to_the_Pi_after_60_s_not_5_min()
+    {
+        var abandoned = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        _link.DevAbandoned += abandoned.Enqueue;
+        var dev = await SwitchedNotWelcomedAsync();
+        dev.PushClose(4401);
+        await _time.WaitArmedAsync(TimeSpan.FromSeconds(60)); // the 5 min refusal wait, cut to the limit
+        Assert.True(_link.DevMode);
+        Assert.Equal(2, _sockets.Count);
+
+        _time.Advance(TimeSpan.FromSeconds(60));
+        await Wait.UntilAsync(() => _sockets.Count == 3 && Frames(_sockets[2], "agent_hello").Count == 1, "hello to the Pi");
+        Assert.Equal(Pi, _sockets[2].ConnectedTo);
+        Assert.False(_link.DevMode);
+        Assert.Equal(LinkTarget.Pi, _link.Status.ToPipeLink().Target);
+        Assert.Contains("60 s", Assert.Single(abandoned));
+        Assert.Contains(_audit.Entries, e => e.Kind == AuditEvent.Dropped && e.Message.Contains("development switch ended by the service"));
+    }
+
+    [Fact]
+    public async Task Failed_connects_with_backoff_return_to_the_Pi_at_about_60_s()
+    {
+        var abandoned = 0;
+        _link.DevAbandoned += _ => Interlocked.Increment(ref abandoned);
+        var pi = await WelcomeAsync(0);
+        for (var i = 0; i < 30; i++) _sockets.Enqueue(new FakeSocket { ConnectError = new System.Net.WebSockets.WebSocketException("refused") });
+        var start = _time.GetUtcNow();
+        var enter = _link.EnterDevAsync(Dev, CancellationToken.None);
+        Ack(pi, await ModeRequestAsync(pi));
+        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        FakeSocket? back = null;
+        for (var round = 0; round < 40 && back is null; round++)
+        {
+            await Wait.UntilAsync(() => _time.Armed().Count > 0 || PiAgain() is not null, "a backoff wait or the Pi");
+            back = PiAgain();
+            if (back is null) _time.Advance(_time.Armed().Min());
+        }
+        Assert.NotNull(back);
+        Assert.InRange((back!.ConnectedAt - start).TotalSeconds, 60, 75);
+        Assert.True(_sockets.Count > 3); // several attempts at the development Core first
+        Assert.Equal(1, abandoned);
+
+        FakeSocket? PiAgain()
+        {
+            for (var i = 1; i < _sockets.Count; i++)
+                if (_sockets[i].ConnectedTo == Pi) return _sockets[i];
+            return null;
+        }
+    }
+
+    [Fact]
+    public async Task A_welcomed_development_session_is_never_abandoned_and_the_clock_restarts_at_its_drop()
+    {
+        var dev = await SwitchedAsync();
+        for (var n = 1; n <= 9; n++) // 90 s connected, pinged every 10 s
+        {
+            dev.PushText($$"""{"type":"ping","n":{{n}}}""");
+            await Wait.UntilAsync(() => Frames(dev, "pong").Count == n, $"pong {n}");
+            _time.Advance(TimeSpan.FromSeconds(10));
+        }
+        Assert.True(_link.DevMode);
+        Assert.Equal(2, _sockets.Count);
+
+        dev.PushClose(4401); // the development Core goes away now: the limit counts from here
+        await _time.WaitArmedAsync(TimeSpan.FromSeconds(60));
+        _time.Advance(TimeSpan.FromSeconds(60));
+        await Wait.UntilAsync(() => _sockets.Count == 3 && _sockets[2].ConnectedTo == Pi, "back on the Pi");
+    }
+
     // ---------------------------------------------------------------- DevSwitchController
 
-    private DevSwitchController Controller(Uri? dev = null) => new(_link, dev, () => _state, _log);
+    private DevSwitchController Controller(Uri? dev = null, Action<PipeDevSwitchResult>? notify = null) => new(_link, dev, () => _state, _log, notify);
+
+    [Fact]
+    public async Task Controller_tells_the_tray_when_the_development_Core_was_not_reached()
+    {
+        var told = new System.Collections.Concurrent.ConcurrentQueue<PipeDevSwitchResult>();
+        var c = Controller(Dev, told.Enqueue);
+        var pi = await WelcomeAsync(0);
+        var result = c.HandleAsync(On());
+        Ack(pi, await ModeRequestAsync(pi));
+        Assert.Equal(new PipeDevSwitchResult(true, true), await result.WaitAsync(TimeSpan.FromSeconds(5)));
+        await Wait.UntilAsync(() => _sockets.Count == 2 && Frames(_sockets[1], "agent_hello").Count == 1, "hello to the development Core");
+        _sockets[1].PushClose(4401);
+        await _time.WaitArmedAsync(TimeSpan.FromSeconds(60));
+        _time.Advance(TimeSpan.FromSeconds(60));
+        await Wait.UntilAsync(() => !told.IsEmpty, "unasked result");
+        Assert.Equal(new PipeDevSwitchResult(false, false, "dev_unreachable"), Assert.Single(told));
+        Assert.False(_link.DevMode);
+    }
 
     private static DevSwitchRequest On(CancellationToken trayGone = default) => new(true, new ConsoleSession(1, new System.Security.Principal.SecurityIdentifier("S-1-5-18")), trayGone);
 

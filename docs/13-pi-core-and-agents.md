@@ -441,9 +441,15 @@ safe direction:
   service's memory: a service restart starts on the Pi.
 - `link.target` is `dev` from the ack on, also while the development Core is
   still being reached (or refuses), so the tray shows the switch (T16.4).
-- If the development Core is not running, the service keeps retrying loopback
-  with the normal backoff while the Pi shows `dev`, until the switch is turned
-  off, the tray leaves or the session ends (open question, see below).
+- **Development Core not reached (user decision 2026-12-04, was an open
+  question):** with the switch on and no welcome from the development Core for
+  60 s (counted from the switch, or from the drop of a welcomed development
+  session; a goodbye before a power action does not start it) the service
+  returns to the Pi on its own. Backoff and refusal waits are cut to that limit.
+  The tray gets an unasked `dev_switch_result {on:false, ok:false,
+  code:"dev_unreachable"}` plus `link.target:"pi"`.
+- The 5 s are measured on the monotonic clock; an ack processed when they have
+  passed is late even if the timer's continuation has not run yet.
 
 ### 2.4 Protocol to clients (T13.4)
 
@@ -1355,12 +1361,9 @@ security test).
 
 ### Open questions
 
-- **T14.7 (2026-12-04): development Core not reachable while the switch is on.**
-  2.3 lists only switch off / tray gone / session end as the way back, so the
-  service keeps trying the loopback `/agent` and the Pi keeps `dev` (PC tools
-  hidden, speech off) for as long as the development Core is down or refuses.
-  Alternative: return to the Pi on its own after N failed attempts. Not built;
-  the user decides.
+None open. (T14.7's "development Core not reachable while the switch is on"
+was decided by the user on 2026-12-04: back to the Pi after 60 s, see 2.3
+"Built".)
 
 ## Not verified (summary)
 
@@ -1528,3 +1531,6 @@ that uses it.
   Core: no change (`agent_mode` / `agent_mode_ack` and the kept `dev` were
   there since T13.1); checked end to end against the real `AgentChannel` in
   the integration test. Not run against a real development Core.
+  Same day, after the user's decision: the return after 60 s without the
+  development Core (`dev_unreachable` to the tray), the ack deadline on the
+  monotonic clock, and status announcements to the tray in change order.

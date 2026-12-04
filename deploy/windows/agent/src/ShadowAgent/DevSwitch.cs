@@ -14,6 +14,11 @@ public static class DevSwitchCodes
     public const string NoSession = "no_session";
     /// <summary>The service failed handling the request.</summary>
     public const string Failed = "failed";
+    /// <summary>
+    /// Sent unasked (<c>on:false</c>, <c>ok:false</c>): the development Core was not reached for
+    /// <see cref="AgentLinkOptions.DevUnreachableLimit"/> and the service went back to the Pi.
+    /// </summary>
+    public const string DevUnreachable = "dev_unreachable";
 }
 
 /// <summary>A tray's <c>dev_switch</c>, with the console it was verified in and a token cancelled when that tray connection ends.</summary>
@@ -44,12 +49,20 @@ public sealed class DevSwitchController
 
     /// <param name="devEndpoint">The development Core's loopback <c>/agent</c>; null: not configured.</param>
     /// <param name="state">The current PC report (<see cref="AgentStateSource.Current"/>).</param>
-    public DevSwitchController(AgentLink link, Uri? devEndpoint, Func<AgentStateReport> state, ILogger log)
+    /// <param name="notify">Sends an unasked <c>dev_switch_result</c> to the attached tray (<see cref="TrayHub.NotifyDevSwitch"/>).</param>
+    public DevSwitchController(AgentLink link, Uri? devEndpoint, Func<AgentStateReport> state, ILogger log, Action<PipeDevSwitchResult>? notify = null)
     {
         _link = link ?? throw new ArgumentNullException(nameof(link));
         _devEndpoint = devEndpoint;
         _state = state ?? throw new ArgumentNullException(nameof(state));
         _log = log ?? throw new ArgumentNullException(nameof(log));
+        // User decision 2026-12-04: the tray learns that the switch went off because the
+        // development Core could not be reached (its link.target also turns to pi).
+        _link.DevAbandoned += _ =>
+        {
+            StopWatch();
+            notify?.Invoke(new PipeDevSwitchResult(false, false, DevSwitchCodes.DevUnreachable));
+        };
     }
 
     /// <summary>Handles one <c>dev_switch</c> and returns the <c>dev_switch_result</c> for the tray.</summary>

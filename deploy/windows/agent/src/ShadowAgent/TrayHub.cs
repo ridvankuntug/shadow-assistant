@@ -62,7 +62,7 @@ public sealed class TrayHub
         public PcDesktopState? Pc { get; set; }
         public ConcurrentDictionary<string, TaskCompletionSource<PcReply>> Open { get; } = new(StringComparer.Ordinal);
         public SemaphoreSlim LinkGate { get; } = new(1, 1);
-        /// <summary>The last <c>dev_switch</c> of this connection; the next one runs after it (only the read loop sets it).</summary>
+        /// <summary>The last <c>dev_switch</c> run (or unasked result) of this connection; the next one runs after it. Guarded by the peer itself.</summary>
         public Task DevSwitchTail { get; set; } = Task.CompletedTask;
         public PipeLink? LinkSent { get; set; }
     }
@@ -305,8 +305,39 @@ public sealed class TrayHub
     {
         var handler = DevSwitch;
         _log.LogInformation("tray asks for the development switch {State}", on ? "on" : "off");
-        var previous = peer.DevSwitchTail;
-        peer.DevSwitchTail = Task.Run(async () =>
+        lock (peer) peer.DevSwitchTail = RunDevSwitchAsync(peer.DevSwitchTail, peer, handler, on);
+    }
+
+    /// <summary>
+    /// Sends an unasked <c>dev_switch_result</c> (e.g. <c>dev_unreachable</c>) to the attached tray,
+    /// after any result still on its way, so it cannot overtake one. Nothing without a tray.
+    /// </summary>
+    public void NotifyDevSwitch(PipeDevSwitchResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        Peer? peer;
+        lock (_gate) peer = _peer;
+        if (peer is null) return;
+        _log.LogInformation("dev_switch_result on {On} ok {Ok} code {Code} (unasked)", result.On, result.Ok, result.Code ?? "-");
+        lock (peer) peer.DevSwitchTail = WriteAfterAsync(peer.DevSwitchTail, peer, result);
+    }
+
+    private async Task WriteAfterAsync(Task previous, Peer peer, PipeDevSwitchResult result)
+    {
+        await previous.ConfigureAwait(false);
+        try
+        {
+            await peer.Writer.WriteAsync(result, peer.Ct).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            _log.LogDebug("dev_switch_result not sent ({Error})", AgentLink.Describe(e));
+        }
+    }
+
+    private Task RunDevSwitchAsync(Task previous, Peer peer, Func<DevSwitchRequest, Task<PipeDevSwitchResult>>? handler, bool on)
+    {
+        return Task.Run(async () =>
         {
             // The previous run catches everything itself; it never faults.
             await previous.ConfigureAwait(false);
