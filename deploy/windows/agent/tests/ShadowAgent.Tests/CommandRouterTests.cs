@@ -170,18 +170,20 @@ public sealed class CommandRouterTests : IDisposable
     }
 
     [Fact]
-    public async Task Without_a_tray_an_unreadable_console_counts_as_no_user_for_lock()
+    public async Task Without_a_tray_an_unreadable_console_makes_lock_failed_not_already_locked()
     {
         var tray = new TrayHub(new TrayHubOptions { Version = "0.2.57" }, _console, _time, _log);
         var router = new CommandRouter(tray, new ThrowingConsole(), _controller, new RequestMemory(_time), _log, _audit);
         var reply = await router.HandleAsync(Frame("r-1", """{"op":"run","action":"pc_lock"}"""), CancellationToken.None);
-        Assert.Equal(new PcReply("r-1", true, "already_locked"), reply);
+        Assert.Equal(PcReply.Fail("r-1", "failed"), reply);
         Assert.Contains(_log.Lines, l => l.Contains("console session not readable"));
     }
 
     private sealed class ThrowingConsole : IConsoleSessionSource
     {
-        public ConsoleSession? GetActive() => throw new InvalidOperationException("WTS not available");
+        // GetActive is the fail-closed read (null); only the strict read reports the failure.
+        public ConsoleSession? GetActive() => null;
+        public ConsoleSession? GetActiveOrThrow() => throw new InvalidOperationException("WTS not available");
     }
 
     [Fact]

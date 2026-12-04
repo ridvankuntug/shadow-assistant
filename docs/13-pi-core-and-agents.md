@@ -291,7 +291,7 @@ action:
 | Action | Executed by | Without a tray |
 |---|---|---|
 | `pc_sleep`, `pc_shutdown`, `pc_restart` | **service** (it answers `done`, then starts the OS action about 2 s later so the answer gets out; then `agent_bye`) | runs |
-| `pc_lock` | tray (`LockWorkStation`) | nobody signed in at the console (no active WTS console session with a user): `code:"already_locked"`, `ok:true` (M5: no session = already locked); a console user signed in: `ok:false`, `code:"no_session"` (nothing locked the session) |
+| `pc_lock` | tray (`LockWorkStation`) | nobody signed in at the console (no active WTS console session with a user): `code:"already_locked"`, `ok:true` (M5: no session = already locked); a console user signed in: `ok:false`, `code:"no_session"` (nothing locked the session); console not readable: `failed` |
 | every other `run`, `apps`, `games` | tray (docs/11 executor) | `code:"no_session"` |
 
 - `code` values: docs/11 (`done`, `not_found`, `locked`, `unsupported`,
@@ -1466,6 +1466,8 @@ that uses it.
   with a console user signed in and no tray it answers `ok:false`
   `no_session`, the same "tray missing" code as the desktop actions (1.7, 3.2),
   instead of claiming a lock that did not happen. The console is read per
-  request through the same WTS source as the state report; an unreadable
-  console counts as no user (as in `agent_state`). Core: no change (it passes
+  request through the same WTS source as the state report, but strictly: a
+  failed WTS query or SID lookup answers `failed` (unknown is not a verified
+  absence; the pipe ACL and `agent_state` keep counting it as no user, fail
+  closed). Core: no change (it passes
   both codes through; model tools come with T17.4).

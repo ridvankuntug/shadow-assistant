@@ -130,17 +130,17 @@ public sealed class CommandRouter(TrayHub tray, IConsoleSessionSource console, P
     /// <c>pc_lock</c> with no tray to run it: <c>already_locked</c> only when no user is signed in
     /// at the console (the lock screen / sign-in screen is showing, the wanted state holds).
     /// With a console user signed in, nothing could lock the session: <c>no_session</c>, the
-    /// same "tray missing" answer the desktop actions give. The console is read like the state
-    /// report reads it (§1.6): an unreadable console counts as no user.
+    /// same "tray missing" answer the desktop actions give. A console that cannot be read is
+    /// <c>failed</c>: unknown must not be reported as a lock that holds.
     /// </summary>
     private PcReply LockWithoutTray(PcCommand command)
     {
         ConsoleSession? now;
-        try { now = console.GetActive(); }
+        try { now = console.GetActiveOrThrow(); }
         catch (Exception e)
         {
-            log.LogWarning("pc_request {RequestId}: console session not readable ({Error}); treated as no user", command.RequestId, AgentLink.Describe(e));
-            now = null;
+            log.LogWarning("pc_request {RequestId}: console session not readable ({Error}); answered failed", command.RequestId, AgentLink.Describe(e));
+            return PcReply.Fail(command.RequestId, PcCodes.Failed);
         }
         return now is null
             ? new PcReply(command.RequestId, true, PcCodes.AlreadyLocked)

@@ -20,6 +20,13 @@ public interface IConsoleSessionSource
 {
     /// <summary>The active console session with a signed-in user, or null (nobody signed in, switching users).</summary>
     ConsoleSession? GetActive();
+
+    /// <summary>
+    /// Like <see cref="GetActive"/>, but a console that cannot be read throws instead of
+    /// counting as "nobody signed in": for answers that would claim a state (a <c>pc_lock</c>
+    /// reported as <c>already_locked</c>), where unknown must not look like a verified absence.
+    /// </summary>
+    ConsoleSession? GetActiveOrThrow() => GetActive();
 }
 
 /// <summary>
@@ -54,6 +61,28 @@ public sealed class WtsConsoleSessionSource(ILogger<WtsConsoleSessionSource> log
 
     public ConsoleSession? GetActive()
     {
+        try
+        {
+            var session = GetActiveOrThrow();
+            _lastProblem = null;
+            return session;
+        }
+        catch (SystemException e) // IdentityNotMappedException, Win32Exception, …
+        {
+            // Fail closed: no console user means only the service may open the pipe.
+            var problem = AgentLink.Describe(e);
+            if (problem != _lastProblem) log.LogWarning("console user not known: {Problem}", problem);
+            _lastProblem = problem;
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Null only for a verified absence (no console session, not active, no user name); a
+    /// failed WTS query or name -&gt; SID lookup throws.
+    /// </summary>
+    public ConsoleSession? GetActiveOrThrow()
+    {
         var id = WTSGetActiveConsoleSessionId();
         if (id == NoSession) return null;
         try
@@ -64,16 +93,11 @@ public sealed class WtsConsoleSessionSource(ILogger<WtsConsoleSessionSource> log
             var domain = QueryString(id, WTSDomainName);
             var account = string.IsNullOrEmpty(domain) ? new NTAccount(user) : new NTAccount(domain, user);
             var sid = (SecurityIdentifier)account.Translate(typeof(SecurityIdentifier));
-            _lastProblem = null;
             return new ConsoleSession((int)id, sid);
         }
-        catch (SystemException e) // IdentityNotMappedException, Win32Exception, …
+        catch (SystemException e)
         {
-            // Fail closed: no console user means only the service may open the pipe.
-            var problem = AgentLink.Describe(e);
-            if (problem != _lastProblem) log.LogWarning("console user of session {Session} not known: {Problem}", id, problem);
-            _lastProblem = problem;
-            return null;
+            throw new InvalidOperationException($"console session {id}: {AgentLink.Describe(e)}", e);
         }
     }
 
