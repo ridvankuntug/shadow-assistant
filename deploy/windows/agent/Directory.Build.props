@@ -1,0 +1,20 @@
+<Project>
+  <!--
+    One version for every project here (docs/13 §6.1, §6.4): the base X.Y comes from the
+    repo-root VERSION file at build time; a release build passes the full X.Y.<n> with
+    -p:ShadowVersion=0.2.57. The service reads it back from AssemblyInformationalVersion
+    (AgentVersion.cs) and sends it in agent_hello / pipe_welcome.
+  -->
+  <PropertyGroup>
+    <ShadowVersionFile>$(MSBuildThisFileDirectory)..\..\..\VERSION</ShadowVersionFile>
+    <ShadowVersionRaw Condition="Exists('$(ShadowVersionFile)')">$([System.IO.File]::ReadAllText('$(ShadowVersionFile)'))</ShadowVersionRaw>
+    <ShadowVersion Condition="'$(ShadowVersion)' == ''">$([System.Text.RegularExpressions.Regex]::Match('$(ShadowVersionRaw)', '^\d+\.\d+(\.\d+)?').Value)</ShadowVersion>
+    <ShadowVersion Condition="'$(ShadowVersion)' == ''">0.0.0-dev</ShadowVersion>
+    <InformationalVersion>$(ShadowVersion)</InformationalVersion>
+    <!-- Otherwise the SDK appends "+<commit>" and the X.Y.<n> comparison (docs/13 §6.1) breaks. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+</Project>

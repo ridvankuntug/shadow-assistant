@@ -1,0 +1,191 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace ShadowAgent;
+
+/// <summary>Where the service keeps its files (docs/13 §7.2).</summary>
+public sealed record AgentPaths(string DataRoot)
+{
+    /// <summary><c>%ProgramData%\ShadowAssistant</c>.</summary>
+    public static AgentPaths Default() =>
+        new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ShadowAssistant"));
+
+    public string AgentDir => Path.Combine(DataRoot, "agent");
+    public string SettingsFile => Path.Combine(AgentDir, "agent.json");
+    public string TokenFile => Path.Combine(AgentDir, "agent.token");
+    public string LogDir => Path.Combine(DataRoot, "logs");
+}
+
+/// <summary>Contents of <c>agent.json</c> this release uses: the Pi's LAN address and Core port.</summary>
+public sealed record AgentSettings(IPAddress PiHost, int PiPort)
+{
+    /// <summary><c>ws://&lt;pi-lan-ip&gt;:&lt;core-port&gt;/agent</c> (docs/13 §1.1).</summary>
+    public Uri AgentUri => new($"ws://{PiHost}:{PiPort}/agent");
+}
+
+/// <summary>Result of <see cref="AgentConfigLoader.Load"/>: either both parts or a problem safe to log.</summary>
+public sealed record AgentConfigResult(AgentSettings? Settings, AgentToken? Token, string? Problem)
+{
+    public bool Ok => Problem is null;
+}
+
+/// <summary>
+/// Reads <c>agent.json</c> and the DPAPI-protected <c>agent.token</c> (docs/13 §7.2, §8.3).
+/// Never throws for a missing or bad file: the problem comes back as text that names the
+/// file and the rule, never a value from the file.
+/// </summary>
+public static class AgentConfigLoader
+{
+    /// <summary>
+    /// DPAPI optional entropy, shared with install-agent.ps1. Not a secret (the repo is public):
+    /// it only ties the blob to this purpose, so another LocalMachine blob is not accepted as a token.
+    /// </summary>
+    public static readonly byte[] TokenEntropy = Encoding.UTF8.GetBytes("ShadowAssistant.AgentToken.v1");
+
+    /// <summary>A token file larger than this is not a DPAPI blob of a 4096-character token.</summary>
+    private const int MaxTokenFileBytes = 64 * 1024;
+    private const int MaxSettingsFileBytes = 64 * 1024;
+
+    public static AgentConfigResult Load(AgentPaths paths)
+    {
+        var settings = LoadSettings(paths.SettingsFile, out var problem);
+        if (settings is null) return new AgentConfigResult(null, null, problem);
+        var token = LoadToken(paths.TokenFile, out problem);
+        return token is null ? new AgentConfigResult(null, null, problem) : new AgentConfigResult(settings, token, null);
+    }
+
+    public static AgentSettings? LoadSettings(string file, out string? problem)
+    {
+        byte[] bytes;
+        try
+        {
+            var info = new FileInfo(file);
+            if (!info.Exists) { problem = $"{file} is missing (run install-agent.ps1)"; return null; }
+            if (info.Length > MaxSettingsFileBytes) { problem = $"{file} is larger than {MaxSettingsFileBytes} bytes"; return null; }
+            bytes = File.ReadAllBytes(file);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            problem = $"{file} cannot be read ({e.GetType().Name})";
+            return null;
+        }
+        return ParseSettings(bytes, file, out problem);
+    }
+
+    /// <summary>
+    /// <c>{"pi":{"host":"192.0.2.10","port":8700}}</c>. <c>host</c> must be an IPv4 address: the
+    /// service connects to the Pi's LAN address, never a name (docs/13 §1.1). Unknown fields
+    /// are ignored (later releases add the speech allow-list, tray path, dev Core address).
+    /// </summary>
+    public static AgentSettings? ParseSettings(ReadOnlySpan<byte> json, string file, out string? problem)
+    {
+        try
+        {
+            var reader = new Utf8JsonReader(json, new JsonReaderOptions
+            {
+                CommentHandling = JsonCommentHandling.Skip,
+                AllowTrailingCommas = true,
+                MaxDepth = 16,
+            });
+            using var doc = JsonDocument.ParseValue(ref reader);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) { problem = $"{file}: not a JSON object"; return null; }
+            if (!root.TryGetProperty("pi", out var pi) || pi.ValueKind != JsonValueKind.Object)
+            {
+                problem = $"{file}: \"pi\" object is missing";
+                return null;
+            }
+            if (!pi.TryGetProperty("host", out var hostEl) || hostEl.ValueKind != JsonValueKind.String ||
+                !IPAddress.TryParse(hostEl.GetString(), out var host) || host.AddressFamily != AddressFamily.InterNetwork ||
+                host.Equals(IPAddress.Any) || host.Equals(IPAddress.Broadcast) ||
+                // TryParse accepts "1" or "1.2" as IPv4 too; only the dotted-quad form is meant here.
+                hostEl.GetString()!.Split('.').Length != 4)
+            {
+                problem = $"{file}: \"pi.host\" must be the Pi's IPv4 LAN address";
+                return null;
+            }
+            if (!pi.TryGetProperty("port", out var portEl) || portEl.ValueKind != JsonValueKind.Number ||
+                !portEl.TryGetInt32(out var port) || port is < 1 or > 65535)
+            {
+                problem = $"{file}: \"pi.port\" must be an integer 1-65535";
+                return null;
+            }
+            problem = null;
+            return new AgentSettings(host, port);
+        }
+        catch (JsonException)
+        {
+            // The exception text can quote file content; only the fact is reported.
+            problem = $"{file}: not valid JSON";
+            return null;
+        }
+        catch (InvalidOperationException)
+        {
+            // An escaped lone surrogate ("\uD800") parses, but GetString() throws on it.
+            problem = $"{file}: a string is not valid UTF-16";
+            return null;
+        }
+    }
+
+    public static AgentToken? LoadToken(string file, out string? problem)
+    {
+        byte[] blob;
+        try
+        {
+            var info = new FileInfo(file);
+            if (!info.Exists) { problem = $"{file} is missing (run install-agent.ps1 to store the token)"; return null; }
+            if (info.Length == 0 || info.Length > MaxTokenFileBytes) { problem = $"{file} has an unexpected size"; return null; }
+            blob = File.ReadAllBytes(file);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            problem = $"{file} cannot be read ({e.GetType().Name})";
+            return null;
+        }
+        return UnprotectToken(blob, file, out problem);
+    }
+
+    /// <summary>DPAPI (LocalMachine) decrypt and validate. Every intermediate buffer is cleared.</summary>
+    public static AgentToken? UnprotectToken(byte[] blob, string file, out string? problem)
+    {
+        byte[]? clear = null;
+        try
+        {
+            clear = ProtectedData.Unprotect(blob, TokenEntropy, DataProtectionScope.LocalMachine);
+            string text;
+            try
+            {
+                text = new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(clear);
+            }
+            catch (DecoderFallbackException)
+            {
+                problem = $"{file}: decrypted token is not UTF-8";
+                return null;
+            }
+            if (!AgentToken.TryCreate(text, out var token, out var why))
+            {
+                problem = $"{file}: {why}";
+                return null;
+            }
+            problem = null;
+            return token;
+        }
+        catch (CryptographicException)
+        {
+            problem = $"{file} cannot be decrypted (not written by install-agent.ps1 on this machine)";
+            return null;
+        }
+        finally
+        {
+            if (clear is not null) Array.Clear(clear);
+            Array.Clear(blob);
+        }
+    }
+
+    /// <summary>The installer's side, for tests: DPAPI LocalMachine with the same entropy.</summary>
+    internal static byte[] ProtectToken(string token) =>
+        ProtectedData.Protect(Encoding.UTF8.GetBytes(token), TokenEntropy, DataProtectionScope.LocalMachine);
+}

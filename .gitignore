@@ -20,6 +20,11 @@ deploy/windows/tray/**/bin/
 deploy/windows/tray/**/obj/
 deploy/windows/tray/publish/
 deploy/windows/tray/**/TestResults/
+# .NET build output (deploy/windows/agent)
+deploy/windows/agent/**/bin/
+deploy/windows/agent/**/obj/
+deploy/windows/agent/publish/
+deploy/windows/agent/**/TestResults/
 *.user
 .vs/
 

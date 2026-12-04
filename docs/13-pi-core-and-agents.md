@@ -1401,3 +1401,15 @@ that uses it.
   channel off there is no feature and no `pc` frame. The UI keeps the state in
   its store and shows the 2.2 band for `off` / `no_session` / `dev` (no wake
   button yet, T22.2); `pc_off` / `pc_dev` have Turkish texts.
+- 2026-12-04: T14.1 and T14.2 built (`deploy/windows/agent/`, install steps in
+  docs/05 section 8): the `Shadow.Pipe` library (3.1-3.2 message types with a
+  fixed schema, framing, unknown types as a result) and the `ShadowAgent`
+  service holding the 1.3-1.4 connection (hello with `capabilities: []` and
+  `session:"none"`, ping/pong, 15 s watchdog, backoff with jitter, 5 min after
+  4401 / 4400, `agent_bye` `stopping`), configuration and DPAPI token from
+  `%ProgramData%`, `install-agent.ps1` / `uninstall-agent.ps1` (8.2, 8.3).
+  Choices not fixed above: a 4409 `replaced` also waits 5 min (two agents with
+  one token would otherwise replace each other in a loop) and shows
+  `connecting`; a missing or bad configuration keeps the service running and
+  re-reads it every 60 s instead of exiting into the recovery loop. Tested
+  against the real agent channel on loopback; not yet installed on a PC.

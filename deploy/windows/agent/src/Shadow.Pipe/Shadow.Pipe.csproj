@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The tray <-> service pipe contract (docs/13 §3.1-3.2): message types, framing and
+    serialisation. No WinForms, no ASP.NET, no Windows-only API, so both the service and
+    the tray (later, by ProjectReference) can use it. The pipe server, its ACL and the peer
+    checks are not here (T14.5).
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Shadow.Pipe</RootNamespace>
+    <AssemblyName>Shadow.Pipe</AssemblyName>
+    <Product>Shadow Assistant pipe contract</Product>
+  </PropertyGroup>
+
+</Project>

@@ -16,6 +16,7 @@ its own.
 | Backup | Script (optionally a daily scheduled task), your user | `deploy/backup/` |
 | wake-svc | systemd unit on the always-on Linux box, throw-away user (`DynamicUser`), LAN address only | `deploy/linux/` |
 | Core on the Pi (in progress, docs/13) | systemd unit, the account that owns the Claude login (section 7) | `deploy/linux/` |
+| PC agent service (in progress, docs/13) | Windows service `ShadowAgent`, virtual account `NT SERVICE\ShadowAgent`, no sign-in needed (section 8) | `deploy/windows/agent/`, `deploy/windows/install-agent.ps1` |
 
 ## 1. Prerequisites
 
@@ -1470,3 +1471,99 @@ Rules:
 
 - **Not `claude/`.** `/var/lib/shadow-assistant/claude/` holds the Claude
   login (see "Claude login"); it is not data and is not read or copied.
+
+## 8. PC agent service (in progress)
+
+Design: [docs/13](13-pi-core-and-agents.md) sections 1, 6.4 and 8. The service
+connects the PC to the Core on the Pi (`ws://<pi-lan-ip>:<core-port>/agent`);
+in this release it only holds the connection (T14.2): no power commands, no
+tray link yet. Details of its behaviour:
+[deploy/windows/agent/README.md](../deploy/windows/agent/README.md). The PC
+Core of section 3 is unchanged. Nothing in this section has been run on a
+machine yet; the scripts were checked with `-WhatIf` only.
+
+| Path on the PC | What | Access (inheritance off) |
+| --- | --- | --- |
+| `C:\Program Files\ShadowAssistant\releases\<version>\`, `current` | The service (`ShadowAgent.exe` and its DLLs); `current` is a directory junction, the service's image path is `current\ShadowAgent.exe` | Administrators, SYSTEM: full; Users, service: read and execute |
+| `%ProgramData%\ShadowAssistant\agent\agent.json` | Pi LAN address and Core port | Administrators, SYSTEM: full; service: read |
+| `%ProgramData%\ShadowAssistant\agent\agent.token` | Agent token, DPAPI (LocalMachine) | Administrators, SYSTEM: full; service: read |
+| `%ProgramData%\ShadowAssistant\logs\agent.log` | Service log, 10 MB x 5 | Administrators, SYSTEM: full; service: modify; Users: read |
+| Event log, Application, source `ShadowAgent` | Channel connected / dropped / refused | |
+
+### Install
+
+1. **[USER ACTION]** On the Pi: `CORE_AGENT_TOKEN` (credstore) and
+   `CORE_AGENT_SOURCE=<pc-lan-ip>` (`core.env`) are set (section 7). Keep the
+   token at hand; it is typed into the PC below, never passed as an argument.
+2. Build and publish (no admin rights needed):
+
+   ```powershell
+   cd deploy\windows\agent
+   dotnet test ShadowAgent.slnx
+   dotnet publish src\ShadowAgent -c Release -o publish
+   powershell -NoProfile -File ..\test-agent-scripts.ps1   # installer tests, no admin rights
+   ```
+
+3. Check what the installer would do (no admin rights needed, changes nothing):
+
+   ```powershell
+   cd ..
+   .\install-agent.ps1 -PiAddress <pi-lan-ip> -PiPort <core-port> -WhatIf
+   ```
+
+4. **[USER ACTION]** From an elevated PowerShell (Run as administrator):
+
+   ```powershell
+   .\install-agent.ps1 -PiAddress <pi-lan-ip> -PiPort <core-port>
+   ```
+
+   It asks for the token (hidden input). Alternatives: `-TokenFile <file>`
+   (first line; delete the file afterwards) or the token piped in with
+   `-TokenFromStdin` (first line; never printed, not even with `-WhatIf`):
+
+   ```powershell
+   Get-Content .\token.txt | .\install-agent.ps1 -TokenFromStdin -PiAddress <pi-lan-ip> -PiPort <core-port>
+   ```
+
+   The token is never a command-line argument. The data folder is always
+   `%ProgramData%\ShadowAssistant` (no parameter for it). Each folder and file
+   ACL is written whole (owner Administrators, nothing inherited, exactly the
+   entries in the table above), read back, and the install stops on any
+   difference. It copies the
+   release, creates the service (automatic start, `NT SERVICE\ShadowAgent`,
+   `sc privs` SeShutdownPrivilege + SeChangeNotifyPrivilege, `sc sidtype
+   restricted`, restart after 5 s / 10 s / 60 s with the counter reset after a
+   day), grants the account right SeShutdownPrivilege, sets the folder ACLs,
+   writes `agent.json` and the encrypted token, registers the event source and
+   starts the service.
+
+5. Check: `Get-Content $env:ProgramData\ShadowAssistant\logs\agent.log -Tail 20`
+   shows `agent channel connected to ws://<pi-lan-ip>:<core-port>/agent (role
+   prod, ...)`; on the Pi the Core logs `agent connected`.
+
+A later run of `install-agent.ps1` (new publish) stops the service (it says
+goodbye to the Core), copies the new version beside the old one, switches
+`current` and starts it again; `agent.json` and the token are kept unless
+`-PiAddress` / `-SetToken` are given. A version already installed is not
+copied again (`-Force` overwrites it).
+
+### Change the address or the token
+
+```powershell
+.\install-agent.ps1 -PiAddress <pi-lan-ip> -PiPort <core-port>   # new agent.json
+.\install-agent.ps1 -SetToken                                    # new token
+```
+
+Both stop the service, rewrite the file and start it again. A token refused
+by the Pi shows in the log as `Core refused the agent (4401 unauthorized)`; the
+service then tries again every 5 minutes only.
+
+### Remove
+
+```powershell
+.\uninstall-agent.ps1 -WhatIf
+.\uninstall-agent.ps1 [-RemoveFiles] [-RemoveData] [-RemoveLogs]
+```
+
+Without switches it removes the service, the account right and the event
+source, and keeps the files, the settings, the token and the logs.
