@@ -227,7 +227,7 @@ public sealed class TrayHub
     /// <summary>
     /// Sends <paramref name="command"/> to the attached tray and waits for its answer, at most
     /// <see cref="TrayHubOptions.TrayWait"/> (then <c>failed</c>). Null when there is no tray in
-    /// the current console session (the caller answers <c>no_session</c> / <c>already_locked</c>).
+    /// the current console session (the caller answers <c>no_session</c>, or <c>already_locked</c> for a lock with nobody at the console).
     /// </summary>
     public async Task<PcReply?> ForwardAsync(PcCommand command, CancellationToken ct)
     {

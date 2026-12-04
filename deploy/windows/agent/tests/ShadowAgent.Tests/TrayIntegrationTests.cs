@@ -273,13 +273,17 @@ public sealed class TrayIntegrationTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Without_a_tray_desktop_is_no_session_and_lock_already_locked()
+    public async Task Without_a_tray_desktop_is_no_session_and_lock_already_locked_only_with_nobody_at_the_console()
     {
         var s = await StartAsync();
         s.PushText("""{"type":"pc_request","requestId":"r-1","op":"run","action":"pc_open_app","target":"steam"}""");
         s.PushText("""{"type":"pc_request","requestId":"r-2","op":"run","action":"pc_lock"}""");
         await WaitFrameAsync(s, "pc_response", e => e.GetRawText() == """{"type":"pc_response","requestId":"r-1","ok":false,"code":"no_session"}""", "no_session");
-        await WaitFrameAsync(s, "pc_response", e => e.GetRawText() == """{"type":"pc_response","requestId":"r-2","ok":true,"code":"already_locked"}""", "already_locked");
+        // A user is signed in at the console but no tray runs: the lock did not happen (T14.5a).
+        await WaitFrameAsync(s, "pc_response", e => e.GetRawText() == """{"type":"pc_response","requestId":"r-2","ok":false,"code":"no_session"}""", "lock no_session");
+        _console.Session = null; // nobody signed in: the console is already at the lock / sign-in screen
+        s.PushText("""{"type":"pc_request","requestId":"r-3","op":"run","action":"pc_lock"}""");
+        await WaitFrameAsync(s, "pc_response", e => e.GetRawText() == """{"type":"pc_response","requestId":"r-3","ok":true,"code":"already_locked"}""", "already_locked");
     }
 
     [Fact]

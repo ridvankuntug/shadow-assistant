@@ -157,7 +157,7 @@ public sealed class AgentWorker(
         if (pc is not null)
         {
             power = new PowerController(pc.Power, time, loggers.CreateLogger("ShadowAgent.Power"), audit, stoppingToken);
-            router = new CommandRouter(tray!, power, new RequestMemory(time), loggers.CreateLogger("ShadowAgent.Commands"), audit);
+            router = new CommandRouter(tray!, pc.Console, power, new RequestMemory(time), loggers.CreateLogger("ShadowAgent.Commands"), audit);
         }
         var link = new AgentLink(
             new AgentLinkOptions

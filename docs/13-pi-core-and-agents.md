@@ -291,7 +291,7 @@ action:
 | Action | Executed by | Without a tray |
 |---|---|---|
 | `pc_sleep`, `pc_shutdown`, `pc_restart` | **service** (it answers `done`, then starts the OS action about 2 s later so the answer gets out; then `agent_bye`) | runs |
-| `pc_lock` | tray (`LockWorkStation`) | `code:"already_locked"` (M5: no session = already locked) |
+| `pc_lock` | tray (`LockWorkStation`) | nobody signed in at the console (no active WTS console session with a user): `code:"already_locked"`, `ok:true` (M5: no session = already locked); a console user signed in: `ok:false`, `code:"no_session"` (nothing locked the session) |
 | every other `run`, `apps`, `games` | tray (docs/11 executor) | `code:"no_session"` |
 
 - `code` values: docs/11 (`done`, `not_found`, `locked`, `unsupported`,
@@ -500,7 +500,8 @@ keeps the model from offering what cannot run (T13.2).
 
 The service holds no state for the tray beyond the last `core_status` and the
 last `tray_state`. Nothing is queued: a `pc_request` while no tray is attached
-gets `no_session` at once (M5). Every message type and field is checked against
+gets `no_session` at once (M5); only `pc_lock` with nobody signed in at the
+console gets `already_locked` (1.7). Every message type and field is checked against
 a fixed schema on both sides; unknown types are logged and dropped (8.5).
 
 ### 3.3 What the tray shows
@@ -1460,3 +1461,11 @@ that uses it.
   development switch and mirror messages are not handled yet (dropped).
   Tested with a fake tray on a real pipe and a scripted Core socket; the power
   calls and the session notifications have not run on a machine.
+- 2026-12-04: T14.5a (decision 2026-12-04): `pc_lock` without a tray answers
+  `already_locked` (`ok:true`) only when no user is signed in at the console;
+  with a console user signed in and no tray it answers `ok:false`
+  `no_session`, the same "tray missing" code as the desktop actions (1.7, 3.2),
+  instead of claiming a lock that did not happen. The console is read per
+  request through the same WTS source as the state report; an unreadable
+  console counts as no user (as in `agent_state`). Core: no change (it passes
+  both codes through; model tools come with T17.4).

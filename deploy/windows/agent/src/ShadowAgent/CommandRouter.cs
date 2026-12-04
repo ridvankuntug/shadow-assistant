@@ -76,14 +76,14 @@ public sealed class RequestMemory(TimeProvider time, int capacity = RequestMemor
 /// <remarks>
 /// <list type="table">
 /// <item><term>power</term><description><see cref="PowerController"/>: <c>done</c>, or <c>rejected</c> within 60 s of the last one; runs without a tray.</description></item>
-/// <item><term><c>pc_lock</c></term><description>the tray; without one <c>already_locked</c> with <c>ok:true</c> (M5: no session = already locked, the wanted state holds).</description></item>
+/// <item><term><c>pc_lock</c></term><description>the tray. Without one: <c>already_locked</c> with <c>ok:true</c> only when nobody is signed in at the console (M5: no session = already locked, the wanted state holds); a signed-in console user without a tray gets <c>no_session</c> (<c>ok:false</c>), like every desktop action, because nothing locked that session.</description></item>
 /// <item><term>other</term><description>the tray; without one <c>no_session</c> at once.</description></item>
 /// </list>
 /// Every request goes through <see cref="RequestMemory"/> first, including refused ones. The
 /// log line names the requestId, op, action and code only, never <c>target</c> or
 /// <c>params</c> (search texts, titles: docs/13 §8.6).
 /// </remarks>
-public sealed class CommandRouter(TrayHub tray, PowerController power, RequestMemory memory, ILogger log, IAuditLog audit)
+public sealed class CommandRouter(TrayHub tray, IConsoleSessionSource console, PowerController power, RequestMemory memory, ILogger log, IAuditLog audit)
 {
     /// <summary>Answers one <see cref="AgentInbound.PcRequest"/> or <see cref="AgentInbound.PcRejected"/>.</summary>
     public async Task<PcReply> HandleAsync(AgentInbound frame, CancellationToken ct)
@@ -115,8 +115,7 @@ public sealed class CommandRouter(TrayHub tray, PowerController power, RequestMe
                 reply = power.Request(command);
                 break;
             case PcActionKind.Lock:
-                reply = await tray.ForwardAsync(command, ct).ConfigureAwait(false)
-                    ?? new PcReply(command.RequestId, true, PcCodes.AlreadyLocked);
+                reply = await tray.ForwardAsync(command, ct).ConfigureAwait(false) ?? LockWithoutTray(command);
                 break;
             default:
                 reply = await tray.ForwardAsync(command, ct).ConfigureAwait(false)
@@ -125,5 +124,26 @@ public sealed class CommandRouter(TrayHub tray, PowerController power, RequestMe
         }
         log.LogInformation("pc_request {RequestId} {Op} {Action} -> {Code}", command.RequestId, command.Op, command.Action ?? "-", reply.Code);
         return reply;
+    }
+
+    /// <summary>
+    /// <c>pc_lock</c> with no tray to run it: <c>already_locked</c> only when no user is signed in
+    /// at the console (the lock screen / sign-in screen is showing, the wanted state holds).
+    /// With a console user signed in, nothing could lock the session: <c>no_session</c>, the
+    /// same "tray missing" answer the desktop actions give. The console is read like the state
+    /// report reads it (§1.6): an unreadable console counts as no user.
+    /// </summary>
+    private PcReply LockWithoutTray(PcCommand command)
+    {
+        ConsoleSession? now;
+        try { now = console.GetActive(); }
+        catch (Exception e)
+        {
+            log.LogWarning("pc_request {RequestId}: console session not readable ({Error}); treated as no user", command.RequestId, AgentLink.Describe(e));
+            now = null;
+        }
+        return now is null
+            ? new PcReply(command.RequestId, true, PcCodes.AlreadyLocked)
+            : PcReply.Fail(command.RequestId, PcCodes.NoSession);
     }
 }

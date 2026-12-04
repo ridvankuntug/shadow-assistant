@@ -115,8 +115,9 @@ token) and checks hello -> welcome, ping -> pong, `agent_bye`, a wrong token
   per outcome (accepted, then failed / not started when that happens). Tests
   use a fake (`IPowerActions`); the real calls run only in the installed
   service.
-- **Through the tray:** `pc_lock` (without a tray `already_locked`,
-  `ok:true`) and every other action, `apps`, `games` (without a tray
+- **Through the tray:** `pc_lock` (without a tray: `already_locked`,
+  `ok:true`, only when nobody is signed in at the console; with a console
+  user signed in `no_session`, `ok:false`) and every other action, `apps`, `games` (without a tray
   `no_session` at once, no queue). Right before sending, the console session
   is read again: if it is no longer the tray's, the command is answered as
   without a tray and the pipe connection is dropped. A user switch in the

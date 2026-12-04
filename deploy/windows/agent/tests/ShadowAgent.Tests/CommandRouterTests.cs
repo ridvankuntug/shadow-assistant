@@ -1,3 +1,4 @@
+using System.Security.Principal;
 using ShadowAgent;
 
 namespace ShadowAgent.Tests;
@@ -27,13 +28,14 @@ public sealed class CommandRouterTests : IDisposable
     private readonly ListAudit _audit = new();
     private readonly FakePower _power = new();
     private readonly CancellationTokenSource _stop = new();
+    private readonly FakeConsole _console = new(null);
     private readonly List<string> _byes = [];
     private readonly PowerController _controller;
     private readonly CommandRouter _router;
 
     public CommandRouterTests()
     {
-        var tray = new TrayHub(new TrayHubOptions { Version = "0.2.57" }, new FakeConsole(null), _time, _log);
+        var tray = new TrayHub(new TrayHubOptions { Version = "0.2.57" }, _console, _time, _log);
         _controller = new PowerController(_power, _time, _log, _audit, _stop.Token)
         {
             SayBye = reason =>
@@ -42,7 +44,7 @@ public sealed class CommandRouterTests : IDisposable
                 return Task.CompletedTask;
             },
         };
-        _router = new CommandRouter(tray, _controller, new RequestMemory(_time), _log, _audit);
+        _router = new CommandRouter(tray, _console, _controller, new RequestMemory(_time), _log, _audit);
     }
 
     public void Dispose() => _stop.Cancel();
@@ -145,12 +147,41 @@ public sealed class CommandRouterTests : IDisposable
     }
 
     [Fact]
-    public async Task Without_a_tray_lock_is_already_locked_and_desktop_actions_are_no_session_at_once()
+    public async Task Without_a_tray_and_without_a_console_user_lock_is_already_locked_and_desktop_actions_are_no_session_at_once()
     {
+        Assert.Null(_console.Session);
         Assert.Equal(new PcReply("r-1", true, "already_locked"), await Send("r-1", """{"op":"run","action":"pc_lock"}"""));
         Assert.Equal(PcReply.Fail("r-2", "no_session"), await Send("r-2", """{"op":"run","action":"pc_open_app","target":"steam"}"""));
         Assert.Equal(PcReply.Fail("r-3", "no_session"), await Send("r-3", """{"op":"games"}"""));
         Assert.Empty(_power.Calls);
+    }
+
+    [Fact]
+    public async Task Without_a_tray_but_with_a_console_user_lock_fails_with_no_session()
+    {
+        // Signed in, tray not running: nothing locked the session, so no ok:true (T14.5a).
+        _console.Session = new ConsoleSession(1, new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null));
+        Assert.Equal(PcReply.Fail("r-1", "no_session"), await Send("r-1", """{"op":"run","action":"pc_lock"}"""));
+        Assert.Equal(PcReply.Fail("r-2", "no_session"), await Send("r-2", """{"op":"run","action":"pc_open_app","target":"steam"}"""));
+        // The console is read per request: the user signs out, the next lock is already_locked.
+        _console.Session = null;
+        Assert.Equal(new PcReply("r-3", true, "already_locked"), await Send("r-3", """{"op":"run","action":"pc_lock"}"""));
+        Assert.Empty(_power.Calls);
+    }
+
+    [Fact]
+    public async Task Without_a_tray_an_unreadable_console_counts_as_no_user_for_lock()
+    {
+        var tray = new TrayHub(new TrayHubOptions { Version = "0.2.57" }, _console, _time, _log);
+        var router = new CommandRouter(tray, new ThrowingConsole(), _controller, new RequestMemory(_time), _log, _audit);
+        var reply = await router.HandleAsync(Frame("r-1", """{"op":"run","action":"pc_lock"}"""), CancellationToken.None);
+        Assert.Equal(new PcReply("r-1", true, "already_locked"), reply);
+        Assert.Contains(_log.Lines, l => l.Contains("console session not readable"));
+    }
+
+    private sealed class ThrowingConsole : IConsoleSessionSource
+    {
+        public ConsoleSession? GetActive() => throw new InvalidOperationException("WTS not available");
     }
 
     [Fact]

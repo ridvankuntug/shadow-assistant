@@ -10,7 +10,7 @@ public enum PcActionKind
     /// <summary><c>pc_sleep</c>, <c>pc_shutdown</c>, <c>pc_restart</c>: the service itself.</summary>
     Power,
 
-    /// <summary><c>pc_lock</c>: the tray; without one <c>already_locked</c> (M5).</summary>
+    /// <summary><c>pc_lock</c>: the tray; without one <c>already_locked</c> if nobody is signed in at the console (M5), else <c>no_session</c>.</summary>
     Lock,
 
     /// <summary>Every other <c>run</c>, and <c>apps</c> / <c>games</c>: the tray; without one <c>no_session</c>.</summary>
