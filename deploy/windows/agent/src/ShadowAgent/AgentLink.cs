@@ -90,6 +90,9 @@ public sealed class AgentLinkOptions
 /// </remarks>
 public sealed class AgentLink
 {
+    /// <summary><c>agent_welcome.warnings</c> entry for another <c>X.Y</c> base (docs/13 §1.3, M3).</summary>
+    public const string VersionBaseWarning = "version_base";
+
     private enum EndKind
     {
         Stopped,
@@ -360,7 +363,8 @@ public sealed class AgentLink
                         return code switch
                         {
                             AgentCloseCodes.Unauthorized => End(EndKind.Rejected, "4401 unauthorized"),
-                            AgentCloseCodes.Protocol => End(EndKind.Rejected, "4400 protocol"),
+                            AgentCloseCodes.Protocol => End(EndKind.Rejected,
+                                $"4400 protocol: the Core does not speak agentProtocol {_opts.AgentProtocol}; update the older side"),
                             AgentCloseCodes.Replaced => End(EndKind.Replaced, "4409 replaced"),
                             _ => End(Lost(), $"closed {code}"),
                         };
@@ -382,7 +386,8 @@ public sealed class AgentLink
                         if (w.AgentProtocol != AgentFrames.Protocol)
                         {
                             await TryCloseAsync(socket, 1002, "protocol").ConfigureAwait(false);
-                            return End(EndKind.Rejected, $"Core speaks agentProtocol {w.AgentProtocol}");
+                            return End(EndKind.Rejected,
+                                $"protocol: the Core speaks agentProtocol {w.AgentProtocol}, this agent {_opts.AgentProtocol}; update the older side");
                         }
                         welcomed = true;
                         connectedAt = _time.GetUtcNow();
@@ -392,6 +397,11 @@ public sealed class AgentLink
                             _opts.Endpoint, w.Role, w.Version, warnings);
                         _audit.Write(AuditEvent.Connected,
                             $"agent channel connected to {_opts.Endpoint} (role {w.Role}, Core {w.Version}, warnings {warnings})");
+                        // M3 (docs/13 §6.1): another X.Y is accepted, never a refusal. One warning per
+                        // welcomed session (a second welcome is ignored below), so a reconnect warns again.
+                        if (w.Warnings.Contains(VersionBaseWarning))
+                            _log.LogWarning("Core {CoreVersion} and agent {AgentVersion} differ in X.Y (version_base); the channel keeps working, update the older side",
+                                w.Version, _opts.Version);
                         // Logged first, then announced: a listener sees the change after the record of it.
                         SetStatus(_ => new AgentLinkStatus(LinkPi.Connected, w.Role, w.Warnings, connectedAt, w.Version));
                         break;

@@ -255,6 +255,70 @@ public sealed class AgentLinkTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_4400_is_logged_as_a_protocol_mismatch()
+    {
+        Start();
+        await Wait.UntilAsync(() => _sockets.Count == 1 && !_sockets[0].Sent.IsEmpty, "hello");
+        _sockets[0].PushClose(4400, "unsupported agentProtocol; server speaks 2");
+        await Wait.UntilAsync(() => _link.Status.Pi == LinkPi.Rejected, "rejected");
+        Assert.Contains(_log.Lines, l => l.StartsWith("Warning:") && l.Contains("4400") &&
+            l.Contains("does not speak agentProtocol 1") && l.Contains("every 5 min"));
+    }
+
+    [Fact]
+    public async Task A_welcome_with_another_agentProtocol_is_a_refusal_with_the_5_min_retry()
+    {
+        Start();
+        await Wait.UntilAsync(() => _sockets.Count == 1 && !_sockets[0].Sent.IsEmpty, "hello");
+        var s = _sockets[0];
+        s.PushText("""{"type":"agent_welcome","agentProtocol":2,"version":"0.3.1","role":"prod"}""");
+        await Wait.UntilAsync(() => _link.Status.Pi == LinkPi.Rejected, "rejected");
+        Assert.Contains(s.Closes, c => c.Code == 1002);
+        Assert.Contains(_audit.Entries, e => e.Kind == AuditEvent.Rejected && e.Message.Contains("agentProtocol 2"));
+        Assert.Contains(_log.Lines, l => l.StartsWith("Warning:") && l.Contains("agentProtocol 2, this agent 1"));
+        Assert.DoesNotContain(_statuses, st => st.Pi == LinkPi.Connected);
+
+        // No hot loop: nothing before 5 min, then one attempt.
+        await _time.WaitArmedAsync(TimeSpan.FromMinutes(5));
+        _time.Advance(TimeSpan.FromMinutes(5) - TimeSpan.FromSeconds(1));
+        await Task.Delay(20);
+        Assert.Equal(1, _sockets.Count);
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await Wait.UntilAsync(() => _sockets.Count == 2, "retry after 5 min");
+    }
+
+    [Fact]
+    public async Task Version_base_is_a_warning_once_per_connection_and_never_a_refusal()
+    {
+        static bool IsVersionWarning(string l) => l.StartsWith("Warning:") && l.Contains("differ in X.Y (version_base)");
+
+        var s = await ConnectAsync(warnings: AgentLink.VersionBaseWarning);
+        Assert.Single(_log.Lines, IsVersionWarning);
+        Assert.Contains(_log.Lines, l => IsVersionWarning(l) && l.Contains("Core 0.2.61") && l.Contains("agent 0.2.57"));
+
+        // Pings and a repeated welcome on the same session do not warn again.
+        s.PushText("""{"type":"ping","n":1}""");
+        await Wait.UntilAsync(() => s.Sent.Contains("""{"type":"pong","n":1}"""), "pong");
+        s.PushText(Welcome(warnings: AgentLink.VersionBaseWarning));
+        s.PushText("""{"type":"ping","n":2}""");
+        await Wait.UntilAsync(() => s.Sent.Contains("""{"type":"pong","n":2}"""), "pong 2");
+        Assert.Single(_log.Lines, IsVersionWarning);
+        Assert.Equal(LinkPi.Connected, _link.Status.Pi);
+
+        // A new connection warns again; a welcome without the warning does not.
+        s.PushClose(1001, "server restarting");
+        await Wait.UntilAsync(() => _link.Status.Pi == LinkPi.Connecting, "connecting");
+        await _time.FireAsync(TimeSpan.FromSeconds(0.75));
+        var s2 = await ConnectAsync(1, warnings: AgentLink.VersionBaseWarning);
+        Assert.Equal(2, _log.Lines.Count(IsVersionWarning));
+        s2.PushClose(1001, "server restarting");
+        await Wait.UntilAsync(() => _link.Status.Pi == LinkPi.Connecting, "connecting again");
+        await _time.FireAsync(TimeSpan.FromSeconds(1.5));
+        await ConnectAsync(2);
+        Assert.Equal(2, _log.Lines.Count(IsVersionWarning));
+    }
+
+    [Fact]
     public async Task Replaced_waits_5_min_and_shows_connecting()
     {
         var s = await ConnectAsync();

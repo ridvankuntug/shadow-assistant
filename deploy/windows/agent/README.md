@@ -63,14 +63,20 @@ token) and checks hello -> welcome, ping -> pong, `agent_bye`, a wrong token
   (`prod` -> link target `pi`, `dev` -> `dev`) and `warnings` are logged and
   kept in `AgentLink.Status`, which maps to the pipe `link` message
   (`connected` / `connecting` / `rejected`).
+- **Versions** (docs/13 6.1, M3). `version_base` in the welcome (the Core's
+  `X.Y` differs from ours) is accepted: one warning per connection names both
+  versions, the channel keeps working. Another `agentProtocol` is a refusal
+  (below), whether the Core closes with 4400 or the welcome carries another
+  number (the service then closes with 1002).
 - **Liveness.** Every `ping` gets a `pong` with the same `n`. No `ping` for
   15 s (also: no welcome within 15 s of the hello): the service drops its side
   and reconnects.
 - **Reconnect.** 1, 2, 4, 8, 16, 30 s (cap 30 s), each times a random factor
   0.5-1.0; the counter resets after 60 s connected. HTTP refusals of the
   upgrade (403 source, 404 endpoint off, 503 busy) are ordinary retries.
-- **Refused** (close 4401 or 4400): state `rejected`, retry every 5 min only,
-  until a welcome.
+- **Refused** (close 4401 or 4400, or a welcome with another `agentProtocol`):
+  state `rejected`, retry every 5 min only, until a welcome. The log and the
+  event log say why (for a protocol mismatch: update the older side).
 - **Replaced** (close 4409): another agent with the same token connected after
   us. One service per PC means a second machine or a stray test agent; an
   immediate reconnect would make the two replace each other every few seconds

@@ -224,8 +224,12 @@ endpoint answers 404 like an unknown path.
 - `role`: `prod` (Pi) or `dev` (development Core). The service passes it to the
   tray (`link.target`).
 - `warnings` (optional): `version_base` when the `X.Y` bases differ (M3:
-  accepted with a warning). The service logs it and forwards it to the tray
+  accepted with a warning). The service keeps working, logs one warning per
+  welcomed connection (Core and agent version) and forwards it to the tray
   (T16.6 shows it). Patch numbers are never compared.
+- An `agent_welcome` whose `agentProtocol` differs from the service's own is
+  treated like a 4400: the service closes (1002) and handles it as a refusal
+  (1.4).
 
 ### 1.4 Liveness and drop
 
@@ -242,8 +246,9 @@ endpoint answers 404 like an unknown path.
   and closes; the Core marks the PC off at once instead of 15 s later.
 - **Reconnect (service).** Backoff 1, 2, 4, 8, 16, 30 s (30 s cap), each with
   50-100 % random jitter; the counter resets after 60 s connected. After a 4401
-  or 4400 the service retries every 5 min only and reports
-  `link.pi:"rejected"` to the tray. On resume from sleep and on network change
+  or 4400 (or a welcome with another `agentProtocol`) the service retries every
+  5 min only, logs the reason (protocol mismatch: update the older side) in its
+  log and the event log, and reports `link.pi:"rejected"` to the tray. On resume from sleep and on network change
   the service reconnects at once (T14.8).
 
 ### 1.5 What happens on a drop (no queue)
@@ -783,8 +788,15 @@ adapter), T15.3 (off / dev behaviour), T15.4 and T25.1 (latency).
   of the root `VERSION` taken at build time (env `UI_VERSION` may set
   `X.Y.<n>`); inside the Android shell it sends the app's `versionName`
   (`X.Y.<n>`, already passed by the bridge, no Kotlin change). The UI shows a
-  non-blocking band on `version_base`. Still open: `agent_welcome` (T14.9),
-  the tray / pipe (T16.6).
+  non-blocking band on `version_base`. Still open: the tray / pipe (T16.6).
+- **T14.9 (2026-12-04) covers the agent `/agent` row:** the service sends the
+  build version (`X.Y` of `VERSION`, `X.Y.<n>` with `-p:ShadowVersion`,
+  `0.0.0-dev` if unreadable) and `agentProtocol:1` in `agent_hello`; the Core
+  already answered with `agent_welcome.version` and `warnings:["version_base"]`
+  and refused another `agentProtocol` with 4400 (no Core change). On
+  `version_base` the service logs one warning per connection and keeps
+  working; on a protocol mismatch (4400, or a welcome with another
+  `agentProtocol`) it waits 5 min between attempts (1.4).
 - **Compatibility (M3)**, the same rule on every link:
 
 | Link | Protocol field | Different protocol | Same protocol, different `X.Y` |
@@ -1471,3 +1483,9 @@ that uses it.
   absence; the pipe ACL and `agent_state` keep counting it as no user, fail
   closed). Core: no change (it passes
   both codes through; model tools come with T17.4).
+- 2026-12-04: T14.9 built (`deploy/windows/agent/`, 6.1): the service already
+  sent its build version and `agentProtocol` and already waited 5 min after a
+  4400 or a welcome with another `agentProtocol`; T14.9 makes the logs say
+  which side to update and adds one warning per connection on
+  `version_base`. Core: no change (its `agent_welcome` already carries
+  `version` and `warnings`).
