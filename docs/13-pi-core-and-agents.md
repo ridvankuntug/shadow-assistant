@@ -533,8 +533,8 @@ keeps the model from offering what cannot run (T13.2).
 | tray -> service | `pc_response` | Reply, unchanged. |
 | tray -> service | `dev_switch` `{on}` | Development switch (2.3). |
 | service -> tray | `dev_switch_result` `{on, ok, code?}` | `code:"no_ack"` when the Pi did not acknowledge. |
-| service -> tray | `mirror_scan_request` / `mirror_put` / `mirror_delete` | Mirror (7.4). |
-| tray -> service | `mirror_scan` / `mirror_ack` | Mirror (7.4). |
+| service -> tray | `mirror_scan_request` / `mirror_put` / `mirror_delete` | Mirror (7.4). `mirror_put` carries the chunk's `requestId`. |
+| tray -> service | `mirror_scan` / `mirror_ack` | Mirror (7.4). One `mirror_scan` per request; one `mirror_ack` per final `mirror_put` and per `mirror_delete`. |
 
 The service holds no state for the tray beyond the last `core_status` and the
 last `tray_state`. Nothing is queued: a `pc_request` while no tray is attached
@@ -1094,6 +1094,56 @@ Path rules in the tray: relative paths only, no `..`, no drive or UNC prefix,
 no alternate data streams, no reserved Windows names, the resolved path must
 stay inside the target root (no junction or link escape). Anything else:
 `ok:false`, logged.
+
+Service side (T14.6, `deploy/windows/agent/src/ShadowAgent/Mirror.cs`):
+
+- **Triggers and flow control.** A round runs on every welcome by the Pi, on
+  every tray attach, and 60 s after the previous round ended; at most one round
+  runs, a trigger during a round runs one more round after it (coalesced). One
+  request is in flight: the chunks of a file go to the tray one at a time (the
+  pipe write is the back-pressure; non-final `mirror_put`s have no answer), and
+  the next file starts only after the `mirror_ack` of the previous one. Per
+  root: `mirror_scan_request`, `mirror_list_request`, the puts, then the deletes.
+- **Timeouts.** 30 s for each Core answer, 60 s for each tray answer
+  (`mirror_scan`, `mirror_ack`); the 60 s also bound the pipe write of the
+  message asked about (a tray that stops reading cannot hold the pipe). A
+  timeout, the agent channel ending, the development switch going on or the tray
+  leaving abandons the round at once, also while it waits for the other side:
+  nothing more goes to either side. When a tray write or answer misses its 60 s
+  the service closes that tray connection (a cut write may leave half a frame,
+  and a late answer must not be taken for one of the next round); the tray
+  reconnects and its attach starts a fresh round. An answer the tray still owes
+  an abandoned round on a connection that stays open is dropped when it comes;
+  the connection is closed instead when the abandoned round's write was already
+  under way, or when a second request is abandoned before that answer came. A
+  message queued behind another pipe write is not sent if its round ended meanwhile.
+- **Development Core.** Rounds run only on a session welcomed by the Pi's
+  production Core (`role:"prod"`) with the development switch off; while the
+  channel points at the development Core no mirror frame is sent.
+- **Input checks.** `mirror_list`, `mirror_chunk`, `mirror_scan` and
+  `mirror_ack` are schema-checked. A path must be forward-slash relative: no
+  leading `/`, no backslash, no `:`, no `.`/`..`/empty segment, no character or
+  device name Windows cannot store, no segment ending in a dot or space, not
+  under `dev/` (any case). Entries with a readable but bad path are ignored
+  (never fetched, never deleted); a `mirror_list` entry that is not an object or
+  has no string `path` makes the whole list unreadable; a Pi entry with a good
+  path but a bad field, or two Pi paths differing only in case, are neither
+  fetched nor deleted. Paths are matched
+  case-insensitively (the PC target is). A file is fetched when its `sha256` or
+  `size` differs; `mtime` is only passed on. Every chunk must name the listed
+  path, the requested offset and the listed `sha256`/`size`, and fit the size
+  (`final` exactly at the end); otherwise the file is dropped for this round. An
+  `error`, an unreadable `mirror_list` or one whose `root` is not the root asked
+  for skips the root for this round (no fetch, no delete), logged as a warning
+  once per new error code. Anything doubtful in a listing skips the root, it
+  never shortens the list: a file missing from a good list is deleted (if the
+  mirror wrote it).
+- **Unfinished file on the tray.** When the service drops a file mid-transfer
+  it sends nothing more for it; the tray discards an unfinished file on the next
+  `mirror_put` at offset 0, on the next `mirror_scan_request`, or when the
+  connection ends.
+- **Sizes.** A chunk is at most 1 MiB raw (about 1.4 MB as base64): within the
+  agent channel's 40 MiB frame limit and the pipe's 8 MiB message limit.
 
 ### 7.5 Rehearsal folder and the switch to live
 

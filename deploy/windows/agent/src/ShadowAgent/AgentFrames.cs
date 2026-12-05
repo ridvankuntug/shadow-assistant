@@ -55,6 +55,21 @@ public abstract record AgentInbound
     /// <summary><c>agent_mode_ack</c>: the Core recorded the development switch (docs/13 §2.3).</summary>
     public sealed record ModeAck(string RequestId) : AgentInbound;
 
+    /// <summary>
+    /// <c>mirror_list</c> (docs/13 §7.4). <see cref="Files"/> holds the entries that passed the
+    /// checks; entries with a readable but unusable path are left out (they name nothing the PC
+    /// may hold), and the paths of entries with a usable path but a bad field are in
+    /// <see cref="Unusable"/> (never fetched, never deleted). An entry that is not an object or
+    /// has no string <c>path</c> makes the whole list <see cref="MirrorInvalid"/>.
+    /// </summary>
+    public sealed record MirrorList(string RequestId, string Root, IReadOnlyList<MirrorFile> Files, IReadOnlyList<string> Unusable) : AgentInbound;
+
+    /// <summary><c>mirror_chunk</c>: <see cref="Data"/> is the base64 as received, <see cref="DataLength"/> its decoded length.</summary>
+    public sealed record MirrorChunk(string RequestId, string Root, string Path, string Sha256, long Size, long Offset, string Data, int DataLength, bool Final) : AgentInbound;
+
+    /// <summary>A <c>mirror_list</c> / <c>mirror_chunk</c> with a usable <c>requestId</c> that failed its schema: the request fails.</summary>
+    public sealed record MirrorInvalid(string RequestId, string Reason) : AgentInbound;
+
     /// <summary>A type this release does not handle (unknown frames are ignored, docs/13 §1.9).</summary>
     public sealed record Ignored(string Type) : AgentInbound;
 
@@ -71,6 +86,8 @@ public static class AgentFrames
 
     private const int MaxShortChars = 64;
     private const int MaxMessageChars = 256;
+    /// <summary>The Core's MAX_REQUEST_ID_CHARS.</summary>
+    private const int MaxRequestIdChars = 128;
 
     /// <summary>
     /// <c>agent_hello</c>. The only place the token is written; the result must go to the socket
@@ -128,6 +145,24 @@ public static class AgentFrames
             w.WritePropertyName("data");
             data.WriteTo(w);
         }
+    });
+
+    /// <summary><c>mirror_list_request</c> (docs/13 §7.4).</summary>
+    public static string MirrorListRequest(string requestId, MirrorRoot root) => Write(w =>
+    {
+        w.WriteString("type", "mirror_list_request");
+        w.WriteString("requestId", requestId);
+        w.WriteString("root", PipeSerializer.Wire(root));
+    });
+
+    /// <summary><c>mirror_get</c> (docs/13 §7.4): one chunk from <paramref name="offset"/>.</summary>
+    public static string MirrorGet(string requestId, MirrorRoot root, string path, long offset) => Write(w =>
+    {
+        w.WriteString("type", "mirror_get");
+        w.WriteString("requestId", requestId);
+        w.WriteString("root", PipeSerializer.Wire(root));
+        w.WriteString("path", path);
+        w.WriteNumber("offset", offset);
     });
 
     private static void WriteState(Utf8JsonWriter w, AgentStateReport s)
@@ -213,6 +248,20 @@ public static class AgentFrames
                     return ShortString(o, "requestId", 128) is { Length: > 0 } ackId
                         ? new AgentInbound.ModeAck(ackId)
                         : new AgentInbound.Invalid("agent_mode_ack: invalid requestId");
+                case "mirror_list":
+                case "mirror_chunk":
+                {
+                    if (ShortString(o, "requestId", MaxRequestIdChars) is not { Length: > 0 } mirrorId)
+                        return new AgentInbound.Invalid($"{type}: invalid requestId");
+                    try
+                    {
+                        return type == "mirror_list" ? ParseMirrorList(o, mirrorId) : ParseMirrorChunk(o, mirrorId);
+                    }
+                    catch (MirrorFieldException e)
+                    {
+                        return new AgentInbound.MirrorInvalid(mirrorId, $"{type}: {e.Message}");
+                    }
+                }
                 default:
                     return new AgentInbound.Ignored(type.Length <= MaxShortChars ? type : type[..MaxShortChars] + "…");
             }
@@ -228,6 +277,74 @@ public static class AgentFrames
             return new AgentInbound.Invalid("frame has a string that is not valid UTF-16");
         }
     }
+
+    /// <summary>A mirror frame field that does not match the schema; the message never quotes a value.</summary>
+    private sealed class MirrorFieldException(string message) : Exception(message);
+
+    private static AgentInbound ParseMirrorList(JsonElement o, string requestId)
+    {
+        var root = MirrorRootField(o);
+        if (!o.TryGetProperty("files", out var files) || files.ValueKind != JsonValueKind.Array)
+            throw new MirrorFieldException("files must be an array");
+        var good = new List<MirrorFile>();
+        var unusable = new List<string>();
+        foreach (var f in files.EnumerateArray())
+        {
+            // An entry whose path cannot be read names a file we cannot protect: its tray copy
+            // would look gone from the Pi and be deleted. So the whole list is unreadable (the
+            // root is skipped), never shortened.
+            if (f.ValueKind != JsonValueKind.Object)
+                throw new MirrorFieldException("a files entry is not an object");
+            if (!f.TryGetProperty("path", out var p) || p.ValueKind != JsonValueKind.String || p.GetString() is not { } path)
+                throw new MirrorFieldException("a files entry has no string path");
+            // A readable path the PC cannot hold (dev/, .., reserved names) names nothing the
+            // tray may have mirrored: neither fetched nor deleted.
+            if (!MirrorPath.IsValid(path)) continue;
+            if (NonNegLong(f, "size") is { } size && NonNegLong(f, "mtime") is { } mtime && Sha(f, "sha256") is { } sha)
+                good.Add(new MirrorFile(path, size, mtime, sha));
+            else
+                unusable.Add(path);
+        }
+        return new AgentInbound.MirrorList(requestId, root, good, unusable);
+    }
+
+    private static AgentInbound ParseMirrorChunk(JsonElement o, string requestId)
+    {
+        var root = MirrorRootField(o);
+        if (!o.TryGetProperty("path", out var p) || p.ValueKind != JsonValueKind.String || p.GetString() is not { } path || !MirrorPath.IsValid(path))
+            throw new MirrorFieldException("path is not a usable relative path");
+        var sha = Sha(o, "sha256") ?? throw new MirrorFieldException("sha256 must be 64 lowercase hex characters");
+        var size = NonNegLong(o, "size") ?? throw new MirrorFieldException("size must be a non-negative integer");
+        var offset = NonNegLong(o, "offset") ?? throw new MirrorFieldException("offset must be a non-negative integer");
+        if (!o.TryGetProperty("final", out var fin) || fin.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            throw new MirrorFieldException("final must be a boolean");
+        if (!o.TryGetProperty("data", out var d) || d.ValueKind != JsonValueKind.String)
+            throw new MirrorFieldException("data must be a string");
+        var data = d.GetString()!;
+        // The decoded length is needed (offset bookkeeping) and checks the 1 MiB bound (docs/13 §7.4).
+        if (data.Length > (PipeProtocol.MaxMirrorChunkBytes + 2) / 3 * 4)
+            throw new MirrorFieldException($"data is more than {PipeProtocol.MaxMirrorChunkBytes} bytes");
+        var buffer = ArrayPool<byte>.Shared.Rent(PipeProtocol.MaxMirrorChunkBytes);
+        try
+        {
+            if (!Convert.TryFromBase64String(data, buffer.AsSpan(0, PipeProtocol.MaxMirrorChunkBytes), out var length))
+                throw new MirrorFieldException("data is not base64");
+            return new AgentInbound.MirrorChunk(requestId, root, path, sha, size, offset, data, length, fin.GetBoolean());
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private static string MirrorRootField(JsonElement o) =>
+        ShortString(o, "root") ?? throw new MirrorFieldException("root must be a short string");
+
+    private static long? NonNegLong(JsonElement o, string name) =>
+        o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var n) && n >= 0 ? n : null;
+
+    private static string? Sha(JsonElement o, string name) =>
+        ShortString(o, name) is { Length: 64 } s && s.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f') ? s : null;
 
     private static string? ShortString(JsonElement o, string name, int max = MaxShortChars) =>
         o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String && v.GetString() is { } s && s.Length <= max ? s : null;

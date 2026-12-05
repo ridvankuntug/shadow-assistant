@@ -22,6 +22,9 @@ internal sealed class FakeTray : IAsyncDisposable
     public PipeFrameWriter Writer { get; }
     public bool Ended { get; private set; }
 
+    /// <summary>Called in the read loop with every message the service sent (a tray answering, e.g. the mirror).</summary>
+    public Func<FakeTray, PipeMessage, Task>? OnMessage { get; set; }
+
     private FakeTray(NamedPipeClientStream pipe)
     {
         Pipe = pipe;
@@ -31,10 +34,10 @@ internal sealed class FakeTray : IAsyncDisposable
 
     public IReadOnlyList<PipeMessage> All { get { lock (_all) return _all.ToArray(); } }
 
-    public static async Task<FakeTray> ConnectAsync(string pipeName, int protocol = PipeProtocol.Version)
+    public static async Task<FakeTray> ConnectAsync(string pipeName, int protocol = PipeProtocol.Version, Func<FakeTray, PipeMessage, Task>? onMessage = null)
     {
         var pipe = await PipeClient.ConnectAsync(new FakeServerCheck(null), TimeSpan.FromSeconds(5), default, pipeName);
-        var tray = new FakeTray(pipe);
+        var tray = new FakeTray(pipe) { OnMessage = onMessage };
         await tray.Writer.WriteAsync(new PipeHello(protocol, "0.2.57"));
         return tray;
     }
@@ -51,6 +54,7 @@ internal sealed class FakeTray : IAsyncDisposable
                 if (parsed.Message is null) throw new InvalidOperationException($"service sent {parsed.Kind}: {parsed.Reason}");
                 lock (_all) _all.Add(parsed.Message);
                 _inbox.Writer.TryWrite(parsed.Message);
+                if (OnMessage is { } handler) await handler(this, parsed.Message);
             }
         }
         catch (IOException)

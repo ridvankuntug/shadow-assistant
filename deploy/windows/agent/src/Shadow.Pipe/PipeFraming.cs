@@ -106,14 +106,31 @@ public sealed class PipeFrameWriter(Stream stream, int maxPayloadBytes = PipePro
     public async Task WriteAsync(PipeMessage message, CancellationToken ct = default) =>
         await WriteAsync(PipeSerializer.Serialize(message), ct).ConfigureAwait(false);
 
-    public async Task WriteAsync(ReadOnlyMemory<byte> payload, CancellationToken ct = default)
+    public async Task WriteAsync(ReadOnlyMemory<byte> payload, CancellationToken ct = default) =>
+        await TryWriteAsync(payload, null, ct).ConfigureAwait(false);
+
+    /// <summary>
+    /// Like <see cref="WriteAsync(PipeMessage, CancellationToken)"/>, but asks
+    /// <paramref name="shouldWrite"/> once this write's turn has come (no other write in progress)
+    /// and writes nothing when it answers false: a message that went stale while queued behind
+    /// another write is not sent. True when the frame was written.
+    /// </summary>
+    public Task<bool> TryWriteAsync(PipeMessage message, Func<bool> shouldWrite, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(shouldWrite);
+        return TryWriteAsync(PipeSerializer.Serialize(message), shouldWrite, ct);
+    }
+
+    private async Task<bool> TryWriteAsync(ReadOnlyMemory<byte> payload, Func<bool>? shouldWrite, CancellationToken ct)
     {
         var frame = PipeFraming.Encode(payload.Span, maxPayloadBytes);
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            if (shouldWrite is not null && !shouldWrite()) return false;
             await _stream.WriteAsync(frame, ct).ConfigureAwait(false);
             await _stream.FlushAsync(ct).ConfigureAwait(false);
+            return true;
         }
         finally
         {

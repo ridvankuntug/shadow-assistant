@@ -32,8 +32,7 @@ public sealed record TrayInfo(ConsoleSession Console, PcDesktopState? Pc);
 /// checked the client (user, session, image). A tray counts as attached only after a
 /// <c>pipe_hello</c> with this <c>pipeProtocol</c>; another protocol closes the pipe without a
 /// welcome. Every message is parsed against the fixed schema of <c>Shadow.Pipe</c>; unknown
-/// and invalid messages are logged and dropped, and so are the known types this release does
-/// not handle (mirror, T14.6). <c>core_status</c> is not sent yet. <c>dev_switch</c> goes to
+/// and invalid messages are logged and dropped. <c>core_status</c> is not sent yet. <c>dev_switch</c> goes to
 /// <see cref="DevSwitch"/> off the read loop (it waits up to 5 s for the Pi) and its
 /// <c>dev_switch_result</c> goes back to the same connection.
 /// </para>
@@ -44,6 +43,18 @@ public sealed record TrayInfo(ConsoleSession Console, PcDesktopState? Pc);
 /// asks the pipe server to drop the connection. Answers are matched by <c>requestId</c> among
 /// the commands sent to this very connection; a tray that leaves fails its open commands
 /// with <c>failed</c> at once.
+/// </para>
+/// <para>
+/// Mirror (docs/13 §7.4, T14.6): <see cref="OpenMirror"/> gives <see cref="MirrorSync"/> a handle
+/// bound to the attached connection. One mirror answer is awaited at a time (<c>mirror_scan</c>
+/// of the root asked for, <c>mirror_ack</c> of the path sent); any other mirror answer is logged
+/// and dropped, and the connection ending makes the waiting request lost. Writing a mirror
+/// message and waiting for its answer share one deadline (the tray timeout); when it passes the
+/// connection is closed: a cut write may have left half a frame, and a late answer must not
+/// reach the next round. The same holds when an abandoned round's write was already under way, and
+/// when a second request is abandoned while the late answer of the first is still due. A mirror
+/// message queued behind another write is dropped if its round ended meanwhile. The tray
+/// reconnects and its attach starts a fresh round.
 /// </para>
 /// </remarks>
 public sealed class TrayHub
@@ -65,6 +76,48 @@ public sealed class TrayHub
         /// <summary>The last <c>dev_switch</c> run (or unasked result) of this connection; the next one runs after it. Guarded by the peer itself.</summary>
         public Task DevSwitchTail { get; set; } = Task.CompletedTask;
         public PipeLink? LinkSent { get; set; }
+        /// <summary>The one mirror answer awaited on this connection, or null. Guarded by the peer itself.</summary>
+        public MirrorExpect? Mirror { get; set; }
+        /// <summary>
+        /// The answer an abandoned round (agent channel ended, development switch on) gave up
+        /// waiting for, or null. The tray answers in order, so a late answer comes before any
+        /// answer to a later request: it is swallowed here instead of reaching the next round;
+        /// any other answer means it will not come. One slot: a second abandoned request while it
+        /// is set closes the connection. Guarded by the peer itself.
+        /// </summary>
+        public MirrorExpect? MirrorStale { get; set; }
+    }
+
+    /// <summary>A mirror answer awaited: <c>mirror_scan</c> of <see cref="Root"/> (no path) or <c>mirror_ack</c> of <see cref="Path"/>.</summary>
+    private sealed class MirrorExpect(MirrorRoot root, string? path)
+    {
+        public MirrorRoot Root { get; } = root;
+        public string? Path { get; } = path;
+        public TaskCompletionSource<MirrorTrayResult> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public bool Matches(PipeMessage m) => m switch
+        {
+            PipeMirrorScan scan => Path is null && scan.Root == Root,
+            PipeMirrorAck ack => Path is not null && ack.Root == Root && string.Equals(ack.Path, Path, StringComparison.Ordinal),
+            _ => false,
+        };
+    }
+
+    /// <summary>The tray side of a mirror round, bound to one connection.</summary>
+    private sealed class MirrorSession(TrayHub hub, Peer peer) : IMirrorTray
+    {
+        public bool Alive => hub.IsAttached(peer);
+
+        public CancellationToken Ended => peer.Ct;
+
+        public Task<MirrorTrayResult> ScanAsync(MirrorRoot root, TimeSpan timeout, CancellationToken ct) =>
+            hub.MirrorAskAsync(peer, new PipeMirrorScanRequest(root), new MirrorExpect(root, null), timeout, ct);
+
+        public Task<MirrorTrayResult> PutAsync(PipeMirrorPut put, TimeSpan timeout, CancellationToken ct) =>
+            hub.MirrorAskAsync(peer, put, put.Final ? new MirrorExpect(put.Root, put.Path) : null, timeout, ct);
+
+        public Task<MirrorTrayResult> DeleteAsync(MirrorRoot root, string path, TimeSpan timeout, CancellationToken ct) =>
+            hub.MirrorAskAsync(peer, new PipeMirrorDelete(root, path), new MirrorExpect(root, path), timeout, ct);
     }
 
     private readonly TrayHubOptions _opts;
@@ -85,6 +138,9 @@ public sealed class TrayHub
 
     /// <summary>Raised when a tray attaches or leaves and when its <c>tray_state</c> changes. A throwing handler is logged and ignored.</summary>
     public event Action? StateChanged;
+
+    /// <summary>Raised when a tray has attached (after its <c>link</c>): a mirror round may start (docs/13 §7.4). A throwing handler is logged and ignored.</summary>
+    public event Action? Attached;
 
     /// <summary>Raised when a command found the tray's console session gone (the pipe server should drop the connection now).</summary>
     public event Action? ConsoleMismatch;
@@ -145,6 +201,14 @@ public sealed class TrayHub
         try
         {
             await SendLinkAsync(peer).ConfigureAwait(false);
+            try
+            {
+                Attached?.Invoke();
+            }
+            catch (Exception e)
+            {
+                _log.LogError("tray attach listener failed: {Error}", AgentLink.Describe(e));
+            }
             await ReadLoopAsync(reader, peer, ct).ConfigureAwait(false);
         }
         finally
@@ -154,6 +218,13 @@ public sealed class TrayHub
             {
                 if (ReferenceEquals(_peer, peer)) _peer = null;
             }
+            MirrorExpect? mirror;
+            lock (peer)
+            {
+                mirror = peer.Mirror;
+                peer.Mirror = null;
+            }
+            mirror?.Result.TrySetResult(MirrorTrayResult.Gone("tray left"));
             foreach (var (id, open) in peer.Open)
             {
                 if (open.TrySetResult(PcReply.Fail(id, PcCodes.Failed)))
@@ -193,7 +264,16 @@ public sealed class TrayHub
     {
         while (true)
         {
-            var frame = await reader.ReadAsync(ct).ConfigureAwait(false);
+            PipeFrame frame;
+            try
+            {
+                // The peer's token (linked to ct): CloseTray ends this loop, and so the connection.
+                frame = await reader.ReadAsync(peer.Ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (peer.Ct.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                return;
+            }
             if (frame.Status == PipeFrameStatus.EndOfStream) return;
             if (frame.MustClose)
             {
@@ -208,6 +288,8 @@ public sealed class TrayHub
                     continue;
                 case PipeParseKind.Invalid:
                     _log.LogWarning("invalid tray message dropped ({Type}: {Reason})", parsed.Type ?? "-", parsed.Reason);
+                    // An unreadable answer to the awaited mirror request ends that request at once.
+                    if (parsed.Type is PipeMirrorScan.TypeName or PipeMirrorAck.TypeName) FailMirrorInvalid(peer, parsed.Type);
                     continue;
             }
             switch (parsed.Message)
@@ -230,6 +312,9 @@ public sealed class TrayHub
                     break;
                 case PipeDevSwitch d:
                     StartDevSwitch(peer, d.On);
+                    break;
+                case PipeMirrorScan or PipeMirrorAck:
+                    CompleteMirror(peer, parsed.Message);
                     break;
                 default:
                     _log.LogInformation("tray message {Type} is not handled by this release; dropped", parsed.Type);
@@ -294,6 +379,172 @@ public sealed class TrayHub
         {
             peer.Open.TryRemove(command.RequestId, out _);
         }
+    }
+
+    /// <summary>The mirror side of the attached tray (docs/13 §7.4), or null without a tray.</summary>
+    public IMirrorTray? OpenMirror()
+    {
+        lock (_gate) return _peer is { } p && !p.Ct.IsCancellationRequested ? new MirrorSession(this, p) : null;
+    }
+
+    private bool IsAttached(Peer peer)
+    {
+        lock (_gate) return ReferenceEquals(_peer, peer) && !peer.Ct.IsCancellationRequested;
+    }
+
+    /// <summary>
+    /// Sends one mirror message to <paramref name="peer"/>; with <paramref name="expect"/>, waits for
+    /// the matching answer. Writing and waiting share one deadline of <paramref name="timeout"/>;
+    /// when it passes the connection is closed (<see cref="CloseTray"/>). Lost when the connection
+    /// ends, the write fails, the deadline passes, or <paramref name="round"/> is cancelled (the
+    /// round was abandoned: nothing is sent, and an answer still awaited is swallowed when it
+    /// comes, see <see cref="Peer.MirrorStale"/>).
+    /// </summary>
+    /// <remarks>
+    /// The write waits for its turn behind other writes (a <c>pc_request</c>, a <c>link</c>); once
+    /// its turn has come, the round and the connection are checked again, so a message of a round
+    /// abandoned meanwhile is never written. A write that has started and is cut (round ended,
+    /// deadline) may leave half a frame on the pipe: the connection is closed. A second
+    /// abandoned request while the answer of the first is still due closes it too (see
+    /// <see cref="Peer.MirrorStale"/>, one slot).
+    /// </remarks>
+    private async Task<MirrorTrayResult> MirrorAskAsync(Peer peer, PipeMessage message, MirrorExpect? expect, TimeSpan timeout, CancellationToken round)
+    {
+        if (round.IsCancellationRequested) return MirrorTrayResult.Gone("round ended");
+        if (expect is not null)
+        {
+            lock (peer)
+            {
+                // MirrorSync has one request in flight; a leftover is a bug, and it is lost rather than mismatched.
+                peer.Mirror?.Result.TrySetResult(MirrorTrayResult.Gone("replaced"));
+                peer.Mirror = expect;
+            }
+        }
+        var abandoned = false;
+        try
+        {
+            if (!IsAttached(peer)) return MirrorTrayResult.Gone("tray left");
+            using var deadline = new CancellationTokenSource(timeout, _time);
+            using (var write = CancellationTokenSource.CreateLinkedTokenSource(peer.Ct, deadline.Token, round))
+            {
+                // Set under the writer's lock, right before the frame goes out: from then on, a cut write may leave half a frame.
+                var started = false;
+                try
+                {
+                    var sent = await peer.Writer.TryWriteAsync(message, () =>
+                    {
+                        started = !round.IsCancellationRequested && IsAttached(peer);
+                        if (started) MirrorWriteStarting?.Invoke(message);
+                        return started;
+                    }, write.Token).ConfigureAwait(false);
+                    if (!sent) return MirrorTrayResult.Gone(round.IsCancellationRequested ? "round ended" : "tray left");
+                }
+                catch (OperationCanceledException) when (!peer.Ct.IsCancellationRequested && deadline.IsCancellationRequested)
+                {
+                    CloseTray(peer, $"it took no {message.Type} within {timeout.TotalSeconds:0} s");
+                    return MirrorTrayResult.Gone("no answer in time");
+                }
+                catch (OperationCanceledException) when (!peer.Ct.IsCancellationRequested && round.IsCancellationRequested)
+                {
+                    // Cut while waiting for its turn: nothing was written. Cut after it started: half a frame may be on the pipe.
+                    if (started) CloseTray(peer, $"the mirror round ended while a {message.Type} was being written");
+                    return MirrorTrayResult.Gone("round ended");
+                }
+                catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException or OperationCanceledException)
+                {
+                    _log.LogDebug("{Type} not sent to the tray ({Error})", message.Type, AgentLink.Describe(e));
+                    return MirrorTrayResult.Gone("tray left");
+                }
+            }
+            MirrorWritten?.Invoke(message);
+            if (expect is null) return new MirrorTrayResult(null, null);
+            using var wait = CancellationTokenSource.CreateLinkedTokenSource(round, deadline.Token);
+            try
+            {
+                return await expect.Result.Task.WaitAsync(wait.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (round.IsCancellationRequested)
+            {
+                abandoned = true;
+                return MirrorTrayResult.Gone("round ended");
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+            {
+                CloseTray(peer, $"no {(expect.Path is null ? "mirror_scan" : "mirror_ack")} within {timeout.TotalSeconds:0} s");
+                return MirrorTrayResult.Gone("no answer in time");
+            }
+        }
+        finally
+        {
+            var secondStale = false;
+            if (expect is not null)
+            {
+                lock (peer)
+                {
+                    if (ReferenceEquals(peer.Mirror, expect))
+                    {
+                        peer.Mirror = null;
+                        // One slot: overwriting it would take the first late answer for the second
+                        // and the second for the next round's. The connection is closed instead.
+                        if (abandoned && peer.MirrorStale is null) peer.MirrorStale = expect;
+                        else if (abandoned) secondStale = true;
+                    }
+                }
+            }
+            if (secondStale) CloseTray(peer, "a second abandoned mirror request while the answer of the first is still due");
+        }
+    }
+
+    /// <summary>Test hook: called under the pipe writer's lock right before a mirror message's frame goes out.</summary>
+    internal Action<PipeMessage>? MirrorWriteStarting { get; set; }
+
+    /// <summary>Test hook: called after a mirror message was written to the tray, before its answer is awaited.</summary>
+    internal Action<PipeMessage>? MirrorWritten { get; set; }
+
+    /// <summary>
+    /// Closes this tray connection (the read loop ends and the pipe server disconnects it). Used
+    /// when a mirror write or answer misses its deadline: the pipe may hold half a frame, and a
+    /// late answer must not be taken for an answer of the next round.
+    /// </summary>
+    private void CloseTray(Peer peer, string why)
+    {
+        if (peer.Ct.IsCancellationRequested) return;
+        _log.LogWarning("closing the tray connection: {Why}; the tray reconnects and the mirror starts over", why);
+        peer.Closed.Cancel();
+    }
+
+    private void CompleteMirror(Peer peer, PipeMessage message)
+    {
+        MirrorExpect? expect;
+        bool stale;
+        lock (peer)
+        {
+            stale = peer.MirrorStale is { } old && old.Matches(message);
+            // Any answer ends the wait for the stale one: in order, it would have come first.
+            peer.MirrorStale = null;
+            expect = !stale && peer.Mirror is { } m && m.Matches(message) ? m : null;
+            if (expect is not null) peer.Mirror = null;
+        }
+        if (stale) _log.LogDebug("late {Type} of an abandoned mirror round dropped", message.Type);
+        else if (expect is not null) expect.Result.TrySetResult(new MirrorTrayResult(message, null));
+        else _log.LogWarning("tray message {Type} answers no open mirror request; dropped", message.Type);
+    }
+
+    private void FailMirrorInvalid(Peer peer, string type)
+    {
+        MirrorExpect? expect;
+        lock (peer)
+        {
+            // Which root or path the unreadable answer named is unknown. A stale answer of its kind
+            // still due is taken to be this one; else it ends the awaited request of its kind.
+            var stale = peer.MirrorStale is { } old && OfKind(old, type);
+            peer.MirrorStale = null;
+            expect = !stale && peer.Mirror is { } m && OfKind(m, type) ? m : null;
+            if (expect is not null) peer.Mirror = null;
+        }
+
+        static bool OfKind(MirrorExpect m, string type) => (m.Path is null) == (type == PipeMirrorScan.TypeName);
+        expect?.Result.TrySetResult(new MirrorTrayResult(null, null, Invalid: true));
     }
 
     /// <summary>

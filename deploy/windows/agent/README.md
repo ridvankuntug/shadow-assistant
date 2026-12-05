@@ -9,9 +9,10 @@ section 1, section 8). Install and remove it with `..\install-agent.ps1` and
 State: T14.1, T14.2 (connection), T14.5 (pipe security: the pipe server
 class with its ACL and peer checks, and the tray's connect-and-check helper),
 T14.3 (power commands) and T14.4 (session watching, `agent_state`, the pipe
-messages and desktop commands through the tray). The service opens the pipe
-at start. Not yet: `core_status` to the tray, the development switch, mirror,
-speech forwarding.
+messages and desktop commands through the tray), T14.7 (development switch)
+and T14.6 (the service side of the mirror). The service opens the pipe
+at start. Not yet: `core_status` to the tray, speech forwarding; the tray's
+mirror writer is T16.3.
 
 ## Layout
 
@@ -19,8 +20,8 @@ speech forwarding.
 | --- | --- |
 | `ShadowAgent.slnx`, `Directory.Build.props` | Solution; one version for every project, read from the repo-root `VERSION` at build time (`-p:ShadowVersion=X.Y.<n>` for a release build) |
 | `src/Shadow.Pipe/` | Class library, `net10.0`, no WinForms / ASP.NET: the tray <-> service pipe contract of docs/13 3.1-3.2 (message records, 4-byte little-endian framing with the 8 MiB limit, fixed-schema serialisation) and the tray's connect-and-check helper (`PipeClient.cs`, Windows-only). The tray can take it later by `ProjectReference` |
-| `src/ShadowAgent/` | The service: configuration and DPAPI token (`AgentConfig.cs`), agent channel frames (`AgentFrames.cs`), the connection loop (`AgentLink.cs`), reconnect timing (`ReconnectPolicy.cs`), rotating file log and event-log audit (`Logging.cs`, `RotatingLog.cs`), host (`Program.cs`, `AgentWorker.cs`), pipe server and its security (`PipeServer.cs`, `PipeAcl.cs`, `PipeClientCheck.cs`, `ConsoleSession.cs`, `PipeNative.cs`), command checks (`PcCommands.cs`), power (`Power.cs`), routing and requestId memory (`CommandRouter.cs`), the pipe messages (`TrayHub.cs`), session notifications and the PC report (`SessionState.cs`) |
-| `tests/ShadowAgent.Tests/` | xUnit: pipe framing and messages, agent frames, configuration, the connection loop under a manual clock and a scripted socket, an integration test against the real Core, pipe security on real named pipes (`PipeSecurityTests`), command checks (`PcCommandRulesTests`), routing and power with a fake power call (`CommandRouterTests`), the link's commands and reports (`AgentLinkPcTests`), and the whole service body with a fake tray on a real pipe (`TrayIntegrationTests`) |
+| `src/ShadowAgent/` | The service: configuration and DPAPI token (`AgentConfig.cs`), agent channel frames (`AgentFrames.cs`), the connection loop (`AgentLink.cs`), reconnect timing (`ReconnectPolicy.cs`), rotating file log and event-log audit (`Logging.cs`, `RotatingLog.cs`), host (`Program.cs`, `AgentWorker.cs`), pipe server and its security (`PipeServer.cs`, `PipeAcl.cs`, `PipeClientCheck.cs`, `ConsoleSession.cs`, `PipeNative.cs`), command checks (`PcCommands.cs`), power (`Power.cs`), routing and requestId memory (`CommandRouter.cs`), the pipe messages (`TrayHub.cs`), session notifications and the PC report (`SessionState.cs`), the development switch (`DevSwitch.cs`), the mirror rounds (`Mirror.cs`) |
+| `tests/ShadowAgent.Tests/` | xUnit: pipe framing and messages, agent frames, configuration, the connection loop under a manual clock and a scripted socket, an integration test against the real Core, pipe security on real named pipes (`PipeSecurityTests`), command checks (`PcCommandRulesTests`), routing and power with a fake power call (`CommandRouterTests`), the link's commands and reports (`AgentLinkPcTests`), the whole service body with a fake tray on a real pipe (`TrayIntegrationTests`), and the mirror between a scripted Core and a fake tray writing into a temp folder (`MirrorTests`) |
 | `tests/core-harness/agent-core.mts` | Starts the real `core/src` agent channel on 127.0.0.1 for the integration test |
 
 The agent channel frames (`agent_hello`, `agent_welcome`, `ping`/`pong`,
@@ -137,9 +138,9 @@ token) and checks hello -> welcome, ping -> pong, `agent_bye`, a wrong token
   a welcome; then `pipe_welcome` (protocol 1, the service version) and `link`
   (`pi`, `target`, `warnings`), again on every change. `tray_state` feeds the
   report, `pc_response` answers an open command of this connection,
-  `dev_switch` is answered with `dev_switch_result` (below). Unknown and
-  invalid messages are logged and dropped; the mirror messages are dropped as
-  not handled yet. The pipe opens at service start,
+  `dev_switch` is answered with `dev_switch_result` (below), `mirror_scan` and
+  `mirror_ack` answer the mirror's open request (below). Unknown and
+  invalid messages are logged and dropped. The pipe opens at service start,
   also while the configuration is still missing (the tray then sees
   `connecting`).
 - **Development switch** (docs/13 2.3, T14.7; `DevSwitch.cs`,
@@ -184,6 +185,28 @@ token) and checks hello -> welcome, ping -> pong, `agent_bye`, a wrong token
   development Core is executed like one from the Pi (docs/13 7.7 gives it the
   same `/agent`); after its goodbye the service reconnects to whatever the
   switch points at.
+- **Mirror** (docs/13 7.4, T14.6; `Mirror.cs`, `AgentLink.OpenMirror`,
+  `TrayHub.OpenMirror`). A round runs on every welcome by the Pi, every tray
+  attach, and 60 s after the previous round ended; one round at a time. Per
+  root (`data`, then `daily`): `mirror_scan_request` to the tray,
+  `mirror_list_request` to the Core, then for each new or changed file (by
+  `sha256` and size, paths compared case-insensitively) `mirror_get` /
+  `mirror_chunk` chunk by chunk, each chunk passed on as `mirror_put` (with the
+  listed `mtime`), and the next file only after the tray's `mirror_ack`; then
+  `mirror_delete` for files the Pi does not list (the tray deletes only what it
+  wrote). Never a delete under `dev/` or for a root whose listing failed (an
+  `error` such as `mirror_root_unavailable`, an unreadable listing, one naming
+  another root or with an entry whose `path` cannot be read skips the root,
+  logged once per new code). A chunk with another `sha256`/size than the listing (the file changed)
+  drops the file for this round; `ok:false` from the tray leaves it for the
+  next round. 30 s per Core answer, 60 s per tray answer (the pipe write
+  included); a timeout, a drop of the channel, the development switch going on
+  or the tray leaving abandons the round at once (nothing more is sent). A tray
+  that misses its 60 s is disconnected; it reconnects and the attach starts a
+  fresh round.
+  No round without a tray, and none against the development Core (only a
+  session welcomed with `role:"prod"`, switch off). Logs name roots, counts
+  and codes; file paths only at debug level.
 - **Frames.** Binary frames close with 1003, frames above 40 MiB with 1009;
   unknown types are ignored, unreadable frames are logged and dropped.
 - **Logs.** `%ProgramData%\ShadowAssistant\logs\agent.log`, rotated at 10 MB,

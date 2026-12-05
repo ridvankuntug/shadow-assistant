@@ -152,12 +152,16 @@ internal sealed class FakeSocket : IAgentSocket
     public Task? HoldFirstSend { get; set; }
     private int _sends;
 
+    /// <summary>Called with every frame once it counts as sent (a scripted Core answering, e.g. the mirror).</summary>
+    public Action<FakeSocket, string>? OnSent { get; set; }
+
     public Task SendTextAsync(string text, CancellationToken ct)
     {
         if (Aborted) throw new WebSocketException("aborted");
         if (HoldFirstSend is { } hold && Interlocked.Increment(ref _sends) == 1)
             return HoldThenRecordAsync(hold, text);
         Sent.Enqueue(text);
+        OnSent?.Invoke(this, text);
         return Task.CompletedTask;
     }
 
@@ -165,6 +169,7 @@ internal sealed class FakeSocket : IAgentSocket
     {
         await hold.ConfigureAwait(false);
         Sent.Enqueue(text);
+        OnSent?.Invoke(this, text);
     }
 
     /// <summary>
@@ -216,6 +221,9 @@ internal sealed class FakeSocketFactory(TimeProvider time) : IAgentSocketFactory
     private readonly ConcurrentQueue<FakeSocket> _scripted = new();
     public List<FakeSocket> Created { get; } = [];
 
+    /// <summary>Applied to every socket handed out (before it connects).</summary>
+    public Action<FakeSocket>? Configure { get; set; }
+
     /// <summary>The next sockets to hand out; once empty, plain connectable sockets.</summary>
     public void Enqueue(params FakeSocket[] sockets)
     {
@@ -226,6 +234,7 @@ internal sealed class FakeSocketFactory(TimeProvider time) : IAgentSocketFactory
     {
         var s = _scripted.TryDequeue(out var next) ? next : new FakeSocket();
         s.Time = time;
+        Configure?.Invoke(s);
         lock (Created) Created.Add(s);
         return s;
     }

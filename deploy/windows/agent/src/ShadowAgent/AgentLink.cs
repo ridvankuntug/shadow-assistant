@@ -81,6 +81,8 @@ public sealed class AgentLinkOptions
     /// welcome) for this long returns the link to the Pi on its own (<see cref="AgentLink.DevAbandoned"/>).
     /// </summary>
     public TimeSpan DevUnreachableLimit { get; init; } = TimeSpan.FromSeconds(60);
+    /// <summary>docs/13 §7.4: wait for the Core's <c>mirror_list</c> / <c>mirror_chunk</c>; then the request is lost (the round is abandoned).</summary>
+    public TimeSpan MirrorReplyTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>Only the integration test changes this, to see the Core's 4400 end to end.</summary>
     internal int AgentProtocol { get; init; } = AgentFrames.Protocol;
@@ -151,6 +153,27 @@ public sealed class AgentLink
         public TaskCompletionSource<bool> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
+    /// <summary>One mirror request waiting for its answer on <see cref="Socket"/>.</summary>
+    private sealed class MirrorWait(IAgentSocket socket)
+    {
+        public IAgentSocket Socket { get; } = socket;
+        public TaskCompletionSource<MirrorCoreResult> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    /// <summary>The Core side of a mirror round, bound to one welcomed Pi session (<see cref="OpenMirror"/>).</summary>
+    private sealed class MirrorSession(AgentLink link, IAgentSocket socket, CancellationToken ended) : IMirrorCore
+    {
+        public bool Alive => link.MirrorSessionAlive(socket);
+
+        public CancellationToken Ended => ended;
+
+        public Task<MirrorCoreResult> ListAsync(MirrorRoot root, CancellationToken ct) =>
+            link.MirrorRequestAsync(socket, id => AgentFrames.MirrorListRequest(id, root), ct);
+
+        public Task<MirrorCoreResult> GetAsync(MirrorRoot root, string path, long offset, CancellationToken ct) =>
+            link.MirrorRequestAsync(socket, id => AgentFrames.MirrorGet(id, root, path, offset), ct);
+    }
+
     private readonly record struct SessionEnd(EndKind Kind, string Why, TimeSpan ConnectedFor = default);
 
     private readonly AgentLinkOptions _opts;
@@ -188,6 +211,14 @@ public sealed class AgentLink
     private long? _devTroubleSince;
     // Counts switches to the development Core (each accepted ack); guarded by _gate.
     private long _devGeneration;
+    // The live session welcomed by the Pi's production Core (not a development Core); guarded by _gate.
+    private bool _liveProd;
+    // Cancelled when the live Pi session stops being usable for the mirror: the session ends or
+    // the link is retargeted (the development switch going on). Set with _liveProd; guarded by _gate.
+    private CancellationTokenSource? _mirrorScope;
+    // Mirror requests waiting for the Core's answer, by requestId (docs/13 §7.4).
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, MirrorWait> _mirrorWaits = new(StringComparer.Ordinal);
+    private long _mirrorSeq;
 
     public AgentLink(AgentLinkOptions opts, IAgentSocketFactory sockets, TimeProvider time, Func<double> random, ILogger log, IAuditLog audit)
     {
@@ -596,7 +627,14 @@ public sealed class AgentLink
                                 if (_time.GetElapsedTime(since) >= _opts.DevUnreachableLimit) tooLate = true;
                                 else _devTroubleSince = null;
                             }
-                            if (!tooLate && ReferenceEquals(_live, socket)) _liveWelcomed = true;
+                            if (!tooLate && ReferenceEquals(_live, socket))
+                            {
+                                _liveWelcomed = true;
+                                _liveProd = !dev && w.Role == "prod";
+                                // Linked to this session's retarget token: an accepted agent_mode_ack
+                                // cancels it before the session itself is torn down.
+                                if (_liveProd) _mirrorScope ??= CancellationTokenSource.CreateLinkedTokenSource(retarget);
+                            }
                         }
                         if (tooLate)
                         {
@@ -635,9 +673,25 @@ public sealed class AgentLink
                         if (welcomed) deadline = _time.GetUtcNow() + _opts.PingTimeout;
                         break;
                     case AgentInbound.Error e:
+                        // An error answering a mirror request is the mirror's to report (rate-limited there).
+                        if (e.RequestId is { } mirrorErrId && CompleteMirror(socket, mirrorErrId, e))
+                        {
+                            _log.LogDebug("Core answered mirror request {RequestId} with {Code}", mirrorErrId, e.Code);
+                            break;
+                        }
                         _log.LogWarning("Core error frame: {Code} {Message}", e.Code, e.Message);
                         // An error naming the waiting agent_mode: the Core will not ack it, fail now.
                         if (e.RequestId is { } errId) FailMode(socket, errId);
+                        break;
+                    case AgentInbound.MirrorList list:
+                        if (!CompleteMirror(socket, list.RequestId, list)) _log.LogDebug("mirror_list {RequestId} matches no open request; dropped", list.RequestId);
+                        break;
+                    case AgentInbound.MirrorChunk chunk:
+                        if (!CompleteMirror(socket, chunk.RequestId, chunk)) _log.LogDebug("mirror_chunk {RequestId} matches no open request; dropped", chunk.RequestId);
+                        break;
+                    case AgentInbound.MirrorInvalid badMirror:
+                        _log.LogWarning("unreadable mirror frame from the Core: {Reason}", badMirror.Reason);
+                        CompleteMirror(socket, badMirror.RequestId, badMirror);
                         break;
                     case AgentInbound.ModeAck ack:
                         OnModeAck(socket, dev, ack.RequestId);
@@ -664,12 +718,16 @@ public sealed class AgentLink
         }
         finally
         {
+            CancellationTokenSource? mirrorScope = null;
             lock (_gate)
             {
                 if (ReferenceEquals(_live, socket))
                 {
                     _live = null;
                     _liveWelcomed = false;
+                    _liveProd = false;
+                    mirrorScope = _mirrorScope;
+                    _mirrorScope = null;
                     _byeRequest = null;
                     _sessionEnded = null;
                 }
@@ -682,6 +740,17 @@ public sealed class AgentLink
                 }
             }
             sessionEnded.TrySetResult();
+            // A mirror round on this session ends now, also while it waits for the tray (docs/13 §7.4).
+            if (mirrorScope is not null)
+            {
+                mirrorScope.Cancel();
+                mirrorScope.Dispose();
+            }
+            // Mirror requests of this session get no answer any more: the round is abandoned (docs/13 §7.4 step 6).
+            foreach (var wait in _mirrorWaits.Values)
+            {
+                if (ReferenceEquals(wait.Socket, socket)) wait.Result.TrySetResult(MirrorCoreResult.Gone("session ended"));
+            }
             if (receive is not null)
             {
                 socket.Abort();
@@ -987,6 +1056,81 @@ public sealed class AgentLink
         }
         old!.Cancel();
     }
+
+    /// <summary>
+    /// The Core side of a mirror round (docs/13 §7.4), bound to the live session; null unless that
+    /// session is welcomed by the Pi's production Core and the development switch is off (the
+    /// mirror never runs against the development Core, T14.7).
+    /// </summary>
+    public IMirrorCore? OpenMirror()
+    {
+        lock (_gate)
+        {
+            return _live is { } socket && _liveWelcomed && _liveProd && _devTarget is null && _mirrorScope is { } scope && !scope.IsCancellationRequested
+                ? new MirrorSession(this, socket, scope.Token)
+                : null;
+        }
+    }
+
+    private bool MirrorSessionAlive(IAgentSocket socket)
+    {
+        lock (_gate) return ReferenceEquals(_live, socket) && _liveWelcomed && _liveProd && _devTarget is null;
+    }
+
+    /// <summary>
+    /// Sends one mirror request on <paramref name="socket"/> and waits for the frame naming its
+    /// requestId, at most <see cref="AgentLinkOptions.MirrorReplyTimeout"/>. Lost when the session is
+    /// no longer the live Pi session, the send fails (the session is dropped, like every failed
+    /// send), the session ends, or no answer comes in time.
+    /// </summary>
+    private async Task<MirrorCoreResult> MirrorRequestAsync(IAgentSocket socket, Func<string, string> frame, CancellationToken ct)
+    {
+        var id = $"mr-{Interlocked.Increment(ref _mirrorSeq)}";
+        var wait = new MirrorWait(socket);
+        // Registered before the liveness check: a session ending after it completes the wait.
+        _mirrorWaits[id] = wait;
+        try
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(_opts.SendTimeout, _time);
+                await _send.WaitAsync(cts.Token).ConfigureAwait(false);
+                try
+                {
+                    if (!MirrorSessionAlive(socket)) return MirrorCoreResult.Gone("session ended");
+                    await socket.SendTextAsync(frame(id), cts.Token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _send.Release();
+                }
+            }
+            catch (Exception e)
+            {
+                _log.LogWarning("mirror request not sent ({Error}); dropping the session", Describe(e));
+                socket.Abort();
+                return MirrorCoreResult.Gone("send failed");
+            }
+            try
+            {
+                return await wait.Result.Task.WaitAsync(_opts.MirrorReplyTimeout, _time, ct).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                _log.LogWarning("no answer from the Core to mirror request {RequestId} within {Seconds:0} s", id, _opts.MirrorReplyTimeout.TotalSeconds);
+                return MirrorCoreResult.Gone("no answer in time");
+            }
+        }
+        finally
+        {
+            _mirrorWaits.TryRemove(id, out _);
+        }
+    }
+
+    /// <summary>Hands a mirror answer to the request it names, if that request is open on this session.</summary>
+    private bool CompleteMirror(IAgentSocket socket, string requestId, AgentInbound frame) =>
+        _mirrorWaits.TryGetValue(requestId, out var wait) && ReferenceEquals(wait.Socket, socket) &&
+        wait.Result.TrySetResult(new MirrorCoreResult(frame, null));
 
     /// <summary>The Core answered the waiting <c>agent_mode</c> with an error (or it could not be sent).</summary>
     private void FailMode(IAgentSocket socket, string requestId)

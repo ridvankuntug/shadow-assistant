@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Shadow.Pipe;
 
 namespace ShadowAgent;
 
@@ -29,7 +30,8 @@ public static partial class AgentVersion
 /// service reports no session, no tray, no capabilities and answers commands
 /// <c>unsupported</c>.
 /// </summary>
-public sealed record AgentPcParts(IConsoleSessionSource Console, IPowerActions Power, ISessionEvents Events, PipeServer Pipe, TrayHubOptions? Tray = null);
+/// <param name="Mirror">Timing of the mirror (docs/13 §7.4); null: the defaults (60 s rounds).</param>
+public sealed record AgentPcParts(IConsoleSessionSource Console, IPowerActions Power, ISessionEvents Events, PipeServer Pipe, TrayHubOptions? Tray = null, MirrorOptions? Mirror = null);
 
 /// <summary>
 /// The service body: open the tray pipe and watch the console session, read agent.json and the
@@ -69,6 +71,9 @@ public sealed class AgentWorker(
 
     /// <summary>The development switch (null until the link runs, or without <see cref="AgentPcParts"/>).</summary>
     public DevSwitchController? DevSwitch { get; private set; }
+
+    /// <summary>The mirror (null until the link runs, or without <see cref="AgentPcParts"/>).</summary>
+    public MirrorSync? Mirror { get; private set; }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -190,8 +195,29 @@ public sealed class AgentWorker(
             DevSwitch = devSwitch;
         }
         if (state is not null) state.Changed += report => { _ = link.PublishStateAsync(); };
+        MirrorSync? mirror = null;
+        if (tray is not null)
+        {
+            // docs/13 §7.4 (T14.6): a round on every welcome by the Pi and every tray attach, then
+            // every 60 s; never against the development Core (OpenMirror gives no session then).
+            mirror = new MirrorSync(pc!.Mirror ?? new MirrorOptions(), link.OpenMirror, tray.OpenMirror, time, loggers.CreateLogger("ShadowAgent.Mirror"));
+            link.StatusChanged += s =>
+            {
+                if (s.Pi == LinkPi.Connected && s.Target == LinkTarget.Pi) mirror.Trigger();
+            };
+            tray.Attached += mirror.Trigger;
+        }
         Power = power;
+        Mirror = mirror;
         Link = link;
-        await link.RunAsync(stoppingToken).ConfigureAwait(false);
+        var mirrorRun = mirror is null ? Task.CompletedTask : Guard("mirror", mirror.RunAsync(stoppingToken));
+        try
+        {
+            await link.RunAsync(stoppingToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            await mirrorRun.ConfigureAwait(false);
+        }
     }
 }
