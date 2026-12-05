@@ -27,6 +27,7 @@ import { learnPolicy, learnTargetFilter } from "./learn/extract.js";
 import { loadListenerConfig } from "./listeners.js";
 import { LEARNED_RULES_DIR, LearnedRuleStore } from "./learn/store.js";
 import { MemoryExtractor } from "./memory/extractor.js";
+import { MirrorProvider, resolveMirrorRoots } from "./mirror.js";
 import { DeviceMaintenance, formatBrief, formatLessons } from "./memory/lifecycle.js";
 import { MemoryStore } from "./memory/store.js";
 import { memoryTools } from "./memory/tools.js";
@@ -479,6 +480,9 @@ export async function main(): Promise<void> {
 
   // The agent channel /agent (T13.1): on only with CORE_AGENT_TOKEN and CORE_AGENT_SOURCE; a bad setting leaves it off.
   const coreVersion = readCoreVersion({ env: process.env });
+  // The mirror's Pi side (docs/13 §7.4, T13.6): served over /agent only.
+  const mirrorRoots = resolveMirrorRoots({ dataDir: cfg.dataDir, vaultDir: cfg.vaultDir, companion: env.SHADOW_COMPANION_DIR });
+  if (agentConfig.config) for (const w of mirrorRoots.warnings) logger.warn(`[shadow-core] ${w}`);
   const agentChannel = agentConfig.config
     ? new AgentChannel({
         config: agentConfig.config,
@@ -487,6 +491,7 @@ export async function main(): Promise<void> {
         version: coreVersion,
         // docs/13 §7.7: the development Core starts with SHADOW_ROLE=dev.
         role: env.SHADOW_ROLE?.trim() === "dev" ? "dev" : "prod",
+        mirror: new MirrorProvider({ roots: mirrorRoots.roots }),
       })
     : undefined;
 

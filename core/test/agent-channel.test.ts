@@ -6,7 +6,7 @@
  * All on 127.0.0.1; the "wrong source" case configures another address.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect as netConnect, type Socket } from "node:net";
@@ -21,6 +21,7 @@ import {
   type AgentChannelOptions,
 } from "../src/agent-channel.js";
 import { loadDeviceTokens } from "../src/auth.js";
+import { MirrorProvider } from "../src/mirror.js";
 import { PcStateTracker, type PcSnapshot } from "../src/pc-state.js";
 import { createCoreServer, type CoreServer } from "../src/server.js";
 import type { Session } from "../src/session.js";
@@ -678,5 +679,95 @@ test("request: a replacing agent (4409) interrupts the old one's open requests a
   second.ws.send(JSON.stringify({ type: "pc_response", requestId: sentNew.requestId, ok: true, code: "done", data: [] }));
   assert.deepEqual(await next, { requestId: sentNew.requestId, ok: true, code: "done", data: [] });
   second.ws.close();
+  await until(() => h.state.state === "off");
+});
+
+// ---------------------------------------------------------------- mirror (docs/13 §7.4, T13.6)
+
+test("frames: mirror_list_request and mirror_get are parsed; bad shapes are bad_request with the requestId", () => {
+  assert.deepEqual(parseAgentFrame('{"type":"mirror_list_request","requestId":"l-1","root":"data","extra":1}'), {
+    ok: true,
+    frame: { type: "mirror_list_request", requestId: "l-1", root: "data" },
+  });
+  assert.deepEqual(parseAgentFrame('{"type":"mirror_get","requestId":"g-1","root":"daily","path":"a.md","offset":0}'), {
+    ok: true,
+    frame: { type: "mirror_get", requestId: "g-1", root: "daily", path: "a.md", offset: 0 },
+  });
+  assert.deepEqual(parseAgentFrame('{"type":"mirror_list_request","root":"data"}'), { ok: false, message: "mirror_list_request: invalid requestId" });
+  for (const bad of [
+    '{"type":"mirror_list_request","requestId":"x","root":5}',
+    '{"type":"mirror_get","requestId":"x","root":"data","offset":0}',
+    '{"type":"mirror_get","requestId":"x","root":"data","path":"a","offset":-1}',
+    '{"type":"mirror_get","requestId":"x","root":"data","path":"a","offset":1.5}',
+    '{"type":"mirror_get","requestId":"x","root":"data","path":"a","offset":"0"}',
+  ]) {
+    const r = parseAgentFrame(bad);
+    assert.equal(r.ok, false, bad);
+    assert.equal(!r.ok && r.requestId, "x", bad);
+  }
+});
+
+test("mirror over /agent: list, chunks reassemble to the source, errors carry mirror codes", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "shadow-agent-mirror-"));
+  tmpDirs.push(dataDir);
+  const big = Buffer.alloc(2 * 1024 * 1024 + 5, 7);
+  writeFileSync(join(dataDir, "big.bin"), big);
+  writeFileSync(join(dataDir, "a.json"), '{"v":1}');
+  mkdirSync(join(dataDir, "dev"));
+  writeFileSync(join(dataDir, "dev", "dropped-writes.jsonl"), "x\n");
+  const h = await start({ pongTimeoutMs: 60_000, mirror: new MirrorProvider({ roots: { data: dataDir } }) });
+  const a = await connectAgent(h, { capabilities: ["mirror"] });
+
+  a.ws.send(JSON.stringify({ type: "mirror_list_request", requestId: "l-1", root: "data" }));
+  const list = await a.next("mirror_list");
+  assert.equal(list.requestId, "l-1");
+  assert.equal(list.root, "data");
+  const files = list.files as { path: string; size: number; sha256: string }[];
+  assert.deepEqual(files.map((f) => f.path), ["a.json", "big.bin"], "dev/ is not listed");
+
+  // First sync: fetch big.bin chunk by chunk (one mirror_get -> one mirror_chunk).
+  const parts: Buffer[] = [];
+  let offset = 0;
+  for (let i = 0; ; i++) {
+    a.ws.send(JSON.stringify({ type: "mirror_get", requestId: `g-${i}`, root: "data", path: "big.bin", offset }));
+    const c = await a.next("mirror_chunk");
+    assert.equal(c.requestId, `g-${i}`);
+    assert.equal(c.sha256, files[1]?.sha256);
+    assert.equal(c.size, big.length);
+    assert.equal(c.offset, offset);
+    const data = Buffer.from(c.data as string, "base64");
+    assert.ok(data.length <= 1024 * 1024);
+    parts.push(data);
+    offset += data.length;
+    if (c.final === true) break;
+  }
+  assert.deepEqual(Buffer.concat(parts), big);
+
+  const errors: [Record<string, unknown>, string][] = [
+    [{ type: "mirror_list_request", requestId: "e-1", root: "vault" }, "mirror_bad_root"],
+    [{ type: "mirror_list_request", requestId: "e-2", root: "daily" }, "mirror_root_unavailable"],
+    [{ type: "mirror_get", requestId: "e-3", root: "data", path: "../secret", offset: 0 }, "mirror_bad_path"],
+    [{ type: "mirror_get", requestId: "e-4", root: "data", path: "dev/dropped-writes.jsonl", offset: 0 }, "mirror_bad_path"],
+    [{ type: "mirror_get", requestId: "e-5", root: "data", path: "gone.json", offset: 0 }, "mirror_not_found"],
+    [{ type: "mirror_get", requestId: "e-6", root: "data", path: "a.json", offset: 99 }, "mirror_bad_offset"],
+    [{ type: "mirror_get", requestId: "e-7", root: "data", path: "a.json", offset: -1 }, "bad_request"],
+  ];
+  for (const [frame, code] of errors) {
+    a.ws.send(JSON.stringify(frame));
+    const e = await a.next("error");
+    assert.equal(e.requestId, frame.requestId);
+    assert.equal(e.code, code, String(frame.requestId));
+    assert.ok(!String(e.message).includes(dataDir), "no absolute path in the message");
+  }
+  a.ws.close();
+  await until(() => h.state.state === "off");
+});
+
+test("mirror over /agent: without a configured mirror every request is mirror_root_unavailable", async () => {
+  const h = await start({ pongTimeoutMs: 60_000 });
+  const a = await connectAgent(h);
+  a.ws.send(JSON.stringify({ type: "mirror_list_request", requestId: "l-1", root: "data" }));
+  assert.deepEqual(await a.next("error"), { type: "error", requestId: "l-1", code: "mirror_root_unavailable", message: "mirror is not configured" });
+  a.ws.close();
   await until(() => h.state.state === "off");
 });

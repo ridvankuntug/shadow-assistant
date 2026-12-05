@@ -33,11 +33,17 @@
  * first (drop, `agent_bye`, replacement 4409, shutdown). Nothing is retried
  * or queued (§1.5); `interrupted` and `timeout` are produced here only.
  *
+ * Mirror (docs/13 §7.4, T13.6): `mirror_list_request` and `mirror_get` are
+ * answered by the MirrorSource (mirror.ts) with `mirror_list` / `mirror_chunk`,
+ * or with `error` and a `mirror_*` code. Answers are async and matched by
+ * `requestId` only, so they may arrive out of order.
+ *
  * The token is never logged, never echoed and never kept in clear text.
  */
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import type { RawData, WebSocket } from "ws";
+import { MirrorError, type MirrorChunk, type MirrorErrorCode, type MirrorFileEntry, type MirrorSource } from "./mirror.js";
 import type { AgentStateReport, PcDesktopState, PcStateTracker } from "./pc-state.js";
 import { versionBaseDiffers } from "./version.js";
 
@@ -80,6 +86,8 @@ export type AgentCapability = (typeof AGENT_CAPABILITIES)[number];
 export const AGENT_BYE_REASONS = ["sleep", "shutdown", "restart", "stopping", "update"] as const;
 const MAX_REQUEST_ID_CHARS = 128;
 const MAX_VERSION_CHARS = 64;
+/** Longest root name looked at; real names are checked by the mirror (`mirror_bad_root`). */
+const MAX_MIRROR_ROOT_CHARS = 32;
 /** docs/13 §1.7 (docs/11): the Core waits this long for every `pc_request`, then `timeout`, no retry. */
 export const AGENT_REQUEST_TIMEOUT_MS = 10_000;
 export const PC_REQUEST_OPS = ["run", "apps", "games"] as const;
@@ -170,6 +178,8 @@ export type AgentFrame =
   | { type: "agent_bye"; reason: string }
   | { type: "agent_mode"; requestId: string; mode: string }
   | { type: "pc_response"; response: PcResponse }
+  | { type: "mirror_list_request"; requestId: string; root: string }
+  | { type: "mirror_get"; requestId: string; root: string; path: string; offset: number }
   | { type: "ignored" };
 
 export type AgentParseResult = { ok: true; frame: AgentFrame } | { ok: false; message: string; requestId?: string };
@@ -179,7 +189,9 @@ export type AgentServerFrame =
   | { type: "ping"; n: number }
   | { type: "agent_mode_ack"; requestId: string }
   | { type: "pc_request"; requestId: string; op: PcRequestOp; action?: string; target?: string; params?: Record<string, unknown> }
-  | { type: "error"; requestId?: string; code: "unauthorized" | "bad_request" | "internal"; message: string };
+  | { type: "mirror_list"; requestId: string; root: string; files: MirrorFileEntry[] }
+  | ({ type: "mirror_chunk"; requestId: string } & MirrorChunk)
+  | { type: "error"; requestId?: string; code: "unauthorized" | "bad_request" | "internal" | MirrorErrorCode; message: string };
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -247,6 +259,22 @@ export function parseAgentFrame(raw: string): AgentParseResult {
       const response: PcResponse = { requestId, ok: v.ok, code: v.code as PcResponseCode, ...(v.data !== undefined && v.data !== null ? { data: v.data } : {}) };
       return { ok: true, frame: { type: "pc_response", response } };
     }
+    case "mirror_list_request":
+    case "mirror_get": {
+      const type = v.type;
+      if (typeof v.requestId !== "string" || v.requestId === "" || v.requestId.length > MAX_REQUEST_ID_CHARS) {
+        return { ok: false, message: `${type}: invalid requestId` };
+      }
+      const requestId = v.requestId;
+      if (typeof v.root !== "string" || v.root.length > MAX_MIRROR_ROOT_CHARS) return { ok: false, message: `${type}: root must be a string`, requestId };
+      if (type === "mirror_list_request") return { ok: true, frame: { type, requestId, root: v.root } };
+      // Path content is the mirror's to judge (mirror_bad_path); here only the types.
+      if (typeof v.path !== "string") return { ok: false, message: "mirror_get: path must be a string", requestId };
+      if (!Number.isSafeInteger(v.offset) || (v.offset as number) < 0) {
+        return { ok: false, message: "mirror_get: offset must be a non-negative integer", requestId };
+      }
+      return { ok: true, frame: { type, requestId, root: v.root, path: v.path, offset: v.offset as number } };
+    }
     default:
       return { ok: true, frame: { type: "ignored" } };
   }
@@ -267,6 +295,8 @@ export interface AgentChannelOptions {
   version: string;
   /** `prod` (Pi) or `dev` (development Core). */
   role: "prod" | "dev";
+  /** Answers the mirror frames (docs/13 §7.4); absent: every mirror request gets `mirror_root_unavailable`. */
+  mirror?: MirrorSource;
   helloTimeoutMs?: number;
   pingIntervalMs?: number;
   pongTimeoutMs?: number;
@@ -499,6 +529,10 @@ export class AgentChannel {
           settle(frame.response);
           return;
         }
+        case "mirror_list_request":
+        case "mirror_get":
+          void this.serveMirror(frame, send);
+          return;
         case "agent_bye":
           drop(`bye: ${frame.reason}`);
           done = true;
@@ -575,6 +609,37 @@ export class AgentChannel {
         settle({ requestId, ok: false, code: "interrupted" });
       });
     });
+  }
+
+  /**
+   * Answers one mirror request on the socket it came from. Never rejects: a
+   * MirrorError becomes `error` with its code; anything else is logged
+   * (without paths) and answered `mirror_failed`. `send` drops the answer
+   * when the socket has closed meanwhile.
+   */
+  private async serveMirror(
+    frame: Extract<AgentFrame, { type: "mirror_list_request" | "mirror_get" }>,
+    send: (frame: AgentServerFrame) => void,
+  ): Promise<void> {
+    const { requestId } = frame;
+    const mirror = this.opts.mirror;
+    try {
+      if (mirror === undefined) throw new MirrorError("mirror_root_unavailable", "mirror is not configured");
+      if (frame.type === "mirror_list_request") {
+        const files = await mirror.list(frame.root);
+        send({ type: "mirror_list", requestId, root: frame.root, files });
+      } else {
+        const chunk = await mirror.get(frame.root, frame.path, frame.offset);
+        send({ type: "mirror_chunk", requestId, ...chunk });
+      }
+    } catch (err) {
+      if (err instanceof MirrorError) {
+        send({ type: "error", requestId, code: err.code, message: err.message });
+        return;
+      }
+      this.opts.logger.warn(`[shadow-core] agent: ${frame.type} failed: ${err instanceof Error ? err.name : "unknown error"}`);
+      send({ type: "error", requestId, code: "mirror_failed", message: "mirror request failed" });
+    }
   }
 
   private get pongTimeoutMs(): number {

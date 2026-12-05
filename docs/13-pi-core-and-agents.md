@@ -338,7 +338,7 @@ every tray that attaches (3.3).
 | `http_request` / `http_response` / `http_cancel` | Core -> service / back | [5](#5-voice-proxy-t103) |
 | `mirror_list_request` / `mirror_list` / `mirror_get` / `mirror_chunk` | service -> Core / back | [7.4](#74-mirror-m6) |
 | `agent_mode` / `agent_mode_ack` | service -> Core / back | [2.3](#23-development-mode) |
-| `error` | both | `{"type":"error","requestId"?:"…","code":"…","message":"…"}`; unknown frame types and fields are ignored (as on `/ws`). |
+| `error` | both | `{"type":"error","requestId"?:"…","code":"…","message":"…"}`; codes `unauthorized`, `bad_request`, `internal`, and the `mirror_*` codes of [7.4](#74-mirror-m6); unknown frame types and fields are ignored (as on `/ws`). |
 
 **Why this shape.** One socket, one token, one source rule and one drop signal
 for the PC's services (M5). Keeping the docs/11 command frames means the executor
@@ -1048,8 +1048,10 @@ tray's `UiServer`.
 
 Scope: two roots. `data` = the Pi data folder -> `.shadow-assistant`;
 `daily` = `<companion>/Assistant/daily/` of the Pi clone -> the same path in the
-PC vault. Excluded on the Pi side: `dev/` (never listed, never deleted),
-temporary files of atomic writes.
+PC vault (`<companion>` from `SHADOW_COMPANION_DIR`, relative to
+`SHADOW_VAULT_DIR`; unset: the root is off). Excluded on the Pi side: `dev/`
+(never listed, never deleted; the top-level folder of a root, any case),
+temporary files of atomic writes, and links (never followed).
 
 Flow (service drives, tray writes; T13.6, T14.6, T16.3):
 
@@ -1064,7 +1066,12 @@ Flow (service drives, tray writes; T13.6, T14.6, T16.3):
    changed file: `mirror_get {requestId, root, path, offset}` ->
    `mirror_chunk {requestId, root, path, sha256, size, offset, data, final}`
    (up to 1 MiB raw per chunk, base64), passed to the tray as `mirror_put` with
-   the same fields plus `mtime`.
+   the same fields plus `mtime`. One `mirror_get` answers one `mirror_chunk`;
+   the service asks for the next offset (`offset` + raw length) until `final`.
+   Every chunk carries `sha256` and `size` of the whole file at that read: if
+   they differ from the first chunk's, the file changed and the service drops
+   it for this round; a change size and mtime do not show is caught by the
+   tray's hash check (step 4).
 4. The tray writes into a temporary file in the target folder, checks size and
    hash at `final`, replaces the file atomically, sets the mtime and answers
    `mirror_ack {root, path, ok, code?}`. A bad hash: `ok:false`, file left as it
@@ -1074,6 +1081,14 @@ Flow (service drives, tray writes; T13.6, T14.6, T16.3):
    manifest of them), never under `dev/`.
 6. Drop or tray gone: the round is abandoned, temporary files deleted; the next
    round recomputes the difference. Nothing is lost (M6).
+
+Errors from the Core: `error {requestId, code, message}` with `mirror_bad_root`
+(unknown root), `mirror_root_unavailable` (root not configured or its folder
+missing; never an empty list, which would read as deletions),
+`mirror_bad_path` (not relative, `..`, backslash, drive, `dev/`, temp file,
+or a link on the way), `mirror_not_found`, `mirror_bad_offset` (past the end)
+or `mirror_failed` (I/O error; a listing never returns a partial list); a
+malformed frame is `bad_request`. Implementation: `core/src/mirror.ts`.
 
 Path rules in the tray: relative paths only, no `..`, no drive or UNC prefix,
 no alternate data streams, no reserved Windows names, the resolved path must

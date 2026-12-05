@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import {
+  isAtomicTempName,
   QUARANTINE_KEEP,
   readJsonOrQuarantine,
   writeFileAtomic,
@@ -78,7 +79,17 @@ test("crash between write and rename: old file intact, temp removed, error rethr
   await assert.rejects(writeFileAtomic(file, "new", { fs, retryDelaysMs: NO_DELAY }), /EIO/);
   assert.equal(readFileSync(file, "utf8"), "old");
   assert.ok(tmpSeen?.startsWith(`${file}.tmp-${process.pid}-`), "temp name pattern");
+  assert.equal(isAtomicTempName(tmpSeen ?? ""), true, "the predicate matches the real temp name");
   assert.deepEqual(readdirSync(dir), ["a.json"]);
+});
+
+test("isAtomicTempName: only the writeFileAtomic temp suffix", () => {
+  for (const yes of ["a.json.tmp-1-deadbeef", "x.tmp-999-00000000", "dir/s.jsonl.tmp-42-0a1b2c3d"]) {
+    assert.equal(isAtomicTempName(yes), true, yes);
+  }
+  for (const no of ["a.json", "a.tmp", "a.json.tmp-1-deadbee", "a.json.tmp-1-DEADBEEF", "a.json.tmp-x-deadbeef", "a.json.tmp-1-deadbeef.md", "a.json.corrupt-1700000000000"]) {
+    assert.equal(isAtomicTempName(no), false, no);
+  }
 });
 
 test("a stale temp file from an earlier crash does not affect reads", async () => {

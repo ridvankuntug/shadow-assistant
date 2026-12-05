@@ -48,6 +48,23 @@ const realFs: AtomicFs = {
   readdir: (p) => nodeFs.readdir(p),
 };
 
+/** `<name>.tmp-<pid>-<8 hex>`: the temp name writeFileAtomic uses (atomicTempName). */
+const ATOMIC_TEMP_SUFFIX = /\.tmp-\d+-[0-9a-f]{8}$/;
+
+/** The temp file name for `path`: same directory, so the final rename stays on one file system. */
+function atomicTempName(path: string): string {
+  return `${path}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
+}
+
+/**
+ * Whether a file name (or path) is an atomic-write temp file of this module: a
+ * write in progress, or one left behind by a crash. Readers of whole folders
+ * (the mirror, docs/13 §7.4) skip these.
+ */
+export function isAtomicTempName(name: string): boolean {
+  return ATOMIC_TEMP_SUFFIX.test(name);
+}
+
 /** Error codes for which a rename is retried (Windows: file briefly held by another process). */
 export const RETRYABLE_RENAME_CODES: ReadonlySet<string> = new Set(["EPERM", "EBUSY", "EACCES"]);
 /** Delay before each rename retry: 3 retries after the first attempt. */
@@ -129,7 +146,7 @@ async function writeUnlocked(path: string, data: string | Uint8Array, options: A
   const delays = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
   const dir = dirname(path);
   await fs.mkdir(dir, { recursive: true });
-  const tmp = `${path}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
+  const tmp = atomicTempName(path);
   let created = false;
   try {
     // `wx`: never reuse (or follow) an existing file under the temp name.
