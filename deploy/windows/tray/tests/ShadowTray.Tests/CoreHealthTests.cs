@@ -172,6 +172,26 @@ public sealed class UiServerTests : IAsyncLifetime
     }
 
     [Fact]
+    public void Dev_ui_url_carries_the_development_core_address()
+    {
+        // plan 8.5: the UI reads ?core= (ui/src/ui/coreAddress.ts trayCoreUrl).
+        Assert.Equal("http://localhost:8703/?core=ws%3A%2F%2F127.0.0.1%3A8710%2Fws",
+            UiServer.DevUiUrl(new Uri("http://localhost:8703/"), 8710));
+        Assert.Equal("http://localhost:9000/?core=ws%3A%2F%2F127.0.0.1%3A8720%2Fws",
+            UiServer.DevUiUrl(new Uri("http://localhost:9000/"), 8720));
+        Assert.Equal(_server!.Url.GetLeftPart(UriPartial.Authority) + "/?core=ws%3A%2F%2F127.0.0.1%3A8710%2Fws",
+            UiServer.DevUiUrl(_server.Url, 8710));
+    }
+
+    [Fact]
+    public async Task Dev_ui_url_is_served()
+    {
+        var res = await _http!.GetAsync(new Uri(UiServer.DevUiUrl(_server!.Url, 8710)));
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Contains("<title>Shadow</title>", await res.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
     public async Task A_taken_port_fails_to_start()
     {
         await using var second = new UiServer(_root, _server!.Url.Port);

@@ -475,10 +475,13 @@ public sealed class TrayApp : ApplicationContext
         var menu = status.Menu;
         _uiItem.Enabled = _devItem.Enabled = _notificationsItem.Enabled = _permissionsItem.Enabled = menu.OpenUiEnabled;
         _uiItem.ToolTipText = menu.OpenUiEnabled ? "" : _settings.PiUiProblem ?? "";
-        _devItem.Text = TrayInbox.DevMenuText(status.Counts);
-        _notificationsItem.Text = TrayInbox.NotificationsMenuText(status.Counts);
-        _notificationsItem.ToolTipText = TrayInbox.NotificationsProblemText(status.Counts) ?? "";
-        _permissionsItem.Text = TrayInbox.PermissionsMenuText(status.Counts);
+        // Development mode: the count items keep opening the Pi's UI, marked "(geliştirme)" (plan 8.5).
+        _devItem.Text = TrayInbox.DevMenuText(status.Counts, status.Development);
+        _devItem.ToolTipText = TrayInbox.ItemToolTip(null, status.Development);
+        _notificationsItem.Text = TrayInbox.NotificationsMenuText(status.Counts, status.Development);
+        _notificationsItem.ToolTipText = TrayInbox.ItemToolTip(TrayInbox.NotificationsProblemText(status.Counts), status.Development);
+        _permissionsItem.Text = TrayInbox.PermissionsMenuText(status.Counts, status.Development);
+        _permissionsItem.ToolTipText = TrayInbox.ItemToolTip(null, status.Development);
         _devSwitchItem.Text = menu.DevSwitchText;
         _devSwitchItem.Checked = menu.DevSwitchChecked;
         _devSwitchItem.Enabled = menu.DevSwitchEnabled;
@@ -531,7 +534,8 @@ public sealed class TrayApp : ApplicationContext
 
     private void OpenDevUi()
     {
-        if (_devUi is { } ui) OpenUrl(ui.Url.ToString());
+        // The development Core's address goes along, so its UI needs no typing (plan 8.5).
+        if (_devUi is { } ui) OpenUrl(UiServer.DevUiUrl(ui.Url, _settings.DevCorePort));
     }
 
     private void OpenUrl(string url)

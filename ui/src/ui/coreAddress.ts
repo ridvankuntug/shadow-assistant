@@ -24,3 +24,60 @@ export function defaultCoreUrl(clientKind: ClientKind, location: Pick<Location, 
   if (location.hostname.toLowerCase() === ANDROID_ASSET_HOST) return DEFAULT_CORE_URL;
   return `wss://${location.host}/ws`;
 }
+
+/**
+ * Query parameter the tray puts on the development UI's address
+ * (`http://localhost:8703/?core=ws%3A%2F%2F127.0.0.1%3A8710%2Fws`, plan 8.5),
+ * so the development Core's address need not be typed in.
+ */
+export const TRAY_CORE_PARAM = "core";
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+/** Lowest port taken from the URL: below it are the well-known ports, never a Core. */
+const MIN_TRAY_CORE_PORT = 1024;
+/** Longer than any valid value (`ws://localhost:65535/ws` is 23 characters). */
+const MAX_TRAY_CORE_LENGTH = 64;
+
+/**
+ * The Core address the tray passed in the page's query (TRAY_CORE_PARAM), or
+ * null. It is taken only when all of these hold, so a crafted link can never
+ * point the UI (and its stored token) anywhere but a local port:
+ * - a browser page (`web`) served over `http:` from a loopback host (the
+ *   tray's UiServer, `npm run dev`); never on the Pi's https origin or Android;
+ * - the parameter appears exactly once and is short;
+ * - it parses as `ws://` (not wss/http) on localhost / 127.0.0.1 / [::1], with
+ *   an explicit port 1024-65535, path `/ws`, no user info, query or fragment.
+ * The value returned is rebuilt from the parsed parts, never the raw text.
+ * It is used for this page only; the caller does not store it (App).
+ */
+export function trayCoreUrl(
+  clientKind: ClientKind,
+  location: Pick<Location, "protocol" | "hostname" | "search"> | undefined,
+): string | null {
+  if (clientKind !== "web" || !location) return null;
+  if (location.protocol !== "http:" || !LOOPBACK_HOSTS.has(location.hostname.toLowerCase())) return null;
+  let values: string[];
+  try {
+    values = new URLSearchParams(location.search).getAll(TRAY_CORE_PARAM);
+  } catch {
+    return null;
+  }
+  if (values.length !== 1) return null;
+  const raw = values[0];
+  if (raw.length === 0 || raw.length > MAX_TRAY_CORE_LENGTH) return null;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "ws:") return null;
+  const host = url.hostname.toLowerCase();
+  if (!LOOPBACK_HOSTS.has(host)) return null;
+  if (url.username || url.password || url.search || url.hash || url.pathname !== "/ws") return null;
+  // `url.port` is "" for the scheme's default (80), which is below the minimum anyway.
+  if (!/^\d{1,5}$/.test(url.port)) return null;
+  const port = Number(url.port);
+  if (port < MIN_TRAY_CORE_PORT || port > 65535) return null;
+  return `ws://${host}:${port}/ws`;
+}

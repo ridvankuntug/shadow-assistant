@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -66,6 +67,23 @@ public sealed class UiServer : IAsyncDisposable
     }
 
     public Uri Url { get; }
+
+    /// <summary>Query parameter the UI reads the development Core's address from (ui/src/ui/coreAddress.ts <c>TRAY_CORE_PARAM</c>).</summary>
+    public const string CoreParam = "core";
+
+    /// <summary>
+    /// The development UI's address with the development Core's WebSocket address in its query
+    /// (plan 8.5), so nothing has to be typed in: <c>http://localhost:8703/?core=ws%3A%2F%2F127.0.0.1%3A8710%2Fws</c>.
+    /// 127.0.0.1 because the tray starts the Core with <c>CORE_HOST=127.0.0.1</c>
+    /// (<see cref="TraySettings.DevCoreEnvironment"/>). The UI takes it only as a loopback
+    /// <c>ws://</c> address with a port 1024-65535, for that page only (it is not stored).
+    /// </summary>
+    public static string DevUiUrl(Uri uiBase, int devCorePort)
+    {
+        ArgumentNullException.ThrowIfNull(uiBase);
+        var core = string.Create(CultureInfo.InvariantCulture, $"ws://127.0.0.1:{devCorePort}/ws");
+        return new UriBuilder(uiBase) { Query = CoreParam + "=" + Uri.EscapeDataString(core) }.Uri.AbsoluteUri;
+    }
 
     /// <summary>Starts listening; throws IOException when the port is taken.</summary>
     public Task StartAsync() => _app.StartAsync();

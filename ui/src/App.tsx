@@ -31,7 +31,7 @@ import { Band } from "./ui/Band.tsx";
 import { ConfirmCard } from "./ui/ConfirmCard.tsx";
 import { Composer } from "./ui/Composer.tsx";
 import { ConnectScreen } from "./ui/ConnectScreen.tsx";
-import { defaultCoreUrl } from "./ui/coreAddress.ts";
+import { defaultCoreUrl, trayCoreUrl } from "./ui/coreAddress.ts";
 import { Conversation } from "./ui/Conversation.tsx";
 import { DevPanel } from "./ui/DevPanel.tsx";
 import { MemoryPanel } from "./ui/MemoryPanel.tsx";
@@ -85,7 +85,15 @@ export default function App({ adapter, controller }: Props) {
   );
   const reducedMotion = useMemo(() => adapter.prefersReducedMotion(), [adapter]);
 
-  const [coreUrl, setCoreUrl] = useState(() => adapter.storage.get(STORAGE_KEYS.coreUrl) ?? "");
+  // The tray passes the development Core's address in the query (`?core=`, loopback ws only;
+  // ui/coreAddress.ts). It wins over the stored address for this page only and is not stored:
+  // the stored one is written only when the user presses "Bağlan" (saveConnection).
+  const [coreUrl, setCoreUrl] = useState(
+    () =>
+      trayCoreUrl(adapter.clientKind, typeof window !== "undefined" ? window.location : undefined) ??
+      adapter.storage.get(STORAGE_KEYS.coreUrl) ??
+      "",
+  );
   const [token, setToken] = useState(() => adapter.storage.get(STORAGE_KEYS.token) ?? "");
   const [quality, setQuality] = useState<Quality>(() =>
     resolveQuality(adapter.storage.get(STORAGE_KEYS.quality), adapter.deviceClass()),

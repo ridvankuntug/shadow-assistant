@@ -75,7 +75,9 @@ Menu (right click):
   `#dev` / `#notifications` / `#permissions`. N, M, K are the `core_status` counts
   the service forwards (docs/13 §1.8: numbers only, no titles or contents). When M
   rises, one balloon says "K yeni bildirim" (a count, never a text; the first count
-  is only the baseline; stale and development counts never show one).
+  is only the baseline; stale and development counts never show one). In
+  development mode (blue icon) the three items read e.g. "Bildirimler (2)
+  (geliştirme)" and their tooltip says so; a click still opens the Pi's UI (plan 8.5).
 - **Geliştirme anahtarını aç / kapat** (T16.4, docs/13 §2.3): on starts the
   development Core and the development UI, then sends `dev_switch {on:true}`; the
   service asks the Pi and switches its channel to the development Core. A refusal
@@ -88,7 +90,8 @@ Menu (right click):
 - **Geliştirme arayüzü** (only while the switch is on): the development Core's UI,
   served by the tray from `ui\dist` at `http://localhost:8703/` (Kestrel, loopback
   only, static files, GET/HEAD, Host header limited to loopback names; port
-  `SHADOW_UI_PORT`). Build the UI first (`npm run build` in `ui\`).
+  `SHADOW_UI_PORT`), opened with the development Core's address (`?core=`, see
+  Settings). Build the UI first (`npm run build` in `ui\`).
 - **Konuşma servisleri (Docker)**: `docker compose --env-file ..\.env up -d`
   / `down` in `deploy\` (docker.exe started directly; output goes to
   `core.log`). Disabled when docker.exe is not found (PATH, else Docker
@@ -199,9 +202,15 @@ the development Core after the switch (it then returns to the Pi after 60 s,
 the one rule to keep. If the port is taken, the Core stops with a `fatal:` line in
 `core.log` naming the address and the setting (T21.6).
 
-The development UI (`http://localhost:8703/`) connects to the development Core at
-`ws://localhost:8710/ws` (with the default port): enter that address once on its
-connect screen; it is kept for that page.
+"Geliştirme arayüzü" opens the development UI with the development Core's address in
+its query: `http://localhost:8703/?core=ws%3A%2F%2F127.0.0.1%3A8710%2Fws` (with the
+default ports), so the address need not be typed in (plan 8.5). The UI takes `core`
+only on a page served over `http://` from localhost / 127.0.0.1 / [::1], and only as a
+`ws://` address on one of those hosts with a port 1024-65535 and the path `/ws`;
+anything else is ignored and the stored address (or the connect screen) is used as
+before. The passed address is used for that page only and never stored: the stored
+address changes only when you press "Bağlan" on the connect screen. The device token
+is still entered once on the connect screen (it is kept for that page's origin).
 
 ### Decisions taken for T16.1 / T16.4 (team lead, 2026-12-05)
 

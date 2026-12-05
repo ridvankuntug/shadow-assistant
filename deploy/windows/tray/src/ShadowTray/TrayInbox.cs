@@ -38,19 +38,38 @@ public static class TrayInbox
     /// <summary>Marks a count that is not current (docs/13 §3.2: shown, not reset to 0).</summary>
     public const string StaleMark = "güncel değil";
 
-    /// <summary>"Geliştirme (3)"; without a count while none has arrived.</summary>
-    public static string DevMenuText(TrayCounts? counts) => WithCount("Geliştirme", counts?.Dev, counts);
+    /// <summary>
+    /// Added to the count items while the tray is in development mode (plan 8.5, user decision
+    /// 2026-12-06): a click still opens the Pi's UI, but the numbers may be the development Core's.
+    /// </summary>
+    public const string DevelopmentMark = "(geliştirme)";
 
-    /// <summary>"Bildirimler (2)"; without a count while none has arrived.</summary>
-    public static string NotificationsMenuText(TrayCounts? counts) =>
-        counts is { NotificationsUnavailable: true } ? "Bildirimler (!)" : WithCount("Bildirimler", counts?.Notifications, counts);
+    /// <summary>Tooltip of the count items in development mode (<see cref="DevelopmentMark"/>).</summary>
+    public const string DevelopmentToolTip = "Geliştirme kipi açık; tıklamak Pi arayüzünü açar";
 
-    /// <summary>"İzinler (1)"; without a count while none has arrived.</summary>
-    public static string PermissionsMenuText(TrayCounts? counts) => WithCount("İzinler", counts?.Permissions, counts);
+    /// <summary>"Geliştirme (3)"; without a count while none has arrived; "… (geliştirme)" in development mode.</summary>
+    public static string DevMenuText(TrayCounts? counts, bool development = false) =>
+        Marked(WithCount("Geliştirme", counts?.Dev, counts), development);
+
+    /// <summary>"Bildirimler (2)"; without a count while none has arrived; "… (geliştirme)" in development mode.</summary>
+    public static string NotificationsMenuText(TrayCounts? counts, bool development = false) => Marked(
+        counts is { NotificationsUnavailable: true } ? "Bildirimler (!)" : WithCount("Bildirimler", counts?.Notifications, counts),
+        development);
+
+    /// <summary>"İzinler (1)"; without a count while none has arrived; "… (geliştirme)" in development mode.</summary>
+    public static string PermissionsMenuText(TrayCounts? counts, bool development = false) =>
+        Marked(WithCount("İzinler", counts?.Permissions, counts), development);
 
     /// <summary>Tooltip text for the notifications item / icon while the Core cannot read them; null otherwise.</summary>
     public static string? NotificationsProblemText(TrayCounts? counts) =>
         counts is { NotificationsUnavailable: true } ? UnavailableText : null;
+
+    /// <summary>
+    /// Tooltip of a count item: <paramref name="problem"/> and, in development mode,
+    /// <see cref="DevelopmentToolTip"/>, joined by "; "; empty when neither applies.
+    /// </summary>
+    public static string ItemToolTip(string? problem, bool development) =>
+        string.Join("; ", new[] { problem, development ? DevelopmentToolTip : null }.Where(t => !string.IsNullOrEmpty(t)));
 
     /// <summary>Same wording as the UI's notification panel.</summary>
     public const string UnavailableText = "Bildirimler okunamadı";
@@ -58,6 +77,8 @@ public static class TrayInbox
     /// <summary>The UI address with <paramref name="hash"/> as its fragment: <c>https://pi.example:8443/#dev</c>.</summary>
     public static string UiUrl(Uri uiBase, string? hash) =>
         string.IsNullOrEmpty(hash) ? uiBase.ToString() : new UriBuilder(uiBase) { Fragment = hash }.Uri.ToString();
+
+    private static string Marked(string text, bool development) => development ? text + " " + DevelopmentMark : text;
 
     private static string WithCount(string label, int? count, TrayCounts? counts) => count is { } n
         ? counts is { Stale: true } ? $"{label} ({n}, {StaleMark})" : $"{label} ({n})"

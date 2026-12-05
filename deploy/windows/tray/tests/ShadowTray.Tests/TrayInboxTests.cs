@@ -121,6 +121,31 @@ public class TrayInboxTests
     }
 
     [Fact]
+    public void Development_mode_marks_the_count_items_and_keeps_the_counts()
+    {
+        var c = new TrayCounts(3, 1, false, 2, false);
+        Assert.Equal("Geliştirme (3) (geliştirme)", TrayInbox.DevMenuText(c, development: true));
+        Assert.Equal("Bildirimler (1) (geliştirme)", TrayInbox.NotificationsMenuText(c, development: true));
+        Assert.Equal("İzinler (2) (geliştirme)", TrayInbox.PermissionsMenuText(c, development: true));
+        Assert.Equal("Geliştirme (geliştirme)", TrayInbox.DevMenuText(null, development: true));
+        Assert.Equal("Bildirimler (!) (geliştirme)", TrayInbox.NotificationsMenuText(new TrayCounts(0, 5, true, 0, false), development: true));
+        Assert.Equal("İzinler (2, güncel değil) (geliştirme)", TrayInbox.PermissionsMenuText(c with { Stale = true }, development: true));
+        // Off: unchanged texts.
+        Assert.Equal("Geliştirme (3)", TrayInbox.DevMenuText(c, development: false));
+    }
+
+    [Fact]
+    public void Item_tooltip_names_development_mode_and_the_notifications_problem()
+    {
+        Assert.Equal("", TrayInbox.ItemToolTip(null, development: false));
+        Assert.Equal(TrayInbox.DevelopmentToolTip, TrayInbox.ItemToolTip(null, development: true));
+        Assert.Equal(TrayInbox.UnavailableText, TrayInbox.ItemToolTip(TrayInbox.UnavailableText, development: false));
+        Assert.Equal(TrayInbox.UnavailableText + "; " + TrayInbox.DevelopmentToolTip,
+            TrayInbox.ItemToolTip(TrayInbox.UnavailableText, development: true));
+        Assert.Contains("Pi arayüzünü açar", TrayInbox.DevelopmentToolTip);
+    }
+
+    [Fact]
     public void Menu_items_open_the_pi_ui_at_their_hash()
     {
         var ui = new Uri("https://pi.example:8443/");

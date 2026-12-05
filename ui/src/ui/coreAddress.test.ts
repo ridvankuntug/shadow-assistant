@@ -6,7 +6,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ConnectScreen } from "./ConnectScreen.tsx";
-import { DEFAULT_CORE_URL, defaultCoreUrl } from "./coreAddress.ts";
+import { DEFAULT_CORE_URL, defaultCoreUrl, TRAY_CORE_PARAM, trayCoreUrl } from "./coreAddress.ts";
 
 const loc = (href: string) => {
   const u = new URL(href);
@@ -56,5 +56,90 @@ describe("ConnectScreen address field", () => {
 
   it("without a default: today's ws://localhost:8700/ws", () => {
     expect(render("")).toContain(`value="${DEFAULT_CORE_URL}"`);
+  });
+});
+
+describe("trayCoreUrl (the tray passes the development Core's address, plan 8.5)", () => {
+  const page = (href: string) => {
+    const u = new URL(href);
+    return { protocol: u.protocol, hostname: u.hostname, search: u.search };
+  };
+  const withCore = (value: string, base = "http://localhost:8703/") =>
+    page(`${base}?${TRAY_CORE_PARAM}=${encodeURIComponent(value)}`);
+
+  it("takes a loopback ws address on the tray's page, rebuilt from its parts", () => {
+    expect(trayCoreUrl("web", withCore("ws://127.0.0.1:8710/ws"))).toBe("ws://127.0.0.1:8710/ws");
+    expect(trayCoreUrl("web", withCore("ws://localhost:8710/ws"))).toBe("ws://localhost:8710/ws");
+    expect(trayCoreUrl("web", withCore("ws://[::1]:8710/ws"))).toBe("ws://[::1]:8710/ws");
+    expect(trayCoreUrl("web", withCore("ws://LOCALHOST:8710/ws"))).toBe("ws://localhost:8710/ws");
+    expect(trayCoreUrl("web", withCore("ws://127.0.0.1:1024/ws"))).toBe("ws://127.0.0.1:1024/ws");
+    expect(trayCoreUrl("web", withCore("ws://127.0.0.1:65535/ws"))).toBe("ws://127.0.0.1:65535/ws");
+  });
+
+  it("works on every loopback page served over http, next to a panel hash", () => {
+    expect(trayCoreUrl("web", withCore("ws://127.0.0.1:8710/ws", "http://127.0.0.1:5173/"))).toBe("ws://127.0.0.1:8710/ws");
+    expect(trayCoreUrl("web", withCore("ws://127.0.0.1:8710/ws", "http://[::1]:8703/"))).toBe("ws://127.0.0.1:8710/ws");
+    const u = new URL("http://localhost:8703/?core=ws%3A%2F%2F127.0.0.1%3A8710%2Fws#dev");
+    expect(trayCoreUrl("web", { protocol: u.protocol, hostname: u.hostname, search: u.search })).toBe("ws://127.0.0.1:8710/ws");
+  });
+
+  it("no parameter, or no page: null (the stored address is used)", () => {
+    expect(trayCoreUrl("web", page("http://localhost:8703/"))).toBeNull();
+    expect(trayCoreUrl("web", page("http://localhost:8703/?other=1"))).toBeNull();
+    expect(trayCoreUrl("web", undefined)).toBeNull();
+  });
+
+  it("ignored outside a loopback http page: the Pi's https origin, other hosts, Android", () => {
+    expect(trayCoreUrl("web", withCore("ws://127.0.0.1:8710/ws", "https://192.0.2.10:8743/"))).toBeNull();
+    expect(trayCoreUrl("web", withCore("ws://127.0.0.1:8710/ws", "https://localhost:8703/"))).toBeNull();
+    expect(trayCoreUrl("web", withCore("ws://127.0.0.1:8710/ws", "http://192.0.2.10:8703/"))).toBeNull();
+    expect(trayCoreUrl("web", withCore("ws://127.0.0.1:8710/ws", "http://localhost.example:8703/"))).toBeNull();
+    expect(trayCoreUrl("android", withCore("ws://127.0.0.1:8710/ws"))).toBeNull();
+  });
+
+  it("refuses addresses that are not loopback", () => {
+    for (const value of [
+      "ws://192.0.2.10:8710/ws",
+      "ws://example.com:8710/ws",
+      "ws://localhost.example.com:8710/ws",
+      "ws://127.0.0.1.example.com:8710/ws",
+      "ws://[fd00::1]:8710/ws",
+      "ws://0.0.0.0:8710/ws",
+      "ws://127.0.0.2:8710/ws",
+    ]) {
+      expect(trayCoreUrl("web", withCore(value)), value).toBeNull();
+    }
+  });
+
+  it("refuses other schemes, user info, other paths, query, fragment and odd ports", () => {
+    for (const value of [
+      "wss://127.0.0.1:8710/ws",
+      "http://127.0.0.1:8710/ws",
+      "javascript:alert(1)",
+      "//127.0.0.1:8710/ws",
+      "127.0.0.1:8710",
+      "ws://user:pw@127.0.0.1:8710/ws",
+      "ws://user@127.0.0.1:8710/ws",
+      "ws://127.0.0.1:8710/",
+      "ws://127.0.0.1:8710",
+      "ws://127.0.0.1:8710/other",
+      "ws://127.0.0.1:8710/ws/",
+      "ws://127.0.0.1:8710/ws?x=1",
+      "ws://127.0.0.1:8710/ws#x",
+      "ws://127.0.0.1/ws",
+      "ws://127.0.0.1:80/ws",
+      "ws://127.0.0.1:1023/ws",
+      "ws://127.0.0.1:65536/ws",
+      "ws://127.0.0.1:0/ws",
+      "",
+      `ws://127.0.0.1:8710/ws${" ".repeat(60)}`,
+    ]) {
+      expect(trayCoreUrl("web", withCore(value)), JSON.stringify(value)).toBeNull();
+    }
+  });
+
+  it("refuses the parameter given twice", () => {
+    const search = `?core=${encodeURIComponent("ws://127.0.0.1:8710/ws")}&core=${encodeURIComponent("ws://127.0.0.1:8711/ws")}`;
+    expect(trayCoreUrl("web", { protocol: "http:", hostname: "localhost", search })).toBeNull();
   });
 });
