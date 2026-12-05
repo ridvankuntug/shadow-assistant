@@ -6,10 +6,13 @@
  * write the Core puts a `.gitignore` containing `*` into the `usage` folder
  * (never overwriting an existing one): the folder ignores itself.
  * Only whitelisted fields are written, so nothing unexpected can leak.
+ * Role dev: `dataDir` is `<mirror>/dev` (docs/13 §7.7); writes are checked by
+ * the data write guard (dev-writes.ts).
  */
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { dayStamp } from "./conversation-log.js";
+import { assertDataWrite } from "./dev-writes.js";
 import type { UsageRecord } from "./router.js";
 
 const SELF_IGNORE = "# Created by Shadow Assistant Core: this folder holds private runtime data.\n*\n";
@@ -30,6 +33,7 @@ export class UsageLog {
   private ensureDir(): Promise<void> {
     const dir = join(this.dataDir, "usage");
     this.ready ??= (async () => {
+      assertDataWrite(join(dir, ".gitignore"));
       await mkdir(dir, { recursive: true });
       // `wx`: never overwrite a .gitignore the user may have edited.
       await writeFile(join(dir, ".gitignore"), SELF_IGNORE, { flag: "wx" }).catch((err: NodeJS.ErrnoException) => {
@@ -65,7 +69,9 @@ export class UsageLog {
           outcome: record.outcome,
         })}\n`;
         await this.ensureDir();
-        await appendFile(join(this.dataDir, "usage", `${dayStamp(at)}.jsonl`), line, "utf8");
+        const file = join(this.dataDir, "usage", `${dayStamp(at)}.jsonl`);
+        assertDataWrite(file);
+        await appendFile(file, line, "utf8");
       })
       .catch((err: Error) => this.warn(`[shadow-core] usage log write failed: ${err.message}`));
     return this.queue;

@@ -25,6 +25,7 @@ import {
 import { isLoginError } from "./claude-login.js";
 import { gatewayToolGuard } from "./gateway-sdk.js";
 import type { PermissionCallback } from "./model-provider.js";
+import { assertDataWrite } from "./dev-writes.js";
 import { buildTurnEnvelope } from "./turn-envelope.js";
 
 export interface TurnRequest {
@@ -182,6 +183,8 @@ export function subprocessEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
  */
 export class SdkAgentRunner implements AgentRunner {
   constructor(private readonly opts: SdkAgentOptions) {
+    // Role dev: `<mirror>/dev/agent` (docs/13 §7.7); the guard refuses a folder elsewhere in the data folder.
+    assertDataWrite(opts.cwd);
     mkdirSync(opts.cwd, { recursive: true });
   }
 

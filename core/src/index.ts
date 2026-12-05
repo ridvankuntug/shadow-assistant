@@ -13,7 +13,8 @@ import { loadConfig, loadDotEnv, loadPronunciationsFile, REPO_ROOT, type CoreCon
 import { CONFIRMED_NAMES_DIR, ConfirmedNameStore } from "./confirmed-names.js";
 import { ContinuityStore, continuityFilePath } from "./continuity.js";
 import { ConversationLog } from "./conversation-log.js";
-import { DevNotes, TurnNotes } from "./dev-notes.js";
+import { DevNotes, TurnNotes, type DevNoteOp } from "./dev-notes.js";
+import { dataLayout, DroppedWriteSink, installDataWriteGuard, type DevWriteSink } from "./dev-writes.js";
 import { ClaudeSdkProvider, RestartBackoff } from "./device-agent.js";
 import { DEVICE_SERVICE_NAME, DeviceStateStore, deviceStateService, isUsableDeviceName } from "./device-state.js";
 import { continuityPort, DeviceRegistry } from "./device-registry.js";
@@ -73,6 +74,8 @@ export function buildGatewaySources(
   client: RemoteMcpClient,
   memory?: MemoryStore,
   env: NodeJS.ProcessEnv = process.env,
+  /** Role dev: the memory write tools forward here instead of writing (docs/13 §7.7). */
+  devWrites?: DevWriteSink,
 ): GatewaySource[] {
   const out: GatewaySource[] = [];
   for (const svc of cfg.services.services) {
@@ -90,7 +93,7 @@ export function buildGatewaySources(
       const reader = new VaultReader({ root: cfg.vaultDir, allow: svc.allow ?? [], maxBytes: svc.maxBytes });
       out.push({ kind: "local", service: svc.name, tools: vaultTools(reader) });
     } else if (svc.kind === "memory" && memory) {
-      out.push({ kind: "local", service: svc.name, tools: memoryTools(memory) });
+      out.push({ kind: "local", service: svc.name, tools: memoryTools(memory, devWrites) });
     }
   }
   return out;
@@ -132,6 +135,14 @@ export async function main(): Promise<void> {
   const cfg = loadConfig(env);
   logPrefix = roleLogPrefix(cfg.role);
   if (cfg.roleWarning) logger.warn(`[shadow-core] ${cfg.roleWarning}`);
+  // Role dev (docs/13 §7.7, T21.2/T21.5): the data folder is the Pi's mirror. Memory, dev-notes and
+  // conversations are read there; the Core's own files go to `<data>/dev` (`layout.stateDir`), memory
+  // and dev-notes writes to `devWrites`, and the guard refuses any other write into the data folder.
+  const layout = dataLayout(cfg.dataDir, cfg.role);
+  if (cfg.role === "dev") installDataWriteGuard(cfg.dataDir);
+  const devWrites = layout.readOnlyShared
+    ? new DroppedWriteSink({ stateDir: layout.stateDir, log: (level, m) => (level === "warn" ? logger.warn(m) : logger.info(m)) })
+    : undefined;
   // Extra plain addresses and the TLS listener (T11.6); refuses a partial or invalid setting before anything starts.
   const listeners = loadListenerConfig(env, { host: cfg.host, port: cfg.port, credentialsDir: creds.dir, repoRoot: REPO_ROOT });
   // The TLS key credential is read by loadListenerConfig, not by credentials.ts.
@@ -169,6 +180,7 @@ export async function main(): Promise<void> {
   const memory = cfg.memory.enabled
     ? new MemoryStore({
         dir: memoryDir,
+        readOnly: layout.readOnlyShared,
         logger,
         onChange: (c) => {
           if (c.briefChanged) registry?.briefChanged();
@@ -178,12 +190,12 @@ export async function main(): Promise<void> {
 
   const systemPrompt = readFileSync(cfg.systemPromptFile, "utf8");
   const escalationPrompt = readFileSync(join(cfg.systemPromptFile, "..", "tier1.md"), "utf8");
-  const log = new ConversationLog(cfg.dataDir, undefined, (m) => logger.warn(m));
+  const log = new ConversationLog(layout.stateDir, undefined, (m) => logger.warn(m), layout.extraConversationDirs);
   await log.ensureDir();
 
   // Phone-reported device state (T11): written by POST /device/state, read by the case_battery tool.
   const deviceState = new DeviceStateStore({
-    dir: join(cfg.dataDir, "device-state"),
+    dir: join(layout.stateDir, "device-state"),
     log: (level, m) => (level === "warn" ? logger.warn(m) : logger.info(m)),
   });
   const deviceService = deviceStateService(cfg.services.services, deviceState);
@@ -199,8 +211,10 @@ export async function main(): Promise<void> {
   // Assigned once the learned-rule store exists (below).
   let devTab: DevelopmentTab | undefined = undefined;
   const devNotesDir = join(cfg.dataDir, "dev-notes");
-  const toolNotes = new DevNotes({ dir: devNotesDir, log: (m) => logger.warn(m) });
-  const turnNotes = new TurnNotes({ dir: devNotesDir, log: (m) => logger.warn(m) });
+  // Role dev: read from the mirror, changes forwarded to the Pi as `dev_note` (never written here).
+  const devNoteForward = devWrites ? (op: DevNoteOp) => void devWrites.forward("dev_note", op) : undefined;
+  const toolNotes = new DevNotes({ dir: devNotesDir, log: (m) => logger.warn(m), ...(devNoteForward ? { forward: devNoteForward } : {}) });
+  const turnNotes = new TurnNotes({ dir: devNotesDir, log: (m) => logger.warn(m), ...(devNoteForward ? { forward: devNoteForward } : {}) });
   const recordTurnNote: Pick<TurnNotes, "record"> = {
     record: (input) => turnNotes.record(input).finally(() => devTab?.changed()),
   };
@@ -209,7 +223,7 @@ export async function main(): Promise<void> {
   const gateway = new McpGateway({
     // PC tools follow the PC state: hidden and refused when it cannot run them, cut off on a drop (T13.2).
     availability: pcToolAvailability(pcState),
-    sources: [...buildGatewaySources(cfg, mcpClient, memory, env), ...(deviceService ? [deviceService.source] : [])],
+    sources: [...buildGatewaySources(cfg, mcpClient, memory, env, devWrites), ...(deviceService ? [deviceService.source] : [])],
     classifier: policy,
     devNotes: {
       recordCatalog: (service, tools, exactRules) => toolNotes.recordCatalog(service, tools, exactRules).finally(() => devTab?.changed()),
@@ -218,7 +232,7 @@ export async function main(): Promise<void> {
     log: (level, m) => (level === "warn" ? logger.warn(m) : logger.info(m)),
   });
   const gatewayTimeoutMs = gatewayCallTimeoutMs(cfg);
-  const agentCwd = join(cfg.dataDir, "agent");
+  const agentCwd = join(layout.stateDir, "agent");
   const agentEnv = subprocessEnv(process.env);
   const agent = new SdkAgentRunner({
     systemPrompt,
@@ -272,7 +286,7 @@ export async function main(): Promise<void> {
   // CORE_AGENT_PERSISTENT=off: no registry, every turn on the legacy runner.
   if (cfg.agent.persistent) {
     const store = new ContinuityStore({
-      file: continuityFilePath(cfg.dataDir),
+      file: continuityFilePath(layout.stateDir),
       windowMin: cfg.agent.continuityMin,
       // Only Claude SDK transcripts can be checked here; another provider's pointer is kept as is.
       getSessionInfo: (id, owner) => (owner === provider.id ? getSessionInfo(id, { dir: agentCwd }) : Promise.resolve(true)),
@@ -304,16 +318,18 @@ export async function main(): Promise<void> {
       );
     }
   }
-  const usageLog = new UsageLog(cfg.dataDir, undefined, (m) => logger.warn(m));
+  const usageLog = new UsageLog(layout.stateDir, undefined, (m) => logger.warn(m));
 
   // Background extraction and compaction (docs/06), through the provider interface only.
   const background = new AbortController();
   let extractor: MemoryExtractor | undefined;
-  if (memory) {
+  // Role dev: no extraction (docs/13 §7.7): its writes and its cursors (memory/state.json) are the
+  // Pi's, and the Pi extracts from its own conversations. Explicit notes still go through devWrites.
+  if (memory && !layout.readOnlyShared) {
     extractor = new MemoryExtractor({
       store: memory,
       provider,
-      dataDir: cfg.dataDir,
+      dataDir: layout.stateDir,
       model: cfg.memory.model,
       maxRunsPerDay: cfg.memory.maxRunsDay,
       everyTurns: cfg.memory.everyTurns,
@@ -332,7 +348,8 @@ export async function main(): Promise<void> {
           summaryModel: cfg.memory.model,
           compactAtTokens: cfg.memory.compactAtTokens,
           idleExtractMs: cfg.memory.idleMin * 60_000,
-          dataDir: cfg.dataDir,
+          // The summary reads the Core's own conversations (role dev: dev/conversations).
+          dataDir: layout.stateDir,
           usage: usageLog,
           log: (level, m) => (level === "warn" ? logger.warn(m) : logger.info(m)),
         })
@@ -351,7 +368,7 @@ export async function main(): Promise<void> {
     for (const w of checkRouterServices(cfg.router, enabled)) logger.warn(`[shadow-core] router.yaml: ${w}`);
     let learned: TieredRouterOptions["learned"];
     if (cfg.router.direct.enabled && cfg.router.learning.enabled) {
-      const store = new LearnedRuleStore({ dir: join(cfg.dataDir, LEARNED_RULES_DIR), config: cfg.router, log: (m) => logger.warn(m) });
+      const store = new LearnedRuleStore({ dir: join(layout.stateDir, LEARNED_RULES_DIR), config: cfg.router, log: (m) => logger.warn(m) });
       await store.load();
       const policy = learnPolicy(cfg.router, cfg.services.services);
       learned = { rules: () => store.snapshot(), targetFilter: learnTargetFilter(policy) };
@@ -378,19 +395,19 @@ export async function main(): Promise<void> {
   }
   // Learned urgency of HA alerts (docs/09, T7.w.11.10): type key, counter, approved level; next to the inbox.
   const haUrgency = new HaUrgencyStore({
-    dir: join(cfg.dataDir, NOTIFICATIONS_DIR),
+    dir: join(layout.stateDir, NOTIFICATIONS_DIR),
     log: (m) => logger.warn(m),
     onChange: () => devTab?.changed(),
   });
   devTab = new DevelopmentTab({ rules: learnedRules, toolNotes, turnNotes, haUrgency, managers: cfg.devDevices, logger });
   await devTab.view(); // the first badge count, for /health `inbox`
   // The home's notification inbox (docs/08 T7.w.5); producers call notificationCenter.raise()/resolve() (docs/09).
-  const notificationStore = new NotificationStore({ dir: join(cfg.dataDir, NOTIFICATIONS_DIR), log: (m) => logger.warn(m) });
+  const notificationStore = new NotificationStore({ dir: join(layout.stateDir, NOTIFICATIONS_DIR), log: (m) => logger.warn(m) });
   // Quiet hours (docs/09, T7.w.11.9): no urgent speech in this window (Core host local time).
   if (cfg.quietHoursWarning) logger.warn(`[shadow-core] ${cfg.quietHoursWarning}`);
   logger.info(`[shadow-core] quiet hours for urgent speech: ${cfg.quietHours ? formatQuietHours(cfg.quietHours) : "off"}`);
   // "Tekrar gösterme" records next to the inbox (docs/09, T7.w.11.7): source + key only.
-  const notificationSuppressions = new SuppressionStore({ dir: join(cfg.dataDir, NOTIFICATIONS_DIR), log: (m) => logger.warn(m) });
+  const notificationSuppressions = new SuppressionStore({ dir: join(layout.stateDir, NOTIFICATIONS_DIR), log: (m) => logger.warn(m) });
   const notificationCenter = new NotificationCenter({
     store: notificationStore,
     logger,
@@ -411,7 +428,7 @@ export async function main(): Promise<void> {
     if (!tokens.digests.has(d)) logger.warn(`[shadow-core] CORE_PC_PERMISSION_DEVICES: '${d}' has no DEVICE_TOKEN_<NAME>; ignored in practice`);
   }
   const pcPermissions = new PcPermissionStore({
-    dir: join(cfg.dataDir, PC_DIR),
+    dir: join(layout.stateDir, PC_DIR),
     managers: cfg.pcPermissionDevices,
     log: (m) => logger.warn(m),
   });
@@ -419,7 +436,7 @@ export async function main(): Promise<void> {
   // Confirmed device names (docs/14 Decision 6, T4.4b): "Evet, hep bu" entries used by tier 0 and the
   // write gate, listed and deleted in the "Cihaz adları" panel. Independent of memory. A corrupt file is
   // quarantined (the Core starts with no confirmed names); the log carries ids and counts only.
-  const confirmedNames = new ConfirmedNameStore({ dir: join(cfg.dataDir, CONFIRMED_NAMES_DIR), log: (m) => logger.warn(m) });
+  const confirmedNames = new ConfirmedNameStore({ dir: join(layout.stateDir, CONFIRMED_NAMES_DIR), log: (m) => logger.warn(m) });
   await confirmedNames.load();
   // Backup producer (docs/09 (a)): reads <data dir>/backup/status.json written by backup-data.ps1.
   // Startup adoption reads the store directly (the center's list drops the dedupe key).
@@ -449,7 +466,7 @@ export async function main(): Promise<void> {
   // Built after the vault check above so a missing vault dir reads as disabled.
   const monitor = new HealthMonitor(buildHealthTargets(cfg.services.services, env, {
       vaultDir: cfg.vaultDir,
-      ...(memory ? { memoryDir } : {}),
+      ...(memory ? { memoryDir, memoryReadOnly: layout.readOnlyShared } : {}),
       authGates: new Map([["HA_CORE_TOKEN", haAuthGate]]),
       // Without the agent channel the PC state never leaves `off`: no gate, the services are checked as before.
       ...(agentConfig.config ? { pcState } : {}),
@@ -525,6 +542,7 @@ export async function main(): Promise<void> {
           tierServices,
           pronunciations,
           memory,
+          ...(devWrites ? { devWrites } : {}),
           maintenance,
           learning,
           turnNotes: recordTurnNote,
@@ -580,6 +598,11 @@ export async function main(): Promise<void> {
   // The backup script must resolve the same folder (docs/05, "Data folder"); backup.log shows its side.
   logger.info(`[shadow-core] data folder: ${cfg.dataDir} (${cfg.dataDirSource === "default" ? "default <repo>/.shadow-assistant" : `from ${cfg.dataDirSource}`})`);
   if (cfg.dataDirWarning) logger.warn(`[shadow-core] ${cfg.dataDirWarning}`);
+  if (layout.readOnlyShared) {
+    logger.info(
+      `[shadow-core] role dev: own files under ${layout.stateDir}; memory and dev-notes read only (writes not sent: no link to the Pi yet, kept in dev/dropped-writes.jsonl); memory extraction off`,
+    );
+  }
   for (const s of cfg.services.services) {
     logger.info(`[shadow-core] service ${s.name} (${s.kind}): ${s.enabled ? "enabled" : `disabled${s.disabledReason ? ` — ${s.disabledReason}` : ""}`}`);
   }
@@ -662,6 +685,8 @@ export async function main(): Promise<void> {
           { name: "pc permissions", run: () => pcPermissions.flush() },
           // Sweeps and use counts whose write failed are retried once more.
           { name: "confirmed names", run: () => confirmedNames.flush() },
+          // Role dev: forwarded memory / dev-notes writes still queued (dev/dropped-writes.jsonl).
+          { name: "dev writes", run: () => devWrites?.flush() },
         ],
       },
       { log: (m) => logger.warn(m), exit: (code) => process.exit(code) },

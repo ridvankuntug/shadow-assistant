@@ -6,9 +6,15 @@
  * own .gitignore we must not edit), so on creation the Core writes a
  * `.gitignore` containing `*` into the data dir itself: the folder ignores
  * itself and everything in it.
+ *
+ * Role dev (docs/13 §7.7, T21.5): `dataDir` is `<mirror>/dev`, so the
+ * development Core's own records go to `dev/conversations/`; the UI history
+ * also reads the mirror's `conversations/` (`readDirs`). Every write path is
+ * checked by the data write guard (dev-writes.ts).
  */
 import { appendFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { assertDataWrite } from "./dev-writes.js";
 import type { HistoryItem } from "./protocol.js";
 
 export type LogEntry =
@@ -89,18 +95,27 @@ export function dayStamp(d: Date): string {
 export class ConversationLog {
   private ready: Promise<void> | undefined;
 
+  /**
+   * @param readDirs further `conversations` folders the history reads (role dev:
+   *   the mirror's), never written. Read only by `history()`.
+   */
   constructor(
     readonly dataDir: string,
     private readonly now: () => Date = () => new Date(),
     private readonly warn: (msg: string) => void = (m) => console.warn(m),
+    private readonly readDirs: readonly string[] = [],
   ) {}
 
   /** Creates the data dir and its self-ignoring .gitignore (idempotent). */
   ensureDir(): Promise<void> {
     this.ready ??= (async () => {
-      await mkdir(join(this.dataDir, "conversations"), { recursive: true });
+      const dir = join(this.dataDir, "conversations");
+      const ignore = join(this.dataDir, ".gitignore");
+      assertDataWrite(dir);
+      assertDataWrite(ignore);
+      await mkdir(dir, { recursive: true });
       // `wx`: never overwrite a .gitignore the user may have edited.
-      await writeFile(join(this.dataDir, ".gitignore"), SELF_IGNORE, { flag: "wx" }).catch((err: NodeJS.ErrnoException) => {
+      await writeFile(ignore, SELF_IGNORE, { flag: "wx" }).catch((err: NodeJS.ErrnoException) => {
         if (err.code !== "EEXIST") throw err;
       });
     })();
@@ -115,24 +130,30 @@ export class ConversationLog {
 
   /**
    * Most recent user/assistant messages across all sessions (newest last).
-   * Scans the newest day folders until `limit` items are collected.
+   * Scans the newest day folders until `limit` items are collected; with
+   * `readDirs`, a day is the same-named folder in each of them.
    */
   async history(limit: number, maxDays = 14): Promise<HistoryItem[]> {
-    const root = join(this.dataDir, "conversations");
-    let days: string[];
-    try {
-      days = (await readdir(root)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().reverse().slice(0, maxDays);
-    } catch {
-      return [];
+    const roots = [join(this.dataDir, "conversations"), ...this.readDirs];
+    const found = new Set<string>();
+    for (const root of roots) {
+      // A missing folder has no history.
+      for (const d of await readdir(root).catch(() => [] as string[])) if (/^\d{4}-\d{2}-\d{2}$/.test(d)) found.add(d);
     }
+    const days = [...found].sort().reverse().slice(0, maxDays);
     const items: HistoryItem[] = [];
     // A session spanning midnight keeps writing into its start-day folder, so
     // read one more (older) folder after the limit is reached.
     let extra = 1;
     for (const day of days) {
-      const files = (await readdir(join(root, day)).catch(() => [] as string[])).filter((f) => f.endsWith(".jsonl"));
-      for (const f of files) {
-        const text = await readFile(join(root, day, f), "utf8").catch(() => "");
+      const files: string[] = [];
+      for (const root of roots) {
+        for (const f of await readdir(join(root, day)).catch(() => [] as string[])) {
+          if (f.endsWith(".jsonl")) files.push(join(root, day, f));
+        }
+      }
+      for (const file of files) {
+        const text = await readFile(file, "utf8").catch(() => "");
         for (const line of text.split("\n")) {
           if (!line.trim()) continue;
           try {
@@ -170,6 +191,7 @@ export class SessionLog {
     this.queue = this.queue
       .then(async () => {
         await this.log.ensureDir();
+        assertDataWrite(this.file);
         if (!this.dirMade) {
           await mkdir(join(this.file, ".."), { recursive: true });
           this.dirMade = true;

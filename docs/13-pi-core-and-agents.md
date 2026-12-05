@@ -1237,6 +1237,72 @@ direction:
   the port setting (`CORE_PORT` / `SHADOW_DEV_CORE_PORT`, `CORE_TLS_PORT`),
   exit code 1; the tray's restart rules apply unchanged.
 
+**Built (T21.2, T21.5; 2026-12-05).** Data folder rules of role dev
+(`core/src/dev-writes.ts`):
+
+- **Layout.** `stateDir` = `<SHADOW_DATA_DIR>/dev` in role dev (the data folder
+  itself in role prod, so role prod is unchanged). Read in the mirror:
+  `memory/` (read only: no write, no quarantine of a corrupt `index.json`, a
+  `forget-pending.json` only hides its entries and is never completed),
+  `dev-notes/` (read only), `conversations/` (the UI history reads the
+  mirror's day folders and `dev/conversations/` together) and
+  `backup/status.json` (read before T21 too).
+- **Files a role-dev Core writes** (all under `dev/`; plus the atomic-write temp
+  files and `*.corrupt-<ts>` copies of these):
+  - `dev/.gitignore`, `dev/conversations/YYYY-MM-DD/<sessionId>.jsonl` (T21.5)
+  - `dev/usage/.gitignore`, `dev/usage/YYYY-MM-DD.jsonl`
+  - `dev/sessions/devices.json` (continuity)
+  - `dev/agent/` (Agent SDK working folder)
+  - `dev/device-state/<device>.json`
+  - `dev/notifications/notifications.json`, `suppressed.json`, `ha-urgency.json`
+  - `dev/fast-path/rules.json` (learned rules), `dev/device-names/names.json`,
+    `dev/pc/permissions.json`
+  - `dev/dropped-writes.jsonl` (M7)
+  Its own state starts empty there (sessions, notifications, learned rules,
+  confirmed names and PC permissions are not taken from the mirror).
+- **Memory and dev-notes writes** go to a `DevWriteSink` (`forward(kind,
+  payload)`), never to disk. Producers: the `memory_note` / `memory_forget`
+  tools (payload = their checked arguments; a `memory_note` text runs through
+  the store's normal form and output filters first, so a text the Pi would
+  refuse gets the same answer and is not forwarded; keywords failing the
+  filters are dropped), a UI `memory_delete`
+  (`memory_forget {ids:[id]}`), and every dev-notes change (`dev_note`, payload
+  `{op:"catalog"|"turn"|"status", …}` with the fields the file would hold;
+  the change also stays in memory so the development Core's Development tab
+  shows it). `memory_update` has no producer in role dev. Payload shapes are
+  provisional until T21.3. The only sink so far is M7's "Pi unreachable":
+  `DroppedWriteSink` appends `{ts, kind, payload, reason:"no_link"}` to
+  `dev/dropped-writes.jsonl` and logs one warning (kind and reason, no
+  payload); the tool tells the model nothing was saved or deleted, and the UI
+  delete answers `error internal`. The Pi link (T21.3/T21.4) is the second
+  implementation of the same interface.
+- **Memory extraction is off in role dev**: its writes and its cursors
+  (`memory/state.json`) belong to the Pi, which extracts from its own
+  conversations. The compaction summary reads the Core's own
+  `dev/conversations/`.
+- **Guard.** At startup in role dev the Core installs a process-wide data write
+  guard: every write path (atomic writes and quarantine renames, conversation
+  and usage logs, the Agent SDK folder, the memory health check, the
+  dropped-writes file) checks its target; a path inside the data folder but not
+  under `dev/` (compared case-insensitively on Windows, `..` resolved; a link
+  or junction on the way must not lead out of the real `dev/`) throws
+  `DataWriteRefused` (no path in the message), a corrupt mirror file is read as
+  missing and left in place. Paths outside the data folder are not checked.
+  Shutdown waits for the sink's queue (`flush`).
+  The memory health check in role dev only looks at the folder (missing =
+  `ok`: an empty memory). Tested in `core/test/dev-writes.test.ts`: a seeded
+  mirror is unchanged (content and mtime of every file outside `dev/`) after the
+  typical flows of the Core's stores.
+- **M6 (sync leaves `dev/` alone)** needed no change: the tray scan skips
+  `dev/`, a `mirror_put` or `mirror_delete` under `dev/` is refused (tray
+  `MirrorTests`: `ScanSkipsDevTempFilesAndJunctions`,
+  `BadPathPutIsRefusedAndWritesNothing`, `BadPathDeleteIsRefused`), the service
+  never fetches or deletes under `dev/` (agent `MirrorTests`:
+  `Files_gone_from_the_Pi_are_deleted_but_never_under_dev_…`) and the Core never lists it
+  (`mirror.ts` `MIRROR_EXCLUDED_TOP`).
+- Not yet: the tray does not point the development Core's `SHADOW_DATA_DIR` at
+  the mirror folder (7.5); it comes from `.env` until then.
+
 **Why `/ws` with a role.** M7 names a `hello` with `role: dev`; the `/ws`
 handshake, token check and reconnect logic already exist. An HTTP `POST` (like
 `/device/state`) was considered: simpler per call, but a second auth path.
@@ -1643,3 +1709,12 @@ that uses it.
   taken listener address stops the Core with a clear `fatal:` line. The
   service is unchanged; the link to the Pi (T21.3/T21.4) is not built yet.
   Not run against a real tray and service on this PC.
+- 2026-12-05: T21.2, T21.5 built (7.7 "Built (T21.2, T21.5)"): in role dev the
+  Core writes only under `<data>/dev/` (conversations, usage, sessions, Agent
+  SDK folder, device state, notifications, learned rules, confirmed names, PC
+  permissions, `dropped-writes.jsonl`); memory and dev-notes are read from the
+  mirror and their writes go to a `DevWriteSink`, for now the M7 "no link" sink
+  (`dev/dropped-writes.jsonl`); memory extraction is off; a process-wide guard
+  refuses any other write into the data folder (tested). M6 was already in
+  place in the tray, the service and the Core. Not run against a real mirror
+  on this PC.

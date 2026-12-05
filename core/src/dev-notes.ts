@@ -50,6 +50,12 @@
  * that name is exactly what the developer has to add as an HA alias. It stays
  * in this local file: the Development tab item carries only the fixed message,
  * and nothing here logs it. Error texts are only classified, never stored.
+ *
+ * Role dev (docs/13 §7.7, T21.2): with `forward` set, both files are read from
+ * the mirror and never written (no write, no quarantine); every change is
+ * applied in memory (so the development Core's Development tab shows it) and
+ * handed to `forward` as a `DevNoteOp` (the Core sends it to the Pi as a
+ * `dev_note` write). The op carries the same whitelisted fields the file would.
  */
 import { join } from "node:path";
 import { readJsonOrQuarantine, writeFileAtomic } from "./atomic-file.js";
@@ -158,6 +164,8 @@ export interface CountedNotesFileOptions<F> {
    * write.
    */
   coalesceMs?: number;
+  /** Role dev: never written; changes stay in memory (the caller forwards them). */
+  readOnly?: boolean;
 }
 
 /**
@@ -189,7 +197,7 @@ export class CountedNotesFile<F> {
   update(fn: (data: F) => boolean): Promise<void> {
     return this.enqueue(async () => {
       const data = await this.load();
-      if (!fn(data)) return;
+      if (!fn(data) || this.o.readOnly) return;
       // Set in both modes and cleared only by a successful write, so flush()
       // retries a failed immediate write too.
       this.pending = true;
@@ -301,12 +309,25 @@ export function toolNoteKey(n: Pick<DevNote, "kind" | "service" | "tool">): stri
   return JSON.stringify([n.kind, n.service, n.tool]);
 }
 
+/**
+ * One dev-notes change of a role-dev Core, forwarded to the Pi (`dev_note`).
+ * Provisional shape until T21.3.
+ */
+export type DevNoteOp =
+  | { op: "catalog"; service: string; tools: CatalogEntry[]; exactRules: string[] }
+  | { op: "turn"; note: Omit<TurnNote, keyof CountedNote | "lastTurnId">; turnId?: string }
+  | { op: "status"; file: "tools" | "turns"; key: string; status: NoteStatus };
+
+export type DevNoteForward = (op: DevNoteOp) => void;
+
 export interface DevNotesOptions {
   /** `<SHADOW_DATA_DIR>/dev-notes`. */
   dir: string;
   now?: () => number;
   touchMs?: number;
   log?: (msg: string) => void;
+  /** Role dev: read only, changes go here (module comment). */
+  forward?: DevNoteForward;
 }
 
 export class DevNotes {
@@ -314,10 +335,12 @@ export class DevNotes {
   private readonly now: () => number;
   private readonly touchMs: number;
   private readonly store: CountedNotesFile<DevNotesFile>;
+  private readonly forward: DevNoteForward | undefined;
 
   constructor(o: DevNotesOptions) {
     this.now = o.now ?? Date.now;
     this.touchMs = o.touchMs ?? DEFAULT_TOUCH_MS;
+    this.forward = o.forward;
     this.store = new CountedNotesFile({
       dir: o.dir,
       name: DEV_NOTES_FILE,
@@ -325,6 +348,7 @@ export class DevNotes {
       validate: validateToolsFile,
       empty: () => ({ version: 1, catalog: {}, notes: [] }),
       log: o.log,
+      readOnly: o.forward !== undefined,
     });
     this.file = this.store.file;
   }
@@ -335,7 +359,11 @@ export class DevNotes {
    * returned promise settles once the file is written (or the write failed).
    */
   recordCatalog(service: string, tools: readonly CatalogEntry[], exactRules: readonly string[] = []): Promise<void> {
-    return this.store.update((data) => this.apply(data, service, tools, exactRules));
+    return this.store.update((data) => {
+      const changed = this.apply(data, service, tools, exactRules);
+      if (changed) this.forward?.({ op: "catalog", service, tools: tools.map((t) => ({ ...t })), exactRules: [...exactRules] });
+      return changed;
+    });
   }
 
   /**
@@ -347,6 +375,7 @@ export class DevNotes {
     await this.store.update((data) => {
       const r = setNoteStatus(data.notes, toolNoteKey, key, status, this.now());
       found = r.found;
+      if (r.changed) this.forward?.({ op: "status", file: "tools", key, status });
       return r.changed;
     });
     return found;
@@ -697,15 +726,19 @@ export interface TurnNotesOptions {
   /** Default DEFAULT_COALESCE_MS; 0 writes on every record. */
   coalesceMs?: number;
   log?: (msg: string) => void;
+  /** Role dev: read only, changes go here (module comment). */
+  forward?: DevNoteForward;
 }
 
 export class TurnNotes {
   readonly file: string;
   private readonly now: () => number;
   private readonly store: CountedNotesFile<TurnNotesFile>;
+  private readonly forward: DevNoteForward | undefined;
 
   constructor(o: TurnNotesOptions) {
     this.now = o.now ?? Date.now;
+    this.forward = o.forward;
     this.store = new CountedNotesFile({
       dir: o.dir,
       name: TURN_NOTES_FILE,
@@ -714,6 +747,7 @@ export class TurnNotes {
       empty: () => ({ version: 1, notes: [] }),
       log: o.log,
       coalesceMs: o.coalesceMs ?? DEFAULT_COALESCE_MS,
+      readOnly: o.forward !== undefined,
     });
     this.file = this.store.file;
   }
@@ -737,6 +771,7 @@ export class TurnNotes {
       if (!r.created && fields.trigger !== undefined) r.note.trigger = fields.trigger;
       if (turnId !== undefined) r.note.lastTurnId = turnId;
       capNotes(data.notes, MAX_NOTES);
+      this.forward?.({ op: "turn", note: { ...fields }, ...(turnId !== undefined ? { turnId } : {}) });
       return true;
     });
   }
@@ -747,6 +782,7 @@ export class TurnNotes {
     await this.store.update((data) => {
       const r = setNoteStatus(data.notes, turnNoteKey, key, status, this.now());
       found = r.found;
+      if (r.changed) this.forward?.({ op: "status", file: "turns", key, status });
       return r.changed;
     });
     return found;

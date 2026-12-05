@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import type { AgentRunner, TurnResult } from "./agent.js";
 import { CLAUDE_LOGIN_TURN_MESSAGE, type ModelLoginWatch } from "./claude-login.js";
 import type { ConversationLog, SessionLog } from "./conversation-log.js";
+import type { DevWriteSink } from "./dev-writes.js";
 import {
   classifyToolError,
   toolNoteKey,
@@ -239,6 +240,11 @@ export interface SessionDeps {
   pronunciations?: Lexicon;
   /** Memory store (CORE_MEMORY on): `<hafiza>` blocks and the `memory_list`/`memory_delete` frames. */
   memory?: SessionMemory;
+  /**
+   * Role dev (docs/13 §7.7): the memory store is read only and a `memory_delete`
+   * is forwarded here as `memory_forget {ids:[id]}` instead; absent in role prod.
+   */
+  devWrites?: DevWriteSink;
   /** Extraction triggers and compaction; absent = none. */
   maintenance?: SessionMaintenance;
   /** Pattern learning (T7.w.2, docs/08); absent = nothing observed, learned outcomes not counted. */
@@ -722,6 +728,17 @@ export class Session {
       if (deleteId !== undefined) {
         if (!isEntryId(deleteId)) {
           this.error("bad_request", "unknown memory entry", id);
+          return;
+        }
+        const devWrites = this.deps.devWrites;
+        if (devWrites) {
+          // Role dev: the Pi deletes it; the mirror brings the change back. Nothing is written here.
+          const out = await devWrites.forward("memory_forget", { ids: [deleteId] });
+          if (out.status !== "forwarded") {
+            this.error("internal", "the development Core cannot delete memory and the Pi is not reachable", id);
+            return;
+          }
+          this.emit(memoryFrame(id, await memory.snapshot()));
           return;
         }
         const r = await memory.forget({ ids: [deleteId] });

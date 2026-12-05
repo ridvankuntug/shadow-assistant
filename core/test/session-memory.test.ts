@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import type { AgentRunner, TurnCallbacks, TurnRequest, TurnResult } from "../src/agent.js";
 import { ConversationLog } from "../src/conversation-log.js";
+import type { DevWriteKind, DevWriteOutcome, DevWriteSink } from "../src/dev-writes.js";
 import { SentEntries } from "../src/memory/match.js";
 import { MemoryStore } from "../src/memory/store.js";
 import {
@@ -166,7 +167,9 @@ class Notes implements SessionMaintenance {
 const tier2: Router = { route: () => ({ model: "m2", tier: 2 }) };
 
 let n = 0;
-async function harness(o: { registry?: FakeRegistry | null; memory?: boolean | SessionMemory; router?: Router } = {}) {
+async function harness(
+  o: { registry?: FakeRegistry | null; memory?: boolean | SessionMemory; router?: Router; devWrites?: DevWriteSink } = {},
+) {
   const dir = join(base, `case-${++n}`);
   const store = new MemoryStore({ dir: join(dir, "memory"), retryDelaysMs: [] });
   const frames: ServerFrame[] = [];
@@ -184,6 +187,7 @@ async function harness(o: { registry?: FakeRegistry | null; memory?: boolean | S
       log: new ConversationLog(dir),
       logger: { info: () => {}, warn: () => {} },
       ...(o.memory === false ? {} : { memory: typeof o.memory === "object" ? o.memory : store }),
+      ...(o.devWrites ? { devWrites: o.devWrites } : {}),
       maintenance,
     },
     { sessionId: `s${n}`, device: "browser" },
@@ -430,6 +434,40 @@ test("memory_list answers with a memory frame; memory_delete tombstones and answ
       ["m4", "bad_request"],
     ],
   );
+});
+
+test("role dev: memory_delete is forwarded as memory_forget, nothing is deleted here; a dropped write is an error", async () => {
+  const writes: { kind: DevWriteKind; payload: unknown }[] = [];
+  let outcome: DevWriteOutcome = { status: "forwarded" };
+  const sink: DevWriteSink = {
+    forward: (kind, payload) => {
+      writes.push({ kind, payload });
+      return Promise.resolve(outcome);
+    },
+    flush: () => Promise.resolve(),
+  };
+  const h = await harness({ devWrites: sink });
+  const alias = await h.store.add({ kind: "alias", text: "Otomodos = oturma odası", keywords: ["otomodos"] });
+  assert.ok(alias.ok);
+
+  await h.session.handle({ type: "memory_delete", id: "m1", entryId: alias.entry.id });
+  assert.deepEqual(writes, [{ kind: "memory_forget", payload: { ids: [alias.entry.id] } }]);
+  const frame = h.of("memory")[0];
+  assert.equal(frame?.id, "m1");
+  assert.equal(frame?.topics.find((t) => t.topic === "ev")?.entries.length, 1, "still there until the mirror brings the Pi's change");
+  assert.equal(await h.store.isForgotten("Otomodos = oturma odası"), false);
+
+  outcome = { status: "dropped", reason: "no_link" };
+  await h.session.handle({ type: "memory_delete", id: "m2", entryId: alias.entry.id });
+  await h.session.handle({ type: "memory_delete", id: "m3", entryId: "../brief" });
+  assert.deepEqual(
+    h.of("error").map((e) => [e.id, e.code]),
+    [
+      ["m2", "internal"],
+      ["m3", "bad_request"],
+    ],
+  );
+  assert.equal(writes.length, 2, "a malformed id is not forwarded");
 });
 
 test("memory frames with memory disabled: bad_request", async () => {

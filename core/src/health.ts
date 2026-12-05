@@ -268,9 +268,21 @@ export function vaultHealthCheck(dir: string): HealthCheck {
  * Memory folder check: created if missing (the store would create it on the
  * first write anyway), then tested for write access. Never reads or writes a
  * memory file.
+ *
+ * `readOnly` (role dev, docs/13 §7.7: the folder is the Pi's, in the mirror):
+ * nothing is created and write access is not asked for; a missing folder is
+ * `ok` (the store reads it as an empty memory), anything else but a folder is
+ * `not_found`.
  */
-export function memoryHealthCheck(dir: string): HealthCheck {
+export function memoryHealthCheck(dir: string, readOnly = false): HealthCheck {
   return async () => {
+    if (readOnly) {
+      try {
+        return (await stat(dir)).isDirectory() ? { status: "ok" } : { status: "down", detail: "not_found" };
+      } catch (err) {
+        return (err as NodeJS.ErrnoException).code === "ENOENT" ? { status: "ok" } : { status: "down", detail: "error" };
+      }
+    }
     try {
       await mkdir(dir, { recursive: true });
       if (!(await stat(dir)).isDirectory()) return { status: "down", detail: "not_found" };
@@ -298,6 +310,8 @@ export function buildHealthTargets(
   opts: {
     vaultDir?: string;
     memoryDir?: string;
+    /** Role dev: the memory folder is the mirror's, checked without creating or writing (`memoryHealthCheck`). */
+    memoryReadOnly?: boolean;
     fetchFn?: FetchFn;
     authGates?: ReadonlyMap<string, AuthGate>;
     pcState?: Pick<PcStateView, "state">;
@@ -320,7 +334,7 @@ export function buildHealthTargets(
       return { name: s.name, check: mcpHealthCheck(s.url, s.transport ?? "sse", token, fetchFn, gate) };
     }
     if (s.kind === "vault" && opts.vaultDir) return { name: s.name, check: vaultHealthCheck(opts.vaultDir) };
-    if (s.kind === "memory" && opts.memoryDir) return { name: s.name, check: memoryHealthCheck(opts.memoryDir) };
+    if (s.kind === "memory" && opts.memoryDir) return { name: s.name, check: memoryHealthCheck(opts.memoryDir, opts.memoryReadOnly ?? false) };
     return { name: s.name, disabledDetail: "not_configured" };
   });
 }

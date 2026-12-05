@@ -17,11 +17,16 @@
  * Writes and reads of one path are serialized in-process (withPathLock), so a
  * quarantine never moves a file that a concurrent write has just replaced.
  *
+ * Role dev (docs/13 §7.7): a write outside the data folder's `dev/` is refused
+ * (`DataWriteRefused`), and an invalid file there is not quarantined, only
+ * ignored (`renameError: "read_only"`): the mirror's files are the Pi's.
+ *
  * File contents never appear in errors or callbacks from this module.
  */
 import { randomBytes } from "node:crypto";
 import * as nodeFs from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
+import { assertDataWrite, dataWriteAllowed } from "./dev-writes.js";
 
 /** The `fs/promises` subset this module uses; injectable so tests can simulate failures. */
 export interface AtomicFs {
@@ -142,6 +147,7 @@ export function writeFileAtomic(path: string, data: string | Uint8Array, options
 }
 
 async function writeUnlocked(path: string, data: string | Uint8Array, options: AtomicWriteOptions): Promise<void> {
+  assertDataWrite(path);
   const fs = options.fs ?? realFs;
   const delays = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
   const dir = dirname(path);
@@ -270,6 +276,12 @@ async function quarantine(
   const now = options.now ?? Date.now;
   const target = `${path}.corrupt-${now()}`;
   const info: QuarantineInfo = { path, reason };
+  if (!dataWriteAllowed(path)) {
+    // Role dev reading the mirror: the file is the Pi's, left where it is (the caller sees `undefined`).
+    info.renameError = "read_only";
+    options.onQuarantine?.(info);
+    return;
+  }
   try {
     await renameWithRetry(fs, path, target, options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS);
     info.movedTo = target;

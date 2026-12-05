@@ -14,12 +14,18 @@
  *
  * Results are Turkish text for the model. Entry texts are memory data: the
  * list says so, and forget tells the model to stop using removed entries.
+ *
+ * Role dev (docs/13 §7.7, T21.2): with a `DevWriteSink` the two write tools
+ * check their arguments as always and then forward them to the Pi Core instead
+ * of writing (`memory_note` / `memory_forget` with the checked arguments as
+ * payload); the store itself is read only there.
  */
 import { z } from "zod";
+import type { DevWriteOutcome, DevWriteSink } from "../dev-writes.js";
 import type { LocalTool } from "../mcp-gateway.js";
 import { selectRelevant } from "./match.js";
-import { formatLesson, LESSON_TARGET_MAX_CHARS, LESSON_TARGET_MAX_WORDS } from "./filters.js";
-import type { MemoryStore, WriteRejection } from "./store.js";
+import { formatLesson, LESSON_TARGET_MAX_CHARS, LESSON_TARGET_MAX_WORDS, rejectReason } from "./filters.js";
+import { normalizeEntryText, safeKeywords, type MemoryStore, type WriteRejection } from "./store.js";
 import {
   isEntryId,
   isLessonRule,
@@ -68,14 +74,32 @@ export interface ForgetArgs {
   text?: string;
 }
 
-/** `memory_forget`: deletes entries and tombstones them (plus the optional `text`). */
-export async function memoryForget(store: MemoryStore, args: ForgetArgs): Promise<{ text: string; isError: boolean }> {
+/** Tool result of a forwarded write (role dev). */
+function forwardedText(outcome: DevWriteOutcome, what: "note" | "forget"): { text: string; isError: boolean } {
+  if (outcome.status === "forwarded") {
+    return what === "note"
+      ? { text: "Not Pi çekirdeğine iletildi; hafızada görünmesi biraz sürebilir.", isError: false }
+      : { text: "Unutma isteği Pi çekirdeğine iletildi. Bu bilgileri artık kullanma.", isError: false };
+  }
+  return {
+    text: `Geliştirme çekirdeği hafızaya kendisi yazmaz ve Pi çekirdeğine ulaşılamadı; ${what === "note" ? "not kaydedilmedi" : "hiçbir kayıt silinmedi"} (istek geliştirme kaydına yazıldı).`,
+    isError: true,
+  };
+}
+
+/** `memory_forget`: deletes entries and tombstones them (plus the optional `text`). With `writes` (role dev): forwarded instead. */
+export async function memoryForget(store: MemoryStore, args: ForgetArgs, writes?: DevWriteSink): Promise<{ text: string; isError: boolean }> {
   const all = args.all === FORGET_ALL_VALUE;
   if (args.all !== undefined && !all) return { text: `'all' yalnızca "${FORGET_ALL_VALUE}" olabilir.`, isError: true };
   const ids = [...new Set(args.ids ?? [])];
   const bad = ids.filter((id) => !isEntryId(id));
   const text = args.text?.trim() || undefined;
   if (!all && ids.length === 0 && !text) return { text: "Unutulacak kayıt yok: 'ids', 'text' veya 'all' gerekli.", isError: true };
+  if (writes) {
+    const good = ids.filter(isEntryId);
+    const payload = { ...(all ? { all: FORGET_ALL_VALUE } : {}), ...(good.length > 0 ? { ids: good } : {}), ...(text ? { text } : {}) };
+    return forwardedText(await writes.forward("memory_forget", payload), "forget");
+  }
   const r = await store.forget({
     all,
     ids: ids.filter(isEntryId),
@@ -154,7 +178,7 @@ function noteRejectText(reason: WriteRejection, kind: MemoryKind): string {
  * (filters.ts `formatLesson`) and the target passes the lesson target check,
  * so the tool cannot store anything that loosens the assistant's behaviour.
  */
-export async function memoryNote(store: MemoryStore, args: NoteArgs): Promise<{ text: string; isError: boolean }> {
+export async function memoryNote(store: MemoryStore, args: NoteArgs, writes?: DevWriteSink): Promise<{ text: string; isError: boolean }> {
   const kind = args.kind;
   if (!isMemoryKind(kind)) return { text: `'kind' şunlardan biri olmalı: ${MEMORY_KINDS.join(", ")}.`, isError: true };
   let text: string | undefined;
@@ -169,13 +193,27 @@ export async function memoryNote(store: MemoryStore, args: NoteArgs): Promise<{ 
     text = args.text?.trim();
     if (!text) return { text: "Kaydedilecek metin yok.", isError: true };
   }
+  if (writes) {
+    // The store's text checks (normal form, output filters, tombstones) before anything leaves: a
+    // text the Pi would refuse is refused here with the same answer and is not forwarded.
+    const normal = normalizeEntryText(text);
+    if (normal === undefined) return { text: noteRejectText("invalid_text", kind), isError: true };
+    const forgotten = await store.isForgotten(normal);
+    const reason = rejectReason(normal, { kind, isForgotten: () => forgotten });
+    if (reason) return { text: noteRejectText(reason, kind), isError: true };
+    // Keywords as the store keeps them: those failing the filters are dropped, never forwarded.
+    const kept = safeKeywords(args.keywords) ?? [];
+    const keywords = kept.length > 0 ? { keywords: kept } : {};
+    const payload = kind === "lesson" ? { kind, rule: args.rule, target: args.target, ...keywords } : { kind, text: normal, ...keywords };
+    return forwardedText(await writes.forward("memory_note", payload), "note");
+  }
   const r = await store.add({ kind, text, keywords: args.keywords ?? [], source: { by: "tool" } });
   if (!r.ok) return { text: noteRejectText(r.reason, kind), isError: r.reason !== "duplicate" };
   return { text: `Not alındı (${r.entry.id}).`, isError: false };
 }
 
-/** The memory tools for the gateway (`kind: local` source). */
-export function memoryTools(store: MemoryStore): LocalTool[] {
+/** The memory tools for the gateway (`kind: local` source). `writes`: role dev, the write tools forward (module comment). */
+export function memoryTools(store: MemoryStore, writes?: DevWriteSink): LocalTool[] {
   return [
     {
       name: "memory_list",
@@ -207,7 +245,7 @@ export function memoryTools(store: MemoryStore): LocalTool[] {
       annotations: { destructiveHint: true },
       handler: async (args) => {
         try {
-          return await memoryForget(store, args as ForgetArgs);
+          return await memoryForget(store, args as ForgetArgs, writes);
         } catch {
           return { text: "Hafıza yazılamadı.", isError: true };
         }
@@ -239,7 +277,7 @@ export function memoryTools(store: MemoryStore): LocalTool[] {
       },
       handler: async (args) => {
         try {
-          return await memoryNote(store, args as NoteArgs);
+          return await memoryNote(store, args as NoteArgs, writes);
         } catch {
           return { text: "Hafıza yazılamadı.", isError: true };
         }

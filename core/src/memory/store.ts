@@ -38,6 +38,10 @@
  *     (given ones and those read from index.json) are filtered the same way.
  *   - Paths are built only from the fixed TOPICS whitelist; ids are validated.
  *   - Log lines never contain entry texts.
+ *   - `readOnly` (role dev, docs/13 §7.7: the folder is the Pi's, in the
+ *     mirror): every write fails (`write_failed`), nothing is quarantined, and
+ *     a forget-pending.json is only honoured (its entries hidden), never
+ *     completed: the Pi completes it and the mirror brings the result.
  */
 import { randomBytes, createHash } from "node:crypto";
 import { stat, readFile, unlink } from "node:fs/promises";
@@ -88,6 +92,8 @@ export interface MemoryStoreOptions {
   retryDelaysMs?: readonly number[];
   /** Test seam: awaited after an op was applied and before its files are checked and written. */
   beforePersist?: () => Promise<void>;
+  /** Role dev: read only (see the module comment); the Core forwards writes to the Pi instead (dev-writes.ts). */
+  readOnly?: boolean;
 }
 
 export type WriteRejection =
@@ -391,7 +397,8 @@ function safeKeyword(k: string): boolean {
   return ok;
 }
 
-function safeKeywords(given: readonly string[] | undefined): string[] | undefined {
+/** The given keywords that pass the output filters (also used before a role-dev forward, memory/tools.ts). */
+export function safeKeywords(given: readonly string[] | undefined): string[] | undefined {
   return given?.filter((k) => typeof k === "string" && safeKeyword(k));
 }
 
@@ -601,6 +608,10 @@ export class MemoryStore {
         return;
       }
       this.setPendingMask(pending);
+      // Read only: the Pi completes it; until a restart its entries stay hidden here (once completed,
+      // the mirror's files no longer hold them anyway). A forget-pending.json that appears later is
+      // not seen before a restart.
+      if (this.opts.readOnly) return;
       // removeUnlocked reports a failed write as { ok: false } (it does not throw): retry before the next operation.
       const r = await this.removeUnlocked([], true, [], pending);
       if (r.ok) this.logger?.info("[shadow-core] memory: completed a pending forget");
@@ -647,6 +658,7 @@ export class MemoryStore {
   }
 
   private async write(path: string, data: string): Promise<void> {
+    if (this.opts.readOnly) throw new Error("memory store is read-only");
     await writeFileAtomic(path, data, {
       ...(this.opts.atomicFs ? { fs: this.opts.atomicFs } : {}),
       ...(this.opts.retryDelaysMs ? { retryDelaysMs: this.opts.retryDelaysMs } : {}),
