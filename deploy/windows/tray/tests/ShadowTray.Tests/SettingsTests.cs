@@ -200,6 +200,8 @@ public sealed class SettingsTests : IDisposable
 
     [Theory]
     [InlineData("0")]
+    [InlineData("900")]
+    [InlineData("1023")]
     [InlineData("70000")]
     [InlineData("abc")]
     public void Invalid_dev_core_port_falls_back_with_a_warning(string value)
@@ -208,6 +210,14 @@ public sealed class SettingsTests : IDisposable
         Assert.Equal(8710, s.DevCorePort);
         Assert.Contains(s.Warnings, w => w.Contains("SHADOW_DEV_CORE_PORT") && w.Contains("8710"));
         Assert.Empty(s.Problems);
+    }
+
+    [Fact]
+    public void Dev_core_port_1024_is_the_lowest_taken()
+    {
+        var s = TraySettings.Resolve(["--repo-root", _root], Env(("SHADOW_DEV_CORE_PORT", "1024")), _root);
+        Assert.Equal(1024, s.DevCorePort);
+        Assert.Empty(s.Warnings);
     }
 
     [Fact]

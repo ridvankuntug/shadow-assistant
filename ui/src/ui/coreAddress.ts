@@ -37,6 +37,11 @@ const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const MIN_TRAY_CORE_PORT = 1024;
 /** Longer than any valid value (`ws://localhost:65535/ws` is 23 characters). */
 const MAX_TRAY_CORE_LENGTH = 64;
+/**
+ * The only shape taken, checked on the raw text before parsing: the URL parser
+ * would otherwise turn `ws://@127.1:8710/x/../ws?` into an accepted address.
+ */
+const TRAY_CORE_SHAPE = /^ws:\/\/(localhost|127\.0\.0\.1|\[::1\]):([1-9]\d{3,4})\/ws$/;
 
 /**
  * The Core address the tray passed in the page's query (TRAY_CORE_PARAM), or
@@ -45,8 +50,10 @@ const MAX_TRAY_CORE_LENGTH = 64;
  * - a browser page (`web`) served over `http:` from a loopback host (the
  *   tray's UiServer, `npm run dev`); never on the Pi's https origin or Android;
  * - the parameter appears exactly once and is short;
- * - it parses as `ws://` (not wss/http) on localhost / 127.0.0.1 / [::1], with
- *   an explicit port 1024-65535, path `/ws`, no user info, query or fragment.
+ * - the raw text is exactly `ws://<localhost|127.0.0.1|[::1]>:<port>/ws`
+ *   (lower case, no user info, query, fragment or other path; checked before
+ *   parsing, so no parser normalisation can widen it), port 1024-65535, and it
+ *   parses to the same parts.
  * The value returned is rebuilt from the parsed parts, never the raw text.
  * It is used for this page only; the caller does not store it (App).
  */
@@ -64,7 +71,7 @@ export function trayCoreUrl(
   }
   if (values.length !== 1) return null;
   const raw = values[0];
-  if (raw.length === 0 || raw.length > MAX_TRAY_CORE_LENGTH) return null;
+  if (raw.length === 0 || raw.length > MAX_TRAY_CORE_LENGTH || !TRAY_CORE_SHAPE.test(raw)) return null;
   let url: URL;
   try {
     url = new URL(raw);

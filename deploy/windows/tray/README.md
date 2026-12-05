@@ -170,7 +170,7 @@ starts); a known one without its value keeps the Core from starting.
 The installer writes the resolved repo root and node path into the task's
 arguments. The development Core's port is `SHADOW_DEV_CORE_PORT` from the
 environment, else the repo-root `.env` (or `SHADOW_ENV_FILE`), else **8710**; an
-invalid value is logged as a warning and 8710 is used. `SHADOW_UI_PORT` (default
+invalid value (not a port 1024-65535) is logged as a warning and 8710 is used. `SHADOW_UI_PORT` (default
 8703) the same way. `CORE_HOST` / `CORE_PORT` are not read by the tray (they may
 still name the production Core this PC ran before T16.1).
 `SHADOW_REPO_ROOT`, `SHADOW_NODE_PATH` and `SHADOW_CORE_LOG_DIR` are read
@@ -206,7 +206,8 @@ the one rule to keep. If the port is taken, the Core stops with a `fatal:` line 
 its query: `http://localhost:8703/?core=ws%3A%2F%2F127.0.0.1%3A8710%2Fws` (with the
 default ports), so the address need not be typed in (plan 8.5). The UI takes `core`
 only on a page served over `http://` from localhost / 127.0.0.1 / [::1], and only as a
-`ws://` address on one of those hosts with a port 1024-65535 and the path `/ws`;
+`ws://` address written exactly as `ws://<host>:<port>/ws` with one of those hosts
+and a port 1024-65535 (the same range `SHADOW_DEV_CORE_PORT` accepts);
 anything else is ignored and the stored address (or the connect screen) is used as
 before. The passed address is used for that page only and never stored: the stored
 address changes only when you press "Bağlan" on the connect screen. The device token

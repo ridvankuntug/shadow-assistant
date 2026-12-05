@@ -71,7 +71,6 @@ describe("trayCoreUrl (the tray passes the development Core's address, plan 8.5)
     expect(trayCoreUrl("web", withCore("ws://127.0.0.1:8710/ws"))).toBe("ws://127.0.0.1:8710/ws");
     expect(trayCoreUrl("web", withCore("ws://localhost:8710/ws"))).toBe("ws://localhost:8710/ws");
     expect(trayCoreUrl("web", withCore("ws://[::1]:8710/ws"))).toBe("ws://[::1]:8710/ws");
-    expect(trayCoreUrl("web", withCore("ws://LOCALHOST:8710/ws"))).toBe("ws://localhost:8710/ws");
     expect(trayCoreUrl("web", withCore("ws://127.0.0.1:1024/ws"))).toBe("ws://127.0.0.1:1024/ws");
     expect(trayCoreUrl("web", withCore("ws://127.0.0.1:65535/ws"))).toBe("ws://127.0.0.1:65535/ws");
   });
@@ -106,6 +105,10 @@ describe("trayCoreUrl (the tray passes the development Core's address, plan 8.5)
       "ws://[fd00::1]:8710/ws",
       "ws://0.0.0.0:8710/ws",
       "ws://127.0.0.2:8710/ws",
+      "ws://127.1:8710/ws",
+      "ws://0x7f.0.0.1:8710/ws",
+      "ws://[0:0:0:0:0:0:0:1]:8710/ws",
+      "ws://LOCALHOST:8710/ws",
     ]) {
       expect(trayCoreUrl("web", withCore(value)), value).toBeNull();
     }
@@ -126,6 +129,17 @@ describe("trayCoreUrl (the tray passes the development Core's address, plan 8.5)
       "ws://127.0.0.1:8710/ws/",
       "ws://127.0.0.1:8710/ws?x=1",
       "ws://127.0.0.1:8710/ws#x",
+      "ws://127.0.0.1:8710/ws?",
+      "ws://127.0.0.1:8710/ws#",
+      "ws://@127.0.0.1:8710/ws",
+      "ws://:@127.0.0.1:8710/ws",
+      "ws://127.0.0.1:8710/other/../ws",
+      "ws://127.0.0.1:8710/./ws",
+      "ws://127.0.0.1:8710/%77s",
+      "ws://127.0.0.1:08710/ws",
+      " ws://127.0.0.1:8710/ws",
+      "ws://127.0.0.1:8710/ws ",
+      "WS://127.0.0.1:8710/ws",
       "ws://127.0.0.1/ws",
       "ws://127.0.0.1:80/ws",
       "ws://127.0.0.1:1023/ws",

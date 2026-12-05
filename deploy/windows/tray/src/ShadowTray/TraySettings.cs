@@ -17,6 +17,8 @@ public sealed record TraySettings
     public const int DefaultUiPort = 8703;
     /// <summary>Setting of <see cref="DevCorePort"/> (environment, then <c>.env</c>).</summary>
     public const string DevCorePortKey = "SHADOW_DEV_CORE_PORT";
+    /// <summary>Lowest <see cref="DevCorePort"/>; lower values fall back to <see cref="DefaultDevCorePort"/> with a warning.</summary>
+    public const int MinDevCorePort = 1024;
 
     public required string? RepoRoot { get; init; }
     public required string? NodePath { get; init; }
@@ -135,10 +137,12 @@ public sealed record TraySettings
         // The development Core's port (T21.6): its own setting, never CORE_PORT, which .env may still
         // set for the Core this PC ran before T16.1 (production port).
         var devPortValue = Setting(DevCorePortKey);
-        var devPort = ParsePort(devPortValue, DefaultDevCorePort);
+        // 1024-65535: the range the development UI accepts for the address the tray passes it
+        // (UiServer.DevUiUrl, ui/src/ui/coreAddress.ts), so the Core and its UI use the same port.
+        var devPort = ParsePort(devPortValue, -1) is var p and >= MinDevCorePort ? p : DefaultDevCorePort;
         var warnings = new List<string>(parsed.Warnings);
-        if (devPortValue is not null && ParsePort(devPortValue, -1) == -1)
-            warnings.Add($"{DevCorePortKey} is not a port 1-65535; the development Core uses {DefaultDevCorePort}");
+        if (devPortValue is not null && devPort != ParsePort(devPortValue, -1))
+            warnings.Add($"{DevCorePortKey} is not a port {MinDevCorePort}-65535; the development Core uses {DefaultDevCorePort}");
         var uiPort = ParsePort(Setting("SHADOW_UI_PORT"), DefaultUiPort);
         var piUi = ParsePiUiUrl(Setting(PiUiUrlKey), out var piUiProblem);
         // The mirror target reads its settings the same way (environment, then .env; docs/13 §7.5).
