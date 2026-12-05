@@ -490,6 +490,23 @@ public sealed class TrayIntegrationTests : IAsyncDisposable
         _events.Raise(new SessionChange(6, MySession));
         await Wait.UntilAsync(() => _sockets.Count == 5 && !_sockets[4].Sent.IsEmpty, "hello to the Pi after sign-out");
         Assert.Equal(new Uri("ws://192.0.2.10:8700/agent"), _sockets[4].ConnectedTo);
-        Assert.True(IsState(Frames(_sockets[4], "agent_hello").Single().GetProperty("state"), "none", false));
+        // The sign-out drops the tray's pipe first, and the tray leaving may already start the
+        // return before the session is read again: the hello then still says "active", and the
+        // agent_state that follows it says "none" (docs/13 §1.6, every change is published). What
+        // the Pi ends up with is "none" either way.
+        await Wait.UntilAsync(() => LastReportedState(_sockets[4]) is { } last && IsState(last, "none", false), "Pi told the session ended");
+    }
+
+    /// <summary>The latest PC report on <paramref name="s"/>: the last agent_state, else the hello's state.</summary>
+    private static JsonElement? LastReportedState(FakeSocket s)
+    {
+        JsonElement? last = null;
+        foreach (var frame in s.Sent.Select(t => JsonDocument.Parse(t).RootElement))
+        {
+            var type = frame.GetProperty("type").GetString();
+            if (type == "agent_hello") last = frame.GetProperty("state");
+            else if (type == "agent_state") last = frame;
+        }
+        return last;
     }
 }

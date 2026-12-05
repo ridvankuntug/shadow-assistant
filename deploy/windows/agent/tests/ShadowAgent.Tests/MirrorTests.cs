@@ -647,7 +647,13 @@ public sealed class MirrorTests : IAsyncDisposable
         _core.Set("data", "b.json", Text("b"));
         _target.HoldAcks = true;
         var s = await StartAsync();
+        // As above: the tray seeing the final put does not mean the service's write returned.
+        // Wait for that, so the channel drops while the ack is awaited, not while the put is
+        // still being written.
+        var written = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _worker.Tray!.MirrorWritten = m => { if (m is PipeMirrorPut { Final: true }) written.TrySetResult(); };
         var tray = await AttachAsync();
+        await written.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await Wait.UntilAsync(() => Of<PipeMirrorPut>(tray).Any(p => p.Final), "final put");
         var toTray = MirrorMessages(tray);
         var toCore = _core.Requests.Count;
