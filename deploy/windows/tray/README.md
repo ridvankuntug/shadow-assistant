@@ -165,10 +165,11 @@ starts); a known one without its value keeps the Core from starting.
 | `--log-dir <dir>` | `SHADOW_CORE_LOG_DIR` | `%LOCALAPPDATA%\ShadowAssistant\logs` |
 
 The installer writes the resolved repo root and node path into the task's
-arguments. The Core address is read like the Core reads it: `CORE_HOST` /
-`CORE_PORT` from the environment, else the repo-root `.env` (or
-`SHADOW_ENV_FILE`), else `127.0.0.1:8700`; a wildcard bind address
-(`0.0.0.0`, `::`) means loopback. `SHADOW_UI_PORT` (default 8703) the same way.
+arguments. The development Core's port is `SHADOW_DEV_CORE_PORT` from the
+environment, else the repo-root `.env` (or `SHADOW_ENV_FILE`), else **8710**; an
+invalid value is logged as a warning and 8710 is used. `SHADOW_UI_PORT` (default
+8703) the same way. `CORE_HOST` / `CORE_PORT` are not read by the tray (they may
+still name the production Core this PC ran before T16.1).
 `SHADOW_REPO_ROOT`, `SHADOW_NODE_PATH` and `SHADOW_CORE_LOG_DIR` are read
 from the environment only, never from `.env` (see `.env.example`).
 
@@ -179,9 +180,22 @@ Read the same way (environment, else `.env`):
 | `SHADOW_PI_UI_URL` | The Pi's UI for "Arayüzü aç" and the count items, e.g. `https://pi.example:8443/`. Only an absolute `https://` address with a host, without user info or `#fragment`; anything else disables the items (status line and log say why). |
 | `SHADOW_MIRROR_TARGET` | Mirror target `rehearsal` (default) or `live` (docs/13 §7.5, changed by hand in T23.2). |
 
-The development Core's address (`CORE_HOST` / `CORE_PORT`) must be the port the
-service's `agent.json` `dev.port` names, or the service cannot reach it after the
-switch (it then returns to the Pi after 60 s, `dev_unreachable`).
+The tray starts the development Core with `SHADOW_ROLE=dev`, `CORE_HOST=127.0.0.1`
+and `CORE_PORT=<SHADOW_DEV_CORE_PORT>` in its process environment (they win over
+`.env`; the "starting Core" log line lists them). The Core then marks its log lines,
+its UI ("dev" band) and its own notifications with "[dev]" and speaks no urgent
+notification (docs/13 §7.7, T21.1, T21.7).
+
+The service's `agent.json` `dev.port` must be the same number as
+`SHADOW_DEV_CORE_PORT` (8710 unless you change both), or the service cannot reach
+the development Core after the switch (it then returns to the Pi after 60 s,
+`dev_unreachable`). The tray cannot read `agent.json` (docs/13 §8.3), so this is
+the one rule to keep. If the port is taken, the Core stops with a `fatal:` line in
+`core.log` naming the address and the setting (T21.6).
+
+The development UI (`http://localhost:8703/`) connects to the development Core at
+`ws://localhost:8710/ws` (with the default port): enter that address once on its
+connect screen; it is kept for that page.
 
 ### Decisions taken for T16.1 / T16.4 (team lead, 2026-12-05)
 

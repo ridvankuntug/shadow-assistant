@@ -2626,6 +2626,13 @@ export interface NotificationCenterOptions {
    */
   urgentSpeech?: boolean;
   /**
+   * Put in front of every title sent to clients (T21.1: `[dev] ` in role dev, docs/13 §7.7),
+   * unless the title already starts with it. Default none. Presentation only: the store keeps
+   * the producer's title, so a producer comparing its open items with the store (e.g. after a
+   * restart) sees its own text.
+   */
+  titlePrefix?: string;
+  /**
    * "Tekrar gösterme" records (T7.w.11.7, docs/09). Absent: no suppression (the
    * `suppress` action then deletes like `delete` and records nothing).
    */
@@ -2729,6 +2736,14 @@ export class NotificationCenter {
 
   constructor(private readonly o: NotificationCenterOptions) {}
 
+  /** The wire form of `item`, with `titlePrefix` in front of its title (not twice). */
+  private info(item: NotificationItem): NotificationInfo {
+    const info = notificationInfo(item);
+    const prefix = this.o.titlePrefix;
+    if (!prefix || info.title.startsWith(prefix.trim())) return info;
+    return { ...info, title: prefix + info.title };
+  }
+
   /** Unread items after the last change (sync, for /health `inbox`); `refresh()` once at startup. */
   get unread(): number {
     return this.lastUnread;
@@ -2789,7 +2804,7 @@ export class NotificationCenter {
       const speaker = speak ? this.speaker() : undefined;
       if (speak && !speaker) this.pendingSpeech.add(r.item.id);
       else if (speaker) this.pendingSpeech.delete(r.item.id); // spoken now; an older pending entry is used up
-      this.broadcast({ type: "notification", item: notificationInfo(r.item) }, speaker);
+      this.broadcast({ type: "notification", item: this.info(r.item) }, speaker);
       await this.recount();
       return r;
     });
@@ -2839,7 +2854,7 @@ export class NotificationCenter {
         if (!this.listeners.has(listener) || !this.canSpeak(listener)) return;
         if (!this.pendingSpeech.delete(id)) continue;
         if (!item || suppressed || item.urgency !== "urgent" || item.readAt !== null) continue;
-        safe(() => listener.deliver({ type: "notification", item: notificationInfo(item), speak: true }), undefined);
+        safe(() => listener.deliver({ type: "notification", item: this.info(item), speak: true }), undefined);
       }
       await this.settle();
     }).catch(() => {});
@@ -2859,7 +2874,7 @@ export class NotificationCenter {
   /** All items (most recently updated first) and the unread count. */
   list(): Promise<{ items: NotificationInfo[]; unread: number }> {
     return this.serial(async () => {
-      const items = await this.o.store.list(notificationInfo);
+      const items = await this.o.store.list((i) => this.info(i));
       const unread = items.filter((i) => i.readAt === null).length;
       // The file was read: this is the current count (also after an unreadable spell).
       this.lastUnread = unread;
@@ -2926,7 +2941,7 @@ export class NotificationCenter {
     // Read on any device cancels pending speech; marking it unread again does not bring it back.
     if (action === "read") this.pendingSpeech.delete(notificationId);
     if (after.readAt !== before.readAt) {
-      this.broadcast({ type: "notification", item: notificationInfo(after) });
+      this.broadcast({ type: "notification", item: this.info(after) });
       await this.recount();
     }
     return { ok: true };

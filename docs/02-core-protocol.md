@@ -126,7 +126,7 @@ the client protocol above.
 
 | Frame | Meaning |
 |---|---|
-| `{"type":"welcome","protocol":1,"sessionId":"…","device":"browser","features"?:["speech_stream","usage_limit","memory","dev","notifications","notifications_suppress","ha_urgency_feedback","pc_permissions","names","rehearsal","pc_status"],"version"?:"0.2.61","warnings"?:["version_base"]}` | Authenticated. `features`: see *Features* (`memory` only while memory is enabled, `rehearsal` only while CORE_REHEARSAL is on, `pc_status` only while the agent channel is configured). `version`, `warnings`: see *Protocol versioning* (T12.3). |
+| `{"type":"welcome","protocol":1,"sessionId":"…","device":"browser","features"?:["speech_stream","usage_limit","memory","dev","notifications","notifications_suppress","ha_urgency_feedback","pc_permissions","names","rehearsal","dev_core","pc_status"],"version"?:"0.2.61","warnings"?:["version_base"]}` | Authenticated. `features`: see *Features* (`memory` only while memory is enabled, `rehearsal` only while CORE_REHEARSAL is on, `dev_core` only in role dev, `pc_status` only while the agent channel is configured). `version`, `warnings`: see *Protocol versioning* (T12.3). |
 | `{"type":"state","state":"idle"\|"thinking"\|"awaiting_confirm"}` | Server-side state. `listening` and `speaking` are client-local states. |
 | `{"type":"transcript","id":"t2","text":"…"}` | Result of speech-to-text for an `audio` frame. |
 | `{"type":"assistant_delta","id":"t1","text":"<chunk>"}` | Streaming answer chunk. |
@@ -174,6 +174,7 @@ The protocol number stays 1.
 | `pc_permissions` | The PC permission list (T17.2, docs/11 D3): `pc_permissions_list` / `pc_permission_set` / `pc_permissions_seen` are answered and `pc_permissions_count` is sent. Without it clients hide the İzinler page and its count. |
 | `names` | Confirmed device names (T4.4b, docs/14 Decisions 6-8): `names_list` / `names_delete` are answered with `names`. Without it clients hide the "Cihaz adları" panel. (`confirm_request.remember` needs no feature: it is optional and old clients ignore it.) |
 | `rehearsal` | The Core runs in rehearsal mode (T11.5, CORE_REHEARSAL on): its notification producers are not started (except the Claude login check, T20) and urgent notifications are not spoken; the inbox still works. Clients show a "prova" band while it is listed. Old clients ignore it. |
+| `dev_core` | The Core is the development Core (T21.1, docs/13 §7.7, `SHADOW_ROLE=dev`): its log lines and its own notification titles carry `[dev] ` and urgent notifications are not spoken. Clients show a "dev" band while it is listed. Not the same as `dev` (the Development tab). Old clients ignore it. |
 | `pc_status` | The Core sends the PC state as `pc` frames (T13.4, docs/13 §2.4). Listed only while the agent channel `/agent` is configured (CORE_AGENT_TOKEN + CORE_AGENT_SOURCE); without it the Core cannot know the PC state and sends no `pc` frame. See *PC state*. |
 
 Old clients ignore `features`. A Core sends `speech_chunk` only after the

@@ -84,7 +84,7 @@ public sealed class TrayApp : ApplicationContext
             _log.Info($"warning: {TraySettings.PiUiUrlKey} is not set or not an https:// address; 'Arayüzü aç' is disabled");
 
         if (settings.NodePath is not null && settings.CoreEntry is not null && settings.RepoRoot is not null)
-            _launcher = new NodeLauncher(settings.NodePath, settings.CoreEntry, settings.RepoRoot, _log.Info);
+            _launcher = new NodeLauncher(settings.NodePath, settings.CoreEntry, settings.RepoRoot, _log.Info, settings.DevCoreEnvironment);
         _probe = new HttpCoreHealthProbe(settings.CoreBaseUrl);
         _supervisor = new CoreSupervisor(_launcher ?? (ICoreLauncher)new MissingLauncher(), RestartPolicy.Default, _log,
             settings.StartProblems, _probe);

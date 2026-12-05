@@ -9,14 +9,38 @@ namespace ShadowTray;
 /// </summary>
 public sealed record TraySettings
 {
-    public const int DefaultCorePort = 8700;
+    /// <summary>
+    /// The development Core's port (T21.6, docs/13 §7.7): not the production Core's 8700, and the
+    /// value the service's <c>agent.json</c> <c>dev.port</c> must name (the tray cannot read that file, §8.3).
+    /// </summary>
+    public const int DefaultDevCorePort = 8710;
     public const int DefaultUiPort = 8703;
+    /// <summary>Setting of <see cref="DevCorePort"/> (environment, then <c>.env</c>).</summary>
+    public const string DevCorePortKey = "SHADOW_DEV_CORE_PORT";
 
     public required string? RepoRoot { get; init; }
     public required string? NodePath { get; init; }
     public required string LogDir { get; init; }
-    /// <summary>Base URL of the Core's HTTP endpoint, e.g. http://127.0.0.1:8700.</summary>
+    /// <summary>Base URL of the development Core's HTTP endpoint, http://127.0.0.1:&lt;<see cref="DevCorePort"/>&gt;.</summary>
     public required Uri CoreBaseUrl { get; init; }
+    /// <summary>
+    /// The development Core's port on loopback (<c>SHADOW_DEV_CORE_PORT</c>, default
+    /// <see cref="DefaultDevCorePort"/>). The tray starts the Core with it (<see cref="DevCoreEnvironment"/>);
+    /// <c>CORE_HOST</c> / <c>CORE_PORT</c> in <c>.env</c> are not used for the development Core.
+    /// </summary>
+    public int DevCorePort { get; init; } = DefaultDevCorePort;
+
+    /// <summary>
+    /// Variables set for the development Core process on top of the tray's environment (they win
+    /// over <c>.env</c>, which the Core loads without overriding): role dev (T21.1), loopback only,
+    /// and <see cref="DevCorePort"/>, the port the service connects to (<c>agent.json</c> <c>dev.port</c>).
+    /// </summary>
+    public IReadOnlyDictionary<string, string> DevCoreEnvironment => new Dictionary<string, string>
+    {
+        ["SHADOW_ROLE"] = "dev",
+        ["CORE_HOST"] = "127.0.0.1",
+        ["CORE_PORT"] = DevCorePort.ToString(CultureInfo.InvariantCulture),
+    };
     public required int UiPort { get; init; }
     /// <summary>
     /// The Pi's UI (<c>SHADOW_PI_UI_URL</c>, e.g. <c>https://pi.example:8443/</c>) that "Arayüzü aç"
@@ -79,8 +103,13 @@ public sealed record TraySettings
         var dotEnv = envFile is null ? new Dictionary<string, string>() : DotEnv.Load(envFile);
         string? Setting(string key) => FirstNonEmpty(getEnv(key), dotEnv.GetValueOrDefault(key));
 
-        var corePort = ParsePort(Setting("CORE_PORT"), DefaultCorePort);
-        var coreHost = ClientHost(Setting("CORE_HOST"));
+        // The development Core's port (T21.6): its own setting, never CORE_PORT, which .env may still
+        // set for the Core this PC ran before T16.1 (production port).
+        var devPortValue = Setting(DevCorePortKey);
+        var devPort = ParsePort(devPortValue, DefaultDevCorePort);
+        var warnings = new List<string>(parsed.Warnings);
+        if (devPortValue is not null && ParsePort(devPortValue, -1) == -1)
+            warnings.Add($"{DevCorePortKey} is not a port 1-65535; the development Core uses {DefaultDevCorePort}");
         var uiPort = ParsePort(Setting("SHADOW_UI_PORT"), DefaultUiPort);
         var piUi = ParsePiUiUrl(Setting(PiUiUrlKey), out var piUiProblem);
 
@@ -89,12 +118,13 @@ public sealed record TraySettings
             RepoRoot = repoRoot,
             NodePath = nodePath,
             LogDir = logDir,
-            CoreBaseUrl = new UriBuilder("http", coreHost, corePort).Uri,
+            CoreBaseUrl = new UriBuilder("http", "127.0.0.1", devPort).Uri,
+            DevCorePort = devPort,
             UiPort = uiPort,
             PiUiUrl = piUi,
             PiUiProblem = piUiProblem,
             Problems = problems,
-            Warnings = parsed.Warnings,
+            Warnings = warnings,
             EnvFile = envFile,
         };
     }
@@ -174,17 +204,6 @@ public sealed record TraySettings
     /// <summary>Port 1-65535 or the default (the Core refuses invalid values; the tray just falls back).</summary>
     public static int ParsePort(string? value, int fallback) =>
         int.TryParse(value?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var p) && p is > 0 and <= 65535 ? p : fallback;
-
-    /// <summary>
-    /// Address to reach the Core from this machine: a wildcard bind address
-    /// (0.0.0.0 / ::) or an empty value means loopback.
-    /// </summary>
-    public static string ClientHost(string? coreHost)
-    {
-        var h = coreHost?.Trim();
-        if (string.IsNullOrEmpty(h) || h == "0.0.0.0" || h == "::" || h == "[::]") return "127.0.0.1";
-        return h.StartsWith('[') ? h.Trim('[', ']') : h;
-    }
 
     private static string? FirstNonEmpty(params string?[] values) =>
         values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v))?.Trim();

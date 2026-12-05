@@ -133,6 +133,8 @@ export type CoreFeature =
   | "names"
   /** T11.5: the Core runs in rehearsal mode (notification producers and urgent speech off): the UI shows the "prova" band. */
   | "rehearsal"
+  /** T21.1: the Core is the development Core (SHADOW_ROLE=dev): the UI shows the "GELİŞTİRME" band. */
+  | "dev_core"
   /** T13.4: the Core sends the PC state as `pc` frames (docs/02 *PC state*). */
   | "pc_status";
 export type WelcomeMessage = {

@@ -160,11 +160,33 @@ export interface CoreServer {
 export const PLAIN_UPGRADE_PATHS: ReadonlySet<string> = new Set(["/ws"]);
 export const TLS_UPGRADE_PATHS: ReadonlySet<string> = new Set(["/ws"]);
 
-function listenOn(server: Server, port: number, host: string): Promise<{ port: number }> {
+/**
+ * T21.6: the error for a listener whose address is taken (EADDRINUSE), naming the address, the
+ * likely cause and the setting to change. `setting` is the variable that sets this listener's port.
+ * Other listen errors are returned as they are. The Core's `main` logs the message as `fatal:`
+ * and exits with code 1 (nothing has been served yet).
+ */
+export function listenError(err: unknown, host: string, port: number, setting: string): unknown {
+  if ((err as NodeJS.ErrnoException | undefined)?.code !== "EADDRINUSE") return err;
+  const address = host.includes(":") ? `[${host}]:${port}` : `${host}:${port}`;
+  const e = new Error(
+    `cannot listen on ${address}: the address is already in use (EADDRINUSE). Most likely another Shadow Core is ` +
+      `already running there (a second development Core, or one started by hand or by run-core.ps1); ` +
+      `stop it, or set another port with ${setting}.`,
+    { cause: err },
+  );
+  return Object.assign(e, { code: "EADDRINUSE" });
+}
+
+/** The port setting named by `listenError` for the plain listeners. */
+const PLAIN_PORT_SETTING = "CORE_PORT (the tray's development Core: SHADOW_DEV_CORE_PORT, the same as agent.json dev.port)";
+
+function listenOn(server: Server, port: number, host: string, setting = PLAIN_PORT_SETTING): Promise<{ port: number }> {
   return new Promise((resolve, reject) => {
-    server.once("error", reject);
+    const onError = (err: unknown): void => reject(listenError(err, host, port, setting));
+    server.once("error", onError);
     server.listen(port, host, () => {
-      server.off("error", reject);
+      server.off("error", onError);
       const addr = server.address();
       resolve({ port: typeof addr === "object" && addr ? addr.port : port });
     });
@@ -585,7 +607,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
         else onUpgrade(req, socket, head, TLS_UPGRADE_PATHS, bound.origins);
       });
       servers.push(server);
-      const { port } = await listenOn(server, t.port, t.host);
+      const { port } = await listenOn(server, t.port, t.host, "CORE_TLS_PORT");
       const origins = tlsOrigins(t.host, port, t.hostname);
       bound.origins = origins;
       return { port, origin: origins[0] as string, origins: [...origins] };

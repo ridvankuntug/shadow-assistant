@@ -533,6 +533,14 @@ export function rehearsalBand(s: AssistantState): boolean {
 }
 
 /**
+ * The "dev" band (T21.1, docs/13 §7.7): connected to the development Core (`dev_core`).
+ * A welcome without it (e.g. after reconnecting to the Pi Core) removes it.
+ */
+export function devCoreBand(s: AssistantState): boolean {
+  return s.connection.status === "connected" && hasFeature(s, "dev_core");
+}
+
+/**
  * The version band (T12.3, docs/13 §6.1 M3): connected to a Core that flagged
  * `version_base` (another X.Y than this client). A welcome without it removes it.
  */

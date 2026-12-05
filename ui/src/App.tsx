@@ -18,6 +18,7 @@ import {
   pcPermissionsBadgeCount,
   pcBand,
   rehearsalBand,
+  devCoreBand,
   versionBaseBand,
 } from "./assistant/state.ts";
 import type { AssistantController } from "./assistant/controller.ts";
@@ -56,6 +57,7 @@ import {
   pcPermissionsUnseenText,
   PC_BAND_TEXT,
   REHEARSAL_BAND,
+  DEV_CORE_BAND,
   resolvedText,
   versionBaseBandText,
 } from "./ui/strings.ts";
@@ -425,6 +427,8 @@ export default function App({ adapter, controller }: Props) {
       <section className="chat" aria-label="Konuşma">
         {/* Rehearsal Core (T11.5): stays while connected to it, goes with a welcome without `rehearsal`. */}
         {rehearsalBand(state) && <Band>{REHEARSAL_BAND}</Band>}
+        {/* Development Core (T21.1): stays while connected to it, goes with a welcome without `dev_core`. */}
+        {devCoreBand(state) && <Band>{DEV_CORE_BAND}</Band>}
         {/* Another X.Y than the Core (T12.3): informs only, the connection stays; a welcome without `version_base` removes it. */}
         {versionBaseBand(state) && <Band>{versionBaseBandText(controller.clientVersion, state.coreVersion)}</Band>}
         {/* The PC state (T13.4): off / no session / development mode; nothing in `full` or before the first `pc` frame. */}

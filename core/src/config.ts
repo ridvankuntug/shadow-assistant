@@ -9,6 +9,7 @@ import { DEFAULT_HEALTH_INTERVAL_MS, DEFAULT_HEALTH_TIMEOUT_MS } from "./health.
 import { DEFAULT_QUIET_HOURS, type QuietHours } from "./notifications.js";
 import { DEFAULT_CONFIRM_TIMEOUT_MS } from "./permissions.js";
 import { EMPTY_LEXICON, parsePronunciations, type Lexicon } from "./pronunciation.js";
+import { parseRole, type CoreRole } from "./role.js";
 import { loadRouterFile, type CompiledRouterConfig } from "./router-config.js";
 import type { TierModels } from "./router.js";
 import { findService, loadServicesFile, type ServiceDef, type ServicesConfig } from "./services.js";
@@ -71,6 +72,10 @@ export interface CoreConfig {
    * is spoken; the inbox itself keeps working. See `parseRehearsal`.
    */
   rehearsal: boolean;
+  /** SHADOW_ROLE (T21.1, docs/13 §7.7): `dev` for the development Core, else `prod`. See `parseRole`. */
+  role: CoreRole;
+  /** Set when SHADOW_ROLE was invalid and `prod` is used; the Core logs it at startup. */
+  roleWarning?: string;
 }
 
 export interface MemoryConfig {
@@ -272,6 +277,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CoreConfig {
   };
   const parsedQuiet = parseQuietHours(env.CORE_QUIET_HOURS);
   const quiet = { quietHours: parsedQuiet.quietHours, ...(parsedQuiet.warning ? { quietHoursWarning: parsedQuiet.warning } : {}) };
+  const parsedRole = parseRole(env.SHADOW_ROLE);
 
   return {
     host: env.CORE_HOST?.trim() || "127.0.0.1",
@@ -314,6 +320,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CoreConfig {
     pcPermissionDevices: parseDeviceList(env.CORE_PC_PERMISSION_DEVICES),
     ...quiet,
     rehearsal: parseRehearsal(env.CORE_REHEARSAL),
+    role: parsedRole.role,
+    ...(parsedRole.warning ? { roleWarning: parsedRole.warning } : {}),
   };
 }
 

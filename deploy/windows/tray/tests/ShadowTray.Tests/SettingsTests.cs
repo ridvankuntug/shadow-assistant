@@ -37,7 +37,8 @@ public sealed class SettingsTests : IDisposable
         Assert.Equal(Path.Combine(_root, "core", "dist", "index.js"), s.CoreEntry);
         Assert.Equal(Path.Combine(_root, "bin", "node.exe"), s.NodePath);
         Assert.Equal(Path.Combine(_root, "lad", "ShadowAssistant", "logs"), s.LogDir);
-        Assert.Equal(new Uri("http://127.0.0.1:8700/"), s.CoreBaseUrl);
+        Assert.Equal(new Uri("http://127.0.0.1:8710/"), s.CoreBaseUrl);
+        Assert.Equal(8710, s.DevCorePort);
         Assert.Equal(8703, s.UiPort);
     }
 
@@ -103,23 +104,65 @@ public sealed class SettingsTests : IDisposable
     }
 
     [Fact]
-    public void Core_and_ui_addresses_come_from_dotenv_with_environment_winning()
+    public void Dev_core_and_ui_ports_come_from_dotenv_with_environment_winning()
     {
-        File.WriteAllText(Path.Combine(_root, ".env"), "CORE_HOST=0.0.0.0\nCORE_PORT=9800\nSHADOW_UI_PORT=9803\n");
+        File.WriteAllText(Path.Combine(_root, ".env"), "SHADOW_DEV_CORE_PORT=9810\nSHADOW_UI_PORT=9803\n");
         var s = TraySettings.Resolve(["--repo-root", _root], Env(), _root);
-        Assert.Equal(new Uri("http://127.0.0.1:9800/"), s.CoreBaseUrl);
+        Assert.Equal(new Uri("http://127.0.0.1:9810/"), s.CoreBaseUrl);
+        Assert.Equal(9810, s.DevCorePort);
         Assert.Equal(9803, s.UiPort);
 
-        var s2 = TraySettings.Resolve(["--repo-root", _root], Env(("CORE_PORT", "9900")), _root);
-        Assert.Equal(9900, s2.CoreBaseUrl.Port);
+        var s2 = TraySettings.Resolve(["--repo-root", _root], Env(("SHADOW_DEV_CORE_PORT", "9910")), _root);
+        Assert.Equal(9910, s2.CoreBaseUrl.Port);
+        Assert.Equal(9910, s2.DevCorePort);
+    }
+
+    [Fact]
+    public void Production_core_host_and_port_are_not_used_for_the_development_core()
+    {
+        // T21.6: a .env still naming the PC Core of before T16.1 (8700, a LAN address) must not move the development Core there.
+        File.WriteAllText(Path.Combine(_root, ".env"), "CORE_HOST=192.0.2.5\nCORE_PORT=8700\n");
+        var s = TraySettings.Resolve(["--repo-root", _root], Env(("CORE_PORT", "8700")), _root);
+        Assert.Equal(new Uri("http://127.0.0.1:8710/"), s.CoreBaseUrl);
+        Assert.Equal("8710", s.DevCoreEnvironment["CORE_PORT"]);
+        Assert.Empty(s.Warnings);
+    }
+
+    [Fact]
+    public void Development_core_environment_sets_role_dev_loopback_and_the_dev_port()
+    {
+        var s = TraySettings.Resolve(["--repo-root", _root], Env(("SHADOW_DEV_CORE_PORT", "9811")), _root);
+        Assert.Equal(
+            new Dictionary<string, string> { ["SHADOW_ROLE"] = "dev", ["CORE_HOST"] = "127.0.0.1", ["CORE_PORT"] = "9811" },
+            s.DevCoreEnvironment);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("70000")]
+    [InlineData("abc")]
+    public void Invalid_dev_core_port_falls_back_with_a_warning(string value)
+    {
+        var s = TraySettings.Resolve(["--repo-root", _root], Env(("SHADOW_DEV_CORE_PORT", value)), _root);
+        Assert.Equal(8710, s.DevCorePort);
+        Assert.Contains(s.Warnings, w => w.Contains("SHADOW_DEV_CORE_PORT") && w.Contains("8710"));
+        Assert.Empty(s.Problems);
+    }
+
+    [Fact]
+    public void A_valid_dev_core_port_with_spaces_or_a_leading_zero_is_no_warning()
+    {
+        var s = TraySettings.Resolve(["--repo-root", _root], Env(("SHADOW_DEV_CORE_PORT", " 08711 ")), _root);
+        Assert.Equal(8711, s.DevCorePort);
+        Assert.Empty(s.Warnings);
     }
 
     [Fact]
     public void Shadow_env_file_replaces_the_repo_env()
     {
         var alt = Path.Combine(_root, "alt.env");
-        File.WriteAllText(alt, "CORE_PORT=9123\n");
-        File.WriteAllText(Path.Combine(_root, ".env"), "CORE_PORT=9800\n");
+        File.WriteAllText(alt, "SHADOW_DEV_CORE_PORT=9123\n");
+        File.WriteAllText(Path.Combine(_root, ".env"), "SHADOW_DEV_CORE_PORT=9800\n");
         var s = TraySettings.Resolve(["--repo-root", _root], Env(("SHADOW_ENV_FILE", alt)), _root);
         Assert.Equal(9123, s.CoreBaseUrl.Port);
         Assert.Equal(alt, s.EnvFile);
@@ -136,27 +179,6 @@ public sealed class SettingsTests : IDisposable
     public void Ports_fall_back_to_the_default(string? value, int expected)
     {
         Assert.Equal(expected, TraySettings.ParsePort(value, 8700));
-    }
-
-    [Theory]
-    [InlineData(null, "127.0.0.1")]
-    [InlineData("", "127.0.0.1")]
-    [InlineData("0.0.0.0", "127.0.0.1")]
-    [InlineData("::", "127.0.0.1")]
-    [InlineData("127.0.0.1", "127.0.0.1")]
-    [InlineData("localhost", "localhost")]
-    [InlineData("[::1]", "::1")]
-    public void Wildcard_bind_addresses_map_to_loopback(string? host, string expected)
-    {
-        Assert.Equal(expected, TraySettings.ClientHost(host));
-    }
-
-    [Fact]
-    public void Ipv6_loopback_builds_a_valid_url()
-    {
-        File.WriteAllText(Path.Combine(_root, ".env"), "CORE_HOST=::1\n");
-        var s = TraySettings.Resolve(["--repo-root", _root], Env(), _root);
-        Assert.Equal("http://[::1]:8700/", s.CoreBaseUrl.ToString());
     }
 
     // --- Pi UI address (T16.1) ---------------------------------------------

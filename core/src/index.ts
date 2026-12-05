@@ -44,6 +44,7 @@ import { PcStateTracker } from "./pc-state.js";
 import { pcToolAvailability } from "./pc/tool-availability.js";
 import { checkRouterServices } from "./router-config.js";
 import { rehearsalFeatures, startNotificationProducers } from "./rehearsal.js";
+import { prefixLines, roleFeatures, roleLogPrefix, roleNotificationTitlePrefix, urgentSpeechEnabled } from "./role.js";
 import { PassthroughRouter, TieredRouter, type Router, type TieredRouterOptions } from "./router.js";
 import type { ProtocolFeature } from "./protocol.js";
 import { createCoreServer } from "./server.js";
@@ -54,9 +55,12 @@ import { UsageLog } from "./usage-log.js";
 import { VaultReader, vaultTools } from "./vault.js";
 import { readCoreVersion } from "./version.js";
 
+/** `[dev] ` in role dev (T21.1), set once the config is read; lines before that have none. */
+let logPrefix = "";
+const prefixed = (m: string): string => prefixLines(logPrefix, m);
 const logger: Logger = {
-  info: (m) => console.log(m),
-  warn: (m) => console.warn(m),
+  info: (m) => console.log(prefixed(m)),
+  warn: (m) => console.warn(prefixed(m)),
 };
 
 /**
@@ -126,6 +130,8 @@ export async function main(): Promise<void> {
     logger.info(`[shadow-core] credentials: ${creds.loaded.length > 0 ? creds.loaded.join(", ") : "none"} from CREDENTIALS_DIRECTORY`);
   }
   const cfg = loadConfig(env);
+  logPrefix = roleLogPrefix(cfg.role);
+  if (cfg.roleWarning) logger.warn(`[shadow-core] ${cfg.roleWarning}`);
   // Extra plain addresses and the TLS listener (T11.6); refuses a partial or invalid setting before anything starts.
   const listeners = loadListenerConfig(env, { host: cfg.host, port: cfg.port, credentialsDir: creds.dir, repoRoot: REPO_ROOT });
   // The TLS key credential is read by loadListenerConfig, not by credentials.ts.
@@ -172,7 +178,7 @@ export async function main(): Promise<void> {
 
   const systemPrompt = readFileSync(cfg.systemPromptFile, "utf8");
   const escalationPrompt = readFileSync(join(cfg.systemPromptFile, "..", "tier1.md"), "utf8");
-  const log = new ConversationLog(cfg.dataDir);
+  const log = new ConversationLog(cfg.dataDir, undefined, (m) => logger.warn(m));
   await log.ensureDir();
 
   // Phone-reported device state (T11): written by POST /device/state, read by the case_battery tool.
@@ -298,7 +304,7 @@ export async function main(): Promise<void> {
       );
     }
   }
-  const usageLog = new UsageLog(cfg.dataDir);
+  const usageLog = new UsageLog(cfg.dataDir, undefined, (m) => logger.warn(m));
 
   // Background extraction and compaction (docs/06), through the provider interface only.
   const background = new AbortController();
@@ -392,7 +398,10 @@ export async function main(): Promise<void> {
     suppressions: notificationSuppressions,
     urgencyFeedback: haUrgencyFeedback(haUrgency),
     // CORE_REHEARSAL (T11.5): no urgent speech next to the live Core (second guard; producers below are not started).
-    urgentSpeech: !cfg.rehearsal,
+    // Role dev (T21.7, docs/13 §7.7): no urgent speech either.
+    urgentSpeech: urgentSpeechEnabled(cfg),
+    // Role dev (T21.1): the development Core's own notifications are marked "[dev] ".
+    titlePrefix: roleNotificationTitlePrefix(cfg.role),
   });
   await notificationCenter.refresh(); // the first unread count, for /health `inbox`
   // The PC permission list (docs/11 D3, T17.2): read once; a corrupt or unreadable file leaves it
@@ -489,8 +498,8 @@ export async function main(): Promise<void> {
         state: pcState,
         logger,
         version: coreVersion,
-        // docs/13 §7.7: the development Core starts with SHADOW_ROLE=dev.
-        role: env.SHADOW_ROLE?.trim() === "dev" ? "dev" : "prod",
+        // docs/13 §7.7: the development Core starts with SHADOW_ROLE=dev (parsed in loadConfig).
+        role: cfg.role,
         mirror: new MirrorProvider({ roots: mirrorRoots.roots }),
       })
     : undefined;
@@ -548,6 +557,8 @@ export async function main(): Promise<void> {
       "pc_permissions",
       "names",
       ...rehearsalFeatures(cfg.rehearsal),
+      // Role dev (T21.1): clients show the "GELİŞTİRME" band.
+      ...roleFeatures(cfg.role),
       // Without the agent channel the PC state is never known (always `off`): no feature, no `pc` frame (T13.4).
       ...(agentConfig.config ? (["pc_status"] as ProtocolFeature[]) : []),
     ],
@@ -563,6 +574,9 @@ export async function main(): Promise<void> {
     : undefined;
 
   logger.info(`[shadow-core] env file: ${envFile ? "loaded" : "not found (using process environment)"}`);
+  logger.info(
+    `[shadow-core] role: ${cfg.role}${cfg.role === "dev" ? " (development Core: log lines and notifications marked [dev], urgent notifications not spoken)" : ""}`,
+  );
   // The backup script must resolve the same folder (docs/05, "Data folder"); backup.log shows its side.
   logger.info(`[shadow-core] data folder: ${cfg.dataDir} (${cfg.dataDirSource === "default" ? "default <repo>/.shadow-assistant" : `from ${cfg.dataDirSource}`})`);
   if (cfg.dataDirWarning) logger.warn(`[shadow-core] ${cfg.dataDirWarning}`);
@@ -656,6 +670,6 @@ export async function main(): Promise<void> {
 }
 
 main().catch((err: Error) => {
-  console.error(`[shadow-core] fatal: ${err.message}`);
+  console.error(prefixed(`[shadow-core] fatal: ${err.message}`));
   process.exit(1);
 });

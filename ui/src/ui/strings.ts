@@ -571,6 +571,10 @@ export function namesErrorText(code: string, message?: string | null): string {
 
 export const REHEARSAL_BAND = "Prova kipi: bildirimler ve sesli acil uyarı kapalı";
 
+// ------------------------------------------------ development Core band (T21.1, docs/02 "Features" `dev_core`)
+
+export const DEV_CORE_BAND = "dev · Geliştirme Core'u: sesli acil uyarı kapalı";
+
 // ------------------------------------------------ PC band (T13.4, docs/13 §2.2 "UI band / phone panel")
 
 export const PC_BAND_TEXT: Record<"off" | "no_session" | "dev", string> = {

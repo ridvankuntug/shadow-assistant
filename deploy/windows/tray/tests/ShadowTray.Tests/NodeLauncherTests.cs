@@ -39,6 +39,20 @@ public sealed class NodeLauncherTests
     }
 
     [Fact]
+    public async Task The_given_environment_reaches_the_process_on_top_of_the_trays()
+    {
+        // T21.1 / T21.6: the development Core gets SHADOW_ROLE=dev and its own port; the tray's own PATH stays.
+        const string script = "[Console]::Out.WriteLine('role=' + $env:SHADOW_ROLE + ' port=' + $env:CORE_PORT + ' path=' + [bool]$env:PATH)";
+        var lines = new ConcurrentQueue<string>();
+        var env = new Dictionary<string, string> { ["SHADOW_ROLE"] = "dev", ["CORE_PORT"] = "8710" };
+        using var launcher = new NodeLauncher(PowerShell, script, Path.GetTempPath(), _ => { }, env);
+        using var proc = launcher.Start(lines.Enqueue);
+        Assert.Equal(0, await proc.Exited.WaitAsync(TimeSpan.FromSeconds(60)));
+        Assert.Contains("role=dev port=8710 path=True", lines);
+        Assert.EndsWith("with CORE_PORT=8710 SHADOW_ROLE=dev", launcher.Describe());
+    }
+
+    [Fact]
     public void Ctrl_c_is_not_sent_when_the_helper_cannot_be_started()
     {
         var old = ConsoleCtrl.HelperPath;

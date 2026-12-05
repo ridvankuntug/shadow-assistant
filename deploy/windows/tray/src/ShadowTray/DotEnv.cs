@@ -4,8 +4,8 @@ namespace ShadowTray;
 /// Minimal reader for the repo-root <c>.env</c>, close to Node's
 /// <c>process.loadEnvFile</c> (which the Core uses): <c>KEY=value</c> lines,
 /// <c>#</c> comments, optional <c>export</c>, single/double/backtick quotes.
-/// The tray only needs a few non-secret keys from it (CORE_HOST, CORE_PORT,
-/// SHADOW_UI_PORT); values are never logged.
+/// The tray only needs a few non-secret keys from it (SHADOW_DEV_CORE_PORT,
+/// SHADOW_UI_PORT, ...); values are never logged.
 /// </summary>
 public static class DotEnv
 {

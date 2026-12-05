@@ -392,7 +392,7 @@ test("/ws over TLS with a host name: its origin is accepted too, nothing else", 
   }
 });
 
-test("listenTls on a taken port rejects", async () => {
+test("listenTls on a taken port rejects with the clear error naming CORE_TLS_PORT (T21.6)", async () => {
   const cert = makeTestCert();
   const s = createCoreServer({
     tokens: loadDeviceTokens({}),
@@ -401,6 +401,9 @@ test("listenTls on a taken port rejects", async () => {
       throw new Error("unused");
     },
   });
-  await assert.rejects(s.listenTls({ host: "127.0.0.1", port: tlsPort, cert: Buffer.from(cert.certPem), key: Buffer.from(cert.keyPem), uiDir }));
+  await assert.rejects(
+    s.listenTls({ host: "127.0.0.1", port: tlsPort, cert: Buffer.from(cert.certPem), key: Buffer.from(cert.keyPem), uiDir }),
+    (err: NodeJS.ErrnoException) => err.code === "EADDRINUSE" && err.message.includes(`127.0.0.1:${tlsPort}`) && err.message.includes("CORE_TLS_PORT"),
+  );
   await s.close();
 });

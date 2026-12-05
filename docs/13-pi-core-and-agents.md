@@ -1210,6 +1210,33 @@ Service side (T14.6, `deploy/windows/agent/src/ShadowAgent/Mirror.cs`):
   the tray. No automatic resend.
 - Urgent speech is off in role dev (T21.7).
 
+**Built (T21.1 marking, T21.6, T21.7; 2026-12-05).** Choices taken in the safe
+direction:
+
+- `SHADOW_ROLE` is parsed once in `loadConfig` (`core/src/role.ts`): unset or
+  blank = `prod`, `prod` / `dev` in any case; any other value = `prod` plus one
+  warning line (the value is not echoed). `prod` is how every Core ran before,
+  and a typo must not stop the Core.
+- Marking in role dev: every Core log line starts with `[dev] ` (after the
+  config is read; one `role:` line at startup), `welcome.features` lists
+  `dev_core` (docs/02; the UI shows a "dev" band), and the notifications the
+  development Core sends to its clients carry the title prefix `[dev] ` (never
+  twice; the stored item keeps the producer's title, so the producers' own
+  comparisons after a restart are unchanged). Forwarding to the Pi with `origin:"dev"` is T21.3/T21.4.
+- Urgent speech: off in role dev with no setting to turn it on (the same guard
+  as rehearsal, `urgentSpeech: false`); items are still raised and listed.
+- Port: the tray starts the development Core with `SHADOW_ROLE=dev`,
+  `CORE_HOST=127.0.0.1` and `CORE_PORT=<SHADOW_DEV_CORE_PORT>` (default 8710)
+  set in the process environment, which wins over `.env`; the tray no longer
+  reads `CORE_HOST` / `CORE_PORT` (they may still name this PC's Core of before
+  T16.1). The tray cannot read `agent.json` (8.3), so the one rule is: the
+  service's `dev.port` and the tray's `SHADOW_DEV_CORE_PORT` are the same
+  number, 8710 unless both are changed. The service is unchanged.
+- A listener whose address is taken (`EADDRINUSE`) stops the Core with one
+  `fatal:` line naming the address, the likely cause (another Shadow Core) and
+  the port setting (`CORE_PORT` / `SHADOW_DEV_CORE_PORT`, `CORE_TLS_PORT`),
+  exit code 1; the tray's restart rules apply unchanged.
+
 **Why `/ws` with a role.** M7 names a `hello` with `role: dev`; the `/ws`
 handshake, token check and reconnect logic already exist. An HTTP `POST` (like
 `/device/state`) was considered: simpler per call, but a second auth path.
@@ -1606,3 +1633,13 @@ that uses it.
   monotonic clock, and status announcements to the tray in change order.
   2026-12-05 (user decision): the 60 s also bound an attempt's connect and
   welcome wait, and a stale `dev_unreachable` notice is dropped.
+- 2026-12-05: T21.1 (marking only), T21.6, T21.7 built (7.7 "Built"):
+  `SHADOW_ROLE` parsed once (invalid = `prod` with a warning); in role dev the
+  Core's log lines and its own notification titles carry `[dev] `,
+  `welcome.features` lists `dev_core` (UI "dev" band) and urgent speech is
+  off. The tray starts the development Core with `SHADOW_ROLE=dev` on
+  `127.0.0.1:<SHADOW_DEV_CORE_PORT>` (default 8710, the same number as
+  `agent.json` `dev.port`) and no longer reads `CORE_HOST` / `CORE_PORT`. A
+  taken listener address stops the Core with a clear `fatal:` line. The
+  service is unchanged; the link to the Pi (T21.3/T21.4) is not built yet.
+  Not run against a real tray and service on this PC.

@@ -16,6 +16,7 @@ import {
   pcBand,
   reducer,
   rehearsalBand,
+  devCoreBand,
   shouldPlaySpeech,
   versionBaseBand,
   type Action,
@@ -784,6 +785,28 @@ describe("device names panel (docs/14 Decision 8)", () => {
     expect(s.names).toMatchObject({ status: "error", errorCode: "connection" });
     const ready = run([{ type: "names_requested", id: "n2" }, srv(frame("n2"))]);
     expect(run([srv(welcome(["names"]))], ready).names).toEqual(initialState.names);
+  });
+});
+
+describe("development Core band (T21.1)", () => {
+  const welcome = (features?: string[]): ServerMessage =>
+    features
+      ? { type: "welcome", protocol: 1, sessionId: "s", device: "d", features }
+      : { type: "welcome", protocol: 1, sessionId: "s", device: "d" };
+
+  it("shows only while connected to a Core that announces dev_core", () => {
+    expect(devCoreBand(run([srv(welcome(["names", "dev_core"]))]))).toBe(true);
+    expect(devCoreBand(run([srv(welcome(["names", "dev"]))]))).toBe(false); // `dev` is the Development tab, not the role
+    expect(devCoreBand(run([srv(welcome())]))).toBe(false);
+    expect(devCoreBand(initialState)).toBe(false);
+  });
+
+  it("goes with a dropped connection and a welcome without the feature (reconnect to the Pi Core)", () => {
+    const dev = run([srv(welcome(["dev_core"]))]);
+    const dropped = run([{ type: "status", ev: { status: "reconnecting", attempt: 1 } }], dev);
+    expect(devCoreBand(dropped)).toBe(false);
+    const pi = run([{ type: "status", ev: { status: "connected", attempt: 0 } }, srv(welcome(["names"]))], dropped);
+    expect(devCoreBand(pi)).toBe(false);
   });
 });
 

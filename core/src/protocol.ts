@@ -284,6 +284,8 @@ export type ProtocolFeature =
   | "names"
   /** T11.5: the Core runs with CORE_REHEARSAL on (notification producers and urgent speech off); clients show a "prova" band. */
   | "rehearsal"
+  /** T21.1 (docs/13 §7.7): the Core runs with SHADOW_ROLE=dev (the development Core); clients show a "GELİŞTİRME" band. */
+  | "dev_core"
   /** T13.4 (docs/13 §2.4): the Core sends the PC state as `pc` frames; listed only while the agent channel is configured. */
   | "pc_status";
 

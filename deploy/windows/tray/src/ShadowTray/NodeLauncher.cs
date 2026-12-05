@@ -7,7 +7,9 @@ namespace ShadowTray;
 /// <summary>
 /// Starts <c>node core\dist\index.js</c> directly (no cmd.exe / PowerShell in
 /// between), from the repo root, without a console window, with stdout and
-/// stderr captured as UTF-8, inside a kill-on-close job object.
+/// stderr captured as UTF-8, inside a kill-on-close job object. <c>environment</c>
+/// is set on top of the tray's own environment (the development Core's role,
+/// host and port, <see cref="TraySettings.DevCoreEnvironment"/>).
 /// </summary>
 public sealed class NodeLauncher : ICoreLauncher, IDisposable
 {
@@ -25,13 +27,16 @@ public sealed class NodeLauncher : ICoreLauncher, IDisposable
     private readonly string _workingDirectory;
     private readonly KillOnCloseJob? _job;
     private readonly Action<string> _warn;
+    private readonly IReadOnlyDictionary<string, string> _environment;
 
-    public NodeLauncher(string nodePath, string entry, string workingDirectory, Action<string> warn)
+    public NodeLauncher(string nodePath, string entry, string workingDirectory, Action<string> warn,
+        IReadOnlyDictionary<string, string>? environment = null)
     {
         _nodePath = nodePath;
         _entry = entry;
         _workingDirectory = workingDirectory;
         _warn = warn;
+        _environment = environment ?? new Dictionary<string, string>();
         try
         {
             _job = new KillOnCloseJob();
@@ -43,7 +48,9 @@ public sealed class NodeLauncher : ICoreLauncher, IDisposable
         }
     }
 
-    public string Describe() => $"\"{_nodePath}\" \"{_entry}\" (working directory {_workingDirectory})";
+    public string Describe() =>
+        $"\"{_nodePath}\" \"{_entry}\" (working directory {_workingDirectory})" +
+        (_environment.Count == 0 ? "" : " with " + string.Join(" ", _environment.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{kv.Key}={kv.Value}")));
 
     public ICoreProcess Start(Action<string> output)
     {
@@ -61,6 +68,7 @@ public sealed class NodeLauncher : ICoreLauncher, IDisposable
             StandardErrorEncoding = Utf8NoBom,
         };
         psi.ArgumentList.Add(_entry);
+        foreach (var (key, value) in _environment) psi.Environment[key] = value;
 
         var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
         var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
