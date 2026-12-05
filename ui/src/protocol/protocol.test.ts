@@ -134,6 +134,8 @@ const VALID: ServerMessage[] = [
   { type: "pc", state: "no_session", since: 2 },
   { type: "pc", state: "full", since: 3 },
   { type: "pc", state: "dev", since: 4 },
+  { type: "dev_link", connected: false },
+  { type: "dev_link", connected: true },
   { type: "welcome", protocol: 1, sessionId: "s2", device: "phone", features: ["dev", "notifications"] },
   {
     type: "notifications",
@@ -207,6 +209,8 @@ describe("parseServerMessage", () => {
     ["pc state not a string", '{"type":"pc","state":1,"since":1}'],
     ["pc without since", '{"type":"pc","state":"full"}'],
     ["pc since not a number", '{"type":"pc","state":"full","since":"1"}'],
+    ["dev_link without connected", '{"type":"dev_link"}'],
+    ["dev_link connected not a boolean", '{"type":"dev_link","connected":"false"}'],
     ["dev_count open not a count", '{"type":"dev_count","open":"3"}'],
     ["dev_count negative", '{"type":"dev_count","open":-2}'],
     ["notifications without id", '{"type":"notifications","items":[],"unread":0}'],

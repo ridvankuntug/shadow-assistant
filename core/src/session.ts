@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import type { AgentRunner, TurnResult } from "./agent.js";
 import { CLAUDE_LOGIN_TURN_MESSAGE, type ModelLoginWatch } from "./claude-login.js";
 import type { ConversationLog, SessionLog } from "./conversation-log.js";
-import type { DevWriteSink } from "./dev-writes.js";
+import { piRefused, type DevWriteSink } from "./dev-writes.js";
 import {
   classifyToolError,
   toolNoteKey,
@@ -736,7 +736,10 @@ export class Session {
           // Role dev: the Pi deletes it; the mirror brings the change back. Nothing is written here.
           const out = await devWrites.forward("memory_forget", { ids: [deleteId] });
           if (out.status !== "forwarded") {
-            this.error("internal", "the development Core cannot delete memory and the Pi is not reachable", id);
+            // T21.4: the Pi has no such entry (as in role prod), or it did not take / never got the delete.
+            if (out.reason === "unknown_item") this.error("bad_request", "unknown memory entry", id);
+            else if (piRefused(out.reason)) this.error("internal", "the Pi did not take the delete", id);
+            else this.error("internal", "the development Core cannot delete memory and the Pi is not reachable", id);
             return;
           }
           this.emit(memoryFrame(id, await memory.snapshot()));
@@ -2651,6 +2654,12 @@ export interface NotificationCenterOptions {
    */
   titlePrefix?: string;
   /**
+   * Called after every successful raise (not a suppressed or failed one), after the broadcast
+   * (T21.1/T21.4, role dev: the item also goes to the Pi, dev-link.ts `devNotifyForwarder`).
+   * Must not throw (an exception is logged and ignored); the raise's result does not wait for it.
+   */
+  onRaised?: (item: NotificationItem, how: { created: boolean; renotify: boolean }) => void;
+  /**
    * "Tekrar gösterme" records (T7.w.11.7, docs/09). Absent: no suppression (the
    * `suppress` action then deletes like `delete` and records nothing).
    */
@@ -2828,6 +2837,13 @@ export class NotificationCenter {
       if (speak && !speaker) this.pendingSpeech.add(r.item.id);
       else if (speaker) this.pendingSpeech.delete(r.item.id); // spoken now; an older pending entry is used up
       this.broadcast({ type: "notification", item: this.info(r.item) }, speaker);
+      if (this.o.onRaised) {
+        try {
+          this.o.onRaised(r.item, { created: r.created, renotify: input.renotify === true });
+        } catch (err) {
+          this.o.logger.warn(`[shadow-core] notification forward failed: ${(err as Error)?.name ?? "error"}`);
+        }
+      }
       await this.recount();
       return r;
     });

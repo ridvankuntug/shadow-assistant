@@ -112,6 +112,17 @@ export interface CoreServerOptions {
    * `hello.role:"dev"` is refused and no device is a write-link device.
    */
   devRole?: Pick<DevRole, "isDevDevice" | "refusal" | "open">;
+  /**
+   * Role dev only (T21.4, dev-link.ts): the link to the Pi. Present = every
+   * authenticated socket gets `dev_link {connected}` after `welcome` + `state`
+   * (+ `services`, `pc`) and on every change. Absent (role prod) = no frame.
+   */
+  devLink?: DevLinkStatusSource;
+}
+
+export interface DevLinkStatusSource {
+  readonly connected: boolean;
+  subscribe(listener: (connected: boolean) => void): () => void;
 }
 
 export interface PcStateSource {
@@ -442,6 +453,10 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
     lastPcState = snap.state;
     for (const send of authed) send({ type: "pc", state: snap.state, since: snap.since });
   });
+  // Role dev (T21.4): the "[dev] Pi'ye ulaşılamıyor" band follows the link.
+  const unsubscribeDevLink = opts.devLink?.subscribe((connected) => {
+    for (const send of authed) send({ type: "dev_link", connected });
+  });
 
   /**
    * WebSocket upgrade on any listener: only the listener's own paths; with
@@ -631,6 +646,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
           const pc = opts.pcState.snapshot();
           send({ type: "pc", state: pc.state, since: pc.since });
         }
+        if (opts.devLink) send({ type: "dev_link", connected: opts.devLink.connected });
         authed.add(send);
         return;
       }
@@ -705,6 +721,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
       unsubscribeDev?.();
       unsubscribePc?.();
       unsubscribePcState?.();
+      unsubscribeDevLink?.();
       authed.clear();
       opts.agent?.close();
       for (const client of wss.clients) client.close(1001, "server shutting down");

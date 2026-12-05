@@ -1372,6 +1372,51 @@ Tested in `core/test/dev-role.test.ts` (temp folders, a WebSocket "phone"; no
 real push). Not run against a real Pi or a real development Core (T21.4 builds
 the client side).
 
+**Built (T21.4, and the rest of T21.1 / T21.3; 2026-12-06).** The development
+Core's side of the link, `core/src/dev-link.ts` (`DevLinkSink`, the second
+`DevWriteSink`); wire details in docs/02 "Development Core link" → "The
+development Core's side". Choices taken in the safe direction:
+
+- **Settings.** `SHADOW_DEV_PI_URL` (`ws://<pi-lan-address>:<port>/ws`, plain
+  only: the Pi takes the link on a plain listener) and `SHADOW_DEV_PI_TOKEN`
+  (16+ characters), read only in role dev; role prod builds no link. Missing
+  or invalid: no connection, one startup warning naming the setting (never a
+  value), every write dropped as `not_configured`, the band shown.
+- **Link.** Up only after a `welcome` with `dev_role`. A refusal (close
+  4400/4401, an `error` before `welcome`, a `welcome` without `dev_role`)
+  retries after 5 min; any other failure after 1 s doubling to 60 s (reset
+  only after 30 s up); a WebSocket ping every 30 s finds a dead socket. The
+  token is in the `hello` frame only, never in a log line, an error text or
+  the dropped-writes file, and is removed from the model CLI's environment
+  (`subprocessEnv`) like the device tokens.
+- **M7 drop.** No queue, no resend. Each `dev_write` / `dev_notify` waits
+  10 s for its result; at most 32 at once. Not up, timeout, disconnect,
+  `busy`, a frame over 64 KiB (never sent: the Pi would close the link and
+  drop every other pending write), shutdown, and also every `ok:false` of the
+  Pi (`reason` = its code, `detail` = its reason, so a refusal is not silent
+  either) append `{ts, kind, payload, reason, detail?}` with the full payload
+  to `dev/dropped-writes.jsonl`; `kind:"notify"` for a notification. For
+  `timeout`, `disconnected` and `shutdown` the Pi may still have applied the
+  write (the record says so by its reason; nothing checks it later).
+- **Notifications (T21.1).** Every item the development Core raises stays in
+  its own `dev/` inbox, so its UI and the tray (loopback `/health` `inbox`,
+  unchanged) show it either way; each raise is also sent as `dev_notify`
+  (title without `[dev] `, key `<source>:<key>`), a re-raise with unchanged
+  title and body and without `renotify` is not sent again. A resolved item is
+  not removed on the Pi.
+- **Band.** New server frame `dev_link {connected}` (only from a Core with
+  `dev_core`, additive); the UI shows "[dev] Pi'ye ulaşılamıyor, yazmalar
+  yerelde kaydediliyor" while it is `false`.
+- **Shutdown.** A close step gives results in flight 1 s, then drops the rest
+  (`shutdown`); the flush step first waits for the inbox and turn notes (a
+  raise still in flight is dropped as `shutdown`), then drops whatever is
+  still waiting and finishes every append, also one queued meanwhile.
+
+Tested in `core/test/dev-link.test.ts` against a Pi Core server in the same
+process (127.0.0.1, temp folders) and scripted WebSocket servers; UI band in
+`ui/src/assistant/state.test.ts`. Not run against a real Pi or between two
+machines.
+
 **Why `/ws` with a role.** M7 names a `hello` with `role: dev`; the `/ws`
 handshake, token check and reconnect logic already exist. An HTTP `POST` (like
 `/device/state`) was considered: simpler per call, but a second auth path.
@@ -1802,3 +1847,13 @@ that uses it.
   every client with `[dev] ` and are never spoken. Payload shapes fixed; the
   development Core's `memory_forget` and turn-note payloads changed to them.
   Feature `dev_role`. The client side (T21.4) is not built.
+- 2026-12-06: T21.4 built, with the rest of T21.1 / T21.3 (7.7 "Built
+  (T21.4 …)", docs/02 "The development Core's side"): the development Core
+  connects to the Pi with `SHADOW_DEV_PI_URL` / `SHADOW_DEV_PI_TOKEN` and
+  `hello.role:"dev"`, sends its memory and dev-notes writes as `dev_write` and
+  its notifications as `dev_notify`; everything the Pi does not take (no or
+  refused link, timeout, disconnect, busy, too large, shutdown, `ok:false`) is
+  appended in full to `dev/dropped-writes.jsonl` with its reason, never
+  resent; reconnect with backoff, 5 min after a refusal; `dev_link` frame and
+  the "[dev] Pi'ye ulaşılamıyor" band. Notifications stay in the development
+  UI and tray either way. Not run against a real Pi.

@@ -12,7 +12,8 @@
  *   (`roleNotificationTitlePrefix`),
  * - urgent notifications are not spoken (`urgentSpeechEnabled`, T21.7).
  *
- * The write link to the Pi (`hello.role:"dev"`, T21.3/T21.4) is not here.
+ * The write link to the Pi (`hello.role:"dev"`, T21.3/T21.4) is not here: Pi side
+ * dev-role.ts, development Core side dev-link.ts.
  */
 import type { ProtocolFeature } from "./protocol.js";
 

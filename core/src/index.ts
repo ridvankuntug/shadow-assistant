@@ -14,6 +14,7 @@ import { CONFIRMED_NAMES_DIR, ConfirmedNameStore } from "./confirmed-names.js";
 import { ContinuityStore, continuityFilePath } from "./continuity.js";
 import { ConversationLog } from "./conversation-log.js";
 import { DevNotes, TurnNotes, type DevNoteOp } from "./dev-notes.js";
+import { DevLinkSink, devNotifyForwarder, loadDevLinkConfig } from "./dev-link.js";
 import { dataLayout, DroppedWriteSink, installDataWriteGuard, type DevWriteSink } from "./dev-writes.js";
 import { DEV_NOTIFICATION_SOURCE, DevRole, devWriteHandlers, loadDevRoleConfig, MAX_DEV_NOTIFICATIONS, sharedDevTokens } from "./dev-role.js";
 import { ClaudeSdkProvider, RestartBackoff } from "./device-agent.js";
@@ -141,8 +142,19 @@ export async function main(): Promise<void> {
   // and dev-notes writes to `devWrites`, and the guard refuses any other write into the data folder.
   const layout = dataLayout(cfg.dataDir, cfg.role);
   if (cfg.role === "dev") installDataWriteGuard(cfg.dataDir);
+  // Role dev (T21.4, docs/13 §7.7 M7): the link to the Pi (SHADOW_DEV_PI_URL / SHADOW_DEV_PI_TOKEN). What the
+  // Pi does not take (or with no link) is appended to dev/dropped-writes.jsonl; nothing is resent. Role prod:
+  // not built, the settings are not read.
+  const devLinkSettings = cfg.role === "dev" ? loadDevLinkConfig(env) : undefined;
+  if (devLinkSettings?.warning) logger.warn(`[shadow-core] ${devLinkSettings.warning}`);
+  const sinkLog = (level: "info" | "warn", m: string): void => (level === "warn" ? logger.warn(m) : logger.info(m));
   const devWrites = layout.readOnlyShared
-    ? new DroppedWriteSink({ stateDir: layout.stateDir, log: (level, m) => (level === "warn" ? logger.warn(m) : logger.info(m)) })
+    ? new DevLinkSink({
+        ...(devLinkSettings?.config ? { config: devLinkSettings.config } : {}),
+        dropped: new DroppedWriteSink({ stateDir: layout.stateDir, log: sinkLog }),
+        log: sinkLog,
+        clientVersion: readCoreVersion({ env: process.env }),
+      })
     : undefined;
   // Extra plain addresses and the TLS listener (T11.6); refuses a partial or invalid setting before anything starts.
   const listeners = loadListenerConfig(env, { host: cfg.host, port: cfg.port, credentialsDir: creds.dir, repoRoot: REPO_ROOT });
@@ -425,6 +437,8 @@ export async function main(): Promise<void> {
     urgentSpeech: urgentSpeechEnabled(cfg),
     // Role dev (T21.1): the development Core's own notifications are marked "[dev] ".
     titlePrefix: roleNotificationTitlePrefix(cfg.role),
+    // Role dev (T21.1/T21.4): each raised item also goes to the Pi (`dev_notify`); it stays here either way.
+    ...(devWrites ? { onRaised: devNotifyForwarder(devWrites) } : {}),
   });
   await notificationCenter.refresh(); // the first unread count, for /health `inbox`
   // The PC permission list (docs/11 D3, T17.2): read once; a corrupt or unreadable file leaves it
@@ -618,6 +632,8 @@ export async function main(): Promise<void> {
     ],
     serviceHealth: monitor,
     ...(agentConfig.config ? { pcState } : {}),
+    // Role dev (T21.4): `dev_link` frames for the "[dev] Pi'ye ulaşılamıyor" band.
+    ...(devWrites ? { devLink: devWrites } : {}),
     deviceState,
   });
   const { port } = await server.listen(cfg.port, cfg.host);
@@ -636,7 +652,7 @@ export async function main(): Promise<void> {
   if (cfg.dataDirWarning) logger.warn(`[shadow-core] ${cfg.dataDirWarning}`);
   if (layout.readOnlyShared) {
     logger.info(
-      `[shadow-core] role dev: own files under ${layout.stateDir}; memory and dev-notes read only (writes not sent: no link to the Pi yet, kept in dev/dropped-writes.jsonl); memory extraction off`,
+      `[shadow-core] role dev: own files under ${layout.stateDir}; memory and dev-notes read only (writes and notifications go to the Pi over ${devLinkSettings?.config ? "the link" : "no link (not configured)"}; what the Pi does not take is kept in dev/dropped-writes.jsonl); memory extraction off`,
     );
   }
   for (const s of cfg.services.services) {
@@ -674,6 +690,7 @@ export async function main(): Promise<void> {
     `[shadow-core] development Core write link: ${devRole?.enabled ? `on for ${[...devRoleConfig.config.devices].join(",")} from CORE_AGENT_SOURCE` : "off"}`,
   );
   monitor.start();
+  devWrites?.start();
   // CORE_REHEARSAL (T11.5): none started; one warn line says what is off. The Claude login check
   // (T20) starts in both modes: the Pi's own login is not something the live PC Core reports.
   startNotificationProducers(cfg.rehearsal, [backupProducer, serviceProducer, haAlerts], logger, [claudeLogin]);
@@ -708,6 +725,8 @@ export async function main(): Promise<void> {
           { name: "mcp gateway", run: () => gateway.close() },
           { name: "mcp client", run: () => mcpClient.close() },
           { name: "development tab", run: () => devTab?.close() },
+          // Role dev: no new link connection; results in flight get a short grace, the rest dropped (dev/dropped-writes.jsonl).
+          { name: "dev link", run: () => devWrites?.close() },
           { name: "pc permissions", run: () => pcPermissions.close() },
           // The retry read of an unreadable notifications file (T7.w.13); the flush below still runs.
           { name: "notification center", run: () => notificationCenter.close() },
@@ -724,8 +743,18 @@ export async function main(): Promise<void> {
           { name: "pc permissions", run: () => pcPermissions.flush() },
           // Sweeps and use counts whose write failed are retried once more.
           { name: "confirmed names", run: () => confirmedNames.flush() },
-          // Role dev: forwarded memory / dev-notes writes still queued (dev/dropped-writes.jsonl).
-          { name: "dev writes", run: () => devWrites?.flush() },
+          // Role dev: writes still waiting for the Pi are dropped (dev/dropped-writes.jsonl), appends finished.
+          // After the inbox and turn notes: a raise or note still in flight is dropped (`shutdown`) and its
+          // append is awaited here, not cut off by the exit (onRaised runs inside the center's serialized raise).
+          {
+            name: "dev writes",
+            run: async () => {
+              if (!devWrites) return;
+              await notificationCenter.flush();
+              await turnNotes.flush();
+              await devWrites.flush();
+            },
+          },
         ],
       },
       { log: (m) => logger.warn(m), exit: (code) => process.exit(code) },

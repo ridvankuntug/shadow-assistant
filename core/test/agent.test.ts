@@ -111,12 +111,16 @@ test("subprocessEnv strips device tokens, HA token and empty API key", () => {
     PATH: "p",
     DEVICE_TOKEN_BROWSER: "secret",
     HA_CORE_TOKEN: "secret",
+    SHADOW_DEV_PI_TOKEN: "secret",
+    SHADOW_DEV_PI_URL: "ws://192.0.2.10:8700/ws",
     ANTHROPIC_API_KEY: "",
     HA_URL: "http://x",
   });
   assert.equal(env.PATH, "p");
   assert.equal(env.DEVICE_TOKEN_BROWSER, undefined);
   assert.equal(env.HA_CORE_TOKEN, undefined);
+  assert.equal("SHADOW_DEV_PI_TOKEN" in env, false);
+  assert.equal(env.SHADOW_DEV_PI_URL, "ws://192.0.2.10:8700/ws");
   assert.equal("ANTHROPIC_API_KEY" in env, false);
   assert.equal(subprocessEnv({ ANTHROPIC_API_KEY: "k" }).ANTHROPIC_API_KEY, "k");
 });

@@ -17,6 +17,7 @@ import {
   reducer,
   rehearsalBand,
   devCoreBand,
+  devLinkDownBand,
   shouldPlaySpeech,
   versionBaseBand,
   type Action,
@@ -807,6 +808,30 @@ describe("development Core band (T21.1)", () => {
     expect(devCoreBand(dropped)).toBe(false);
     const pi = run([{ type: "status", ev: { status: "connected", attempt: 0 } }, srv(welcome(["names"]))], dropped);
     expect(devCoreBand(pi)).toBe(false);
+  });
+});
+
+describe("development Core link band (T21.4)", () => {
+  const welcome = (features: string[]): ServerMessage => ({ type: "welcome", protocol: 1, sessionId: "s", device: "d", features });
+  const link = (connected: boolean): ServerMessage => ({ type: "dev_link", connected });
+
+  it("shows while the development Core says its Pi link is down, goes when it is up", () => {
+    const dev = run([srv(welcome(["dev_core"]))]);
+    expect(devLinkDownBand(dev)).toBe(false); // nothing before the first dev_link
+    const down = run([srv(link(false))], dev);
+    expect(devLinkDownBand(down)).toBe(true);
+    const up = run([srv(link(true))], down);
+    expect(devLinkDownBand(up)).toBe(false);
+    expect(run([srv(link(true))], up)).toBe(up); // unchanged state object
+  });
+
+  it("needs dev_core and the connection; a new welcome forgets the last dev_link", () => {
+    expect(devLinkDownBand(run([srv(welcome(["names"])), srv(link(false))]))).toBe(false);
+    const down = run([srv(welcome(["dev_core"])), srv(link(false))]);
+    expect(devLinkDownBand(run([{ type: "status", ev: { status: "reconnecting", attempt: 1 } }], down))).toBe(false);
+    const again = run([{ type: "status", ev: { status: "connected", attempt: 0 } }, srv(welcome(["dev_core"]))], down);
+    expect(again.devLinkConnected).toBeNull();
+    expect(devLinkDownBand(again)).toBe(false);
   });
 });
 

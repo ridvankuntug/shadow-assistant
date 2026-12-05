@@ -613,6 +613,19 @@ export interface PcFrame {
   since: number;
 }
 
+/**
+ * The development Core's link to the Pi (T21.4, docs/13 §7.7 M7; role dev
+ * only, so only with feature `dev_core`): after `welcome` + `state` (+
+ * `services`, `pc`) and to every authenticated socket when it changes.
+ * `connected:false` (not configured, unreachable or refused): the UI shows
+ * "[dev] Pi'ye ulaşılamıyor, yazmalar yerelde kaydediliyor". Clients that do
+ * not know the frame ignore it.
+ */
+export interface DevLinkFrame {
+  type: "dev_link";
+  connected: boolean;
+}
+
 /** The PC permission badge count changed; to every authenticated socket (feature `pc_permissions`). */
 export interface PcPermissionsCountFrame {
   type: "pc_permissions_count";
@@ -663,6 +676,7 @@ export type ServerFrame =
   | PcPermissionsFrame
   | PcPermissionsCountFrame
   | PcFrame
+  | DevLinkFrame
   | NamesFrame
   | DevWriteResultFrame
   /** `retryAt` (epoch ms): only on `usage_limit`, when the reset time is known. */

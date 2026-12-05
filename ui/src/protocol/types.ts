@@ -318,6 +318,12 @@ export type PcPermissionsMessage = {
 export type PcState = "off" | "no_session" | "full" | "dev";
 /** The PC state (T13.4; feature `pc_status`): after welcome and on every change. `since`: epoch ms of the change. */
 export type PcMessage = { type: "pc"; state: PcState; since: number };
+/**
+ * The development Core's link to the Pi (T21.4, docs/02 "Development Core link"; only from a
+ * Core with `dev_core`): after welcome and on every change. `connected:false` = the band
+ * "[dev] Pi'ye ulaşılamıyor, yazmalar yerelde kaydediliyor".
+ */
+export type DevLinkMessage = { type: "dev_link"; connected: boolean };
 /** PC permission badge count change, broadcast to every authenticated socket. */
 export type PcPermissionsCountMessage = { type: "pc_permissions_count"; unseen: number };
 /** The device a confirmed name points to, as seen when it was confirmed. `areas` may be empty. */
@@ -363,6 +369,7 @@ export type ServerMessage =
   | PcPermissionsMessage
   | PcPermissionsCountMessage
   | PcMessage
+  | DevLinkMessage
   | NamesMessage
   | PongMessage;
 
@@ -793,6 +800,8 @@ export function parseServerMessage(raw: string): ServerMessage | null {
       // A `state` this client does not know counts as `off` (docs/02 *PC state*); a missing `since` drops the frame.
       if (!str(o, "state") || !num(o, "since")) return null;
       return { type: "pc", state: oneOf(o, "state", PC_STATES) ? (o.state as PcState) : "off", since: o.since as number };
+    case "dev_link":
+      return typeof o.connected === "boolean" ? { type: "dev_link", connected: o.connected } : null;
     case "names":
       return toNames(o);
     case "pong":

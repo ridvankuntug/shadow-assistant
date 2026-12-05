@@ -153,6 +153,7 @@ export interface PersistentOptionsRequest {
 
 /**
  * Environment for the SDK subprocess: drop device tokens, HA token, agent token,
+ * the development Core's Pi link token (SHADOW_DEV_PI_TOKEN, T21.4),
  * the systemd credentials path (T11.2: the CLI and its MCP children must not be
  * pointed at the credstore copy) and empty API keys. Credential secrets never
  * reach process.env (credentials.ts); these names are dropped in case a `.env`
@@ -167,7 +168,7 @@ export interface PersistentOptionsRequest {
 export function subprocessEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(env)) {
-    if (k.startsWith("DEVICE_TOKEN_") || k === "HA_CORE_TOKEN" || k === "CORE_AGENT_TOKEN" || k === "CREDENTIALS_DIRECTORY") continue;
+    if (k.startsWith("DEVICE_TOKEN_") || k === "HA_CORE_TOKEN" || k === "CORE_AGENT_TOKEN" || k === "SHADOW_DEV_PI_TOKEN" || k === "CREDENTIALS_DIRECTORY") continue;
     if (k === "ANTHROPIC_API_KEY" && !v) continue;
     out[k] = v;
   }

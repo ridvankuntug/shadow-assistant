@@ -224,6 +224,8 @@ export type AssistantState = {
   warnings: string[];
   /** The PC state from the last `pc` frame of this connection (T13.4); null before one (or from a Core without it). */
   pcState: PcState | null;
+  /** The development Core's link to the Pi from the last `dev_link` frame (T21.4); null before one (or from a Core without it). */
+  devLinkConnected: boolean | null;
   serverState: ServerState;
   capture: CaptureState;
   /**
@@ -315,6 +317,7 @@ export const initialState: AssistantState = {
   coreVersion: null,
   warnings: [],
   pcState: null,
+  devLinkConnected: null,
   serverState: "idle",
   capture: "off",
   playing: null,
@@ -538,6 +541,15 @@ export function rehearsalBand(s: AssistantState): boolean {
  */
 export function devCoreBand(s: AssistantState): boolean {
   return s.connection.status === "connected" && hasFeature(s, "dev_core");
+}
+
+/**
+ * The "[dev] Pi'ye ulaşılamıyor" band (T21.4, docs/13 §7.7 M7): connected to the
+ * development Core (`dev_core`) and its last `dev_link` said the Pi link is not
+ * up. Nothing before the first `dev_link` (an older development Core sends none).
+ */
+export function devLinkDownBand(s: AssistantState): boolean {
+  return devCoreBand(s) && s.devLinkConnected === false;
 }
 
 /**
@@ -946,6 +958,8 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
         warnings: msg.warnings ?? [],
         // A (possibly different) Core sends its own `pc` right after welcome, if it has the feature.
         pcState: null,
+        // Same for `dev_link` (role dev only).
+        devLinkConnected: null,
         serverState: "idle",
         activeTurn: null,
         queuedTurn: null,
@@ -1161,6 +1175,9 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
 
     case "pc":
       return msg.state === s.pcState ? s : { ...s, pcState: msg.state };
+
+    case "dev_link":
+      return msg.connected === s.devLinkConnected ? s : { ...s, devLinkConnected: msg.connected };
 
     case "voices":
       // Only the answer to the latest request; it still counts after the

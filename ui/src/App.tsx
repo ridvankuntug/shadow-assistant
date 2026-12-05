@@ -19,6 +19,7 @@ import {
   pcBand,
   rehearsalBand,
   devCoreBand,
+  devLinkDownBand,
   versionBaseBand,
 } from "./assistant/state.ts";
 import type { AssistantController } from "./assistant/controller.ts";
@@ -58,6 +59,7 @@ import {
   PC_BAND_TEXT,
   REHEARSAL_BAND,
   DEV_CORE_BAND,
+  DEV_LINK_DOWN_BAND,
   resolvedText,
   versionBaseBandText,
 } from "./ui/strings.ts";
@@ -429,6 +431,8 @@ export default function App({ adapter, controller }: Props) {
         {rehearsalBand(state) && <Band>{REHEARSAL_BAND}</Band>}
         {/* Development Core (T21.1): stays while connected to it, goes with a welcome without `dev_core`. */}
         {devCoreBand(state) && <Band>{DEV_CORE_BAND}</Band>}
+        {/* Its link to the Pi is not up (T21.4): writes are kept in dev/dropped-writes.jsonl; goes when `dev_link` says connected. */}
+        {devLinkDownBand(state) && <Band>{DEV_LINK_DOWN_BAND}</Band>}
         {/* Another X.Y than the Core (T12.3): informs only, the connection stays; a welcome without `version_base` removes it. */}
         {versionBaseBand(state) && <Band>{versionBaseBandText(controller.clientVersion, state.coreVersion)}</Band>}
         {/* The PC state (T13.4): off / no session / development mode; nothing in `full` or before the first `pc` frame. */}

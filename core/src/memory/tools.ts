@@ -24,7 +24,7 @@
  * The Pi checks the same arguments again (`noteEntry`, dev-role.ts).
  */
 import { z } from "zod";
-import type { DevWriteOutcome, DevWriteSink } from "../dev-writes.js";
+import { piRefused, type DevWriteOutcome, type DevWriteSink } from "../dev-writes.js";
 import type { LocalTool } from "../mcp-gateway.js";
 import { selectRelevant } from "./match.js";
 import { formatLesson, LESSON_TARGET_MAX_CHARS, LESSON_TARGET_MAX_WORDS, rejectReason } from "./filters.js";
@@ -84,8 +84,13 @@ function forwardedText(outcome: DevWriteOutcome, what: "note" | "forget"): { tex
       ? { text: "Not Pi çekirdeğine iletildi; hafızada görünmesi biraz sürebilir.", isError: false }
       : { text: "Unutma isteği Pi çekirdeğine iletildi. Bu bilgileri artık kullanma.", isError: false };
   }
+  const nothing = what === "note" ? "not kaydedilmedi" : "hiçbir kayıt silinmedi";
+  // T21.4: the Pi got it and did not take it (e.g. a duplicate note, an id it does not have).
+  if (piRefused(outcome.reason)) {
+    return { text: `Pi çekirdeği isteği kabul etmedi; ${nothing} (istek geliştirme kaydına yazıldı).`, isError: true };
+  }
   return {
-    text: `Geliştirme çekirdeği hafızaya kendisi yazmaz ve Pi çekirdeğine ulaşılamadı; ${what === "note" ? "not kaydedilmedi" : "hiçbir kayıt silinmedi"} (istek geliştirme kaydına yazıldı).`,
+    text: `Geliştirme çekirdeği hafızaya kendisi yazmaz ve Pi çekirdeğine ulaşılamadı; ${nothing} (istek geliştirme kaydına yazıldı).`,
     isError: true,
   };
 }

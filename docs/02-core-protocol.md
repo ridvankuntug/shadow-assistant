@@ -150,6 +150,7 @@ the client protocol above.
 | `{"type":"pc_permissions","id":"p1","rows":[…],"unseen":1,"canManage":true,"available":true}` | Reply to `pc_permissions_list` / `pc_permission_set` / `pc_permissions_seen`. See *PC permissions*. |
 | `{"type":"pc_permissions_count","unseen":1}` | The PC permission badge count changed (every authenticated socket; feature `pc_permissions`). See *PC permissions*. |
 | `{"type":"pc","state":"off"\|"no_session"\|"full"\|"dev","since":<epoch ms>}` | The PC state (feature `pc_status`): after `welcome` + `state` (+ `services`) and to every authenticated socket on change. See *PC state*. |
+| `{"type":"dev_link","connected":false}` | Only from the development Core (feature `dev_core`): whether its link to the Pi is up; after `welcome` + `state` (+ `services`, `pc`) and to every authenticated socket on change. `false`: the UI shows "[dev] Pi'ye ulaşılamıyor, yazmalar yerelde kaydediliyor". See *Development Core link*. |
 | `{"type":"names","id":"n1","items":[…]}` | Reply to `names_list` / `names_delete`. See *Device names*. |
 | `{"type":"voices","id":"v1","default":"tr_TR-dfki-medium","voices":[{"id":"tr_TR-dfki-medium","label":"DFKI (orta kalite)","quality":"medium"}]}` | Reply to a `voices` request. Added in protocol 1 without a version bump. |
 | `{"type":"history","items":[{"id":"…","role":"user"\|"assistant","text":"…","ts":<epoch ms>}]}` | Oldest first. |
@@ -179,7 +180,7 @@ The protocol number stays 1.
 | `pc_permissions` | The PC permission list (T17.2, docs/11 D3): `pc_permissions_list` / `pc_permission_set` / `pc_permissions_seen` are answered and `pc_permissions_count` is sent. Without it clients hide the İzinler page and its count. |
 | `names` | Confirmed device names (T4.4b, docs/14 Decisions 6-8): `names_list` / `names_delete` are answered with `names`. Without it clients hide the "Cihaz adları" panel. (`confirm_request.remember` needs no feature: it is optional and old clients ignore it.) |
 | `rehearsal` | The Core runs in rehearsal mode (T11.5, CORE_REHEARSAL on): its notification producers are not started (except the Claude login check, T20) and urgent notifications are not spoken; the inbox still works. Clients show a "prova" band while it is listed. Old clients ignore it. |
-| `dev_core` | The Core is the development Core (T21.1, docs/13 §7.7, `SHADOW_ROLE=dev`): its log lines and its own notification titles carry `[dev] ` and urgent notifications are not spoken. Clients show a "dev" band while it is listed. Not the same as `dev` (the Development tab). Old clients ignore it. |
+| `dev_core` | The Core is the development Core (T21.1, docs/13 §7.7, `SHADOW_ROLE=dev`): its log lines and its own notification titles carry `[dev] ` and urgent notifications are not spoken. Clients show a "dev" band while it is listed. It also sends `dev_link` (T21.4, see *Development Core link*). Not the same as `dev` (the Development tab). Old clients ignore it. |
 | `dev_role` | This Core takes the development Core's write link (`hello.role:"dev"`, T21.3, docs/13 §7.7): listed only in role prod while `CORE_DEV_ROLE_DEVICES` and `CORE_AGENT_SOURCE` are set and valid. See *Development Core link*. Normal clients ignore it. |
 | `pc_status` | The Core sends the PC state as `pc` frames (T13.4, docs/13 §2.4). Listed only while the agent channel `/agent` is configured (CORE_AGENT_TOKEN + CORE_AGENT_SOURCE); without it the Core cannot know the PC state and sends no `pc` frame. See *PC state*. |
 
@@ -346,10 +347,11 @@ entity for a spoken name) keeps that name only in the Core's local
 
 ## Development Core link
 
-T21.3 (docs/13 §7.7, M7, K10a). The development Core (`SHADOW_ROLE=dev`, on
+T21.3 / T21.4 (docs/13 §7.7, M7, K10a). The development Core (`SHADOW_ROLE=dev`, on
 the PC) never writes memory or dev-notes itself; it sends them, and its
-notifications, to the Pi Core over `/ws` with its own device token. Only the
-Pi side exists so far; the development Core's client is T21.4.
+notifications, to the Pi Core over `/ws` with its own device token. The Pi
+side is `core/src/dev-role.ts`, the development Core's client
+`core/src/dev-link.ts` (see *The development Core's side* below).
 
 ```json
 {"type":"hello","protocol":1,"token":"…","client":"core","clientVersion":"0.2.61","role":"dev"}
@@ -432,6 +434,73 @@ title `[dev] …` (exactly one prefix) and `origin:"dev"`. Never spoken (no urge
 dev item exists), so quiet hours do not matter; "Tekrar gösterme" works on a
 keyed item as on any other. A `key` updates the link's own item of that key
 (in the `dev` source only, never one of the Pi's).
+
+### The development Core's side (T21.4)
+
+**Settings** (environment or `.env`, read only in role dev):
+`SHADOW_DEV_PI_URL` = `ws://<pi-lan-address>:<port>/ws` (plain `ws://` only;
+`wss://`, a user/password, a query, a fragment or another path are refused)
+and `SHADOW_DEV_PI_TOKEN` = the development Core's device token on the Pi
+(16+ characters). Missing or invalid: no connection, one warning at startup
+naming the setting (never its value), and every write is dropped as
+`not_configured`. A role-prod Core does not read them and builds no link.
+
+**Connection.** One `/ws` connection, `hello {protocol:1, token, client:"core",
+clientVersion, role:"dev"}`. The link is up only after a `welcome` whose
+`features` list `dev_role`. A `welcome` without it (a Pi that does not take
+the link), an `error` before `welcome`, or a close 4400 / 4401 is a refusal:
+the next attempt waits 5 minutes (a wrong token is never pressed in a loop).
+Any other failure (connection refused, no `welcome` within 10 s, a drop)
+retries after 1 s, doubling up to 60 s; the delay starts over only after the
+link stayed up 30 s. While up, a WebSocket ping every 30 s (a control frame,
+not the `ping` frame, which the link may not send); no pong by the next one
+ends the socket. Link state changes are logged once each, with the Pi's
+`host:port`, never the token.
+
+**Writes.** Each memory or dev-notes write is one `dev_write`, each
+notification the development Core raises one `dev_notify`, with ids
+`w-<n>`. Each waits at most 10 s for its `dev_write_result`; at most 32 wait
+at once (the Pi's own queue limit). Nothing is queued while the link is not
+up and nothing is ever resent.
+
+**Dropped writes (M7).** A write that the Pi does not take is appended, with
+its full content, to `<data>/dev/dropped-writes.jsonl` as one JSON line
+`{"ts":<epoch ms>,"kind":"memory_note"|"memory_forget"|"memory_update"|"dev_note"|"notify","payload":{…},"reason":"…","detail"?:"…"}`
+(`kind:"notify"`: a `dev_notify`, `payload` = its `item`), plus one warning
+log line with kind and reason only. `reason`:
+
+| `reason` | When |
+|---|---|
+| `not_configured` | `SHADOW_DEV_PI_URL` / `SHADOW_DEV_PI_TOKEN` missing or invalid. |
+| `no_link` | The link is not up (Pi unreachable, connecting, refused). |
+| `timeout` | No `dev_write_result` within 10 s. The Pi may still have applied it. |
+| `disconnected` | The link closed while the result was awaited. The Pi may have applied it. |
+| `busy` | 32 writes already waiting here, or the Pi answered `error busy`. |
+| `too_large` | The frame would be over 64 KiB; it is not sent (the Pi would close the link for it). |
+| `shutdown` | The Core stopped first (1 s grace for results in flight); also any write after that. The Pi may have applied it. |
+| `bad_request`, `rejected`, `unknown_item`, `unsupported`, `unavailable`, `internal` | The Pi answered `ok:false` with this `code`; its `reason` (e.g. `duplicate`, `suppressed`) is `detail`. Kept too, so no refusal is silent. |
+
+The producer is told: the memory tools answer that nothing was saved or
+deleted (the Pi "did not take it" for a Pi refusal, "could not be reached"
+otherwise); a UI `memory_delete` answers `error bad_request` for
+`unknown_item` (as in role prod), `error internal` otherwise.
+
+**Notifications.** Every item the development Core raises stays in its own
+inbox (`<data>/dev/notifications/`), so the development UI and the tray (the
+`inbox` counts of its loopback `GET /health`) show it whether or not the Pi
+took it. After each raise it is also sent as `dev_notify`: `title` as stored
+(without `[dev] `; the Pi adds it), `body` when not empty, and for a keyed item
+`key` = `<source>:<key>` (`<source>:h-<40 hex of SHA-256(key)>` when longer
+than 128 characters), so items of different producers stay apart in the
+Pi's one `dev` source. A keyed item raised again with the same title and body
+and without `renotify` is not sent again. A resolved or deleted item is not
+removed on the Pi (the link has no such frame).
+
+**Band.** The development Core sends `dev_link {connected}` (see *Core →
+Client*) after `welcome` and on every change; `connected:false` (not
+configured, unreachable, refused) shows "[dev] Pi'ye ulaşılamıyor, yazmalar
+yerelde kaydediliyor" under the "dev" band. A client that does not know the
+frame ignores it; the Pi never sends it.
 
 ## Notifications
 

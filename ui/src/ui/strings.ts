@@ -575,6 +575,10 @@ export const REHEARSAL_BAND = "Prova kipi: bildirimler ve sesli acil uyarı kapa
 
 export const DEV_CORE_BAND = "dev · Geliştirme Core'u: sesli acil uyarı kapalı";
 
+// ------------------------------------------------ development Core link band (T21.4, docs/02 `dev_link`, docs/13 §7.7 M7)
+
+export const DEV_LINK_DOWN_BAND = "[dev] Pi'ye ulaşılamıyor, yazmalar yerelde kaydediliyor";
+
 // ------------------------------------------------ PC band (T13.4, docs/13 §2.2 "UI band / phone panel")
 
 export const PC_BAND_TEXT: Record<"off" | "no_session" | "dev", string> = {
