@@ -16,9 +16,29 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
 
+  <!--
+    Release version for pipe_hello (docs/13 section 6.1, T16.6), as in agent/Directory.Build.props:
+    the base X.Y from the repo-root VERSION file; a release build passes X.Y.<n> with
+    -p:ShadowVersion=0.2.57. TrayVersion reads it back from AssemblyInformationalVersion.
+  -->
+  <PropertyGroup>
+    <ShadowVersionFile>$(MSBuildThisFileDirectory)..\..\..\..\..\VERSION</ShadowVersionFile>
+    <ShadowVersionRaw Condition="Exists('$(ShadowVersionFile)')">$([System.IO.File]::ReadAllText('$(ShadowVersionFile)'))</ShadowVersionRaw>
+    <ShadowVersion Condition="'$(ShadowVersion)' == ''">$([System.Text.RegularExpressions.Regex]::Match('$(ShadowVersionRaw)', '^\d+\.\d+(\.\d+)?').Value)</ShadowVersion>
+    <ShadowVersion Condition="'$(ShadowVersion)' == ''">0.0.0-dev</ShadowVersion>
+    <InformationalVersion>$(ShadowVersion)</InformationalVersion>
+    <!-- Otherwise the SDK appends "+<commit>" and the X.Y comparison breaks. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+
   <ItemGroup>
     <!-- Kestrel serves ui\dist (UiServer). Part of the ASP.NET Core shared runtime. -->
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The pipe contract shared with the service (docs/13 sections 3.1-3.2, 8.4). -->
+    <ProjectReference Include="..\..\..\agent\src\Shadow.Pipe\Shadow.Pipe.csproj" />
   </ItemGroup>
 
 </Project>

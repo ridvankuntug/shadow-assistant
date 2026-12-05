@@ -1,0 +1,409 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Shadow.Pipe;
+
+namespace ShadowTray;
+
+/// <summary>Locks the workstation. An interface so tests never lock the real one.</summary>
+public interface IWorkstationLock
+{
+    /// <summary>Starts the lock; false when Windows refused it.</summary>
+    bool Lock();
+}
+
+/// <summary><c>LockWorkStation</c> (user32). Only works in the interactive session, which is where the tray runs.</summary>
+public sealed class Win32WorkstationLock : IWorkstationLock
+{
+    public bool Lock() => LockWorkStation();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool LockWorkStation();
+}
+
+/// <summary>The <c>pc_response</c> codes the tray produces (docs/11 D1, docs/13 §1.7).</summary>
+public static class PcResponseCodes
+{
+    public const string Done = "done";
+    public const string Failed = "failed";
+    public const string Unsupported = "unsupported";
+    public const string Rejected = "rejected";
+    public const string AlreadyLocked = "already_locked";
+}
+
+/// <summary>What the tray does with an action that passed the checks.</summary>
+public enum PcRequestKind
+{
+    /// <summary><c>pc_lock</c>: run here.</summary>
+    Lock,
+
+    /// <summary>In the docs/11 catalogue, but its executor is a later task (Group F): answered <c>unsupported</c>.</summary>
+    NotYetImplemented,
+}
+
+/// <summary>
+/// The tray's own re-validation of a <c>pc_request</c> (docs/11 D1 "pc-svc re-validates every
+/// run", docs/13 §8.5). Independent of the service's copy (defence in depth): a bug or a change
+/// there must not turn into a command here.
+/// </summary>
+/// <remarks>
+/// <para>
+/// <c>requestId</c> 1-128 characters <c>[A-Za-z0-9_-]</c>; <c>op</c> <c>run</c> / <c>apps</c> /
+/// <c>games</c>; <c>apps</c> / <c>games</c> take no action, target or params; <c>run</c> needs an
+/// action of the docs/11 D2 catalogue that the tray executes. Power actions (<c>pc_sleep</c>,
+/// <c>pc_shutdown</c>, <c>pc_restart</c>) run in the service (docs/13 §1.7) and <c>pc_find</c> /
+/// <c>pc_status</c> are answered by the Core: here all of them are refused like an unknown
+/// action. <c>target</c> at most 256 characters, required by the actions that name something,
+/// absent or empty for the others. <c>params</c> only the keys of the action's schema, typed and
+/// bounded (the same schema as the service: <c>pc_volume</c> <c>{op, percent with set only and
+/// then required}</c>, <c>pc_media</c> <c>{op}</c>, <c>pc_youtube</c> <c>{service}</c>,
+/// <c>pc_watch</c> <c>{service, season?, episode?}</c>); an empty object counts as none; a key
+/// given twice is refused.
+/// </para>
+/// <para>
+/// Reasons name the field and the rule, never the value, so they are safe to log.
+/// </para>
+/// </remarks>
+public static partial class PcRequestRules
+{
+    public const int MaxTargetChars = 256;
+
+    private enum TargetRule
+    {
+        None,
+        Required,
+    }
+
+    private abstract record ParamRule(bool Required);
+    private sealed record EnumParam(bool Required, params string[] Values) : ParamRule(Required);
+    private sealed record IntParam(bool Required, int Min, int Max) : ParamRule(Required);
+
+    private sealed record ActionRule(PcRequestKind Kind, TargetRule Target, IReadOnlyDictionary<string, ParamRule> Params);
+
+    private static readonly IReadOnlyDictionary<string, ParamRule> NoParams = new Dictionary<string, ParamRule>();
+
+    private static ActionRule Later(TargetRule target, IReadOnlyDictionary<string, ParamRule>? p = null) =>
+        new(PcRequestKind.NotYetImplemented, target, p ?? NoParams);
+
+    /// <summary>The desktop actions of docs/11 D2 (no power, no Core-only reads).</summary>
+    private static readonly IReadOnlyDictionary<string, ActionRule> Actions = new Dictionary<string, ActionRule>(StringComparer.Ordinal)
+    {
+        ["pc_lock"] = new(PcRequestKind.Lock, TargetRule.None, NoParams),
+        ["pc_open_app"] = Later(TargetRule.Required),
+        ["pc_close_app"] = Later(TargetRule.Required),
+        ["pc_force_close_app"] = Later(TargetRule.Required),
+        ["pc_open_site"] = Later(TargetRule.Required),
+        ["pc_web_search"] = Later(TargetRule.Required),
+        ["pc_play_game"] = Later(TargetRule.Required),
+        ["pc_youtube"] = Later(TargetRule.Required, new Dictionary<string, ParamRule>
+        {
+            ["service"] = new EnumParam(true, "youtube", "youtube_music"),
+        }),
+        ["pc_watch"] = Later(TargetRule.Required, new Dictionary<string, ParamRule>
+        {
+            ["service"] = new EnumParam(true, "prime_video", "hbo_max"),
+            ["season"] = new IntParam(false, 1, 999),
+            ["episode"] = new IntParam(false, 1, 9999),
+        }),
+        ["pc_volume"] = Later(TargetRule.None, new Dictionary<string, ParamRule>
+        {
+            ["op"] = new EnumParam(true, "set", "up", "down", "mute", "unmute"),
+            ["percent"] = new IntParam(false, 0, 100),
+        }),
+        ["pc_media"] = Later(TargetRule.None, new Dictionary<string, ParamRule>
+        {
+            ["op"] = new EnumParam(true, "play_pause", "next", "previous", "stop"),
+        }),
+    };
+
+    // \z, not $: $ also matches before a final newline.
+    [GeneratedRegex(@"^[A-Za-z0-9_-]{1,128}\z")]
+    private static partial Regex RequestIdRe();
+
+    public static bool ValidRequestId(string? requestId) => requestId is not null && RequestIdRe().IsMatch(requestId);
+
+    /// <summary>Null with <paramref name="kind"/> set when <paramref name="r"/> passes; else why not.</summary>
+    public static string? Check(PipePcRequest r, out PcRequestKind kind)
+    {
+        ArgumentNullException.ThrowIfNull(r);
+        kind = PcRequestKind.NotYetImplemented;
+        if (!ValidRequestId(r.RequestId)) return "requestId must be 1-128 characters [A-Za-z0-9_-]";
+        if (!PipePcRequest.Ops.Contains(r.Op)) return "op must be run, apps or games";
+        if (r.Target is { Length: > MaxTargetChars }) return $"target is longer than {MaxTargetChars} characters";
+        JsonElement? parameters = null;
+        if (r.Params is { } p)
+        {
+            if (p.ValueKind != JsonValueKind.Object) return "params must be an object";
+            if (HasDuplicateKeys(p)) return "a params field is given twice";
+            if (p.EnumerateObject().Any()) parameters = p;
+        }
+
+        if (r.Op != "run")
+        {
+            if (r.Action is not null) return $"{r.Op} takes no action";
+            if (!string.IsNullOrEmpty(r.Target)) return $"{r.Op} takes no target";
+            if (parameters is not null) return $"{r.Op} takes no params";
+            return null;
+        }
+
+        if (r.Action is null || !Actions.TryGetValue(r.Action, out var rule)) return "action is not one the tray executes";
+        switch (rule.Target)
+        {
+            case TargetRule.None when !string.IsNullOrEmpty(r.Target):
+                return $"{r.Action} takes no target";
+            case TargetRule.Required when string.IsNullOrWhiteSpace(r.Target):
+                return $"{r.Action} needs a target";
+        }
+        if (parameters is { } given)
+        {
+            var why = CheckParams(r.Action, rule, given);
+            if (why is not null) return why;
+        }
+        else if (rule.Params.Values.Any(x => x.Required))
+        {
+            return $"{r.Action} needs params";
+        }
+        kind = rule.Kind;
+        return null;
+    }
+
+    private static string? CheckParams(string action, ActionRule rule, JsonElement p)
+    {
+        foreach (var prop in p.EnumerateObject())
+        {
+            if (!rule.Params.TryGetValue(prop.Name, out var pr)) return $"params has a field {action} does not take";
+            switch (pr)
+            {
+                case EnumParam e:
+                    if (prop.Value.ValueKind != JsonValueKind.String || !e.Values.Contains(prop.Value.GetString(), StringComparer.Ordinal))
+                        return $"params.{prop.Name} must be one of {string.Join("|", e.Values)}";
+                    break;
+                case IntParam i:
+                    if (prop.Value.ValueKind != JsonValueKind.Number || !prop.Value.TryGetInt32(out var n) || n < i.Min || n > i.Max)
+                        return $"params.{prop.Name} must be an integer {i.Min}-{i.Max}";
+                    break;
+            }
+        }
+        foreach (var (name, pr) in rule.Params)
+            if (pr.Required && !p.TryGetProperty(name, out _)) return $"{action} needs params.{name}";
+        if (action == "pc_volume")
+        {
+            var isSet = p.GetProperty("op").GetString() == "set";
+            var hasPercent = p.TryGetProperty("percent", out _);
+            if (isSet != hasPercent) return isSet ? "pc_volume set needs params.percent" : "params.percent is for pc_volume set only";
+        }
+        return null;
+    }
+
+    private static bool HasDuplicateKeys(JsonElement o)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var prop in o.EnumerateObject())
+            if (!seen.Add(prop.Name)) return true;
+        return false;
+    }
+}
+
+/// <summary>
+/// Executes the desktop commands the service forwards (docs/13 §1.7, docs/11 D1): re-validates
+/// each one (<see cref="PcRequestRules"/>; failure <c>rejected</c>, nothing runs), answers a
+/// repeated <c>requestId</c> with the first answer for 10 minutes without running anything, and
+/// runs <c>pc_lock</c>.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Everything else of the docs/11 catalogue (apps, sites, searches, media, volume, games, the
+/// <c>apps</c> / <c>games</c> inventories) is a later task (Group F): such a request is answered
+/// <c>unsupported</c> after it passed the checks, which is the safe default (the Core tells the
+/// user the PC cannot do it).
+/// </para>
+/// <para>
+/// <c>pc_lock</c> when the session is already locked: <c>ok:true</c>, <c>already_locked</c>,
+/// nothing run (docs/11 D2 "Already locked: zaten kilitli, nothing run").
+/// </para>
+/// <para>
+/// The memory of answers is bounded (<see cref="MaxRemembered"/>): past that, the oldest entries
+/// are forgotten early. With no queue the Core never resends (docs/13 §1.7), so the window only
+/// matters for defence in depth.
+/// </para>
+/// </remarks>
+public sealed class PcRequestExecutor
+{
+    public static readonly TimeSpan RememberFor = TimeSpan.FromMinutes(10);
+    public const int MaxRemembered = 4096;
+
+    private sealed record Entry(Task<PipePcResponse> Answer, DateTimeOffset At);
+
+    private readonly IWorkstationLock _lock;
+    private readonly Func<bool> _isLocked;
+    private readonly Action<string> _log;
+    private readonly TimeProvider _time;
+    private readonly object _gate = new();
+    private readonly Dictionary<string, Entry> _seen = new(StringComparer.Ordinal);
+    private readonly Queue<(string Id, DateTimeOffset At)> _order = new();
+
+    /// <param name="isLocked">Whether the session is locked now (<see cref="PcStateMonitor.Current"/>).</param>
+    public PcRequestExecutor(IWorkstationLock workstationLock, Func<bool> isLocked, Action<string> log, TimeProvider? time = null)
+    {
+        _lock = workstationLock ?? throw new ArgumentNullException(nameof(workstationLock));
+        _isLocked = isLocked ?? throw new ArgumentNullException(nameof(isLocked));
+        _log = log ?? throw new ArgumentNullException(nameof(log));
+        _time = time ?? TimeProvider.System;
+    }
+
+    /// <summary>The answer to <paramref name="request"/>. Never throws for a bad request.</summary>
+    public Task<PipePcResponse> ExecuteAsync(PipePcRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        // An unusable requestId is answered rejected (so the service does not wait) and never remembered.
+        return Remembered(request.RequestId, () => Run(request));
+    }
+
+    /// <summary>The remembered answer for <paramref name="requestId"/>, or <paramref name="run"/>'s (then remembered).</summary>
+    private Task<PipePcResponse> Remembered(string requestId, Func<PipePcResponse> run)
+    {
+        if (!PcRequestRules.ValidRequestId(requestId))
+        {
+            _log("warning: pc_request rejected: requestId must be 1-128 characters [A-Za-z0-9_-]");
+            return Task.FromResult(Answer(requestId, false, PcResponseCodes.Rejected));
+        }
+        TaskCompletionSource<PipePcResponse> mine;
+        lock (_gate)
+        {
+            var now = _time.GetUtcNow();
+            Forget(now);
+            if (_seen.TryGetValue(requestId, out var first))
+            {
+                _log($"warning: pc_request {requestId} repeated; first answer returned, nothing run");
+                return first.Answer;
+            }
+            mine = new TaskCompletionSource<PipePcResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _seen[requestId] = new Entry(mine.Task, now);
+            _order.Enqueue((requestId, now));
+            while (_seen.Count > MaxRemembered && _order.TryDequeue(out var old))
+                if (_seen.TryGetValue(old.Id, out var e) && e.At == old.At) _seen.Remove(old.Id);
+        }
+
+        PipePcResponse answer;
+        try
+        {
+            answer = run();
+        }
+        catch (Exception e)
+        {
+            _log($"error: pc_request {requestId} failed: {e.GetType().Name}");
+            answer = Answer(requestId, false, PcResponseCodes.Failed);
+        }
+        mine.SetResult(answer);
+        return mine.Task;
+    }
+
+    /// <summary>
+    /// The answer to a <c>pc_request</c> the pipe schema refused (<see cref="AgentPipe.PcRequestInvalid"/>):
+    /// <c>rejected</c>, remembered like any other answer (a repeat gets the first answer).
+    /// </summary>
+    public Task<PipePcResponse> RejectInvalid(string requestId) =>
+        Remembered(requestId, () =>
+        {
+            _log($"warning: pc_request {requestId} rejected: it does not match the pipe schema");
+            return Answer(requestId, false, PcResponseCodes.Rejected);
+        });
+
+    private PipePcResponse Run(PipePcRequest r)
+    {
+        var what = r.Action ?? r.Op;
+        var why = PcRequestRules.Check(r, out var kind);
+        if (why is not null)
+        {
+            // The reason names the rule only; the action may be anything, so it is not logged.
+            _log($"warning: pc_request {r.RequestId} rejected: {why}");
+            return Answer(r.RequestId, false, PcResponseCodes.Rejected);
+        }
+        switch (kind)
+        {
+            case PcRequestKind.Lock:
+                if (_isLocked())
+                {
+                    _log($"pc_request {r.RequestId} pc_lock: already locked, nothing run");
+                    return Answer(r.RequestId, true, PcResponseCodes.AlreadyLocked);
+                }
+                if (_lock.Lock())
+                {
+                    _log($"pc_request {r.RequestId} pc_lock: done");
+                    return Answer(r.RequestId, true, PcResponseCodes.Done);
+                }
+                _log($"warning: pc_request {r.RequestId} pc_lock: LockWorkStation failed");
+                return Answer(r.RequestId, false, PcResponseCodes.Failed);
+            default:
+                _log($"pc_request {r.RequestId} {what}: not available in this tray release (unsupported)");
+                return Answer(r.RequestId, false, PcResponseCodes.Unsupported);
+        }
+    }
+
+    /// <summary>Drops answers older than <see cref="RememberFor"/>. Called under the gate.</summary>
+    private void Forget(DateTimeOffset now)
+    {
+        while (_order.TryPeek(out var oldest) && now - oldest.At >= RememberFor)
+        {
+            _order.Dequeue();
+            if (_seen.TryGetValue(oldest.Id, out var e) && e.At == oldest.At) _seen.Remove(oldest.Id);
+        }
+    }
+
+    private static PipePcResponse Answer(string requestId, bool ok, string code) => new(requestId, ok, code);
+}
+
+/// <summary>
+/// Wires <see cref="PcRequestExecutor"/> to <see cref="AgentPipe"/>: every <c>pc_request</c> is
+/// executed off the read loop and its <c>pc_response</c> goes back on the connection it came
+/// on (none when that connection has ended: the service already failed the request).
+/// </summary>
+public sealed class PcRequestDispatcher : IDisposable
+{
+    private readonly AgentPipe _pipe;
+    private readonly PcRequestExecutor _executor;
+    private readonly Action<string> _log;
+
+    public PcRequestDispatcher(AgentPipe pipe, PcRequestExecutor executor, Action<string> log)
+    {
+        _pipe = pipe ?? throw new ArgumentNullException(nameof(pipe));
+        _executor = executor ?? throw new ArgumentNullException(nameof(executor));
+        _log = log ?? throw new ArgumentNullException(nameof(log));
+        _pipe.Received += OnReceived;
+        _pipe.PcRequestInvalid += OnInvalid;
+    }
+
+    private void OnInvalid(AgentPipeInvalidRequest invalid) =>
+        _ = AnswerAsync(() => _executor.RejectInvalid(invalid.RequestId), invalid.RequestId, invalid.Connection);
+
+    private void OnReceived(AgentPipeInbound inbound)
+    {
+        if (inbound.Message is PipePcRequest request) _ = HandleAsync(request, inbound.Connection);
+    }
+
+    /// <summary>Runs one request and sends its answer; the task never faults.</summary>
+    internal Task HandleAsync(PipePcRequest request, long connection) =>
+        AnswerAsync(() => _executor.ExecuteAsync(request), request.RequestId, connection);
+
+    private async Task AnswerAsync(Func<Task<PipePcResponse>> execute, string requestId, long connection)
+    {
+        try
+        {
+            // Off the read loop: the pipe must keep reading while a command runs.
+            var answer = await Task.Run(execute).ConfigureAwait(false);
+            if (!await _pipe.SendAsync(answer, connection).ConfigureAwait(false))
+                _log($"warning: pc_response {answer.RequestId} not sent: the pipe it came on is gone");
+        }
+        catch (Exception e)
+        {
+            _log($"error: pc_request {requestId} could not be answered: {e.GetType().Name}");
+        }
+    }
+
+    public void Dispose()
+    {
+        _pipe.Received -= OnReceived;
+        _pipe.PcRequestInvalid -= OnInvalid;
+    }
+}
