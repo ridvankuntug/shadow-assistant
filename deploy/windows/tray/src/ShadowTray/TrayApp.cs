@@ -1,16 +1,24 @@
 using System.Diagnostics;
 using Microsoft.Win32;
+using Shadow.Pipe;
 
 namespace ShadowTray;
 
 /// <summary>
-/// The notification-area icon and its menu. All state lives in
-/// <see cref="CoreSupervisor"/> and <see cref="HealthPoller"/>; a one-second
-/// UI timer reads them and redraws, so no background thread touches WinForms.
+/// The notification-area icon and its menu (docs/13 §3.3; T16.1, T16.1a, T16.4, T16.5, T16.6).
+/// All tray traffic goes through the service pipe (<see cref="AgentPipe"/>): the tray has no
+/// connection of its own to a production Core and carries no chat. "Arayüzü aç" opens the Pi's
+/// UI in the browser (<see cref="TraySettings.PiUiUrl"/>). The development Core
+/// (<see cref="CoreSupervisor"/>) and its UI (<see cref="UiServer"/>) run only while the
+/// development switch is on (<see cref="DevSwitch"/>).
+///
+/// Threads: pipe events arrive on the pipe's read loop and are posted to the UI thread; the
+/// development switch, the menu and the icon are only touched there. A one-second UI timer
+/// redraws from the current state.
 /// </summary>
 public sealed class TrayApp : ApplicationContext
 {
-    /// <summary>How long the Core gets to shut down after Ctrl+C before it is killed.</summary>
+    /// <summary>How long the development Core gets to shut down after Ctrl+C before it is killed.</summary>
     private static readonly TimeSpan StopGrace = TimeSpan.FromSeconds(10);
     /// <summary>Shorter grace at sign-out / shutdown, where Windows itself is waiting.</summary>
     private static readonly TimeSpan SessionEndGrace = TimeSpan.FromSeconds(5);
@@ -21,57 +29,81 @@ public sealed class TrayApp : ApplicationContext
     private static readonly TimeSpan SessionEndBudget = TimeSpan.FromSeconds(6);
     /// <summary>How long the UI thread blocks for that stop: the budget plus slack for thread scheduling.</summary>
     private static readonly TimeSpan SessionEndWait = SessionEndBudget + TimeSpan.FromSeconds(1);
+    /// <summary>At exit, how long the <c>dev_switch {on:false}</c> write may take.</summary>
+    private static readonly TimeSpan ExitSendWait = TimeSpan.FromSeconds(3);
+    /// <summary>At dispose, how long each pipe-side component gets to stop.</summary>
+    private static readonly TimeSpan DisposeWait = TimeSpan.FromSeconds(3);
 
     private readonly TraySettings _settings;
     private readonly RotatingLog _log;
     private readonly NodeLauncher? _launcher;
+    /// <summary>The development Core; started only by the development switch.</summary>
     private readonly CoreSupervisor _supervisor;
     private readonly HttpCoreHealthProbe _probe;
-    private readonly HealthPoller _poller;
     private readonly DockerCompose _docker;
     private readonly GameModeController _gameMode;
+    private readonly AgentPipe _pipe;
+    private readonly WindowsDesktopProbe _desktop;
+    private readonly PcStateMonitor _pcState;
+    private readonly PcRequestDispatcher _dispatcher;
+    private readonly TrayStateReporter _reporter;
+    private readonly MirrorCoordinator _mirror;
+    private readonly DevSwitch _dev = new();
+    private readonly SemaphoreSlim _devUiGate = new(1, 1);
+    private readonly SynchronizationContext _sync;
     private readonly TrayIcons _icons;
     private readonly NotifyIcon _notify;
     private readonly ContextMenuStrip _menu;
-    private readonly ToolStripMenuItem _startItem, _stopItem, _restartItem, _dockerUpItem, _dockerDownItem, _gameModeItem, _uiItem, _devItem, _notificationsItem;
+    private readonly ToolStripMenuItem _uiItem, _devUiItem, _devItem, _notificationsItem, _permissionsItem, _devSwitchItem,
+        _dockerUpItem, _dockerDownItem, _gameModeItem;
     private readonly ToolStripSeparator _statusEnd;
     private readonly System.Windows.Forms.Timer _timer;
     private readonly NotificationBalloon _notificationBalloon = new();
-    private UiServer? _uiServer;
-    private string? _uiError;
+    private UiServer? _devUi;
+    private string? _devUiProblem;
+    private Task _devStopping = Task.CompletedTask;
+    /// <summary>The pipe connection the development switch's requests and answers belong to.</summary>
+    private long? _devConnection;
+    /// <summary>The last frame's development mark, and the core_status seen when it changed (see <see cref="Refresh"/>).</summary>
+    private bool _lastDevelopment;
+    private PipeCoreStatus? _coreAtModeChange;
     private TrayStatus? _shown;
-    private CoreRunState _lastState = CoreRunState.Stopped;
+    private CoreRunState _lastDevCoreState = CoreRunState.Stopped;
     private bool _dockerBusy;
     private bool _exiting;
+    private volatile bool _disposed;
 
     public TrayApp(TraySettings settings)
     {
         _settings = settings;
         _log = new RotatingLog(settings.LogDir);
-        _log.Info("tray started");
+        _log.Info($"tray started (version {TrayVersion.Current})");
         foreach (var w in settings.Warnings) _log.Info("warning: " + w);
         foreach (var p in settings.Problems) _log.Info("error: " + p);
+        if (settings.PiUiUrl is null)
+            _log.Info($"warning: {TraySettings.PiUiUrlKey} is not set or not an https:// address; 'Arayüzü aç' is disabled");
 
         if (settings.NodePath is not null && settings.CoreEntry is not null && settings.RepoRoot is not null)
             _launcher = new NodeLauncher(settings.NodePath, settings.CoreEntry, settings.RepoRoot, _log.Info);
         _probe = new HttpCoreHealthProbe(settings.CoreBaseUrl);
         _supervisor = new CoreSupervisor(_launcher ?? (ICoreLauncher)new MissingLauncher(), RestartPolicy.Default, _log,
             settings.StartProblems, _probe);
-        _poller = new HealthPoller(_probe, () => _supervisor.Snapshot.State is CoreRunState.Running or CoreRunState.External);
         _docker = new DockerCompose(DockerCompose.Find(Environment.GetEnvironmentVariable), settings.DeployDir, settings.EnvFile, _log);
         _gameMode = new GameModeController(_docker, new TrayStateStore(TrayStateStore.DefaultPath()), _log.Info);
         _icons = new TrayIcons(SystemInformation.SmallIconSize.Width);
 
         _menu = new ContextMenuStrip { ShowImageMargin = false };
+        // Created with the first control on this thread; pipe events are posted through it.
+        _sync = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
         _statusEnd = new ToolStripSeparator();
-        _uiItem = new ToolStripMenuItem("Arayüzü aç", null, (_, _) => OpenUi()) { Font = new Font(_menu.Font, FontStyle.Bold) };
-        // Counts from the Core's loopback /health inbox (docs/08 "Tray"); the
-        // actions happen in the UI, which has a device token. The tray has none.
-        _devItem = new ToolStripMenuItem(TrayInbox.DevMenuText(null), null, (_, _) => OpenUi(TrayInbox.DevHash));
-        _notificationsItem = new ToolStripMenuItem(TrayInbox.NotificationsMenuText(null), null, (_, _) => OpenUi(TrayInbox.NotificationsHash));
-        _restartItem = new ToolStripMenuItem("Yeniden başlat", null, async (_, _) => await RunGuarded(() => _supervisor.RestartAsync(StopGrace)));
-        _stopItem = new ToolStripMenuItem("Durdur", null, async (_, _) => await RunGuarded(() => _supervisor.StopAsync(StopGrace)));
-        _startItem = new ToolStripMenuItem("Başlat", null, (_, _) => _supervisor.Start());
+        _uiItem = new ToolStripMenuItem("Arayüzü aç", null, (_, _) => OpenPiUi()) { Font = new Font(_menu.Font, FontStyle.Bold) };
+        _devUiItem = new ToolStripMenuItem("Geliştirme arayüzü", null, (_, _) => OpenDevUi()) { Visible = false };
+        // Counts from the service's core_status (docs/13 §3.3); the actions happen in the Pi's
+        // UI, which has a device token. The tray has none.
+        _devItem = new ToolStripMenuItem(TrayInbox.DevMenuText(null), null, (_, _) => OpenPiUi(TrayInbox.DevHash));
+        _notificationsItem = new ToolStripMenuItem(TrayInbox.NotificationsMenuText(null), null, (_, _) => OpenPiUi(TrayInbox.NotificationsHash));
+        _permissionsItem = new ToolStripMenuItem(TrayInbox.PermissionsMenuText(null), null, (_, _) => OpenPiUi(TrayInbox.PermissionsHash));
+        _devSwitchItem = new ToolStripMenuItem(TrayStatusEvaluator.DevSwitchOnText, null, async (_, _) => await ToggleDevSwitchAsync());
         _dockerUpItem = new ToolStripMenuItem("Başlat (docker compose up -d)", null, async (_, _) => await RunDocker("up"));
         _dockerDownItem = new ToolStripMenuItem("Durdur (docker compose down)", null, async (_, _) => await RunDocker("down"));
         var docker = new ToolStripMenuItem("Konuşma servisleri (Docker)");
@@ -85,10 +117,11 @@ public sealed class TrayApp : ApplicationContext
             _uiItem,
             _devItem,
             _notificationsItem,
+            _permissionsItem,
             new ToolStripSeparator(),
-            _restartItem,
-            _stopItem,
-            _startItem,
+            _devSwitchItem,
+            _devUiItem,
+            new ToolStripSeparator(),
             docker,
             _gameModeItem,
             new ToolStripSeparator(),
@@ -100,20 +133,36 @@ public sealed class TrayApp : ApplicationContext
 
         _notify = new NotifyIcon
         {
-            Icon = _icons[TrayColour.Red],
+            Icon = _icons[TrayColour.Grey],
             Text = "Shadow Assistant",
             ContextMenuStrip = _menu,
             Visible = true,
         };
-        _notify.DoubleClick += (_, _) => OpenUi();
+        _notify.DoubleClick += (_, _) => OpenPiUi();
 
-        _uiError = "başlatılıyor";
-        _ = StartUiServerAsync();
-        _poller.Start();
-        _supervisor.Start();
+        // The service pipe and what hangs on it (T16.2, T16.3). The pipe checks that its server is
+        // the installed service before it writes anything (AgentPipeOptions default).
+        var mirrorTarget = MirrorTarget.FromSettings(Environment.GetEnvironmentVariable, settings.EnvFile);
+        _log.Info(mirrorTarget.Describe());
+        _pipe = new AgentPipe(new AgentPipeOptions(), _log.Info);
+        _desktop = new WindowsDesktopProbe();
+        _pcState = new PcStateMonitor(_desktop, () => _gameMode.On, _log.Info);
+        var executor = new PcRequestExecutor(new Win32WorkstationLock(), () => _pcState.Current.Locked, _log.Info);
+        _dispatcher = new PcRequestDispatcher(_pipe, executor, _log.Info);
+        _reporter = new TrayStateReporter(_pipe, _pcState, _log.Info);
+        _mirror = MirrorCoordinator.Connect(_pipe, new MirrorWriter(mirrorTarget, _log.Info), _log.Info);
+        _pipe.StatusChanged += status => Post(() => OnPipeStatus(status));
+        _pipe.CoreStatusChanged += _ => Post(() => Refresh(force: false));
+        _pipe.Received += inbound =>
+        {
+            if (inbound.Message is PipeDevSwitchResult result) Post(() => OnDevSwitchResult(result, inbound.Connection));
+        };
+        _pipe.Attached += connection => Post(() => OnAttached(connection));
+        _pcState.Start();
+        _pipe.Start();
 
         _timer = new System.Windows.Forms.Timer { Interval = 1000 };
-        _timer.Tick += (_, _) => Refresh(force: false);
+        _timer.Tick += (_, _) => OnTick();
         _timer.Start();
         Refresh(force: true);
 
@@ -128,50 +177,321 @@ public sealed class TrayApp : ApplicationContext
         SystemEvents.SessionEnded += OnSessionEnded;
     }
 
+    /// <summary>Runs <paramref name="action"/> on the UI thread (from a pipe or timer thread); dropped after dispose.</summary>
+    private void Post(Action action)
+    {
+        if (_disposed) return;
+        try
+        {
+            _sync.Post(_ =>
+            {
+                if (_disposed) return;
+                try
+                {
+                    action();
+                }
+                catch (Exception ex)
+                {
+                    _log.Info("error: tray update failed: " + ex.Message);
+                }
+            }, null);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+        {
+            // The UI thread is gone (exit in progress): nothing left to update.
+        }
+    }
+
+    // ------------------------------------------------------------------ development switch
+
+    private void OnPipeStatus(AgentPipeStatus status)
+    {
+        if (status.State == AgentPipeState.ServiceDown) _ = ApplyAsync(_dev.PipeDown());
+        Refresh(force: false);
+    }
+
+    /// <summary>
+    /// A new pipe connection: answers pending on an older one are gone with it. Normally the
+    /// ServiceDown before it has already ended the switch; this covers that event being handled
+    /// after the reconnect.
+    /// </summary>
+    private void OnAttached(long connection)
+    {
+        if (_devConnection is { } mine && mine != connection) _ = ApplyAsync(_dev.PipeDown());
+    }
+
+    private void OnDevSwitchResult(PipeDevSwitchResult result, long connection)
+    {
+        _log.Info($"dev_switch_result on {result.On} ok {result.Ok} code {result.Code ?? "-"}");
+        if (connection != _devConnection)
+        {
+            // Not an answer to a request of this switch (an older connection): dropped.
+            _log.Info("dev_switch_result from another pipe connection ignored");
+            return;
+        }
+        _ = ApplyAsync(_dev.Result(result));
+    }
+
+    private void OnTick()
+    {
+        var step = _dev.Tick(DateTimeOffset.UtcNow);
+        if (step.Effects != DevSwitchEffect.None)
+        {
+            _log.Info("warning: no dev_switch_result within " + DevSwitch.ResultTimeout.TotalSeconds + " s; turning the switch off");
+            _ = ApplyAsync(step);
+        }
+        Refresh(force: false);
+    }
+
+    private async Task ToggleDevSwitchAsync()
+    {
+        if (_exiting) return;
+        if (!_devStopping.IsCompleted)
+        {
+            // The menu offers nothing then; a click that raced the redraw is dropped.
+            _log.Info("development switch click ignored: the last development Core is still stopping");
+            return;
+        }
+        var pipe = _pipe.Status;
+        // Requests of a new round go to, and are answered on, the connection of now.
+        if (_dev.Phase == DevSwitchPhase.Off) _devConnection = _pipe.CurrentConnection;
+        DevSwitchStep step;
+        if (_dev.Phase == DevSwitchPhase.Off && !(pipe.State != AgentPipeState.ServiceDown && pipe.Target == LinkTarget.Dev))
+        {
+            // O5: on only with the service and the Pi link up (AgentPipe refuses the write otherwise too).
+            var ready = pipe.State == AgentPipeState.Connected && pipe.Target == LinkTarget.Pi;
+            var problems = _settings.StartProblems();
+            step = _dev.TurnOn(ready, problems.Count == 0 ? null : string.Join("; ", problems));
+            _log.Info(step.Has(DevSwitchEffect.StartProcesses)
+                ? "development switch on: starting the development Core and UI"
+                : "development switch on refused: " + _dev.Notice);
+        }
+        else
+        {
+            _log.Info("development switch off");
+            step = _dev.TurnOff();
+        }
+        await ApplyAsync(step);
+    }
+
+    /// <summary>Carries out the effects of one <see cref="DevSwitch"/> step, in their documented order. Never throws.</summary>
+    private async Task ApplyAsync(DevSwitchStep step, CancellationToken ct = default)
+    {
+        // The stop is registered before anything is awaited (the off write may wait up to the
+        // pipe's send timeout): until it has run, switch-on stays unavailable, so a new round can
+        // never start on processes this step is about to stop.
+        var stop = step.Has(DevSwitchEffect.StopProcesses) ? BeginStopDev() : null;
+        try
+        {
+            if (step.Has(DevSwitchEffect.StartProcesses)) await StartDevAsync(_dev.Generation);
+            if (step.Has(DevSwitchEffect.SendOn)) await SendDevSwitchAsync(true, ct);
+            if (step.Has(DevSwitchEffect.SendOff)) await SendDevSwitchAsync(false, ct);
+        }
+        catch (Exception ex)
+        {
+            _log.Info("error: development switch step failed: " + ex.Message);
+        }
+        finally
+        {
+            stop?.TrySetResult();
+        }
+        Refresh(force: true);
+    }
+
+    /// <summary>Starts the development Core and its UI, then (if the switch still wants it) sends on.</summary>
+    private async Task StartDevAsync(long generation)
+    {
+        // CoreSupervisor keeps its behaviour: restart with backoff, a Core that already answers is
+        // watched instead (External), a start during a stop waits for it.
+        _supervisor.Start();
+        try
+        {
+            await StartDevUiAsync(generation);
+        }
+        catch (Exception ex)
+        {
+            // Not fatal to the switch (the development UI is an extra); Started must still run,
+            // or the switch would stay "turning on" with the Core running.
+            _devUiProblem = "başlatılamadı";
+            _log.Info("warning: the development UI could not be started: " + ex.Message);
+        }
+        await ApplyAsync(_dev.Started(generation, DateTimeOffset.UtcNow));
+    }
+
+    /// <summary>UiServer for the development Core's UI (docs/13 §3.3). A failure is shown, not fatal to the switch.</summary>
+    private async Task StartDevUiAsync(long generation)
+    {
+        await _devUiGate.WaitAsync();
+        try
+        {
+            bool Current() => _dev.Generation == generation && _dev.Phase == DevSwitchPhase.Starting;
+            if (!Current() || _devUi is not null) return;
+            if (_settings.UiDist is null || !File.Exists(Path.Combine(_settings.UiDist, "index.html")))
+            {
+                _devUiProblem = "ui/dist yok (ui içinde npm run build)";
+                _log.Info("warning: ui/dist/index.html not found; the development UI cannot be opened until it is built");
+                return;
+            }
+            var server = new UiServer(_settings.UiDist, _settings.UiPort);
+            try
+            {
+                await server.StartAsync();
+            }
+            catch (Exception ex)
+            {
+                // Usually the port is taken (IOException); any failure leaves the server disposed.
+                await server.DisposeAsync();
+                _devUiProblem = $"port {_settings.UiPort} kullanılamıyor";
+                _log.Info($"warning: could not serve the development UI on port {_settings.UiPort}: {ex.Message} (set SHADOW_UI_PORT)");
+                return;
+            }
+            if (!Current())
+            {
+                // Turned off (or on again) while starting: its stop has already run.
+                await server.DisposeAsync();
+                return;
+            }
+            _devUi = server;
+            _devUiProblem = null;
+            _log.Info($"serving the development UI (ui/dist) at {server.Url}");
+        }
+        finally
+        {
+            _devUiGate.Release();
+        }
+    }
+
+    private async Task SendDevSwitchAsync(bool on, CancellationToken ct)
+    {
+        bool written;
+        try
+        {
+            // Only on the connection of this round: an answer must come back where it is awaited.
+            written = _devConnection is { } connection && await _pipe.SendAsync(new PipeDevSwitch(on), connection, ct);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ArgumentException)
+        {
+            written = false;
+        }
+        if (written)
+        {
+            _log.Info($"dev_switch on {on} sent");
+            return;
+        }
+        _log.Info($"warning: dev_switch on {on} not sent (no service pipe or no Pi link)");
+        await ApplyAsync(_dev.SendFailed(on));
+    }
+
+    /// <summary>
+    /// Registers the stop of the development Core and its UI (<see cref="_devStopping"/>) at once;
+    /// it runs once the returned gate is set (after the step's off write) and after any earlier stop.
+    /// </summary>
+    private TaskCompletionSource BeginStopDev()
+    {
+        _devUiProblem = null;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var previous = _devStopping;
+        _devStopping = Task.Run(async () =>
+        {
+            await gate.Task.ConfigureAwait(false);
+            await previous.ConfigureAwait(false);
+            try
+            {
+                await _supervisor.StopAsync(StopGrace).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _log.Info("error: stopping the development Core: " + ex.Message);
+            }
+            await _devUiGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                var ui = Interlocked.Exchange(ref _devUi, null);
+                if (ui is not null)
+                {
+                    await ui.DisposeAsync().ConfigureAwait(false);
+                    _log.Info("development UI stopped");
+                }
+            }
+            catch (Exception ex)
+            {
+                _log.Info("warning: stopping the development UI: " + ex.Message);
+            }
+            finally
+            {
+                _devUiGate.Release();
+            }
+            if (!_disposed) Post(() => Refresh(force: true));
+        });
+        return gate;
+    }
+
+    // ------------------------------------------------------------------ display
+
     private void Refresh(bool force)
     {
+        if (_disposed) return;
         var snap = _supervisor.Snapshot;
-        var health = TrayStatusEvaluator.CurrentHealth(snap, _poller.Latest);
-        var status = TrayStatusEvaluator.Evaluate(snap, health, DateTimeOffset.UtcNow, _gameMode.On);
+        var status = TrayStatusEvaluator.Evaluate(new TrayInput
+        {
+            Pipe = _pipe.Status,
+            Core = _pipe.CoreStatus,
+            DevPhase = _dev.Phase,
+            DevNotice = _dev.Notice,
+            DevCore = snap,
+            DevStopping = !_devStopping.IsCompleted,
+            GameMode = _gameMode.On,
+            PiUiProblem = _settings.PiUiUrl is null ? _settings.PiUiProblem ?? TraySettings.PiUiUnsetText : null,
+            DevUiRunning = _devUi is not null,
+            DevUiProblem = _dev.Phase == DevSwitchPhase.Off ? null : _devUiProblem,
+            Exiting = _exiting,
+            Now = DateTimeOffset.UtcNow,
+        });
 
-        // Only a rise in unread notifications shows a balloon; development counts never do.
-        // No clash with the GaveUp / Failed balloons below: counts exist only
-        // while a Core answers (Running / External).
-        if (_notificationBalloon.Observe(status.Inbox) is { } news && !_exiting)
+        // Only a rise in unread notifications of the Pi shows a balloon (a count, never a text);
+        // development counts never do. Across a switch between Pi and development Core the
+        // baseline starts over, and the core_status present at the switch (possibly the other
+        // Core's) is not looked at: only one that arrives afterwards.
+        if (status.Development != _lastDevelopment)
+        {
+            _lastDevelopment = status.Development;
+            _notificationBalloon.Reset();
+            _coreAtModeChange = _pipe.CoreStatus;
+        }
+        var core = _pipe.CoreStatus;
+        if (!status.Development && (_coreAtModeChange is null || !ReferenceEquals(core, _coreAtModeChange))
+            && _notificationBalloon.Observe(status.Counts) is { } news && !_exiting)
             _notify.ShowBalloonTip(5000, "Shadow Assistant", news, ToolTipIcon.Info);
 
-        if (snap.State != _lastState)
+        if (snap.State != _lastDevCoreState)
         {
-            if (snap.State == CoreRunState.GaveUp)
-                _notify.ShowBalloonTip(10000, "Shadow Assistant", "Core art arda çöktü; yeniden denemiyor. Logları kontrol edin.", ToolTipIcon.Error);
-            else if (snap.State == CoreRunState.Failed)
-                _notify.ShowBalloonTip(10000, "Shadow Assistant", "Core başlatılamıyor: " + snap.Problem, ToolTipIcon.Error);
-            _lastState = snap.State;
+            if (_dev.Phase != DevSwitchPhase.Off && snap.State == CoreRunState.GaveUp)
+                _notify.ShowBalloonTip(10000, "Shadow Assistant", "Geliştirme Core'u art arda çöktü; yeniden denemiyor. Logları kontrol edin.", ToolTipIcon.Error);
+            else if (_dev.Phase != DevSwitchPhase.Off && snap.State == CoreRunState.Failed)
+                _notify.ShowBalloonTip(10000, "Shadow Assistant", "Geliştirme Core'u başlatılamıyor: " + snap.Problem, ToolTipIcon.Error);
+            _lastDevCoreState = snap.State;
         }
 
-        var busy = snap.State == CoreRunState.Stopping || _exiting;
-        // An external Core is not the tray's to start, stop or restart; the
-        // supervisor starts its own once that one stops answering.
-        var external = snap.State == CoreRunState.External;
-        _startItem.Enabled = !busy && !external && snap.State is not CoreRunState.Running;
-        _stopItem.Enabled = !busy && snap.State is CoreRunState.Running or CoreRunState.WaitingRestart;
-        _restartItem.Enabled = !busy && !external;
+        var menu = status.Menu;
+        _uiItem.Enabled = _devItem.Enabled = _notificationsItem.Enabled = _permissionsItem.Enabled = menu.OpenUiEnabled;
+        _uiItem.ToolTipText = menu.OpenUiEnabled ? "" : _settings.PiUiProblem ?? "";
+        _devItem.Text = TrayInbox.DevMenuText(status.Counts);
+        _notificationsItem.Text = TrayInbox.NotificationsMenuText(status.Counts);
+        _notificationsItem.ToolTipText = TrayInbox.NotificationsProblemText(status.Counts) ?? "";
+        _permissionsItem.Text = TrayInbox.PermissionsMenuText(status.Counts);
+        _devSwitchItem.Text = menu.DevSwitchText;
+        _devSwitchItem.Checked = menu.DevSwitchChecked;
+        _devSwitchItem.Enabled = menu.DevSwitchEnabled;
+        _devUiItem.Visible = menu.DevUiVisible;
         _dockerUpItem.Enabled = _dockerDownItem.Enabled = !_dockerBusy && !_exiting;
         // The label names the action the click performs, not the current state.
         _gameModeItem.Text = GameModeMenuText(_gameMode.On);
         // Turning it off stays possible without docker (it then only clears the flag).
         _gameModeItem.Enabled = !_dockerBusy && !_exiting && (_docker.Available || _gameMode.On);
 
-        if (!force && !_menu.Visible && _shown is not null && _shown.Colour == status.Colour && _shown.GameMode == status.GameMode
-            && _shown.Tooltip == status.Tooltip && _shown.Inbox == status.Inbox)
-            return;
-
         if (_shown is null || _shown.Colour != status.Colour || _shown.GameMode != status.GameMode
             || _shown.NotificationDot != status.NotificationDot)
             _notify.Icon = _icons[status.Colour, status.GameMode, status.NotificationDot];
-        _devItem.Text = TrayInbox.DevMenuText(status.Inbox);
-        _notificationsItem.Text = TrayInbox.NotificationsMenuText(status.Inbox);
-        _notificationsItem.ToolTipText = TrayInbox.NotificationsProblemText(status.Inbox) ?? "";
         if (_shown is null || _shown.Tooltip != status.Tooltip) _notify.Text = status.Tooltip;
         if (_shown is null || force || _menu.Visible) RebuildStatusLines(status.Lines);
         _shown = status;
@@ -180,11 +500,10 @@ public sealed class TrayApp : ApplicationContext
     private void RebuildStatusLines(IReadOnlyList<string> lines)
     {
         var end = _menu.Items.IndexOf(_statusEnd);
-        var extra = _uiError is null ? lines : [.. lines, "Arayüz: " + _uiError];
         // Update in place when the count matches (no flicker while the menu is open).
-        if (end == extra.Count)
+        if (end == lines.Count)
         {
-            for (var i = 0; i < end; i++) _menu.Items[i].Text = extra[i];
+            for (var i = 0; i < end; i++) _menu.Items[i].Text = lines[i];
             return;
         }
         for (var i = end - 1; i >= 0; i--)
@@ -193,44 +512,30 @@ public sealed class TrayApp : ApplicationContext
             _menu.Items.RemoveAt(i);
             old.Dispose();
         }
-        for (var i = 0; i < extra.Count; i++)
-            _menu.Items.Insert(i, new ToolStripMenuItem(extra[i]) { Enabled = false });
+        for (var i = 0; i < lines.Count; i++)
+            _menu.Items.Insert(i, new ToolStripMenuItem(lines[i]) { Enabled = false });
     }
 
-    private async Task StartUiServerAsync()
-    {
-        if (_settings.UiDist is null || !File.Exists(Path.Combine(_settings.UiDist, "index.html")))
-        {
-            _uiError = "ui/dist yok (ui içinde npm run build)";
-            _log.Info("warning: ui/dist/index.html not found; the UI cannot be opened until it is built and the tray restarted");
-            return;
-        }
-        var server = new UiServer(_settings.UiDist, _settings.UiPort);
-        try
-        {
-            await server.StartAsync();
-            _uiServer = server;
-            _uiError = null;
-            _log.Info($"serving ui/dist at {server.Url}");
-        }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException)
-        {
-            await server.DisposeAsync();
-            _uiError = $"port {_settings.UiPort} kullanılamıyor";
-            _log.Info($"warning: could not serve the UI on port {_settings.UiPort}: {ex.Message} (set SHADOW_UI_PORT)");
-        }
-        Refresh(force: true);
-    }
+    // ------------------------------------------------------------------ opening things
 
     /// <param name="hash">UI panel to open (<see cref="TrayInbox.DevHash"/>, …); null for the start page.</param>
-    private void OpenUi(string? hash = null)
+    private void OpenPiUi(string? hash = null)
     {
-        if (_uiServer is null)
+        if (_settings.PiUiUrl is not { } baseUrl)
         {
-            _notify.ShowBalloonTip(5000, "Shadow Assistant", "Arayüz açılamıyor: " + (_uiError ?? "bilinmeyen hata"), ToolTipIcon.Warning);
+            _notify.ShowBalloonTip(5000, "Shadow Assistant", "Arayüz açılamıyor: " + (_settings.PiUiProblem ?? TraySettings.PiUiUnsetText), ToolTipIcon.Warning);
             return;
         }
-        var url = TrayInbox.UiUrl(_uiServer.Url, hash);
+        OpenUrl(TrayInbox.UiUrl(baseUrl, hash));
+    }
+
+    private void OpenDevUi()
+    {
+        if (_devUi is { } ui) OpenUrl(ui.Url.ToString());
+    }
+
+    private void OpenUrl(string url)
+    {
         try
         {
             // Through explorer.exe, so the browser is not in the tray's (Task
@@ -265,6 +570,8 @@ public sealed class TrayApp : ApplicationContext
         }
     }
 
+    // ------------------------------------------------------------------ docker, game mode
+
     private async Task RunDocker(string verb)
     {
         await RunDockerExclusive(async () =>
@@ -283,6 +590,8 @@ public sealed class TrayApp : ApplicationContext
         {
             var on = !_gameMode.On;
             var result = await Task.Run(() => _gameMode.SetAsync(on));
+            // tray_state carries game mode (T16.2): report the change at once, not on the next poll.
+            _pcState.Refresh();
             _notify.ShowBalloonTip(5000, "Shadow Assistant", result.Message, result.Ok ? ToolTipIcon.Info : ToolTipIcon.Warning);
         });
     }
@@ -312,19 +621,7 @@ public sealed class TrayApp : ApplicationContext
         }
     }
 
-    private async Task RunGuarded(Func<Task> action)
-    {
-        Refresh(force: false);
-        try
-        {
-            await Task.Run(action);
-        }
-        catch (Exception ex)
-        {
-            _log.Info("error: " + ex.Message);
-        }
-        Refresh(force: true);
-    }
+    // ------------------------------------------------------------------ exit
 
     private async Task ExitAsync()
     {
@@ -332,20 +629,32 @@ public sealed class TrayApp : ApplicationContext
         _exiting = true;
         Refresh(force: true);
         _log.Info("exit requested from the tray menu");
+        // Development switch: off to the service (bounded), then the development Core and UI stop.
+        using (var cts = new CancellationTokenSource(ExitSendWait))
+            await ApplyAsync(_dev.Exit(), cts.Token);
         await Task.Run(() => _supervisor.StopAsync(StopGrace));
+        try
+        {
+            await _devStopping;
+        }
+        catch (Exception ex)
+        {
+            _log.Info("error: " + ex.Message);
+        }
         ExitThread();
     }
 
     /// <summary>
     /// SessionEnded, not SessionEnding: SessionEnding is only the query, and a
     /// sign-out cancelled after it (by the user or another app) must leave the
-    /// Core running and the menu usable. SessionEnded is raised only when the
-    /// session really ends (WM_ENDSESSION with TRUE); Windows waits for it.
+    /// development Core running and the menu usable. SessionEnded is raised only
+    /// when the session really ends (WM_ENDSESSION with TRUE); Windows waits for it.
+    /// The service ends the development switch on its own when the session ends (docs/13 §2.3).
     /// </summary>
     private void OnSessionEnded(object? sender, SessionEndedEventArgs e)
     {
-        // Best effort: let the Core flush its logs before Windows ends the session.
-        _log.Info("session ending; stopping Core");
+        // Best effort: let the development Core flush its logs before Windows ends the session.
+        _log.Info("session ending; stopping the development Core (if running)");
         _exiting = true;
         try
         {
@@ -370,14 +679,25 @@ public sealed class TrayApp : ApplicationContext
     {
         if (disposing)
         {
+            _disposed = true;
             SystemEvents.SessionEnded -= OnSessionEnded;
             _timer.Dispose();
             _notify.Visible = false;
             _notify.Dispose();
             _menu.Dispose();
             _icons.Dispose();
-            _poller.Dispose();
-            if (_uiServer is not null) Task.Run(() => _uiServer.DisposeAsync().AsTask()).Wait(TimeSpan.FromSeconds(3));
+            // The pipe first (no more events or requests), then what hangs on it.
+            WaitQuietly(_pipe.DisposeAsync().AsTask(), "agent pipe");
+            WaitQuietly(_mirror.DisposeAsync().AsTask(), "mirror");
+            _dispatcher.Dispose();
+            _reporter.Dispose();
+            _pcState.Dispose();
+            _desktop.Dispose();
+            // A development stop still under way (exit through sign-out, not Çıkış): bounded; the
+            // supervisor and launcher dispose below kill whatever is left.
+            WaitQuietly(_devStopping, "development stop");
+            var ui = Interlocked.Exchange(ref _devUi, null);
+            if (ui is not null) WaitQuietly(Task.Run(() => ui.DisposeAsync().AsTask()), "development UI");
             // No start after this (e.g. from a restart still in progress); then
             // closing the job kills a Core that is somehow still running.
             _supervisor.Dispose();
@@ -386,6 +706,18 @@ public sealed class TrayApp : ApplicationContext
             _log.Dispose();
         }
         base.Dispose(disposing);
+    }
+
+    private void WaitQuietly(Task task, string what)
+    {
+        try
+        {
+            if (!task.Wait(DisposeWait)) _log.Info($"warning: {what} did not stop within {DisposeWait.TotalSeconds:0} s");
+        }
+        catch (AggregateException ex)
+        {
+            _log.Info($"warning: {what} stop failed: {ex.InnerException?.Message}");
+        }
     }
 
     /// <summary>Menu text for the game mode item: the action a click performs.</summary>

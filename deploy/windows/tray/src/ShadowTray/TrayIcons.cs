@@ -22,6 +22,7 @@ public sealed class TrayIcons : IDisposable
             _icons[(TrayColour.Yellow, gameMode, dot)] = Circle(size, Color.FromArgb(245, 190, 30), gameMode, dot);
             _icons[(TrayColour.Red, gameMode, dot)] = Circle(size, Color.FromArgb(220, 50, 50), gameMode, dot);
             _icons[(TrayColour.Blue, gameMode, dot)] = Circle(size, Color.FromArgb(50, 130, 220), gameMode, dot);
+            _icons[(TrayColour.Grey, gameMode, dot)] = Circle(size, Color.FromArgb(140, 140, 140), gameMode, dot);
         }
     }
 

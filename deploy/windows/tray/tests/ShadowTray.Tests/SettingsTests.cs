@@ -158,6 +158,65 @@ public sealed class SettingsTests : IDisposable
         var s = TraySettings.Resolve(["--repo-root", _root], Env(), _root);
         Assert.Equal("http://[::1]:8700/", s.CoreBaseUrl.ToString());
     }
+
+    // --- Pi UI address (T16.1) ---------------------------------------------
+
+    [Fact]
+    public void Pi_ui_address_is_unset_by_default_with_a_hint()
+    {
+        var s = TraySettings.Resolve(["--repo-root", _root], Env(), _root);
+        Assert.Null(s.PiUiUrl);
+        Assert.Equal(TraySettings.PiUiUnsetText, s.PiUiProblem);
+    }
+
+    [Fact]
+    public void Pi_ui_address_comes_from_dotenv_with_environment_winning()
+    {
+        File.WriteAllText(Path.Combine(_root, ".env"), "SHADOW_PI_UI_URL=https://pi.example:8443/\n");
+        var s = TraySettings.Resolve(["--repo-root", _root], Env(), _root);
+        Assert.Equal(new Uri("https://pi.example:8443/"), s.PiUiUrl);
+        Assert.Null(s.PiUiProblem);
+
+        var s2 = TraySettings.Resolve(["--repo-root", _root], Env(("SHADOW_PI_UI_URL", "https://other.example:9443/")), _root);
+        Assert.Equal(new Uri("https://other.example:9443/"), s2.PiUiUrl);
+    }
+
+    [Theory]
+    [InlineData("https://pi.example:8443/")]
+    [InlineData(" https://pi.example:8443 ")]
+    [InlineData("https://192.0.2.10:8443/ui/")]
+    [InlineData("HTTPS://Pi.Example:8443/")]
+    public void Pi_ui_address_accepts_https(string value)
+    {
+        Assert.NotNull(TraySettings.ParsePiUiUrl(value, out var problem));
+        Assert.Null(problem);
+    }
+
+    [Theory]
+    [InlineData("http://pi.example:8443/")]
+    [InlineData("file:///C:/x.html")]
+    [InlineData("javascript:alert(1)")]
+    [InlineData("pi.example:8443")]
+    [InlineData("/relative")]
+    [InlineData("https://user:pw@pi.example:8443/")]
+    [InlineData("https://pi.example:8443/#dev")]
+    [InlineData("not a url")]
+    [InlineData("https://")]
+    public void Pi_ui_address_refuses_anything_but_plain_https(string value)
+    {
+        Assert.Null(TraySettings.ParsePiUiUrl(value, out var problem));
+        Assert.Equal(TraySettings.PiUiInvalidText, problem);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Pi_ui_address_empty_is_unset(string? value)
+    {
+        Assert.Null(TraySettings.ParsePiUiUrl(value, out var problem));
+        Assert.Equal(TraySettings.PiUiUnsetText, problem);
+    }
 }
 
 public class DotEnvTests

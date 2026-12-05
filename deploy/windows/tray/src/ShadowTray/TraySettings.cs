@@ -18,6 +18,14 @@ public sealed record TraySettings
     /// <summary>Base URL of the Core's HTTP endpoint, e.g. http://127.0.0.1:8700.</summary>
     public required Uri CoreBaseUrl { get; init; }
     public required int UiPort { get; init; }
+    /// <summary>
+    /// The Pi's UI (<c>SHADOW_PI_UI_URL</c>, e.g. <c>https://pi.example:8443/</c>) that "Arayüzü aç"
+    /// and the count items open (docs/13 §3.3, §3.4). The tray knows the Pi only for this; null
+    /// when unset or not a usable <c>https://</c> address (<see cref="PiUiProblem"/> says why).
+    /// </summary>
+    public Uri? PiUiUrl { get; init; }
+    /// <summary>Why <see cref="PiUiUrl"/> is null (shown as a hint in the menu); null when it is set.</summary>
+    public string? PiUiProblem { get; init; }
     /// <summary>Things that keep the Core from starting (shown in the menu and log).</summary>
     public required IReadOnlyList<string> Problems { get; init; }
     /// <summary>Logged only; the Core still starts (e.g. an unknown command-line argument, which is ignored).</summary>
@@ -74,6 +82,7 @@ public sealed record TraySettings
         var corePort = ParsePort(Setting("CORE_PORT"), DefaultCorePort);
         var coreHost = ClientHost(Setting("CORE_HOST"));
         var uiPort = ParsePort(Setting("SHADOW_UI_PORT"), DefaultUiPort);
+        var piUi = ParsePiUiUrl(Setting(PiUiUrlKey), out var piUiProblem);
 
         return new TraySettings
         {
@@ -82,10 +91,42 @@ public sealed record TraySettings
             LogDir = logDir,
             CoreBaseUrl = new UriBuilder("http", coreHost, corePort).Uri,
             UiPort = uiPort,
+            PiUiUrl = piUi,
+            PiUiProblem = piUiProblem,
             Problems = problems,
             Warnings = parsed.Warnings,
             EnvFile = envFile,
         };
+    }
+
+    /// <summary>Setting of <see cref="PiUiUrl"/> (environment, then <c>.env</c>, like the other addresses).</summary>
+    public const string PiUiUrlKey = "SHADOW_PI_UI_URL";
+
+    public const string PiUiUnsetText = "SHADOW_PI_UI_URL ayarlı değil (Pi arayüzünün https:// adresi)";
+    public const string PiUiInvalidText = "SHADOW_PI_UI_URL geçersiz (yalnız https://<pi-adresi>:<port>/ kabul edilir)";
+
+    /// <summary>
+    /// The Pi UI address when <paramref name="value"/> is an absolute <c>https://</c> URL with a host
+    /// and without user info or fragment (the tray sets the fragment itself); null otherwise, with
+    /// <paramref name="problem"/> saying why. Only https: the UI needs a secure context on the LAN
+    /// (docs/13 §4), and the tray must never open another scheme from a setting.
+    /// </summary>
+    public static Uri? ParsePiUiUrl(string? value, out string? problem)
+    {
+        var v = value?.Trim();
+        if (string.IsNullOrEmpty(v))
+        {
+            problem = PiUiUnsetText;
+            return null;
+        }
+        if (!Uri.TryCreate(v, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps || string.IsNullOrEmpty(uri.Host)
+            || !string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Fragment))
+        {
+            problem = PiUiInvalidText;
+            return null;
+        }
+        problem = null;
+        return uri;
     }
 
     /// <summary>Everything that keeps the Core from starting right now.</summary>

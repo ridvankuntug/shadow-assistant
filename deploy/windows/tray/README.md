@@ -1,94 +1,94 @@
 # Shadow Assistant tray app
 
-`ShadowTray.exe` (C#, .NET 10, WinForms) runs the Core in your Windows session
-and shows its state in the notification area. The `\ShadowAssistant\Shadow
-Assistant Core` scheduled task starts it at sign-in
+`ShadowTray.exe` (C#, .NET 10, WinForms) is the PC side of Shadow Assistant in your
+Windows session: it shows the state of the Shadow service (`ShadowAgent`) and of the
+Pi in the notification area and carries out what needs the desktop (docs/13 §3).
+The `\ShadowAssistant\Shadow Assistant Core` scheduled task starts it at sign-in
 (`..\install-core-task.ps1`). Full guide: [docs/05-deploy.md](../../../docs/05-deploy.md).
 
 ## What it does
 
-- Starts `node core\dist\index.js` **directly** from the repo root: no
-  PowerShell or cmd.exe in between and no console window (so neither Windows
-  Terminal nor antivirus behaviour rules for `powershell → node` get involved).
-- Supervises it like `run-core.ps1` did: after a crash, restart with backoff
-  (5 s doubling to 5 min, reset after 10 min of uptime), give up after 20
-  short runs in a row; no restart after a clean exit (code 0).
-- Writes the Core's stdout/stderr and its own `[tray]` lines to
+Since T16.1 the production Core runs on the Pi. The tray has **no connection of its
+own to a production Core** and carries no chat:
+
+- **Service pipe** (`\\.\pipe\ShadowAssistant.Agent`, docs/13 §3.1-§3.2): all tray
+  traffic goes through it. Before anything is written the tray checks that the pipe
+  server is the installed service. It reconnects by itself (1 s doubling to 30 s;
+  5 min after a pipe protocol mismatch).
+- **Desktop commands** (`pc_request` -> `pc_response`, T16.2), the **desktop state**
+  (`tray_state`: locked, full screen, game mode) and the **mirror** (T16.3) run over
+  that pipe. The mirror target is logged at every start (`mirror target: rehearsal
+  (...)`, docs/13 §7.5; setting `SHADOW_MIRROR_TARGET`).
+- **O5**: without the service or without the Pi link the tray sends nothing and only
+  shows the state; the PC functions (desktop commands, mirror, PC speech, development
+  switch on) are unavailable. The UI in the browser talks to the Pi directly and is
+  not affected (docs/13 §3.4).
+- **Development Core**: the tray still has its Core supervisor, but it runs the Core
+  from the repo root (`node core\dist\index.js`) **only while the development switch
+  is on** (below). Supervision is as before: restart after a crash with backoff (5 s
+  doubling to 5 min, reset after 10 min of uptime), give up after 20 short runs in a
+  row, no restart after a clean exit (code 0); a Core that already answers the
+  configured address is watched instead of started twice; the Core runs in a job
+  object with *kill on close*, so it ends with the tray.
+- Writes its own `[tray]` lines and the development Core's output to
   `%LOCALAPPDATA%\ShadowAssistant\logs\core.log`, rotated at 10 MB, keeping 5
-  old files (`core.1.log` ... `core.5.log`), same names as `run-core.ps1`.
+  old files (`core.1.log` ... `core.5.log`).
 - One instance per sign-in session: a second start shows "Shadow Tray zaten
   çalışıyor" (a message box; one click) and exits with code 0, starting
-  nothing. The named mutex (`Local\ShadowAssistantCoreRunner`) is the same one
-  `run-core.ps1` uses, so the tray and the script never both run a Core.
-- A Core started by hand (`node core\dist\index.js`, `npm run dev`) is not
-  started twice: before every start the tray asks the configured Core's
-  `GET /health`. If a Core already answers, the tray starts no node, shows
-  "Core: dışarıda çalışıyor" (blue icon) with that Core's service lines and
-  keeps checking every 5 s. Once it has missed two checks in a row (about
-  10 s), the tray starts its own Core and supervises it from then on: a tray
-  started at sign-in ends up supervising the Core without a click. Two misses,
-  not one, so a single slow answer does not start a second node. While
-  developing with your own Core, quit the tray (Çıkış) if it should not take
-  over when you stop yours.
-- The Core runs inside a Windows job object with *kill on close*: if the tray
-  app ends for any reason (crash, Task Manager, sign-out), the Core and its
-  child processes end with it.
+  nothing (named mutex `Local\ShadowAssistantCoreRunner`, shared with `run-core.ps1`).
 
 ## Icon and menu
 
-| Colour | Meaning |
-| --- | --- |
-| green | Core running, its `/health` answers and every enabled service is `ok` |
-| yellow | Core running but `/health` not answering yet, or an enabled service is `down` / `loading` / `unknown`; or the Core is waiting to be restarted / stopping |
-| red | Core stopped, given up after repeated crashes, or cannot start (see the menu) |
-| blue | A Core started outside the tray runs; the tray only watches it. Blue whatever its services report (their problems are in the tooltip and menu): the point of the colour is "not supervised by the tray, it cannot restart it" |
+States (docs/13 §3.3):
+
+| Icon | State | Meaning |
+| --- | --- | --- |
+| grey | "Shadow servisi çalışmıyor" | no pipe to the service (also: the service speaks another pipe protocol) |
+| red | "Pi'ye ulaşılamıyor" | pipe up, but the service's channel to the Pi is not connected (or the Pi refused it: "Pi bağlantıyı reddetti") |
+| yellow | connected, with a problem | Pi link up, but a service the Core reports is not `ok`, or no `core_status` yet |
+| green | connected | Pi link up and every service the Core reports is `ok` (or disabled) |
+| blue | development | the development switch is on or turning on, or the service talks to the development Core (`link.target:"dev"`); the tooltip starts with "Shadow Assistant (GELİŞTİRME):" |
 
 With **Oyun modu** on, the icon of every colour carries a dark pause mark
-and the tooltip starts with "Shadow Assistant (oyun modu):".
+and the tooltip starts with "Shadow Assistant (oyun modu):". A white dot (top right)
+means unread notifications.
 
-The tooltip has a one-line summary. Menu (right click):
+Menu (right click):
 
-- status lines: Core, then every service the Core reports (home-assistant,
-  shadow-vault, whisper-svc, tts-svc). Service health comes from the Core's
-  `GET /health` (polled every 5 s while a Core runs, the tray's own or an
-  external one); the Core itself checks the services (T8.4). When the Core
-  sends a short `detail` code it follows the status, e.g. "whisper-svc:
-  kapalı (timeout)" (older Cores send none). Known codes get a Turkish
-  label: `ok` + `idle` (whisper-svc unloaded its model from the GPU after
-  being unused; it loads it again on the next request) is green and reads
-  "whisper-svc: hazır (boşta, model kaldırıldı)". While no Core runs they
-  read "bilinmiyor".
-- **Arayüzü aç** (also double click): opens the web UI. Nothing else serves
-  `ui\dist`, and the UI does not work from `file://` (module scripts, and the
-  microphone needs a secure context), so the tray serves `ui\dist` itself at
-  `http://localhost:8703/` (Kestrel, loopback only, static files, GET/HEAD,
-  Host header limited to loopback names). Port: `SHADOW_UI_PORT`. Build the
-  UI first (`npm run build` in `ui\`); after rebuilding, files are served
-  fresh, but a missing `ui\dist` is only noticed at tray start. The browser
-  is opened **through explorer.exe** (the shell's ShellExecute, see
-  `ShellLauncher.cs`), not as a child of the tray: Task Scheduler runs the
-  tray inside a job object and kills the whole job when the task ends
-  (`Stop-ScheduledTask`, `uninstall-core-task.ps1`, "End"); a browser started
-  by the tray would be in that job and die with it, all tabs included.
-  Breaking away from the job (`CREATE_BREAKAWAY_FROM_JOB`) depends on the
-  task's job allowing it; the shell route does not. If there is no desktop
-  shell, the tray falls back to starting the browser itself (logged).
-- **Geliştirme (N)** / **Bildirimler (M)**: open the UI at `#dev` /
-  `#notifications` (the UI's notification panel comes with T7.w.5c; until
-  then that address opens the start page). N (open development items) and M (unread notifications)
-  are the `inbox` counts the Core adds to `GET /health` for loopback callers
-  only (numbers, no titles or contents; docs/08 "Tray"). Without a count
-  (Core not answering, an older Core, or a malformed `inbox`) the items read
-  just "Geliştirme" / "Bildirimler". The tray reads no token for this: the
-  request is the same unauthenticated `/health`, and every action happens in
-  the UI, which has a device token. While M > 0 the icon carries a white dot
-  (top right). When M rises, one balloon says "K yeni bildirim" (K = the rise;
-  the first count after the tray starts is only the baseline, and a Core that
-  is down or restarting keeps it). Development counts never show a balloon.
-- **Yeniden başlat / Durdur / Başlat**: the Core. Başlat during a restart
-  wait restarts now; after "gave up" it starts over with fresh counters.
-  All three are disabled while an external Core runs (not the tray's to
-  control).
+- status lines: Servis (with its version), Pi (or Geliştirme Core'u while the service
+  talks to it), the local development Core while the switch is on, then every service
+  of the last `core_status` (e.g. "whisper-svc: kapalı (timeout)"; whisper-svc idle is
+  "hazır (boşta, model kaldırıldı)"). Counts and service lines that are not current
+  (service or Pi down) stay visible and are marked "güncel değil", never reset to 0.
+  Version notices (T16.6): another `X.Y` between tray and service, `link.warnings`
+  (`version_base`: the service and its Core differ), and the refusal on a pipe
+  protocol mismatch. "PC işlevleri kapalı" while O5 holds.
+- **Arayüzü aç** (also double click): opens the Pi's UI (`SHADOW_PI_UI_URL`,
+  `https://<pi-lan-ip>:<tls-port>/`) in the default browser. The tray knows the Pi's
+  address only for this. Unset or not an `https://` address: the item is disabled and
+  a status line says why. The browser is opened **through explorer.exe** (the shell's
+  ShellExecute, see `ShellLauncher.cs`), not as a child of the tray: Task Scheduler
+  runs the tray inside a job object and kills the whole job when the task ends; a
+  browser started by the tray would die with it. Without a desktop shell the tray
+  starts the browser itself (logged).
+- **Geliştirme (N)** / **Bildirimler (M)** / **İzinler (K)**: open the Pi's UI at
+  `#dev` / `#notifications` / `#permissions`. N, M, K are the `core_status` counts
+  the service forwards (docs/13 §1.8: numbers only, no titles or contents). When M
+  rises, one balloon says "K yeni bildirim" (a count, never a text; the first count
+  is only the baseline; stale and development counts never show one).
+- **Geliştirme anahtarını aç / kapat** (T16.4, docs/13 §2.3): on starts the
+  development Core and the development UI, then sends `dev_switch {on:true}`; the
+  service asks the Pi and switches its channel to the development Core. A refusal
+  (`no_ack`, `not_configured`, `no_session`, `failed`), no answer within 20 s, a lost
+  pipe or the service giving up on an unreachable development Core
+  (`dev_unreachable`) turns the switch off again and stops what the tray started, so
+  a failed switch leaves nothing running; the reason is a status line. Off sends
+  `dev_switch {on:false}`, then stops the development Core and UI; Çıkış does the
+  same. On needs the service and the Pi link (O5); off is always possible while on.
+- **Geliştirme arayüzü** (only while the switch is on): the development Core's UI,
+  served by the tray from `ui\dist` at `http://localhost:8703/` (Kestrel, loopback
+  only, static files, GET/HEAD, Host header limited to loopback names; port
+  `SHADOW_UI_PORT`). Build the UI first (`npm run build` in `ui\`).
 - **Konuşma servisleri (Docker)**: `docker compose --env-file ..\.env up -d`
   / `down` in `deploy\` (docker.exe started directly; output goes to
   `core.log`). Disabled when docker.exe is not found (PATH, else Docker
@@ -98,26 +98,24 @@ The tooltip has a one-line summary. Menu (right click):
   `docker compose --env-file ..\.env stop whisper-svc`, off runs
   `... up -d whisper-svc` (`up -d`, not `start`: it also recreates the
   container if `down` removed it meanwhile, and does nothing to a running
-  one). Same docker.exe and env-file handling as above; one docker command at
-  a time. The check only moves when docker succeeded; on failure a balloon
-  says so (details in `core.log`) and nothing changes. While game mode is on,
-  whisper-svc being down is expected: its line reads "whisper-svc: oyun
-  modu" and it never turns the icon yellow (other services still do). If it
-  runs anyway (e.g. started with "Konuşma servisleri → Başlat"), the line
-  reads "...; oyun modu açık".
-  The setting is kept in `%LOCALAPPDATA%\ShadowAssistant	ray-state.json`
+  one). One docker command at a time. The check only moves when docker
+  succeeded; on failure a balloon says so (details in `core.log`) and nothing
+  changes. While game mode is on, whisper-svc being down is expected: its line
+  reads "whisper-svc: oyun modu" and it never turns the icon yellow. The change
+  is reported to the service at once (`tray_state.pc.gameMode`).
+  The setting is kept in `%LOCALAPPDATA%\ShadowAssistant\tray-state.json`
   (`{"gameMode": true}`; missing or unreadable = off, logged). A tray started
   with game mode on shows a balloon, the pause mark and the menu check, and
   runs `stop whisper-svc` once more in case the container was started in
-  between (by hand, or by `SHADOW_RESTART=always`); a stopped container makes
-  this a no-op, and a failure (Docker Desktop not up yet at sign-in) is only
-  logged and leaves game mode on. With the default `SHADOW_RESTART=no` or
-  `unless-stopped` Docker does not restart a container stopped this way.
-  Turning game mode off without docker.exe only clears the setting.
+  between. Turning game mode off without docker.exe only clears the setting.
 - **Logları aç**: the log folder (`core.log`, `backup.log`).
-- **Çıkış**: stops the Core cleanly, then exits.
+- **Çıkış**: turns the development switch off (if on), stops the development Core
+  cleanly, then exits.
 
 ### Clean stop
+
+This applies to the development Core (the only Core the tray starts).
+
 
 The Core shuts down gracefully on SIGINT (closes the WebSocket server and
 sessions, flushes the usage log, exits 0). On Windows a SIGINT is a Ctrl+C
@@ -174,6 +172,29 @@ arguments. The Core address is read like the Core reads it: `CORE_HOST` /
 `SHADOW_REPO_ROOT`, `SHADOW_NODE_PATH` and `SHADOW_CORE_LOG_DIR` are read
 from the environment only, never from `.env` (see `.env.example`).
 
+Read the same way (environment, else `.env`):
+
+| Setting | Meaning |
+| --- | --- |
+| `SHADOW_PI_UI_URL` | The Pi's UI for "Arayüzü aç" and the count items, e.g. `https://pi.example:8443/`. Only an absolute `https://` address with a host, without user info or `#fragment`; anything else disables the items (status line and log say why). |
+| `SHADOW_MIRROR_TARGET` | Mirror target `rehearsal` (default) or `live` (docs/13 §7.5, changed by hand in T23.2). |
+
+The development Core's address (`CORE_HOST` / `CORE_PORT`) must be the port the
+service's `agent.json` `dev.port` names, or the service cannot reach it after the
+switch (it then returns to the Pi after 60 s, `dev_unreachable`).
+
+### Decisions taken for T16.1 / T16.4 (team lead, 2026-12-05)
+
+1. `UiServer` and `CoreSupervisor` run only while the development switch is on: on =
+   start the development Core and UI, then `dev_switch {on:true}`; off, a refusal,
+   `dev_unreachable`, a lost pipe, no answer in 20 s or Çıkış = `dev_switch
+   {on:false}` where something was sent, then both stop. A normal start starts no Core.
+2. "Arayüzü aç" uses `SHADOW_PI_UI_URL` (https only); unset or invalid disables it.
+3. The tray's own `/health` polling of the production Core is gone; counts and
+   service lines come from the service's `core_status`.
+4. Without the service or the Pi link the tray sends nothing; turning the switch off
+   stays possible while it is on.
+
 ## Build and test
 
 Needs the .NET 10 SDK to build; running needs the .NET 10 Desktop Runtime and
@@ -192,6 +213,7 @@ before publishing again.
 If `dotnet` on PATH is a runtime-only install without the SDK, call the SDK's
 `dotnet.exe` by its full path.
 
-Layout: `src\ShadowTray\` (the app; supervisor, backoff, log rotation, status
-logic and settings are plain classes without WinForms), `tests\ShadowTray.Tests\`
+Layout: `src\ShadowTray\` (the app; pipe client, supervisor, backoff, log
+rotation, status logic (`TrayStatus.cs`), the development switch (`DevSwitch.cs`)
+and settings are plain classes without WinForms), `tests\ShadowTray.Tests\`
 (xUnit).
