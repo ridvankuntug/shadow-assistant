@@ -7,7 +7,7 @@
  *
  * Roots:
  * - `data`  = the data folder (SHADOW_DATA_DIR) -> `<vault>\.shadow-assistant\` on the PC;
- * - `daily` = `<SHADOW_VAULT_DIR>/<SHADOW_COMPANION_DIR>/Assistant/daily/`; off
+ * - `daily` = `<SHADOW_VAULT_DIR>/<SHADOW_ASSISTANT_DIR>/Assistant/daily/`; off
  *   (`mirror_root_unavailable`) while either setting is missing.
  * A root folder that does not exist answers `mirror_root_unavailable`, never an
  * empty list: an empty list would read as "everything was deleted". The same
@@ -127,7 +127,7 @@ export interface MirrorRootsConfig {
 }
 
 /**
- * The two roots from the resolved settings. `companion` is SHADOW_COMPANION_DIR:
+ * The two roots from the resolved settings. `companion` is SHADOW_ASSISTANT_DIR:
  * the companion folder relative to the vault (docs/13 §7.3 `<companion>`), with
  * forward slashes only, no `..` segment and not absolute; otherwise `daily`
  * stays off with a warning. The rule is the same on every platform: a leading
@@ -149,11 +149,11 @@ export function resolveMirrorRoots(opts: { dataDir: string; vaultDir: string | u
     segments.length === 0 ||
     segments.some((s) => s === "." || s === "..")
   ) {
-    warnings.push("SHADOW_COMPANION_DIR must be a forward-slash folder relative to SHADOW_VAULT_DIR without '..'; the daily mirror stays off");
+    warnings.push("SHADOW_ASSISTANT_DIR must be a forward-slash folder relative to SHADOW_VAULT_DIR without '..'; the daily mirror stays off");
     return { roots, warnings };
   }
   if (opts.vaultDir === undefined) {
-    warnings.push("SHADOW_COMPANION_DIR is set but SHADOW_VAULT_DIR is not an existing folder; the daily mirror stays off");
+    warnings.push("SHADOW_ASSISTANT_DIR is set but SHADOW_VAULT_DIR is not an existing folder; the daily mirror stays off");
     return { roots, warnings };
   }
   roots.daily = join(opts.vaultDir, ...segments, "Assistant", "daily");

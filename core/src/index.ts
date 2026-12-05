@@ -481,7 +481,7 @@ export async function main(): Promise<void> {
   // The agent channel /agent (T13.1): on only with CORE_AGENT_TOKEN and CORE_AGENT_SOURCE; a bad setting leaves it off.
   const coreVersion = readCoreVersion({ env: process.env });
   // The mirror's Pi side (docs/13 §7.4, T13.6): served over /agent only.
-  const mirrorRoots = resolveMirrorRoots({ dataDir: cfg.dataDir, vaultDir: cfg.vaultDir, companion: env.SHADOW_COMPANION_DIR });
+  const mirrorRoots = resolveMirrorRoots({ dataDir: cfg.dataDir, vaultDir: cfg.vaultDir, companion: env.SHADOW_ASSISTANT_DIR });
   if (agentConfig.config) for (const w of mirrorRoots.warnings) logger.warn(`[shadow-core] ${w}`);
   const agentChannel = agentConfig.config
     ? new AgentChannel({

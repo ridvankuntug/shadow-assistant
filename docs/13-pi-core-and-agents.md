@@ -1048,10 +1048,13 @@ tray's `UiServer`.
 
 Scope: two roots. `data` = the Pi data folder -> `.shadow-assistant`;
 `daily` = `<companion>/Assistant/daily/` of the Pi clone -> the same path in the
-PC vault (`<companion>` from `SHADOW_COMPANION_DIR`, relative to
+PC vault (`<companion>` from `SHADOW_ASSISTANT_DIR`, relative to
 `SHADOW_VAULT_DIR`; unset: the root is off). Excluded on the Pi side: `dev/`
 (never listed, never deleted; the top-level folder of a root, any case),
-temporary files of atomic writes, and links (never followed).
+temporary files of atomic writes, and links (never followed). Decision
+(2026-12-05): everything else in the data folder is mirrored, including the
+Agent SDK working folder `agent/` and `*.corrupt-<ts>` quarantine copies; no
+further exclusions.
 
 Flow (service drives, tray writes; T13.6, T14.6, T16.3):
 

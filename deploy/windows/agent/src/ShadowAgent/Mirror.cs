@@ -175,7 +175,7 @@ public sealed class MirrorSync
     private readonly ILogger _log;
     private readonly object _gate = new();
     private TaskCompletionSource _signal = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    // Last error code per root, so an unavailable root (daily without SHADOW_COMPANION_DIR) is
+    // Last error code per root, so an unavailable root (daily without SHADOW_ASSISTANT_DIR) is
     // logged once as a warning, not every minute. Only touched by the round.
     private readonly Dictionary<MirrorRoot, string> _rootProblem = [];
 
