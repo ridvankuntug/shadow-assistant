@@ -27,10 +27,11 @@ function fakeWindow(hash = "") {
   };
 }
 
-describe("tray hash (#dev / #notifications)", () => {
-  it("maps only the two tray hashes", () => {
+describe("tray hash (#dev / #notifications / #permissions)", () => {
+  it("maps only the tray hashes", () => {
     expect(trayTarget("#dev")).toBe("dev");
     expect(trayTarget("#notifications")).toBe("notifications");
+    expect(trayTarget("#permissions")).toBe("permissions");
     expect(trayTarget("")).toBeNull();
     expect(trayTarget("#memory")).toBeNull();
   });
@@ -79,5 +80,25 @@ describe("tray hash (#dev / #notifications)", () => {
     expect(f.replaced).toEqual([]);
     stop();
     expect(f.listeners.size).toBe(0);
+  });
+
+  it("#permissions: clearTrayHash drops it for its panel; watchTrayHash reports it and drops it when open", () => {
+    const f = fakeWindow("#permissions");
+    expect(clearTrayHash(f.win, "dev")).toBe(false);
+    expect(clearTrayHash(f.win, "permissions")).toBe(true);
+    expect(f.replaced).toEqual(["/app?x=1"]);
+
+    const g = fakeWindow();
+    let open = "none";
+    const wanted: string[] = [];
+    watchTrayHash(g.win, () => open, (p) => wanted.push(p));
+    g.navigate("#permissions");
+    expect(wanted).toEqual(["permissions"]);
+    expect(g.replaced).toEqual([]); // closed panel: left for the opening panel to clear
+    open = "permissions";
+    g.navigate("#permissions");
+    expect(wanted).toEqual(["permissions", "permissions"]);
+    expect(g.replaced).toHaveLength(1);
+    expect(g.win.location.hash).toBe("");
   });
 });

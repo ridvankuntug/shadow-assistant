@@ -64,10 +64,11 @@ type Props = { adapter: PlatformAdapter; controller: AssistantController };
 
 type Panel = "none" | "history" | "settings" | "memory" | "dev" | "notifications" | "connect" | "version" | "permissions" | "names";
 
-/** The tray opens the UI at `#dev` / `#notifications` (docs/08 §T7.w.4, §T7.w.5; ui/trayHash.ts). */
-const atHash = (panel: "dev" | "notifications") => typeof window !== "undefined" && trayTarget(window.location.hash) === panel;
+/** The tray opens the UI at `#dev` / `#notifications` / `#permissions` (docs/08 §T7.w.4, §T7.w.5; docs/13 §3.3; ui/trayHash.ts). */
+const atHash = (panel: "dev" | "notifications" | "permissions") => typeof window !== "undefined" && trayTarget(window.location.hash) === panel;
 const atDevHash = () => atHash("dev");
 const atNotificationsHash = () => atHash("notifications");
+const atPermissionsHash = () => atHash("permissions");
 
 export default function App({ adapter, controller }: Props) {
   const state = useSyncExternalStore(controller.subscribe, controller.getState);
@@ -98,6 +99,8 @@ export default function App({ adapter, controller }: Props) {
   const [devWanted, setDevWanted] = useState(atDevHash);
   // `#notifications` asked for the inbox; it opens once the Core offers it.
   const [notificationsWanted, setNotificationsWanted] = useState(atNotificationsHash);
+  // `#permissions` asked for the İzinler page; it opens once the Core offers it (`pc_permissions`).
+  const [permissionsWanted, setPermissionsWanted] = useState(atPermissionsHash);
 
   // Connect on start when a configuration is stored; reconnect when it changes.
   useEffect(() => {
@@ -180,11 +183,16 @@ export default function App({ adapter, controller }: Props) {
       watchTrayHash(
         window,
         () => panelRef.current,
-        (target) => (target === "dev" ? setDevWanted(true) : setNotificationsWanted(true)),
+        (target) =>
+          target === "dev"
+            ? setDevWanted(true)
+            : target === "notifications"
+              ? setNotificationsWanted(true)
+              : setPermissionsWanted(true),
       ),
     [],
   );
-  // Drop a consumed `#dev` / `#notifications` once its panel opens, so the tray can target it again in this tab.
+  // Drop a consumed `#dev` / `#notifications` / `#permissions` once its panel opens, so the tray can target it again in this tab.
   useEffect(() => {
     clearTrayHash(window, panel);
   }, [panel]);
@@ -197,6 +205,10 @@ export default function App({ adapter, controller }: Props) {
   if (notificationsWanted && notificationsOn) {
     setNotificationsWanted(false);
     setPanel("notifications");
+  }
+  if (permissionsWanted && pcPermissionsOn) {
+    setPermissionsWanted(false);
+    setPanel("permissions");
   }
 
   // Back in the foreground: skip the remaining reconnect backoff. Visibility

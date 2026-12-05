@@ -1,11 +1,15 @@
 /**
- * The tray opens the UI at `#dev` / `#notifications` (docs/08 §T7.w.4,
- * §T7.w.5). A consumed hash is dropped so the tray can target the same panel
+ * The tray opens the UI at `#dev` / `#notifications` / `#permissions`
+ * (docs/08 §T7.w.4, §T7.w.5; docs/13 §3.3). A consumed hash is dropped so the tray can target the same panel
  * again in this tab (a `hashchange` only fires when the hash changes).
  */
-export type TrayPanel = "dev" | "notifications";
+export type TrayPanel = "dev" | "notifications" | "permissions";
 
-const TRAY_HASH: Record<TrayPanel, string> = { dev: "#dev", notifications: "#notifications" };
+const TRAY_HASH: Record<TrayPanel, string> = {
+  dev: "#dev",
+  notifications: "#notifications",
+  permissions: "#permissions",
+};
 
 /** The part of `window` this module uses (a fake in tests). */
 export type HashWindow = {
@@ -19,6 +23,7 @@ export type HashWindow = {
 export function trayTarget(hash: string): TrayPanel | null {
   if (hash === TRAY_HASH.dev) return "dev";
   if (hash === TRAY_HASH.notifications) return "notifications";
+  if (hash === TRAY_HASH.permissions) return "permissions";
   return null;
 }
 
