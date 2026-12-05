@@ -53,6 +53,29 @@ public sealed class NodeLauncherTests
     }
 
     [Fact]
+    public async Task The_given_environment_wins_over_the_trays_own_value()
+    {
+        // T21.2: SHADOW_DATA_DIR from the tray's environment must not reach the development Core.
+        var name = "SHADOW_TRAY_TEST_" + Guid.NewGuid().ToString("N")[..8].ToUpperInvariant();
+        Environment.SetEnvironmentVariable(name, "tray");
+        try
+        {
+            var script = "[Console]::Out.WriteLine('value=' + $env:" + name + ")";
+            var lines = new ConcurrentQueue<string>();
+            using var launcher = new NodeLauncher(PowerShell, script, Path.GetTempPath(), _ => { },
+                new Dictionary<string, string> { [name] = "mirror" });
+            using var proc = launcher.Start(lines.Enqueue);
+            Assert.Equal(0, await proc.Exited.WaitAsync(TimeSpan.FromSeconds(60)));
+            Assert.Contains("value=mirror", lines);
+            Assert.EndsWith($"with {name}=mirror", launcher.Describe());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(name, null);
+        }
+    }
+
+    [Fact]
     public void Ctrl_c_is_not_sent_when_the_helper_cannot_be_started()
     {
         var old = ConsoleCtrl.HelperPath;

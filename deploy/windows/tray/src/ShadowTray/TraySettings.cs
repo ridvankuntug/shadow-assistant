@@ -31,16 +31,45 @@ public sealed record TraySettings
     public int DevCorePort { get; init; } = DefaultDevCorePort;
 
     /// <summary>
+    /// The mirror target (docs/13 §7.5): where the mirror writer writes and, for its <c>data</c>
+    /// root, the development Core's data folder (<see cref="DevCoreEnvironment"/>). One resolution
+    /// for both, so the Core always reads the folder the mirror writes to (T21.2).
+    /// </summary>
+    public required MirrorTarget Mirror { get; init; }
+
+    /// <summary>The Core's data folder variable, set by <see cref="DevCoreEnvironment"/>.</summary>
+    public const string DataDirKey = "SHADOW_DATA_DIR";
+
+    /// <summary>Start problem when the mirror's <c>data</c> root is off (<see cref="StartProblems"/>).</summary>
+    public const string NoDevDataDirText =
+        "Geliştirme Core'unun veri klasörü yok: ayna hedefi live ama SHADOW_VAULT_DIR kullanılamıyor (ayrıntı tepsi logunda, \"mirror target\" satırı).";
+
+    /// <summary>
     /// Variables set for the development Core process on top of the tray's environment (they win
     /// over <c>.env</c>, which the Core loads without overriding): role dev (T21.1), loopback only,
-    /// and <see cref="DevCorePort"/>, the port the service connects to (<c>agent.json</c> <c>dev.port</c>).
+    /// <see cref="DevCorePort"/>, the port the service connects to (<c>agent.json</c> <c>dev.port</c>),
+    /// and <c>SHADOW_DATA_DIR</c> = the mirror's <c>data</c> root (T21.2, docs/13 §7.5): rehearsal
+    /// <c>%LOCALAPPDATA%\ShadowAssistant\mirror-rehearsal\data</c> before T23.2, live after. A
+    /// <c>SHADOW_DATA_DIR</c> in <c>.env</c> (it may name the production Core's live folder) is never
+    /// used for the development Core. The folder is not created here: the mirror writer owns it, and
+    /// the Core reads a missing folder as empty and creates its own <c>dev\</c> below it. When the
+    /// data root is off (live without a usable vault) the variable is absent and
+    /// <see cref="StartProblems"/> keeps the Core from starting.
     /// </summary>
-    public IReadOnlyDictionary<string, string> DevCoreEnvironment => new Dictionary<string, string>
+    public IReadOnlyDictionary<string, string> DevCoreEnvironment
     {
-        ["SHADOW_ROLE"] = "dev",
-        ["CORE_HOST"] = "127.0.0.1",
-        ["CORE_PORT"] = DevCorePort.ToString(CultureInfo.InvariantCulture),
-    };
+        get
+        {
+            var env = new Dictionary<string, string>
+            {
+                ["SHADOW_ROLE"] = "dev",
+                ["CORE_HOST"] = "127.0.0.1",
+                ["CORE_PORT"] = DevCorePort.ToString(CultureInfo.InvariantCulture),
+            };
+            if (Mirror.DataDir is { } dataDir) env[DataDirKey] = dataDir;
+            return env;
+        }
+    }
     public required int UiPort { get; init; }
     /// <summary>
     /// The Pi's UI (<c>SHADOW_PI_UI_URL</c>, e.g. <c>https://pi.example:8443/</c>) that "Arayüzü aç"
@@ -92,7 +121,7 @@ public sealed record TraySettings
         // node.exe and core\dist\index.js themselves are checked before every
         // start (StartProblems), so building the Core later needs no tray restart.
 
-        var localAppData = getEnv("LOCALAPPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var localAppData = FirstNonEmpty(getEnv("LOCALAPPDATA")) ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var logDir = FirstNonEmpty(parsed.Get("--log-dir"), getEnv("SHADOW_CORE_LOG_DIR"))
                      ?? Path.Combine(localAppData, "ShadowAssistant", "logs");
         logDir = Path.GetFullPath(logDir);
@@ -112,6 +141,8 @@ public sealed record TraySettings
             warnings.Add($"{DevCorePortKey} is not a port 1-65535; the development Core uses {DefaultDevCorePort}");
         var uiPort = ParsePort(Setting("SHADOW_UI_PORT"), DefaultUiPort);
         var piUi = ParsePiUiUrl(Setting(PiUiUrlKey), out var piUiProblem);
+        // The mirror target reads its settings the same way (environment, then .env; docs/13 §7.5).
+        var mirror = MirrorTarget.Resolve(Setting, Path.Combine(localAppData, "ShadowAssistant"));
 
         return new TraySettings
         {
@@ -126,6 +157,7 @@ public sealed record TraySettings
             Problems = problems,
             Warnings = warnings,
             EnvFile = envFile,
+            Mirror = mirror,
         };
     }
 
@@ -166,6 +198,7 @@ public sealed record TraySettings
         if (NodePath is not null && !File.Exists(NodePath)) list.Add($"node.exe yok: {NodePath}");
         if (CoreEntry is not null && !File.Exists(CoreEntry))
             list.Add("Core derlenmemiş: core\\dist\\index.js yok (core\\ içinde npm ci, npm run build).");
+        if (Mirror.DataDir is null) list.Add(NoDevDataDirText);
         return list;
     }
 

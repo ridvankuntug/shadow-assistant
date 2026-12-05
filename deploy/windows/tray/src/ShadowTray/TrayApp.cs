@@ -142,7 +142,7 @@ public sealed class TrayApp : ApplicationContext
 
         // The service pipe and what hangs on it (T16.2, T16.3). The pipe checks that its server is
         // the installed service before it writes anything (AgentPipeOptions default).
-        var mirrorTarget = MirrorTarget.FromSettings(Environment.GetEnvironmentVariable, settings.EnvFile);
+        var mirrorTarget = settings.Mirror;
         _log.Info(mirrorTarget.Describe());
         _pipe = new AgentPipe(new AgentPipeOptions(), _log.Info);
         _desktop = new WindowsDesktopProbe();

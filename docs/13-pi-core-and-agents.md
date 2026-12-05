@@ -1300,8 +1300,19 @@ direction:
   never fetches or deletes under `dev/` (agent `MirrorTests`:
   `Files_gone_from_the_Pi_are_deleted_but_never_under_dev_…`) and the Core never lists it
   (`mirror.ts` `MIRROR_EXCLUDED_TOP`).
-- Not yet: the tray does not point the development Core's `SHADOW_DATA_DIR` at
-  the mirror folder (7.5); it comes from `.env` until then.
+- **Data folder from the tray** (T21.2, tray side): the tray starts the
+  development Core with `SHADOW_DATA_DIR` = the mirror's `data` root, taken from
+  the same mirror target resolution the mirror writer uses (7.5): rehearsal
+  `%LOCALAPPDATA%\ShadowAssistant\mirror-rehearsal\data` (default), live
+  `<SHADOW_VAULT_DIR>\.shadow-assistant`. It is in the process environment,
+  so a `SHADOW_DATA_DIR` in `.env` (the production Core's live folder) is never
+  used; the "starting Core" log line shows it. The tray does not create the
+  folder (the mirror writer owns it; the Core reads a missing folder as empty
+  and creates its own `dev\`). With `live` and no usable vault the data root is
+  off: the development Core does not start (a start problem in the menu and
+  log) rather than fall back to `.env`. `SHADOW_VAULT_DIR` and
+  `SHADOW_ASSISTANT_DIR` are passed through unchanged (the Core reads the vault
+  for the read-only vault tool; it writes no daily notes).
 
 **Why `/ws` with a role.** M7 names a `hello` with `role: dev`; the `/ws`
 handshake, token check and reconnect logic already exist. An HTTP `POST` (like
@@ -1718,3 +1729,9 @@ that uses it.
   refuses any other write into the data folder (tested). M6 was already in
   place in the tray, the service and the Core. Not run against a real mirror
   on this PC.
+- 2026-12-05: T21.2 tray side built (7.7 "Data folder from the tray"): the tray
+  sets the development Core's `SHADOW_DATA_DIR` to the mirror's `data` root
+  (rehearsal before T23.2, live after) from the one mirror target resolution in
+  `TraySettings`; `.env`'s `SHADOW_DATA_DIR` no longer reaches it; live without
+  a usable vault keeps the development Core from starting. Not run against a
+  real development Core.

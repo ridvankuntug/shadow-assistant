@@ -159,24 +159,6 @@ public sealed class MirrorTargetTests
         Assert.Single(t.Notes);
         Assert.Contains("using rehearsal", t.Describe());
     }
-
-    [Fact]
-    public void FromSettingsReadsTheEnvFileAfterTheEnvironment()
-    {
-        using var tmp = new TempDir();
-        var vault = tmp.Sub("vault");
-        Directory.CreateDirectory(vault);
-        var envFile = tmp.Sub(".env");
-        File.WriteAllText(envFile, $"{MirrorTarget.SettingKey}=live\n{MirrorTarget.VaultKey}={vault}\n");
-        var env = new Dictionary<string, string> { ["LOCALAPPDATA"] = tmp.Path };
-        var t = MirrorTarget.FromSettings(k => env.GetValueOrDefault(k), envFile);
-        Assert.Equal(MirrorTargetKind.Live, t.Kind);
-
-        env[MirrorTarget.SettingKey] = "rehearsal"; // the environment wins
-        var t2 = MirrorTarget.FromSettings(k => env.GetValueOrDefault(k), envFile);
-        Assert.Equal(MirrorTargetKind.Rehearsal, t2.Kind);
-        Assert.Equal(Path.Combine(tmp.Path, "ShadowAssistant", "mirror-rehearsal", "data"), t2.DataDir);
-    }
 }
 
 public sealed class MirrorPathRulesTests

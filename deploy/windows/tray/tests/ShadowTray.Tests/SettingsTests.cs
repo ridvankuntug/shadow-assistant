@@ -133,8 +133,69 @@ public sealed class SettingsTests : IDisposable
     {
         var s = TraySettings.Resolve(["--repo-root", _root], Env(("SHADOW_DEV_CORE_PORT", "9811")), _root);
         Assert.Equal(
-            new Dictionary<string, string> { ["SHADOW_ROLE"] = "dev", ["CORE_HOST"] = "127.0.0.1", ["CORE_PORT"] = "9811" },
+            new Dictionary<string, string>
+            {
+                ["SHADOW_ROLE"] = "dev",
+                ["CORE_HOST"] = "127.0.0.1",
+                ["CORE_PORT"] = "9811",
+                ["SHADOW_DATA_DIR"] = Path.Combine(_root, "lad", "ShadowAssistant", "mirror-rehearsal", "data"),
+            },
             s.DevCoreEnvironment);
+    }
+
+    [Fact]
+    public void Development_core_data_dir_is_the_rehearsal_mirror_not_the_env_value()
+    {
+        // T21.2: a SHADOW_DATA_DIR in .env or the tray's environment (the production Core's live folder) is not used.
+        var live = Path.Combine(_root, "vault", ".shadow-assistant");
+        File.WriteAllText(Path.Combine(_root, ".env"), $"SHADOW_DATA_DIR={live}\n");
+        var s = TraySettings.Resolve(["--repo-root", _root], Env(("SHADOW_DATA_DIR", live)), _root);
+        var rehearsal = Path.Combine(_root, "lad", "ShadowAssistant", "mirror-rehearsal", "data");
+        Assert.Equal(MirrorTargetKind.Rehearsal, s.Mirror.Kind);
+        Assert.Equal(rehearsal, s.Mirror.DataDir);
+        Assert.Equal(rehearsal, s.DevCoreEnvironment[TraySettings.DataDirKey]);
+        Assert.Empty(s.StartProblems());
+        // Not created by the settings: the mirror writer owns the folder, the Core reads it missing as empty.
+        Assert.False(Directory.Exists(Path.Combine(_root, "lad")));
+    }
+
+    [Fact]
+    public void Development_core_data_dir_follows_a_live_mirror_target()
+    {
+        var vault = Path.Combine(_root, "vault");
+        Directory.CreateDirectory(vault);
+        var s = TraySettings.Resolve(["--repo-root", _root],
+            Env(("SHADOW_MIRROR_TARGET", "live"), ("SHADOW_VAULT_DIR", vault), ("SHADOW_DATA_DIR", Path.Combine(_root, "elsewhere"))), _root);
+        Assert.Equal(MirrorTargetKind.Live, s.Mirror.Kind);
+        Assert.Equal(Path.Combine(vault, ".shadow-assistant"), s.DevCoreEnvironment[TraySettings.DataDirKey]);
+        Assert.Empty(s.StartProblems());
+    }
+
+    [Fact]
+    public void A_live_mirror_target_without_a_vault_keeps_the_development_core_from_starting()
+    {
+        // The data root is off: no SHADOW_DATA_DIR, so the Core would fall back to .env; it must not start.
+        File.WriteAllText(Path.Combine(_root, ".env"), $"SHADOW_DATA_DIR={Path.Combine(_root, "live")}\n");
+        var s = TraySettings.Resolve(["--repo-root", _root],
+            Env(("SHADOW_MIRROR_TARGET", "live"), ("SHADOW_VAULT_DIR", Path.Combine(_root, "no-such-vault"))), _root);
+        Assert.Null(s.Mirror.DataDir);
+        Assert.False(s.DevCoreEnvironment.ContainsKey(TraySettings.DataDirKey));
+        Assert.Empty(s.Problems);
+        Assert.Contains(TraySettings.NoDevDataDirText, s.StartProblems());
+    }
+
+    [Fact]
+    public void Mirror_target_is_read_from_dotenv_after_the_environment()
+    {
+        var vault = Path.Combine(_root, "vault");
+        Directory.CreateDirectory(vault);
+        File.WriteAllText(Path.Combine(_root, ".env"), $"SHADOW_MIRROR_TARGET=live\nSHADOW_VAULT_DIR={vault}\n");
+        var s = TraySettings.Resolve(["--repo-root", _root], Env(), _root);
+        Assert.Equal(MirrorTargetKind.Live, s.Mirror.Kind);
+
+        var s2 = TraySettings.Resolve(["--repo-root", _root], Env(("SHADOW_MIRROR_TARGET", "rehearsal")), _root);
+        Assert.Equal(MirrorTargetKind.Rehearsal, s2.Mirror.Kind);
+        Assert.Equal(Path.Combine(_root, "lad", "ShadowAssistant", "mirror-rehearsal", "data"), s2.Mirror.DataDir);
     }
 
     [Theory]

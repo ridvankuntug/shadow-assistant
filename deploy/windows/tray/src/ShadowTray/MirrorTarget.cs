@@ -73,28 +73,9 @@ public sealed record MirrorTarget(
     }
 
     /// <summary>
-    /// Resolves the target from the tray's settings (process environment first, then the
-    /// <c>.env</c> the tray already uses, as in <see cref="TraySettings.Resolve"/>).
-    /// </summary>
-    /// <param name="getEnv">Environment lookup.</param>
-    /// <param name="envFile">The tray's <c>.env</c> (<see cref="TraySettings.EnvFile"/>); null: none.</param>
-    public static MirrorTarget FromSettings(Func<string, string?> getEnv, string? envFile)
-    {
-        ArgumentNullException.ThrowIfNull(getEnv);
-        var dotEnv = envFile is null ? new Dictionary<string, string>() : DotEnv.Load(envFile);
-        string? Setting(string key)
-        {
-            var v = getEnv(key);
-            if (string.IsNullOrWhiteSpace(v)) v = dotEnv.GetValueOrDefault(key);
-            return string.IsNullOrWhiteSpace(v) ? null : v.Trim();
-        }
-        var localAppData = getEnv("LOCALAPPDATA");
-        if (string.IsNullOrWhiteSpace(localAppData)) localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return Resolve(Setting, Path.Combine(localAppData, "ShadowAssistant"));
-    }
-
-    /// <summary>
-    /// Resolves the target. <paramref name="baseDir"/> is the tray's own folder
+    /// Resolves the target from the tray's settings (<paramref name="setting"/>: process environment
+    /// first, then the <c>.env</c>, as in <see cref="TraySettings.Resolve"/>, which calls this once for
+    /// both the mirror writer and the development Core). <paramref name="baseDir"/> is the tray's own folder
     /// (<c>%LOCALAPPDATA%\ShadowAssistant</c> in production; a temp folder in tests).
     /// An unknown <c>mirror.target</c> value falls back to rehearsal (the safe side), noted.
     /// </summary>

@@ -180,9 +180,15 @@ Read the same way (environment, else `.env`):
 | `SHADOW_PI_UI_URL` | The Pi's UI for "Arayüzü aç" and the count items, e.g. `https://pi.example:8443/`. Only an absolute `https://` address with a host, without user info or `#fragment`; anything else disables the items (status line and log say why). |
 | `SHADOW_MIRROR_TARGET` | Mirror target `rehearsal` (default) or `live` (docs/13 §7.5, changed by hand in T23.2). |
 
-The tray starts the development Core with `SHADOW_ROLE=dev`, `CORE_HOST=127.0.0.1`
-and `CORE_PORT=<SHADOW_DEV_CORE_PORT>` in its process environment (they win over
-`.env`; the "starting Core" log line lists them). The Core then marks its log lines,
+The tray starts the development Core with `SHADOW_ROLE=dev`, `CORE_HOST=127.0.0.1`,
+`CORE_PORT=<SHADOW_DEV_CORE_PORT>` and `SHADOW_DATA_DIR=<mirror data root>` in its
+process environment (they win over `.env`; the "starting Core" log line lists them).
+The data root follows `SHADOW_MIRROR_TARGET`, so the development Core reads the folder
+the mirror writes to: rehearsal `%LOCALAPPDATA%\ShadowAssistant\mirror-rehearsal\data`,
+live `<SHADOW_VAULT_DIR>\.shadow-assistant` (docs/13 §7.5, T21.2). A `SHADOW_DATA_DIR`
+in `.env` is not used for it. The tray does not create the folder; the Core reads a
+missing one as empty and writes only below its `dev\`. With `live` and no usable
+`SHADOW_VAULT_DIR` the development Core does not start (start problem in the menu). The Core then marks its log lines,
 its UI ("dev" band) and its own notifications with "[dev]" and speaks no urgent
 notification (docs/13 §7.7, T21.1, T21.7).
 
