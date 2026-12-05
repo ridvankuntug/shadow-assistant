@@ -1270,7 +1270,8 @@ direction:
   `{op:"catalog"|"turn"|"status", …}` with the fields the file would hold;
   the change also stays in memory so the development Core's Development tab
   shows it). `memory_update` has no producer in role dev. Payload shapes are
-  provisional until T21.3. The only sink so far is M7's "Pi unreachable":
+  fixed by T21.3 (docs/02 "Development Core link"; `memory_forget` is `{ids}`
+  only). The only sink so far is M7's "Pi unreachable":
   `DroppedWriteSink` appends `{ts, kind, payload, reason:"no_link"}` to
   `dev/dropped-writes.jsonl` and logs one warning (kind and reason, no
   payload); the tool tells the model nothing was saved or deleted, and the UI
@@ -1313,6 +1314,63 @@ direction:
   log) rather than fall back to `.env`. `SHADOW_VAULT_DIR` and
   `SHADOW_ASSISTANT_DIR` are passed through unchanged (the Core reads the vault
   for the read-only vault tool; it writes no daily notes).
+
+**Built (T21.3, Pi side; 2026-12-05).** `core/src/dev-role.ts`, frames in
+`protocol.ts`, wire contract in docs/02 "Development Core link" (payload shapes
+fixed there). Choices taken in the safe direction:
+
+- **Settings.** `CORE_DEV_ROLE_DEVICES` (device names) plus `CORE_AGENT_SOURCE`
+  (read on its own, `CORE_AGENT_TOKEN` not needed), role prod only. Missing or
+  invalid = off with a warning: every `role:"dev"` refused, no `dev_role` in
+  `welcome`. A role-dev Core never takes the link (its stores are read only).
+- **Hello.** After token and protocol: device in the list, plain listener
+  (never TLS), socket peer address = `CORE_AGENT_SOURCE` (IPv4 or IPv4-mapped;
+  no header). Any failure: `unauthorized` + 4401, one answer for all, the log
+  names the check. Unknown `role` value: `bad_request` + 4400.
+- **The device is a link device only.** A listed device saying hello without
+  `role` is refused (4401), also while the link is off, and its bearer token
+  gets 401 on `POST /device/state`: a leaked link token never becomes a normal
+  client (no model turn, no PC or HA tool). A link token that is also another
+  device's token stops the Core at startup (it would authenticate as the other
+  device). Other devices are unchanged.
+- **Session.** No `Session` is built: the link gets `welcome` and one
+  `dev_write_result` per frame, nothing else (no `state`, `services`, `pc`,
+  `dev_count`, `pc_permissions_count`, `notification`; not attached to the
+  notification center, so it is never the speaker of urgent speech). Any frame
+  but `dev_write` / `dev_notify` (also `ping`) is `not_allowed` and does nothing.
+  Frames are applied one by one in arrival order; shutdown waits for them before
+  the stores are flushed.
+- **Limits.** 64 KiB per frame, text or binary (larger closes 1009 and nothing
+  after it is applied); 60 frames per 10 s (binary and refused ones count) and 32
+  waiting per session (`busy`); at most 64 services in the dev-notes catalog for
+  a new one; at most 100 `dev` items in the inbox
+  (NotificationStore `sourceLimits`, so the link cannot fill the inbox up to its
+  5000-item limit for the Pi's own producers).
+- **Writes** go through the Pi's stores with their own checks: memory through
+  `MemoryStore.add` (normal form, output filters, tombstones, budgets) with
+  `source {by:"tool", origin:"dev"}`, `memory_forget` as `{ids}` of existing
+  entries only (no `all`, no free text: unified with the UI delete; the
+  development Core now sends `all` as the ids its mirror holds and refuses a
+  text alone), dev-notes through `DevNotes` / `TurnNotes` (new notes get
+  `origin:"dev"`; the `turn` op now carries the key fields only, no message,
+  no turn id of the development Core's log). `memory_update` is answered
+  `unsupported` until something produces it. Every payload is strict (an
+  unknown field is `bad_request`, nothing written). `origin` is an additive
+  field in `notifications.json`, memory `index.json` and the dev-notes files;
+  older records have none, an unknown value read back is dropped.
+- **Notifications.** `dev_notify {title, body?, key?}` is raised in the Pi's
+  inbox as source `dev`, urgency `normal`, `origin:"dev"`, the title stored
+  without `[dev]` (any leading markers removed); every client, the phone
+  included, gets it with exactly one `[dev] ` prefix and `origin:"dev"`. Never
+  spoken (decision 4 / R1), so quiet hours do not apply; "Tekrar gösterme" works
+  on a keyed item as on the Pi's own. There is no push (FCM) in this project:
+  "to the phone" is the inbox broadcast the phone's app receives on `/ws`.
+- **Development switch.** The Pi does not look at `agent_mode`: the link works
+  whether the PC is switched to development or not.
+
+Tested in `core/test/dev-role.test.ts` (temp folders, a WebSocket "phone"; no
+real push). Not run against a real Pi or a real development Core (T21.4 builds
+the client side).
 
 **Why `/ws` with a role.** M7 names a `hello` with `role: dev`; the `/ws`
 handshake, token check and reconnect logic already exist. An HTTP `POST` (like
@@ -1735,3 +1793,12 @@ that uses it.
   `TraySettings`; `.env`'s `SHADOW_DATA_DIR` no longer reaches it; live without
   a usable vault keeps the development Core from starting. Not run against a
   real development Core.
+- 2026-12-05: T21.3 built, Pi side (7.7 "Built (T21.3)", docs/02 "Development
+  Core link"): `hello.role:"dev"` accepted only from a `CORE_DEV_ROLE_DEVICES`
+  device, from `CORE_AGENT_SOURCE`, on a plain listener; such a session may send
+  only `dev_write` / `dev_notify` and receives nothing but its results; a link
+  device cannot connect as a normal client. Writes go through the Pi's memory,
+  dev-notes and notification stores with `origin:"dev"`; notifications reach
+  every client with `[dev] ` and are never spoken. Payload shapes fixed; the
+  development Core's `memory_forget` and turn-note payloads changed to them.
+  Feature `dev_role`. The client side (T21.4) is not built.

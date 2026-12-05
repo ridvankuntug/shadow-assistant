@@ -274,7 +274,7 @@ test("memory_note with a sink: checked like the store, forwarded with the normal
   ]);
 });
 
-test("memory_forget with a sink: forwards the checked arguments; a dropped write says nothing was deleted", async () => {
+test("memory_forget with a sink: forwards {ids} only (T21.3); a dropped write says nothing was deleted", async () => {
   const data = seedMirror();
   installDataWriteGuard(data);
   const before = snapshotOutsideDev(data);
@@ -284,11 +284,16 @@ test("memory_forget with a sink: forwards the checked arguments; a dropped write
   assert.equal(r.isError, true);
   assert.match(r.text, /hiçbir kayıt silinmedi/);
   assert.equal((await memoryForget(store, { all: "yes" }, sink)).isError, true);
+  // A text alone is not forwarded: the Pi forgets existing entries only.
+  const textOnly = await memoryForget(store, { text: "eski adres" }, sink);
+  assert.equal(textOnly.isError, true);
+  assert.match(textOnly.text, /yalnız kimliği bilinen/);
+  // `all` becomes the ids the mirror holds now.
+  const mirrorIds = (await store.entries()).map((e) => e.id);
   await memoryForget(store, { all: "true" }, sink);
-  assert.deepEqual(sink.writes, [
-    { kind: "memory_forget", payload: { ids: ["m-abcdef"], text: "eski adres" } },
-    { kind: "memory_forget", payload: { all: "true" } },
-  ]);
+  const expected: Array<{ kind: string; payload: unknown }> = [{ kind: "memory_forget", payload: { ids: ["m-abcdef"] } }];
+  if (mirrorIds.length > 0) expected.push({ kind: "memory_forget", payload: { ids: mirrorIds } });
+  assert.deepEqual(sink.writes, expected);
   assert.deepEqual(snapshotOutsideDev(data), before);
 });
 
@@ -320,7 +325,8 @@ test("dev-notes with forward: changes are visible in memory and forwarded, the m
   await turns.flush();
   assert.equal((await tools.read()).notes.length, 1);
   assert.deepEqual(ops.map((o) => o.op), ["catalog", "turn"]);
-  assert.deepEqual(ops[1], { op: "turn", note: { kind: "missing_capability", reason: "unknown_tool", tool: "foo_bar", message: note.message }, turnId: "t-1" });
+  // T21.3 shape: the key fields only (no message, no turn id of this Core's log).
+  assert.deepEqual(ops[1], { op: "turn", note: { kind: "missing_capability", reason: "unknown_tool", tool: "foo_bar" } });
   // Status changes are forwarded too.
   const toolKey = JSON.stringify(["new_tool", "ha", "light_on"]);
   assert.equal(await tools.setStatus(toolKey, "ignored"), true);

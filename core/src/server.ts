@@ -17,6 +17,14 @@
  * within HELLO_TIMEOUT_MS; otherwise `{"type":"error","code":"unauthorized"}`
  * is sent and the socket is closed with 4401. With no device tokens configured
  * every connection is refused.
+ *
+ * `hello.role` (T21.3, docs/13 §7.7): absent = a normal client; `"dev"` = the
+ * development Core's write link, checked by `CoreServerOptions.devRole`
+ * (dev-role.ts) and served by a `DevLinkSession` instead of a `Session`: it
+ * gets `welcome` only (no `state`, `services`, `pc`, no broadcast) and is not
+ * in the broadcast set; any other role is `bad_request` + 4400. A device of
+ * CORE_DEV_ROLE_DEVICES without `role` is refused (4401), and its bearer token
+ * does not work on `POST /device/state` (401).
  */
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -25,6 +33,7 @@ import type { Duplex } from "node:stream";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import { AGENT_PATH, MAX_AGENT_FRAME_BYTES, type AgentChannel } from "./agent-channel.js";
 import { authenticate, type DeviceTokens } from "./auth.js";
+import { DEV_ROLE, devRoleRefusalText, type DevLinkSession, type DevRole, type ListenerKind } from "./dev-role.js";
 import {
   MAX_DEVICE_STATE_BYTES,
   parseDeviceStateBody,
@@ -33,6 +42,7 @@ import {
 import {
   CLOSE_PROTOCOL_ERROR,
   CLOSE_UNAUTHORIZED,
+  MAX_DEV_FRAME_BYTES,
   MAX_FRAME_BYTES,
   PROTOCOL_VERSION,
   parseClientFrame,
@@ -97,6 +107,11 @@ export interface CoreServerOptions {
    * alone sends nothing). Absent (no agent channel) = no `pc` frame at all.
    */
   pcState?: PcStateSource;
+  /**
+   * The development Core's write link (T21.3, dev-role.ts). Absent = every
+   * `hello.role:"dev"` is refused and no device is a write-link device.
+   */
+  devRole?: Pick<DevRole, "isDevDevice" | "refusal" | "open">;
 }
 
 export interface PcStateSource {
@@ -205,6 +220,12 @@ function refuseUpgrade(socket: Duplex, status: string): void {
   socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
 }
 
+function rawByteLength(data: RawData): number {
+  if (Buffer.isBuffer(data)) return data.length;
+  if (Array.isArray(data)) return data.reduce((n, b) => n + b.length, 0);
+  return data.byteLength;
+}
+
 function rawToString(data: RawData): string {
   if (Buffer.isBuffer(data)) return data.toString("utf8");
   if (Array.isArray(data)) return Buffer.concat(data).toString("utf8");
@@ -281,10 +302,11 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
   const now = opts.now ?? Date.now;
   const version = opts.version ?? readCoreVersion({ env: process.env });
 
-  /** The device of a valid `Authorization: Bearer` header, or null. */
+  /** The device of a valid `Authorization: Bearer` header, or null. A write-link device (T21.3) is never one. */
   const deviceOf = (req: IncomingMessage): string | null => {
     const token = bearerToken(req.headers.authorization);
-    return token !== undefined && opts.tokens.digests.size > 0 ? authenticate(opts.tokens, token) : null;
+    const device = token !== undefined && opts.tokens.digests.size > 0 ? authenticate(opts.tokens, token) : null;
+    return device !== null && opts.devRole?.isDevDevice(device) ? null : device;
   };
 
   /**
@@ -385,7 +407,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
     });
     server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
       if (opts.agent && agentWss && (req.url ?? "/").split("?")[0] === AGENT_PATH) onAgentUpgrade(req, socket, head, opts.agent, agentWss);
-      else onUpgrade(req, socket, head, PLAIN_UPGRADE_PATHS);
+      else onUpgrade(req, socket, head, PLAIN_UPGRADE_PATHS, "plain");
     });
     servers.push(server);
     return server;
@@ -394,8 +416,10 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
   /** The agent's own server: its frame limit is larger (docs/13 §1.1). */
   const agentWss = opts.agent ? new WebSocketServer({ noServer: true, maxPayload: MAX_AGENT_FRAME_BYTES }) : undefined;
-  /** Open sessions; close() waits for their records to be flushed. */
-  const sessions = new Set<Session>();
+  /** Open sessions (also write-link sessions); close() waits for their records to be flushed. */
+  const sessions = new Set<{ close(reason: string): Promise<void> }>();
+  /** The kind of listener each `/ws` upgrade came in on (T21.3: role dev only on a plain one). */
+  const listenerOf = new WeakMap<IncomingMessage, ListenerKind>();
   /** Set by close(): no new upgrades or sessions are accepted from then on. */
   let shuttingDown = false;
   /** Senders of authenticated sockets (service health broadcasts). */
@@ -424,7 +448,14 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
    * `origins` (the TLS listener) the Origin rule is checked before the
    * handshake (403), so a foreign page never reaches the hello frame.
    */
-  const onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer, paths: ReadonlySet<string>, origins?: readonly string[]) => {
+  const onUpgrade = (
+    req: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+    paths: ReadonlySet<string>,
+    listener: ListenerKind,
+    origins?: readonly string[],
+  ) => {
     const path = (req.url ?? "/").split("?")[0] ?? "";
     if (shuttingDown) {
       refuseUpgrade(socket, "503 Service Unavailable");
@@ -440,6 +471,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
       refuseUpgrade(socket, "403 Forbidden");
       return;
     }
+    listenerOf.set(req, listener);
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
   };
 
@@ -474,7 +506,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
 
   const http = createPlain();
 
-  wss.on("connection", (ws: WebSocket) => {
+  wss.on("connection", (ws: WebSocket, req: IncomingMessage) => {
     const send = (frame: ServerFrame) => {
       if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(frame));
     };
@@ -484,12 +516,28 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
     };
 
     let session: Session | null = null;
+    /** Set instead of `session` for a `role:"dev"` connection (T21.3). */
+    let devLink: DevLinkSession | null = null;
     const helloTimer = setTimeout(
       () => reject(CLOSE_UNAUTHORIZED, { type: "error", code: "unauthorized", message: "hello timeout" }),
       opts.helloTimeoutMs ?? HELLO_TIMEOUT_MS,
     );
 
     ws.on("message", (data: RawData, isBinary: boolean) => {
+      if (devLink) {
+        // The write link (T21.3): small text frames only. Nothing more is taken once it is closing
+        // (frames already in the socket's buffer after a 1009 are dropped, never applied).
+        if (ws.readyState !== ws.OPEN || devLink.isClosed) return;
+        if (rawByteLength(data) > MAX_DEV_FRAME_BYTES) {
+          opts.logger.warn(`[shadow-core] dev link (device '${devLink.info.device}'): frame over ${MAX_DEV_FRAME_BYTES} bytes; closing`);
+          void devLink.close();
+          ws.close(1009, "frame too large");
+          return;
+        }
+        if (isBinary) devLink.receiveBinary();
+        else devLink.receive(rawToString(data));
+        return;
+      }
       if (isBinary) {
         if (!session) {
           clearTimeout(helloTimer);
@@ -523,6 +571,40 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
             code: "bad_request",
             message: `unsupported protocol ${hello.protocol}; server speaks ${PROTOCOL_VERSION}`,
           });
+          return;
+        }
+        if (hello.role !== undefined && hello.role !== DEV_ROLE) {
+          reject(CLOSE_PROTOCOL_ERROR, { type: "error", code: "bad_request", message: "unknown role" });
+          return;
+        }
+        if (hello.role === DEV_ROLE) {
+          // Same answer whichever check failed; the log names it (no address, no token).
+          const refused = opts.devRole ? opts.devRole.refusal(device, req.socket.remoteAddress, listenerOf.get(req) ?? "tls") : "off";
+          if (refused !== undefined || !opts.devRole) {
+            opts.logger.warn(`[shadow-core] refused role dev for device '${device}': ${devRoleRefusalText(refused ?? "off")}`);
+            reject(CLOSE_UNAUTHORIZED, { type: "error", code: "unauthorized", message: "role dev not allowed" });
+            return;
+          }
+          const sessionId = randomUUID();
+          const link = opts.devRole.open({ sessionId, device, client: hello.client, clientVersion: hello.clientVersion }, send);
+          devLink = link;
+          sessions.add(link);
+          opts.logger.info(`[shadow-core] device '${device}' connected as the development Core's write link (session ${sessionId})`);
+          // `welcome` only: no state, services or pc frame, and not in `authed` (no broadcast reaches it).
+          send({
+            type: "welcome",
+            protocol: PROTOCOL_VERSION,
+            sessionId,
+            device,
+            ...(opts.features && opts.features.length > 0 ? { features: [...opts.features] } : {}),
+            version,
+            ...(versionBaseDiffers(version, hello.clientVersion) ? { warnings: ["version_base" as const] } : {}),
+          });
+          return;
+        }
+        if (opts.devRole?.isDevDevice(device)) {
+          opts.logger.warn(`[shadow-core] refused device '${device}' as a normal client: it is in CORE_DEV_ROLE_DEVICES (role dev only)`);
+          reject(CLOSE_UNAUTHORIZED, { type: "error", code: "unauthorized", message: "this device connects only with role dev" });
           return;
         }
         const sessionId = randomUUID();
@@ -572,6 +654,11 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
     ws.on("close", () => {
       clearTimeout(helloTimer);
       authed.delete(send);
+      if (devLink) {
+        const l = devLink;
+        opts.logger.info(`[shadow-core] device '${l.info.device}' (write link) disconnected`);
+        void l.close().finally(() => sessions.delete(l));
+      }
       if (session) {
         const s = session;
         opts.logger.info(`[shadow-core] device '${s.info.device}' disconnected`);
@@ -604,7 +691,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
       });
       server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
         if (bound.origins === undefined) refuseUpgrade(socket, "503 Service Unavailable");
-        else onUpgrade(req, socket, head, TLS_UPGRADE_PATHS, bound.origins);
+        else onUpgrade(req, socket, head, TLS_UPGRADE_PATHS, "tls", bound.origins);
       });
       servers.push(server);
       const { port } = await listenOn(server, t.port, t.host, "CORE_TLS_PORT");

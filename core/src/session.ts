@@ -31,6 +31,7 @@ import type { DirectToolClient } from "./mcp-direct.js";
 import type { DeviceMaintenance } from "./memory/lifecycle.js";
 import { renderMemoryBlock, selectRelevant, SentEntries } from "./memory/match.js";
 import { RepeatGuard } from "./repeat-guard.js";
+import { DEV_NOTIFICATION_PREFIX } from "./role.js";
 import type { MemorySnapshot, MemoryStore } from "./memory/store.js";
 import { isEntryId, LESSON_TOPIC, MEMORY_BUDGETS, type MemoryEntry } from "./memory/types.js";
 import {
@@ -2684,6 +2685,7 @@ export function notificationInfo(item: NotificationItem): NotificationInfo {
     updatedAt: item.updatedAt,
     readAt: item.readAt,
     raised: item.raised,
+    ...(item.origin !== undefined ? { origin: item.origin } : {}),
   };
 }
 
@@ -2753,10 +2755,14 @@ export class NotificationCenter {
 
   constructor(private readonly o: NotificationCenterOptions) {}
 
-  /** The wire form of `item`, with `titlePrefix` in front of its title (not twice). */
+  /**
+   * The wire form of `item`, with `titlePrefix` in front of its title (not twice). An item of
+   * the development Core's write link (`origin:"dev"`, T21.3) always gets `[dev] `, also on a
+   * Core without `titlePrefix` (the Pi); its stored title has no prefix (dev-role.ts strips it).
+   */
   private info(item: NotificationItem): NotificationInfo {
     const info = notificationInfo(item);
-    const prefix = this.o.titlePrefix;
+    const prefix = item.origin === "dev" ? DEV_NOTIFICATION_PREFIX : this.o.titlePrefix;
     if (!prefix || info.title.startsWith(prefix.trim())) return info;
     return { ...info, title: prefix + info.title };
   }

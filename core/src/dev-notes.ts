@@ -56,6 +56,8 @@
  * applied in memory (so the development Core's Development tab shows it) and
  * handed to `forward` as a `DevNoteOp` (the Core sends it to the Pi as a
  * `dev_note` write). The op carries the same whitelisted fields the file would.
+ * On the Pi (T21.3, dev-role.ts) the op is checked again and applied through
+ * the same methods with `origin: "dev"`.
  */
 import { join } from "node:path";
 import { readJsonOrQuarantine, writeFileAtomic } from "./atomic-file.js";
@@ -74,6 +76,12 @@ export interface CountedNote {
   status?: NoteStatus;
   /** When `status` was set (ISO). */
   statusAt?: string;
+  /**
+   * T21.3 (docs/13 §7.7, M7): `"dev"` on a note the development Core created
+   * over its write link (`dev_note`). Set only when the note is created; a
+   * note that already existed keeps its origin. Absent on every other note.
+   */
+  origin?: "dev";
 }
 
 export interface ObserveResult<N> {
@@ -310,13 +318,28 @@ export function toolNoteKey(n: Pick<DevNote, "kind" | "service" | "tool">): stri
 }
 
 /**
- * One dev-notes change of a role-dev Core, forwarded to the Pi (`dev_note`).
- * Provisional shape until T21.3.
+ * One dev-notes change of a role-dev Core, forwarded to the Pi as the payload
+ * of `dev_write {kind:"dev_note"}`. Shape fixed by T21.3 (docs/02 "Development
+ * Core link"); the Pi takes no other field:
+ * - `catalog`: the arguments of `recordCatalog`;
+ * - `turn`: the note's key fields as `TurnNotes.record` takes them (a
+ *   `TurnNoteInput` without `turnId`: the development Core's turn ids point
+ *   into its own conversation log, not the Pi's; the Pi builds `message`);
+ * - `status`: a Development-tab status change of one note by its key.
  */
 export type DevNoteOp =
   | { op: "catalog"; service: string; tools: CatalogEntry[]; exactRules: string[] }
-  | { op: "turn"; note: Omit<TurnNote, keyof CountedNote | "lastTurnId">; turnId?: string }
+  | { op: "turn"; note: TurnNoteWire }
   | { op: "status"; file: "tools" | "turns"; key: string; status: NoteStatus };
+
+/** The key fields of a turn note on the write link (docs/02 "Development Core link"). */
+export type TurnNoteWire = Omit<TurnNote, keyof CountedNote | "lastTurnId" | "message">;
+
+/** Options of a write that comes over the development Core's link (T21.3). */
+export interface NoteWriteOptions {
+  /** Stored on a note this write creates. */
+  origin?: "dev";
+}
 
 export type DevNoteForward = (op: DevNoteOp) => void;
 
@@ -358,9 +381,9 @@ export class DevNotes {
    * services.yaml exact rule names of the service. Never throws; the
    * returned promise settles once the file is written (or the write failed).
    */
-  recordCatalog(service: string, tools: readonly CatalogEntry[], exactRules: readonly string[] = []): Promise<void> {
+  recordCatalog(service: string, tools: readonly CatalogEntry[], exactRules: readonly string[] = [], opts: NoteWriteOptions = {}): Promise<void> {
     return this.store.update((data) => {
-      const changed = this.apply(data, service, tools, exactRules);
+      const changed = this.apply(data, service, tools, exactRules, opts.origin);
       if (changed) this.forward?.({ op: "catalog", service, tools: tools.map((t) => ({ ...t })), exactRules: [...exactRules] });
       return changed;
     });
@@ -386,7 +409,7 @@ export class DevNotes {
     return this.store.read();
   }
 
-  private apply(data: DevNotesFile, service: string, tools: readonly CatalogEntry[], exactRules: readonly string[]): boolean {
+  private apply(data: DevNotesFile, service: string, tools: readonly CatalogEntry[], exactRules: readonly string[], origin?: "dev"): boolean {
     const nowMs = this.now();
     let dirty = false;
     const observe = (kind: DevNoteKind, tool: string, level?: string) => {
@@ -404,6 +427,7 @@ export class DevNotes {
           count: 1,
           firstSeen: stamp,
           lastSeen: stamp,
+          ...(origin !== undefined ? { origin } : {}),
         }),
         this.touchMs,
       );
@@ -668,7 +692,7 @@ export function turnNoteKey(
  * fields only. Returns undefined for an input that is not a known kind or has
  * an invalid enum value (a programming error; nothing is recorded).
  */
-function normalizeTurnInput(input: TurnNoteInput): Omit<TurnNote, keyof CountedNote | "lastTurnId"> | undefined {
+export function normalizeTurnInput(input: TurnNoteInput): Omit<TurnNote, keyof CountedNote | "lastTurnId"> | undefined {
   switch (input.kind) {
     case "missing_capability": {
       if (!MISSING_REASONS.has(input.reason)) return undefined;
@@ -757,7 +781,7 @@ export class TurnNotes {
    * in-memory state is updated (the file follows within `coalesceMs` or on
    * `flush()`). An input with an unknown kind or enum value is ignored.
    */
-  record(input: TurnNoteInput): Promise<void> {
+  record(input: TurnNoteInput, opts: NoteWriteOptions = {}): Promise<void> {
     const fields = normalizeTurnInput(input);
     if (!fields) return Promise.resolve();
     const turnId = typeof input.turnId === "string" && TURN_ID_RE.test(input.turnId) ? input.turnId : undefined;
@@ -767,11 +791,15 @@ export class TurnNotes {
         count: 1,
         firstSeen: stamp,
         lastSeen: stamp,
+        ...(opts.origin !== undefined ? { origin: opts.origin } : {}),
       }));
       if (!r.created && fields.trigger !== undefined) r.note.trigger = fields.trigger;
       if (turnId !== undefined) r.note.lastTurnId = turnId;
       capNotes(data.notes, MAX_NOTES);
-      this.forward?.({ op: "turn", note: { ...fields }, ...(turnId !== undefined ? { turnId } : {}) });
+      // The key fields only (DevNoteOp): no message (the Pi builds it), no turn id (it points into this Core's log).
+      const wire: Partial<typeof fields> = { ...fields };
+      delete wire.message;
+      this.forward?.({ op: "turn", note: wire as TurnNoteWire });
       return true;
     });
   }

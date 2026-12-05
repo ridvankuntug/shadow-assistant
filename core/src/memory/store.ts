@@ -311,6 +311,8 @@ function validSource(v: unknown): EntrySource {
     const x = v[k];
     if (typeof x === "string" && x.length <= 200) s[k] = x;
   }
+  // T21.3: only the one known value; anything else is dropped (the entry is kept).
+  if (v.origin === "dev") s.origin = "dev";
   return s;
 }
 

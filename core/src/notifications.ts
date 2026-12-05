@@ -57,6 +57,13 @@ export interface NotificationItem {
   readAt: string | null;
   /** How many times the producer raised it (1 for a new item). */
   raised: number;
+  /**
+   * T21.3 (docs/13 §7.7): `"dev"` on an item the development Core sent over its
+   * write link (`dev_notify`); absent on every other item. Added without a file
+   * version bump: older files have no such field, and an unknown value read
+   * from the file is dropped (the item is kept).
+   */
+  origin?: "dev";
 }
 
 export interface NotificationsFile {
@@ -80,6 +87,8 @@ export interface RaiseInput {
    * not recreated (nor spoken) by a text update. Keyless + this is `invalid`.
    */
   onlyIfExists?: boolean;
+  /** T21.3: set on a new item only (a keyed update keeps the item's origin). Only `"dev"` is valid. */
+  origin?: "dev";
 }
 
 export type RaiseResult =
@@ -159,6 +168,13 @@ export interface NotificationStoreOptions {
    * cancel function. Default: setTimeout, unref'd.
    */
   setTimer?: (fn: () => void, ms: number) => () => void;
+  /**
+   * Most items one `source` may hold (T21.3: `dev`, so the development Core
+   * cannot fill the inbox up to MAX_ITEMS and block the Core's own producers).
+   * A raise that would create one more item of such a source answers `full`;
+   * a keyed update of an existing item is not limited. Default: none.
+   */
+  sourceLimits?: Readonly<Record<string, number>>;
 }
 
 /** A pending write never keeps the process alive; shutdown calls flush(). */
@@ -248,6 +264,11 @@ export class NotificationStore {
           this.o.log?.(`[shadow-core] notifications: limit of ${this.maxItems} items reached; keyless raise from "${clean.source}" refused`);
           return { result: { ok: false, reason: "full" }, changed: false };
         }
+        const limit = this.o.sourceLimits?.[clean.source];
+        if (limit !== undefined && countSource(inbox, clean.source) >= limit) {
+          this.o.log?.(`[shadow-core] notifications: limit of ${limit} items of "${clean.source}" reached; raise refused`);
+          return { result: { ok: false, reason: "full" }, changed: false };
+        }
         const item: NotificationItem = {
           id: newId(inbox.items),
           ...(clean.key !== undefined ? { key: clean.key } : {}),
@@ -259,6 +280,7 @@ export class NotificationStore {
           updatedAt: stamp,
           readAt: null,
           raised: 1,
+          ...(clean.origin !== undefined ? { origin: clean.origin } : {}),
         };
         add(inbox, item);
         return { result: { ok: true, item: copy(item), created: true }, changed: true };
@@ -468,6 +490,12 @@ function add(inbox: Inbox, item: NotificationItem): void {
   if (item.key !== undefined) inbox.byKey.set(keyOf(item.source, item.key), item.id);
 }
 
+function countSource(inbox: Inbox, source: string): number {
+  let n = 0;
+  for (const item of inbox.items.values()) if (item.source === source) n++;
+  return n;
+}
+
 function remove(inbox: Inbox, item: NotificationItem): void {
   inbox.items.delete(item.id);
   if (item.key !== undefined) inbox.byKey.delete(keyOf(item.source, item.key));
@@ -490,9 +518,10 @@ function newId(items: ReadonlyMap<string, NotificationItem>): string {
   }
 }
 
-function normalizeInput(input: RaiseInput): Required<Omit<RaiseInput, "key">> & { key?: string } | undefined {
+function normalizeInput(input: RaiseInput): Required<Omit<RaiseInput, "key" | "origin">> & { key?: string; origin?: "dev" } | undefined {
   if (typeof input !== "object" || input === null) return undefined;
-  const { source, key, urgency = "normal", title, body = "", renotify = false, onlyIfExists = false } = input;
+  const { source, key, urgency = "normal", title, body = "", renotify = false, onlyIfExists = false, origin } = input;
+  if (origin !== undefined && origin !== "dev") return undefined;
   if (typeof source !== "string" || !SOURCE_RE.test(source)) return undefined;
   if (key !== undefined && (typeof key !== "string" || key.length === 0 || key.length > MAX_KEY_CHARS)) return undefined;
   if (typeof urgency !== "string" || !URGENCIES.has(urgency)) return undefined;
@@ -508,6 +537,7 @@ function normalizeInput(input: RaiseInput): Required<Omit<RaiseInput, "key">> & 
     body: body.trim().slice(0, MAX_BODY_CHARS),
     renotify,
     onlyIfExists,
+    ...(origin !== undefined ? { origin } : {}),
   };
 }
 
@@ -535,6 +565,8 @@ function validateItem(v: unknown): NotificationItem | undefined {
     updatedAt: o.updatedAt,
     readAt: o.readAt as string | null,
     raised: o.raised,
+    // Only the one known value is kept; anything else (a newer Core's value) is dropped, the item stays.
+    ...(o.origin === "dev" ? { origin: "dev" as const } : {}),
   };
 }
 

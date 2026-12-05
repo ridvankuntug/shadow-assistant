@@ -110,6 +110,12 @@ export interface EntrySource {
   device?: string;
   sessionId?: string;
   turnId?: string;
+  /**
+   * T21.3 (docs/13 §7.7, M7): `"dev"` on an entry the development Core wrote
+   * over its write link, so such entries can be told apart later. Absent on
+   * every other entry (and on all entries written before T21.3).
+   */
+  origin?: "dev";
 }
 
 /** One entry as returned by the store. */

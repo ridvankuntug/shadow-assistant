@@ -15,6 +15,7 @@ import { ContinuityStore, continuityFilePath } from "./continuity.js";
 import { ConversationLog } from "./conversation-log.js";
 import { DevNotes, TurnNotes, type DevNoteOp } from "./dev-notes.js";
 import { dataLayout, DroppedWriteSink, installDataWriteGuard, type DevWriteSink } from "./dev-writes.js";
+import { DEV_NOTIFICATION_SOURCE, DevRole, devWriteHandlers, loadDevRoleConfig, MAX_DEV_NOTIFICATIONS, sharedDevTokens } from "./dev-role.js";
 import { ClaudeSdkProvider, RestartBackoff } from "./device-agent.js";
 import { DEVICE_SERVICE_NAME, DeviceStateStore, deviceStateService, isUsableDeviceName } from "./device-state.js";
 import { continuityPort, DeviceRegistry } from "./device-registry.js";
@@ -402,7 +403,12 @@ export async function main(): Promise<void> {
   devTab = new DevelopmentTab({ rules: learnedRules, toolNotes, turnNotes, haUrgency, managers: cfg.devDevices, logger });
   await devTab.view(); // the first badge count, for /health `inbox`
   // The home's notification inbox (docs/08 T7.w.5); producers call notificationCenter.raise()/resolve() (docs/09).
-  const notificationStore = new NotificationStore({ dir: join(layout.stateDir, NOTIFICATIONS_DIR), log: (m) => logger.warn(m) });
+  // T21.3: the development Core's `dev` items are capped, so they never fill the inbox for the Core's own producers.
+  const notificationStore = new NotificationStore({
+    dir: join(layout.stateDir, NOTIFICATIONS_DIR),
+    log: (m) => logger.warn(m),
+    sourceLimits: { [DEV_NOTIFICATION_SOURCE]: MAX_DEV_NOTIFICATIONS },
+  });
   // Quiet hours (docs/09, T7.w.11.9): no urgent speech in this window (Core host local time).
   if (cfg.quietHoursWarning) logger.warn(`[shadow-core] ${cfg.quietHoursWarning}`);
   logger.info(`[shadow-core] quiet hours for urgent speech: ${cfg.quietHours ? formatQuietHours(cfg.quietHours) : "off"}`);
@@ -521,8 +527,36 @@ export async function main(): Promise<void> {
       })
     : undefined;
 
+  // The development Core's write link (T21.3, docs/13 §7.7): role prod only, with CORE_DEV_ROLE_DEVICES and
+  // CORE_AGENT_SOURCE; writes go through this Core's own stores with origin "dev". Independent of the PC's
+  // development switch. Listed devices are refused as normal clients even while the link is off.
+  const devRoleConfig = loadDevRoleConfig(env, { role: cfg.role, tokens });
+  for (const w of devRoleConfig.warnings) logger.warn(`[shadow-core] ${w}`);
+  // A link token that is also another device's token would open a normal session as that device.
+  const shared = sharedDevTokens(devRoleConfig.config.devices, tokens);
+  if (shared.length > 0) {
+    throw new Error(
+      `CORE_DEV_ROLE_DEVICES: the token of '${shared.join("', '")}' is also another device's DEVICE_TOKEN_<NAME>; give the development Core link its own token. Refusing to start`,
+    );
+  }
+  const devRole =
+    devRoleConfig.config.devices.size > 0
+      ? new DevRole({
+          config: devRoleConfig.config,
+          handlers: devWriteHandlers({
+            ...(memory && !layout.readOnlyShared ? { memory } : {}),
+            toolNotes,
+            turnNotes,
+            devNotesChanged: () => devTab?.changed(),
+            notifications: notificationCenter,
+          }),
+          logger,
+        })
+      : undefined;
+
   const server = createCoreServer({
     tokens,
+    ...(devRole ? { devRole } : {}),
     version: coreVersion,
     agent: agentChannel,
     logger,
@@ -579,6 +613,8 @@ export async function main(): Promise<void> {
       ...roleFeatures(cfg.role),
       // Without the agent channel the PC state is never known (always `off`): no feature, no `pc` frame (T13.4).
       ...(agentConfig.config ? (["pc_status"] as ProtocolFeature[]) : []),
+      // T21.3: only while the write link can be accepted.
+      ...(devRole?.enabled ? (["dev_role"] as ProtocolFeature[]) : []),
     ],
     serviceHealth: monitor,
     ...(agentConfig.config ? { pcState } : {}),
@@ -634,6 +670,9 @@ export async function main(): Promise<void> {
     } else logger.info(`[shadow-core] UI files from ${tls.uiDir}`);
   }
   for (const w of listeners.warnings) logger.warn(`[shadow-core] ${w}`);
+  logger.info(
+    `[shadow-core] development Core write link: ${devRole?.enabled ? `on for ${[...devRoleConfig.config.devices].join(",")} from CORE_AGENT_SOURCE` : "off"}`,
+  );
   monitor.start();
   // CORE_REHEARSAL (T11.5): none started; one warn line says what is off. The Claude login check
   // (T20) starts in both modes: the Pi's own login is not something the live PC Core reports.

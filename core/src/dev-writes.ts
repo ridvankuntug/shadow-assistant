@@ -29,6 +29,7 @@
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { appendFile, mkdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { DevWriteKind } from "./protocol.js";
 import type { CoreRole } from "./role.js";
 
 /** The top-level folder of the data folder that belongs to the development Core (M6). */
@@ -154,14 +155,17 @@ export function assertDataWrite(path: string): void {
 
 /**
  * What a role-dev Core would have written into the shared data (docs/13 §7.7
- * `dev_write.kind`). The payload shapes are provisional until T21.3:
- * - `memory_note`: the validated arguments of the `memory_note` tool;
- * - `memory_forget`: the validated arguments of `memory_forget` (also a UI delete: `{ids:[id]}`);
- * - `memory_update`: reserved; nothing in role dev produces it (no update tool,
- *   extraction is off in role dev);
+ * `dev_write.kind`, protocol.ts). The payload shapes are fixed by T21.3
+ * (docs/02 "Development Core link"; the Pi checks them in dev-role.ts):
+ * - `memory_note`: `{kind, text, keywords?}` or `{kind:"lesson", rule, target, keywords?}`
+ *   (the `memory_note` tool's checked arguments);
+ * - `memory_forget`: `{ids:[…]}` only (the tool and a UI delete; `all` is sent
+ *   as the ids the mirror holds, a text alone is not sent);
+ * - `memory_update`: reserved; nothing in role dev produces it and the Pi
+ *   answers `unsupported`;
  * - `dev_note`: one dev-notes change (`DevNoteOp` in dev-notes.ts).
  */
-export type DevWriteKind = "memory_note" | "memory_update" | "memory_forget" | "dev_note";
+export type { DevWriteKind };
 
 /** Why a write did not reach the Pi. `no_link`: there is no link yet (T21.3/T21.4 build it). */
 export type DevWriteDropReason = "no_link";

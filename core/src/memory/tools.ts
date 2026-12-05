@@ -17,8 +17,11 @@
  *
  * Role dev (docs/13 §7.7, T21.2): with a `DevWriteSink` the two write tools
  * check their arguments as always and then forward them to the Pi Core instead
- * of writing (`memory_note` / `memory_forget` with the checked arguments as
- * payload); the store itself is read only there.
+ * of writing; the store itself is read only there. Payloads (fixed by T21.3,
+ * docs/02 "Development Core link"): `memory_note` its checked arguments,
+ * `memory_forget` `{ids}` only: `all` becomes the ids the mirror holds now, and
+ * a text without ids is not forwarded (the Pi forgets existing entries only).
+ * The Pi checks the same arguments again (`noteEntry`, dev-role.ts).
  */
 import { z } from "zod";
 import type { DevWriteOutcome, DevWriteSink } from "../dev-writes.js";
@@ -96,9 +99,14 @@ export async function memoryForget(store: MemoryStore, args: ForgetArgs, writes?
   const text = args.text?.trim() || undefined;
   if (!all && ids.length === 0 && !text) return { text: "Unutulacak kayıt yok: 'ids', 'text' veya 'all' gerekli.", isError: true };
   if (writes) {
-    const good = ids.filter(isEntryId);
-    const payload = { ...(all ? { all: FORGET_ALL_VALUE } : {}), ...(good.length > 0 ? { ids: good } : {}), ...(text ? { text } : {}) };
-    return forwardedText(await writes.forward("memory_forget", payload), "forget");
+    // The one shape the Pi takes (T21.3): ids of existing entries. `all` = every id the mirror holds now.
+    const good = all ? (await store.entries()).map((e) => e.id) : ids.filter(isEntryId);
+    if (good.length === 0) {
+      return all
+        ? { text: "Hafıza zaten boştu.", isError: false }
+        : { text: "Geliştirme çekirdeği yalnız kimliği bilinen kayıtları unutturabilir; önce memory_list ile kimliği bul.", isError: true };
+    }
+    return forwardedText(await writes.forward("memory_forget", { ids: good }), "forget");
   }
   const r = await store.forget({
     all,
@@ -178,21 +186,32 @@ function noteRejectText(reason: WriteRejection, kind: MemoryKind): string {
  * (filters.ts `formatLesson`) and the target passes the lesson target check,
  * so the tool cannot store anything that loosens the assistant's behaviour.
  */
-export async function memoryNote(store: MemoryStore, args: NoteArgs, writes?: DevWriteSink): Promise<{ text: string; isError: boolean }> {
+/**
+ * The entry a `memory_note` call asks for: its kind and text (a lesson's text
+ * built from `rule` + `target`), or the Turkish reason the arguments are not
+ * usable. The store's own filters run later (`store.add`). Shared with the
+ * Pi's write link (T21.3, dev-role.ts), so both check the same way.
+ */
+export function noteEntry(args: NoteArgs): { ok: true; kind: MemoryKind; text: string } | { ok: false; text: string } {
   const kind = args.kind;
-  if (!isMemoryKind(kind)) return { text: `'kind' şunlardan biri olmalı: ${MEMORY_KINDS.join(", ")}.`, isError: true };
-  let text: string | undefined;
+  if (!isMemoryKind(kind)) return { ok: false, text: `'kind' şunlardan biri olmalı: ${MEMORY_KINDS.join(", ")}.` };
   if (kind === "lesson") {
-    if (args.text !== undefined && args.text.trim() !== "") return { text: LESSON_FIELDS_TEXT, isError: true };
-    if (!isLessonRule(args.rule) || typeof args.target !== "string") return { text: LESSON_FIELDS_TEXT, isError: true };
-    text = formatLesson(args.rule, args.target);
-  } else {
-    if (args.rule !== undefined || args.target !== undefined) {
-      return { text: "'rule' ve 'target' yalnız kind 'lesson' için; diğer türlerde 'text' ver.", isError: true };
-    }
-    text = args.text?.trim();
-    if (!text) return { text: "Kaydedilecek metin yok.", isError: true };
+    if (args.text !== undefined && args.text.trim() !== "") return { ok: false, text: LESSON_FIELDS_TEXT };
+    if (!isLessonRule(args.rule) || typeof args.target !== "string") return { ok: false, text: LESSON_FIELDS_TEXT };
+    return { ok: true, kind, text: formatLesson(args.rule, args.target) };
   }
+  if (args.rule !== undefined || args.target !== undefined) {
+    return { ok: false, text: "'rule' ve 'target' yalnız kind 'lesson' için; diğer türlerde 'text' ver." };
+  }
+  const text = args.text?.trim();
+  if (!text) return { ok: false, text: "Kaydedilecek metin yok." };
+  return { ok: true, kind, text };
+}
+
+export async function memoryNote(store: MemoryStore, args: NoteArgs, writes?: DevWriteSink): Promise<{ text: string; isError: boolean }> {
+  const entry = noteEntry(args);
+  if (!entry.ok) return { text: entry.text, isError: true };
+  const { kind, text } = entry;
   if (writes) {
     // The store's text checks (normal form, output filters, tombstones) before anything leaves: a
     // text the Pi would refuse is refused here with the same answer and is not forwarded.

@@ -37,6 +37,11 @@ shell) uses. TypeScript types for all frames live in a single module:
 4. On a missing/late/invalid hello or a wrong token the Core sends
    `{"type":"error","code":"unauthorized","message":"…"}` and closes with code **4401**.
 5. An unsupported `protocol` number gets `error bad_request` and close code **4400**.
+6. `hello.role` (optional, T21.3): absent for every client. `"dev"` opens the
+   development Core's write link (see *Development Core link*); any other value
+   gets `error bad_request` and close **4400**. A device listed in
+   `CORE_DEV_ROLE_DEVICES` is refused (`unauthorized`, **4401**) when it says
+   hello without `role:"dev"`.
 
 Device tokens come from `DEVICE_TOKEN_<NAME>` environment variables (one per
 device, at least 16 characters; empty values are ignored). The device name is
@@ -100,7 +105,7 @@ the client protocol above.
 
 | Frame | Meaning |
 |---|---|
-| `{"type":"hello","protocol":1,"token":"…","client":"web"\|"android","clientVersion":"…"}` | Authenticate (first frame only). |
+| `{"type":"hello","protocol":1,"token":"…","client":"web"\|"android","clientVersion":"…"}` | Authenticate (first frame only). The development Core adds `"role":"dev"` (see *Development Core link*). |
 | `{"type":"user_text","id":"t1","text":"…"}` | Start a turn with typed text. |
 | `{"type":"audio","id":"t2","mime":"audio/webm","data":"<base64>"}` | One complete utterance (push-to-talk). See *Voice input*. |
 | `{"type":"confirm_response","requestId":"c1","approved":true,"remember"?:true}` | Answer a confirmation with the on-screen button. `remember: true` = "Evet, hep bu" (only where the request offered `remember`; see *Confirmation flow*). |
@@ -126,7 +131,7 @@ the client protocol above.
 
 | Frame | Meaning |
 |---|---|
-| `{"type":"welcome","protocol":1,"sessionId":"…","device":"browser","features"?:["speech_stream","usage_limit","memory","dev","notifications","notifications_suppress","ha_urgency_feedback","pc_permissions","names","rehearsal","dev_core","pc_status"],"version"?:"0.2.61","warnings"?:["version_base"]}` | Authenticated. `features`: see *Features* (`memory` only while memory is enabled, `rehearsal` only while CORE_REHEARSAL is on, `dev_core` only in role dev, `pc_status` only while the agent channel is configured). `version`, `warnings`: see *Protocol versioning* (T12.3). |
+| `{"type":"welcome","protocol":1,"sessionId":"…","device":"browser","features"?:["speech_stream","usage_limit","memory","dev","notifications","notifications_suppress","ha_urgency_feedback","pc_permissions","names","rehearsal","dev_core","dev_role","pc_status"],"version"?:"0.2.61","warnings"?:["version_base"]}` | Authenticated. `features`: see *Features* (`memory` only while memory is enabled, `rehearsal` only while CORE_REHEARSAL is on, `dev_core` only in role dev, `dev_role` only while the development Core link is on, `pc_status` only while the agent channel is configured). `version`, `warnings`: see *Protocol versioning* (T12.3). |
 | `{"type":"state","state":"idle"\|"thinking"\|"awaiting_confirm"}` | Server-side state. `listening` and `speaking` are client-local states. |
 | `{"type":"transcript","id":"t2","text":"…"}` | Result of speech-to-text for an `audio` frame. |
 | `{"type":"assistant_delta","id":"t1","text":"<chunk>"}` | Streaming answer chunk. |
@@ -175,6 +180,7 @@ The protocol number stays 1.
 | `names` | Confirmed device names (T4.4b, docs/14 Decisions 6-8): `names_list` / `names_delete` are answered with `names`. Without it clients hide the "Cihaz adları" panel. (`confirm_request.remember` needs no feature: it is optional and old clients ignore it.) |
 | `rehearsal` | The Core runs in rehearsal mode (T11.5, CORE_REHEARSAL on): its notification producers are not started (except the Claude login check, T20) and urgent notifications are not spoken; the inbox still works. Clients show a "prova" band while it is listed. Old clients ignore it. |
 | `dev_core` | The Core is the development Core (T21.1, docs/13 §7.7, `SHADOW_ROLE=dev`): its log lines and its own notification titles carry `[dev] ` and urgent notifications are not spoken. Clients show a "dev" band while it is listed. Not the same as `dev` (the Development tab). Old clients ignore it. |
+| `dev_role` | This Core takes the development Core's write link (`hello.role:"dev"`, T21.3, docs/13 §7.7): listed only in role prod while `CORE_DEV_ROLE_DEVICES` and `CORE_AGENT_SOURCE` are set and valid. See *Development Core link*. Normal clients ignore it. |
 | `pc_status` | The Core sends the PC state as `pc` frames (T13.4, docs/13 §2.4). Listed only while the agent channel `/agent` is configured (CORE_AGENT_TOKEN + CORE_AGENT_SOURCE); without it the Core cannot know the PC state and sends no `pc` frame. See *PC state*. |
 
 Old clients ignore `features`. A Core sends `speech_chunk` only after the
@@ -194,10 +200,10 @@ Agent SDK's `mcp__<service>__` prefix.
 | `tts_unavailable` | tts-svc not configured, unreachable, loading or timed out; also a selected voice that is still being downloaded/loaded (retry shortly) or failed to load, and a `voices` request while tts-svc is not ready. |
 | `model_error` | The model turn failed (API, max turns, …). The client should show a short failure message; partial text may follow as `assistant_done`. |
 | `model_login` | The model turn failed because the Core's Claude login was rejected (not logged in, expired or revoked; T20). `message` is a Turkish text the client can show as is (clients without this code show it as an unknown error with its message). The Core also keeps a `claude-login` inbox item while the login is down (docs/09 *(d)*). Otherwise like `model_error`. |
-| `busy` | A turn is already running (one turn per session at a time). |
+| `busy` | A turn is already running (one turn per session at a time). On the development Core link: too many frames (see *Development Core link*). |
 | `usage_limit` | The subscription's usage limit is reached. Optional `retryAt` (epoch ms) is when it resets. The turn is not retried or escalated. The client should show the reset time when it is known. |
 | `unknown_item` | `dev_action` names an `itemId` that is not (or no longer) listed; `notification_action` names a `notificationId` that does not exist (or was deleted); `pc_permission_set` names a `rowId` that is not in the list. |
-| `not_allowed` | `dev_action`: the action is not valid for the item (e.g. `fixed` on a rule), or this device may not do it (`add_rule` / `remove_rule` outside `CORE_DEV_DEVICES`). `notification_action` `urgent_yes` / `urgent_no`: the item's Home Assistant alert type is not known yet (a repair the Core has not listed from HA since it started; try again later). `pc_permission_set` from a device not in `CORE_PC_PERMISSION_DEVICES` (unset = nobody). |
+| `not_allowed` | `dev_action`: the action is not valid for the item (e.g. `fixed` on a rule), or this device may not do it (`add_rule` / `remove_rule` outside `CORE_DEV_DEVICES`). Any frame other than `dev_write` / `dev_notify` on the development Core link. `notification_action` `urgent_yes` / `urgent_no`: the item's Home Assistant alert type is not known yet (a repair the Core has not listed from HA since it started; try again later). `pc_permission_set` from a device not in `CORE_PC_PERMISSION_DEVICES` (unset = nobody). |
 | `notifications_unavailable` | `notifications_list` / `notification_action` while the Core cannot read its notifications file (see *Notifications*): the inbox is unknown, not empty. |
 | `pc_permissions_unavailable` | `pc_permission_set` / `pc_permissions_seen` while the PC permission list could not be loaded (see *PC permissions*); nothing is changed. Added in protocol 1 (T17.2). |
 | `internal` | Unexpected server error. |
@@ -338,6 +344,95 @@ entity for a spoken name) keeps that name only in the Core's local
   changes, only by a Core with the feature `dev` (clients that do not know the
   frame ignore it). `dev` frames go only to the requesting socket.
 
+## Development Core link
+
+T21.3 (docs/13 §7.7, M7, K10a). The development Core (`SHADOW_ROLE=dev`, on
+the PC) never writes memory or dev-notes itself; it sends them, and its
+notifications, to the Pi Core over `/ws` with its own device token. Only the
+Pi side exists so far; the development Core's client is T21.4.
+
+```json
+{"type":"hello","protocol":1,"token":"…","client":"core","clientVersion":"0.2.61","role":"dev"}
+{"type":"dev_write","id":"w-1","kind":"memory_note","payload":{"kind":"preference","text":"Kullanıcı çay sever."}}
+{"type":"dev_write_result","id":"w-1","ok":true}
+{"type":"dev_notify","id":"w-2","item":{"title":"whisper-svc yanıt vermiyor","body":"…","key":"service:whisper-svc"}}
+{"type":"dev_write_result","id":"w-2","ok":false,"code":"rejected","message":"…","reason":"suppressed"}
+```
+
+**Who may open it.** All of these, checked after the token and the protocol
+number (a failure is `error unauthorized` + close 4401, the same answer for
+every check; the Core's log names which one):
+
+- the feature is on (`dev_role` in `welcome`): role prod, `CORE_DEV_ROLE_DEVICES`
+  lists a device and `CORE_AGENT_SOURCE` is one IPv4 address (not `0.0.0.0`).
+  `CORE_AGENT_TOKEN` is not needed. Otherwise every `role:"dev"` is refused;
+- the token's device is in `CORE_DEV_ROLE_DEVICES`;
+- the connection came in on a plain listener (never the TLS listener);
+- the socket's peer address is `CORE_AGENT_SOURCE` (or its IPv4-mapped IPv6
+  form), read from the socket, never from a header. A loopback peer passes only
+  when `CORE_AGENT_SOURCE` is `127.0.0.1`.
+
+The link device needs a token of its own: if its token is also another
+device's `DEVICE_TOKEN_<NAME>`, the Core refuses to start. A non-string
+`role` counts as an unknown role (4400). A device in `CORE_DEV_ROLE_DEVICES` is a write-link device only: its hello
+without `role` is refused (4401), also while the link is off, and its bearer
+token gets 401 on `POST /device/state`. The link does not depend on the PC's
+development switch (`agent_mode`).
+
+**What the session gets and may send.** `welcome` (with `features`, `version`,
+`warnings`), then only one `dev_write_result` per frame it sent (also for
+`dev_notify`), in the order sent. No `state`, `services`, `pc`, `dev_count`,
+`pc_permissions_count`, `notification` or any other broadcast; it is not a
+speaker for urgent speech and has no model turn, tool, history or
+confirmation. It may send only `dev_write` and `dev_notify`; every other frame
+(`user_text`, `audio`, `ping`, `confirm_response`, `speech_prefs`, the list and
+action frames, …) gets `error not_allowed` (with its `id` when it had one) and
+does nothing. Both frames are strict: an unknown field is `bad_request`.
+
+**Limits.** A frame over 64 KiB (text or binary) closes the socket (1009);
+nothing sent after it is applied. A binary frame gets `bad_request`. At most 60
+frames per 10 s per session (refused and binary frames count) and at most 32
+waiting to be applied; beyond either `error busy` (with `id`), nothing applied.
+At most 100 `dev` items in the inbox and 64 services in the dev-notes catalog
+for a `catalog` op that adds one (`rejected`, `reason:"full"`).
+
+**`dev_write_result`.** `{"ok":true}`, or `{"ok":false,"code","message","reason"?}`:
+
+| `code` | When |
+|---|---|
+| `bad_request` | The payload is not the fixed shape below (unknown field, wrong type, too long, invalid value). Nothing written. |
+| `rejected` | The Pi's store refused it; `reason` is the store's reason: memory `secret`, `personal_number`, `health`, `private_path`, `transient`, `permission`, `lesson`, `tombstone`, `duplicate`, `memory_full`, `note_full`, `brief_full`, `invalid_text`; notifications `suppressed` ("Tekrar gösterme" on its key) or `full`. |
+| `unknown_item` | `memory_forget`: none of the ids exists; `dev_note` `status`: no note has the key. |
+| `unsupported` | `memory_update` (reserved, not taken), or memory is off on the Pi (`CORE_MEMORY=off`). |
+| `unavailable` | The memory or notifications file cannot be read or written now. |
+| `internal` | Anything else. |
+
+**Payload shapes** (fixed by T21.3). Every write goes through the Pi's own
+store and its checks; records the link creates carry `origin:"dev"` (additive:
+older records have no `origin`, an unknown value read from a file is dropped).
+
+| `kind` | `payload` | Applied as |
+|---|---|---|
+| `memory_note` | `{"kind":"alias"\|"preference"\|"person"\|"routine"\|"fact"\|"identity","text":"…","keywords"?:["…"]}` or `{"kind":"lesson","rule":"ask_first"\|"never","target":"…","keywords"?:["…"]}`; `text` 1-160 chars, at most 6 keywords of 1-40 chars. | The `memory_note` tool's checks, then the store's normal form, output filters, tombstones and budgets. Entry `source` `{"by":"tool","origin":"dev"}`. |
+| `memory_forget` | `{"ids":["m-7f3a9c",…]}`, 1-200 entry ids; nothing else (no `all`, no text). | Existing entries removed and tombstoned (as a UI delete); unknown ids change nothing. The development Core sends its `all` as the ids its mirror holds and does not send a text alone. |
+| `memory_update` | Reserved. | Always `unsupported`. |
+| `dev_note` | `{"op":"catalog","service":"<name>","tools":[{"name":"<name>","classified":false,"level":"read"\|"write"\|"confirm"\|"deny"}],"exactRules":["<name>"]}` (at most 1000 tools / rules) | `DevNotes.recordCatalog`; notes it creates get `origin:"dev"`. |
+| | `{"op":"turn","note":{"kind":"missing_capability","reason","tool","service"?}}`, `{"kind":"wandering","trigger","tier","routeSource","routeRule"?,"tools"}`, `{"kind":"tool_error","service","tool","errorClass"}`, `{"kind":"rule_suspended","ruleId","reason"}`, `{"kind":"unknown_name","name"}` (enum values as in dev-notes; tool, service, route and rule names are identifiers; no `message`, no `turnId`) | `TurnNotes.record` (the Pi builds the message); a new note gets `origin:"dev"`. |
+| | `{"op":"status","file":"tools"\|"turns","key":"<note key>","status":"ignored"\|"fixed"}` | The note's Development-tab status; its `origin` is unchanged. |
+
+Names (`service`, tool and rule names) are identifier characters only
+(`A-Z a-z 0-9 _ . : -`, 1-128). Notes that already existed on the Pi keep their
+`origin` (none) when the link counts them again.
+
+**`dev_notify`** `item`: `{"title":"…","body"?:"…","key"?:"…"}`; title 1-200
+chars after any leading `[dev]` markers are removed, body at most 2000, key
+1-128. Stored with `source:"dev"`, `urgency:"normal"`, `origin:"dev"` and the
+title without the marker; every client gets it as any inbox item, with the
+title `[dev] …` (exactly one prefix) and `origin:"dev"`. Never spoken (no urgent
+dev item exists), so quiet hours do not matter; "Tekrar gösterme" works on a
+keyed item as on any other. A `key` updates the link's own item of that key
+(in the `dev` source only, never one of the Pi's).
+
 ## Notifications
 
 With the feature `notifications`. Design:
@@ -363,6 +458,7 @@ delete them. Development items are not notifications.
 | `createdAt`, `updatedAt` | ISO 8601. A producer raising the same condition again replaces title / body / urgency and bumps `updatedAt` and `raised`. |
 | `readAt` | ISO 8601 when read on any device, `null` while unread. Shared by every device. |
 | `raised` | How many times the producer raised it (1 for a new item). |
+| `origin` | Optional (T21.3): `"dev"` on an item the development Core sent over its write link (`source` is then `dev` and `title` starts with `[dev] `). Absent on the Core's own items. |
 
 The producer's dedupe key is not sent. Items are kept until the user deletes
 them or the producer resolves them.

@@ -23,6 +23,11 @@ export const MAX_ID_CHARS = 128;
 export const MAX_VOICE_ID_CHARS = 128;
 /** Max ids in one `names_delete` (the store holds at most 200 names). */
 export const MAX_NAMES_DELETE_IDS = 200;
+/**
+ * Max size of one frame of a `role:"dev"` session (docs/13 §7.7, T21.3), in
+ * UTF-8 bytes. A larger frame closes the socket (1009).
+ */
+export const MAX_DEV_FRAME_BYTES = 64 * 1024;
 
 // ---------------------------------------------------------------- client → core
 
@@ -32,6 +37,11 @@ export interface HelloFrame {
   token: string;
   client?: string;
   clientVersion?: string;
+  /**
+   * T21.3 (docs/13 §7.7): `"dev"` = the development Core's write link. Absent =
+   * a normal client. Any other value is refused (`bad_request`, close 4400).
+   */
+  role?: string;
 }
 
 export interface UserTextFrame {
@@ -230,6 +240,44 @@ export type ClientFrame =
   | NamesListFrame
   | NamesDeleteFrame;
 
+// ------------------------------------------------- role dev session (T21.3)
+
+/** What a `role:"dev"` session may write on the Pi (docs/13 §7.7; payload shapes in docs/02 "Development Core link"). */
+export type DevWriteKind = "memory_note" | "memory_update" | "memory_forget" | "dev_note";
+export const DEV_WRITE_KINDS: readonly DevWriteKind[] = ["memory_note", "memory_update", "memory_forget", "dev_note"];
+
+/** One memory or dev-notes write of the development Core. `payload` is checked per kind by the Pi (dev-role.ts). */
+export interface DevWriteFrame {
+  type: "dev_write";
+  id: string;
+  kind: DevWriteKind;
+  payload: Record<string, unknown>;
+}
+
+/** One notification of the development Core for the Pi's inbox. `item` is checked by the Pi (dev-role.ts). */
+export interface DevNotifyFrame {
+  type: "dev_notify";
+  id: string;
+  item: Record<string, unknown>;
+}
+
+/** The only frames a `role:"dev"` session may send after `hello`; they are not part of `ClientFrame`. */
+export type DevClientFrame = DevWriteFrame | DevNotifyFrame;
+
+/**
+ * Why a `dev_write` / `dev_notify` was not applied (`dev_write_result.code`):
+ * `bad_request` the payload is not the fixed shape; `rejected` the Pi's store
+ * refused it (`reason` names the store's reason, e.g. `secret`, `duplicate`,
+ * `suppressed`, `full`); `unknown_item` nothing it names exists; `unsupported`
+ * the Pi does not take this kind (memory off, `memory_update`); `unavailable`
+ * the store cannot be read or written now; `internal` anything else.
+ */
+export type DevWriteErrorCode = "bad_request" | "rejected" | "unknown_item" | "unsupported" | "unavailable" | "internal";
+
+export type DevWriteResultFrame =
+  | { type: "dev_write_result"; id: string; ok: true }
+  | { type: "dev_write_result"; id: string; ok: false; code: DevWriteErrorCode; message: string; reason?: string };
+
 // ---------------------------------------------------------------- core → client
 
 export type ServerState = "idle" | "thinking" | "awaiting_confirm";
@@ -286,6 +334,11 @@ export type ProtocolFeature =
   | "rehearsal"
   /** T21.1 (docs/13 §7.7): the Core runs with SHADOW_ROLE=dev (the development Core); clients show a "GELİŞTİRME" band. */
   | "dev_core"
+  /**
+   * T21.3 (docs/13 §7.7): this Core takes the development Core's write link (`hello.role:"dev"`);
+   * listed only while CORE_DEV_ROLE_DEVICES and CORE_AGENT_SOURCE are set and valid (role prod).
+   */
+  | "dev_role"
   /** T13.4 (docs/13 §2.4): the Core sends the PC state as `pc` frames; listed only while the agent channel is configured. */
   | "pc_status";
 
@@ -450,6 +503,11 @@ export interface NotificationInfo {
   readAt: string | null;
   /** How many times the producer raised it (1 for a new item). */
   raised: number;
+  /**
+   * T21.3: `"dev"` for an item the development Core sent over its write link
+   * (`dev_notify`); its title then starts with `[dev] `. Absent = the Core's own item.
+   */
+  origin?: "dev";
 }
 
 export interface NotificationsFrame {
@@ -606,6 +664,7 @@ export type ServerFrame =
   | PcPermissionsCountFrame
   | PcFrame
   | NamesFrame
+  | DevWriteResultFrame
   /** `retryAt` (epoch ms): only on `usage_limit`, when the reset time is known. */
   | { type: "error"; id?: string; code: ErrorCode; message: string; retryAt?: number }
   | { type: "services"; items: ServiceHealth[] }
@@ -660,6 +719,8 @@ export function parseClientFrame(raw: string): ParseResult {
       if (typeof data.protocol !== "number") return bad("hello.protocol must be a number");
       if (typeof data.token !== "string") return bad("hello.token must be a string");
       if (!optStr(data.client) || !optStr(data.clientVersion)) return bad("hello.client/clientVersion invalid");
+      // Any value is passed on as a string (a non-string as ""): the server refuses a role it does not
+      // know with bad_request (4400) after the token check, so a malformed role is never "hello required".
       return {
         ok: true,
         frame: {
@@ -668,6 +729,7 @@ export function parseClientFrame(raw: string): ParseResult {
           token: data.token,
           client: data.client as string | undefined,
           clientVersion: data.clientVersion as string | undefined,
+          ...(data.role !== undefined ? { role: typeof data.role === "string" ? data.role : "" } : {}),
         },
       };
     case "user_text":
@@ -790,5 +852,54 @@ export function parseClientFrame(raw: string): ParseResult {
     }
     default:
       return bad(`unknown frame type`);
+  }
+}
+
+export type DevParseResult =
+  | { ok: true; frame: DevClientFrame }
+  | { ok: false; code: "bad_request" | "not_allowed"; message: string; id?: string };
+
+/** Whether `o` has no key outside `allowed` (the dev link's frames and payloads are strict). */
+export function onlyKeys(o: Record<string, unknown>, allowed: readonly string[]): boolean {
+  return Object.keys(o).every((k) => allowed.includes(k));
+}
+
+/**
+ * Parses one frame of a `role:"dev"` session (docs/13 §7.7, T21.3). Only
+ * `dev_write` and `dev_notify` are taken; every other `type` (a known client
+ * frame such as `user_text` or `ping`, or an unknown one) is `not_allowed`.
+ * Unlike `parseClientFrame` the two frames are strict: an unknown field is
+ * `bad_request`. The payload / item itself is checked by the receiver.
+ */
+export function parseDevClientFrame(raw: string): DevParseResult {
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return { ok: false, code: "bad_request", message: "frame is not valid JSON" };
+  }
+  if (!isObj(data) || typeof data.type !== "string") {
+    return { ok: false, code: "bad_request", message: "frame must be an object with a string `type`" };
+  }
+  const id = isId(data.id) ? data.id : undefined;
+  const bad = (message: string): DevParseResult => ({ ok: false, code: "bad_request", message, ...(id !== undefined ? { id } : {}) });
+  switch (data.type) {
+    case "dev_write": {
+      if (!onlyKeys(data, ["type", "id", "kind", "payload"])) return bad("dev_write has unknown fields");
+      if (!isId(data.id)) return bad("dev_write.id must be a non-empty string");
+      const kind = data.kind;
+      if (typeof kind !== "string" || !(DEV_WRITE_KINDS as readonly string[]).includes(kind)) {
+        return bad(`dev_write.kind must be one of ${DEV_WRITE_KINDS.join(", ")}`);
+      }
+      if (!isObj(data.payload)) return bad("dev_write.payload must be an object");
+      return { ok: true, frame: { type: "dev_write", id: data.id, kind: kind as DevWriteKind, payload: data.payload } };
+    }
+    case "dev_notify":
+      if (!onlyKeys(data, ["type", "id", "item"])) return bad("dev_notify has unknown fields");
+      if (!isId(data.id)) return bad("dev_notify.id must be a non-empty string");
+      if (!isObj(data.item)) return bad("dev_notify.item must be an object");
+      return { ok: true, frame: { type: "dev_notify", id: data.id, item: data.item } };
+    default:
+      return { ok: false, code: "not_allowed", message: "a role dev session may send only dev_write and dev_notify", ...(id !== undefined ? { id } : {}) };
   }
 }
