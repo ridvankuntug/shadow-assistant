@@ -77,6 +77,7 @@ const NOTICE_TEXT: Record<string, string> = {
   playback_failed: "Ses çalınamadı.",
   tts_failed: "Cevap seslendirilemedi.",
   gemini_failed: "Gemini açılamadı: cihazda Gemini uygulaması ya da bir tarayıcı bulunamadı.",
+  announcements_dropped: "Bazı acil bildirimler sesli okunmadı (sırada çok fazla vardı); Bildirimler panelinde duruyorlar.",
 };
 
 /**

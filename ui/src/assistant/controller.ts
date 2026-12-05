@@ -95,7 +95,11 @@ export const CATCH_UP_SUMMARY_ID = "summary";
 export function catchUpSummaryText(count: number): { title: string; body: string } {
   return { title: `${count} yeni bildirim`, body: "Ayrıntılar Bildirimler panelinde." };
 }
-/** Urgent items waiting to be spoken (the UI was busy); more are not queued. */
+/**
+ * Urgent items waiting to be spoken (the UI was busy); more are not queued.
+ * A dropped one stays in the inbox and is not lost silently: the chat shows
+ * the `announcements_dropped` notice (T48).
+ */
 const MAX_ANNOUNCEMENTS = 5;
 /**
  * Streamed speech: after `assistant_done`, a turn whose queue waits for more
@@ -1149,7 +1153,13 @@ export class AssistantController {
   private announce(item: NotificationInfo): void {
     if (!this.voiceReplies) return;
     const text = clipForSpeech([item.title, item.body].map((t) => t.trim()).filter(Boolean).join(". "));
-    if (!text || this.announcements.length >= MAX_ANNOUNCEMENTS) return;
+    if (!text) return;
+    if (this.announcements.length >= MAX_ANNOUNCEMENTS) {
+      // Not spoken; say so instead of dropping it silently. Another notice
+      // already shown (e.g. usage_limit with its reset time) is not replaced.
+      if (this.state.notice === null) this.dispatch({ type: "notice", notice: { code: "announcements_dropped" } });
+      return;
+    }
     this.announcements.push(text);
     this.scheduleAnnouncement();
   }

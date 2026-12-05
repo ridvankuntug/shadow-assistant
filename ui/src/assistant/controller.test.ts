@@ -1921,6 +1921,37 @@ describe("notification inbox (T7.w.5c)", () => {
     expect(t.controller.getState().capture).toBe("recording");
   });
 
+  it("more than 5 queued urgent items: the rest are not spoken and the chat says so (T48)", async () => {
+    const urgent = (id: string): ServerMessage => ({ type: "notification", item: item(id, { urgency: "urgent" }), speak: true });
+    const t = inbox([]);
+    t.controller.sendText("merhaba"); // the queue waits behind this turn
+    t.sent.length = 0;
+    for (let i = 1; i <= 5; i++) t.receive(urgent(`n-${i}`));
+    await flush();
+    expect(t.controller.getState().notice).toBeNull();
+    t.receive(urgent("n-6"));
+    t.receive(urgent("n-7"));
+    await flush();
+    expect(t.controller.getState().notice).toEqual({ code: "announcements_dropped" });
+    // The dropped items stay in the inbox.
+    expect(t.controller.getState().notifications.items?.map((i) => i.id)).toEqual(expect.arrayContaining(["n-6", "n-7"]));
+    expect(t.sentTypes()).not.toContain("speak");
+  });
+
+  it("a full urgent queue does not replace a notice already shown (T48)", async () => {
+    const urgent = (id: string): ServerMessage => ({ type: "notification", item: item(id, { urgency: "urgent" }), speak: true });
+    const t = inbox([]);
+    t.controller.sendText("merhaba");
+    for (let i = 1; i <= 5; i++) t.receive(urgent(`n-${i}`));
+    t.controller.dismissNotice();
+    t.receive({ type: "error", id: "x", code: "internal", message: "boom" });
+    const before = t.controller.getState().notice;
+    expect(before).not.toBeNull();
+    t.receive(urgent("n-6"));
+    await flush();
+    expect(t.controller.getState().notice).toEqual(before);
+  });
+
   it("streamed speech: an empty answer does not hold the queue; a silent final wakes it", async () => {
     const t = inbox([], ["speech_stream"]);
     // An empty streamed answer: no chunk will come for it.
