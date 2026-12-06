@@ -159,6 +159,7 @@ const VALID: ServerMessage[] = [
   { type: "notifications", id: "q2", items: [], unread: 0 },
   { type: "notification", item: NOTE },
   { type: "notification", item: { ...NOTE, urgency: "urgent" }, speak: true },
+  { type: "notification", item: { ...NOTE, source: "ha", urgencyFeedback: false } },
   { type: "notification_removed", notificationId: "n-0123456789abcdef" },
 ];
 

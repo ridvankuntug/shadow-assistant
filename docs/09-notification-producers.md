@@ -346,7 +346,8 @@ recount the Development badge; flushed at shutdown). Protocol: feature
 `ha_urgency_feedback`, `notification_action` `urgent_yes` / `urgent_no`,
 `dev_action` `accept`, Development kind `ha_urgency`
 ([docs/02](02-core-protocol.md#notifications)). UI: "Bu acildi" / "Acil değildi"
-on `source:"ha"` items with the feature (`NotificationsPanel.tsx`), "Kabul" /
+on `source:"ha"` items with the feature, except an item the Core marks
+`urgencyFeedback:false` (`ha:access`, T49) (`NotificationsPanel.tsx`), "Kabul" /
 "Yok say" on the suggestion (`DevPanel.tsx`). Tests in
 `core/test/ha-urgency.test.ts` and `core/test/ha-producer.test.ts` (*learned
 urgency*), UI in `controller.test.ts`, `notificationsPanel.test.ts`,

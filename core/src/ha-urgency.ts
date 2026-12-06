@@ -402,13 +402,25 @@ export interface UrgencyFeedbackPort {
     item: { id: string; source: string; key?: string },
     direction: UrgencyDirection,
   ): Promise<{ ok: true } | { ok: false; code: "bad_request" | "not_allowed" | "internal"; message: string }>;
+  /**
+   * T49: true for an item of the feedback's own source that `feedback()` always
+   * answers `bad_request` (HA: `ha:access`). Its wire form then carries
+   * `urgencyFeedback:false`, so clients do not offer the buttons. Absent: no item is marked.
+   */
+  refuses?(item: { source: string; key?: string }): boolean;
+}
+
+/** An `ha` alert item (`pn:` / `repair:` key): the only items that take urgency feedback. */
+function isHaAlert<T extends { source: string; key?: string }>(item: T, haSource: string): item is T & { key: string } {
+  return item.source === haSource && item.key !== undefined && (item.key.startsWith(PN) || item.key.startsWith(REPAIR));
 }
 
 /** The HA feedback port over the store: only `ha` alert items (`pn:` / `repair:` keys) are accepted. */
 export function haUrgencyFeedback(store: Pick<HaUrgencyStore, "typeOfItem" | "feedback">, haSource = "ha"): UrgencyFeedbackPort {
   return {
+    refuses: (item) => item.source === haSource && !isHaAlert(item, haSource),
     async feedback(item, direction) {
-      if (item.source !== haSource || item.key === undefined || !(item.key.startsWith(PN) || item.key.startsWith(REPAIR))) {
+      if (!isHaAlert(item, haSource)) {
         return { ok: false, code: "bad_request", message: "urgency feedback is only for Home Assistant alerts" };
       }
       const type = store.typeOfItem(item.key);

@@ -107,6 +107,28 @@ describe("NotificationsPanel urgency feedback (T7.w.11.10)", () => {
     expect(sent).toContain('aria-pressed="true" aria-label="Acil değildi: Giriş denemesi"');
   });
 
+  it("T49: no feedback buttons on an ha item the Core marks urgencyFeedback:false (ha:access)", () => {
+    const html = renderToStaticMarkup(
+      createElement(NotificationsPanel, {
+        notifications: {
+          ...view,
+          items: [
+            { ...view.items![0]!, id: "n-access", source: "ha", title: "HA uyarıları okunamıyor", urgencyFeedback: false },
+            { ...view.items![0]!, id: "n-ha", source: "ha", title: "Giriş denemesi" },
+          ],
+        },
+        connected: true,
+        canSuppress: true,
+        canFeedback: true,
+        onRefresh: () => {},
+        onAction: () => {},
+        onClose: () => {},
+      }),
+    );
+    expect(html).not.toContain("Bu acildi: HA uyarıları okunamıyor");
+    expect(html).toContain('aria-label="Bu acildi: Giriş denemesi"');
+  });
+
   it("without the feature (older Core, or prop absent): no feedback buttons", () => {
     expect(renderHa(false)).not.toContain("Bu acildi");
     expect(renderHa(undefined)).not.toContain("Acil değildi");

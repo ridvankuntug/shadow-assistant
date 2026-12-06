@@ -509,7 +509,8 @@ export function notificationsUrgencyFeedbackAvailable(s: AssistantState): boolea
 
 /** The two urgency signals are offered on this item: an HA alert, with the feature. */
 export function urgencyFeedbackOffered(item: NotificationInfo, available: boolean): boolean {
-  return available && item.source === HA_SOURCE;
+  // T49: the Core marks an `ha` item that never takes feedback (`ha:access`) with `urgencyFeedback:false`.
+  return available && item.source === HA_SOURCE && item.urgencyFeedback !== false;
 }
 
 /** "Tekrar gösterme" (`suppress`) may be offered: the inbox is available and the Core has `notifications_suppress`. */

@@ -287,6 +287,24 @@ test("urgent_yes / urgent_no: only on ha alert items; no inbox change or broadca
   for (const line of c.logs) assert.ok(!line.includes("backup_failed") && !line.includes("Yedek"), `no type/text in logs: ${line}`);
 });
 
+test("T49: urgencyFeedback:false only on ha items the feedback refuses (ha:access), in lists and broadcasts", async () => {
+  const c = core(newDir());
+  const ha = await c.center.raise({ source: "ha", key: "pn:backup_failed_1", title: "Yedek", body: "" });
+  const access = await c.center.raise({ source: "ha", key: "ha:access", title: "HA uyarıları okunamıyor" });
+  const other = await c.center.raise({ source: "service", key: "service:x", title: "Servis" });
+  const repair = await c.center.raise({ source: "ha", key: "repair:demo:x_1", title: "Onarım" });
+  assert.ok(ha.ok && access.ok && other.ok && repair.ok);
+  const byId = new Map((await c.center.list()).items.map((i) => [i.id, i]));
+  assert.equal(byId.get(access.item.id)?.urgencyFeedback, false);
+  for (const id of [ha.item.id, other.item.id, repair.item.id]) assert.ok(!("urgencyFeedback" in byId.get(id)!), id);
+  const broadcast = c.frames.filter((f) => f.type === "notification").map((f) => (f.type === "notification" ? f.item : undefined));
+  assert.equal(broadcast.find((i) => i?.id === access.item.id)?.urgencyFeedback, false);
+  assert.ok(!("urgencyFeedback" in broadcast.find((i) => i?.id === ha.item.id)!));
+  // Without a port nothing is marked.
+  const plain = new NotificationCenter({ store: c.notifications, logger: { info: () => {}, warn: () => {} } });
+  for (const i of (await plain.list()).items) assert.ok(!("urgencyFeedback" in i), i.id);
+});
+
 test("Development tab: 3 signals → ha_urgency suggestion (open, counted); Kabul / Yok say; other actions not allowed", async () => {
   const c = core(newDir());
   const counts: number[] = [];

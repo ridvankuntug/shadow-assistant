@@ -508,6 +508,12 @@ export interface NotificationInfo {
    * (`dev_notify`); its title then starts with `[dev] `. Absent = the Core's own item.
    */
   origin?: "dev";
+  /**
+   * T49: `false` on an item of the urgency-feedback source that never takes
+   * `urgent_yes` / `urgent_no` (the HA item `ha:access`); clients then do not
+   * offer "Bu acildi" / "Acil değildi". Absent = as before (offered by `source`).
+   */
+  urgencyFeedback?: false;
 }
 
 export interface NotificationsFrame {

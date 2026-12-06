@@ -275,6 +275,8 @@ export type NotificationInfo = {
   updatedAt: string;
   readAt: string | null;
   raised: number;
+  /** T49: `false` = the Core never takes urgency feedback on this item (HA `ha:access`); absent = as `source` says. */
+  urgencyFeedback?: false;
 };
 /** Answer to `notifications_list` / `notification_action`. */
 export type NotificationsMessage = { type: "notifications"; id: string; items: NotificationInfo[]; unread: number };
@@ -590,6 +592,7 @@ function toNotificationInfo(v: unknown): NotificationInfo | null {
     updatedAt: v.updatedAt as string,
     readAt: v.readAt as string | null,
     raised: v.raised,
+    ...(v.urgencyFeedback === false ? { urgencyFeedback: false as const } : {}),
   };
 }
 

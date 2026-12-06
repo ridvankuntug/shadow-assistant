@@ -528,6 +528,7 @@ delete them. Development items are not notifications.
 | `readAt` | ISO 8601 when read on any device, `null` while unread. Shared by every device. |
 | `raised` | How many times the producer raised it (1 for a new item). |
 | `origin` | Optional (T21.3): `"dev"` on an item the development Core sent over its write link (`source` is then `dev` and `title` starts with `[dev] `). Absent on the Core's own items. |
+| `urgencyFeedback` | Optional (T49, added in protocol 1 without a version bump): `false` on a `source:"ha"` item that never takes `urgent_yes` / `urgent_no` (the `ha:access` item; the Core would answer `bad_request`). Clients then do not offer "Bu acildi" / "Acil değildi" on it. Absent = offered as before (feature `ha_urgency_feedback` + `source:"ha"`). |
 
 The producer's dedupe key is not sent. Items are kept until the user deletes
 them or the producer resolves them.

@@ -2771,6 +2771,8 @@ export class NotificationCenter {
    */
   private info(item: NotificationItem): NotificationInfo {
     const info = notificationInfo(item);
+    // T49: an item the urgency feedback never accepts (e.g. `ha:access`) tells clients to hide the buttons.
+    if (this.o.urgencyFeedback?.refuses?.(item)) info.urgencyFeedback = false;
     const prefix = item.origin === "dev" ? DEV_NOTIFICATION_PREFIX : this.o.titlePrefix;
     if (!prefix || info.title.startsWith(prefix.trim())) return info;
     return { ...info, title: prefix + info.title };
