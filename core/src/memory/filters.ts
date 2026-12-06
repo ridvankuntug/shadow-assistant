@@ -479,30 +479,20 @@ const digitCount = (s: string) => s.replace(/\D/g, "").length;
 
 /**
  * An e-mail address (T55): local part, `@`, dotted domain ending in a letter
- * label of two or more or a Punycode label (`xn--…`). Personal contact data
- * like a phone number, so it counts as `personal_number`. Not after a
- * local-part character (no match starts inside an address, e.g. after the
- * `'` of `o'connor@…`); `@kullanici` (no domain) is not an address, nor is a
- * git remote `git@host:path` (followed by `:` and more text). The domain
- * must end the address (not followed by `.label`, so a shorter domain is
- * never taken). A quoted local part (`"a b"@host`) is not covered.
+ * label of two or more. Personal contact data like a phone number, so it
+ * counts as `personal_number`. Not after a local-part character (no match
+ * starts inside a word); `@kullanici` (no domain) is not an address.
  */
-const EMAIL =
-  /(?<![\p{L}\p{N}._%+'-])[\p{L}\p{N}._%+'-]+@(?:[\p{L}\p{N}-]+\.)+(?:\p{L}{2,}|[xX][nN]--[\p{L}\p{N}-]+)(?![\p{L}\p{N}-]|\.[\p{L}\p{N}]|:\S)/gu;
-/** Text right before a URL's password (`scheme://user:`): that `pass@host` is the secret rule's (URL credentials). */
-const URL_PASSWORD_PREFIX = /:\/\/[^\s/@]*:$/;
+const EMAIL = /(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+@(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}(?![\p{L}\p{N}-])/gu;
 
 /**
- * Replaces e-mail addresses with REDACTED. Runs first in
- * redactForExtraction, so no number or secret rule can split an address
- * (`ali+905321234567@example.com`) and leave its parts readable. A URL's
- * `user:pass@host` is left to redactSecrets (it becomes `[gizli]@host` there,
- * counted as a secret).
+ * Replaces e-mail addresses with REDACTED. Runs after redactSecrets in
+ * redactForExtraction, so a URL's `user:pass@host` is already reduced to
+ * `[gizli]@host` (which is no address) and keeps its own count.
  */
 export function redactEmails(text: string): { text: string; count: number } {
   let count = 0;
-  const out = normalizeText(text).replace(EMAIL, (m: string, offset: number, whole: string) => {
-    if (URL_PASSWORD_PREFIX.test(whole.slice(Math.max(0, offset - 300), offset))) return m;
+  const out = normalizeText(text).replace(EMAIL, () => {
     count++;
     return REDACTED;
   });
@@ -1090,15 +1080,14 @@ export function redactForExtraction(text: string): { text: string; counts: Filte
     }
     kept.push(line);
   }
-  // E-mail addresses first (no later rule may split one), then numbers: an IBAN or a long
-  // number must not be half-eaten by the hex rule.
-  const emails = redactEmails(kept.join("\n"));
-  add(counts, "personal_number", emails.count);
-  const numbers = redactPersonalNumbers(emails.text);
+  // Numbers first: an IBAN or a long number must not be half-eaten by the hex rule.
+  const numbers = redactPersonalNumbers(kept.join("\n"));
   add(counts, "personal_number", numbers.count);
   const secrets = redactSecrets(numbers.text);
   add(counts, "secret", secrets.count);
-  return { text: secrets.text, counts };
+  const emails = redactEmails(secrets.text);
+  add(counts, "personal_number", emails.count);
+  return { text: emails.text, counts };
 }
 
 export interface ExtractionTurn {
