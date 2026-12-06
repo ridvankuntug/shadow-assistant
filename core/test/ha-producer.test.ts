@@ -570,6 +570,41 @@ test("shared gate (T20.1): a WebSocket attempt that fails before auth_required l
   }
 });
 
+test("shared gate (T56): accepted elsewhere after held-off rounds → the reconnect goes after the first backoff step, not the cap", async () => {
+  const probe = new FakeHa();
+  const dead = await probe.ready();
+  await probe.close();
+  const gate = new AuthGate(() => 0);
+  gate.rejectedNow();
+  const timers = new FakeTimers();
+  const client = new HaClient({
+    url: haWebSocketUrl(dead)!,
+    token: TOKEN,
+    logger: { info: () => {}, warn: () => {} },
+    handlers: { onConnected: () => {}, onDisconnected: () => {}, onAuthInvalid: () => {} },
+    timers,
+    random: () => 0.5,
+    heartbeatMs: 0,
+    authTimeoutMs: AUTH_TIMEOUT,
+    authGate: gate,
+  });
+  try {
+    client.start();
+    // Held-off rounds (the clock never reaches the hold's end): each one would count as a failure.
+    for (let i = 0; i < 8; i++) {
+      await waitFor(() => timers.pending.size === 1, "held off");
+      timers.fire(Number.MAX_SAFE_INTEGER);
+    }
+    await waitFor(() => timers.pending.size === 1, "held off");
+    assert.equal(timers.delays.at(-1), AUTH_HOLD_START_MS);
+    gate.accepted();
+    assert.equal(timers.pending.size, 1);
+    assert.equal(timers.delays.at(-1), haBackoffMs(0, () => 0.5), "first backoff step");
+  } finally {
+    await client.close();
+  }
+});
+
 test("shared gate (T20.1): the gate closes while a WebSocket attempt fails before auth_required → onAuthInvalid at once, only once", async () => {
   const probe = new FakeHa();
   const dead = await probe.ready();

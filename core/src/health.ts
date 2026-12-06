@@ -329,7 +329,8 @@ export function buildHealthTargets(
       return { name: s.name, check, expectedDown: () => pcExpectedDownDetail(pc.state) };
     }
     if (s.kind === "mcp" && s.url) {
-      const token = s.tokenEnv ? env[s.tokenEnv] : undefined;
+      // Trimmed like the other users of the token (ha-producer, mcp-direct).
+      const token = s.tokenEnv ? env[s.tokenEnv]?.trim() || undefined : undefined;
       const gate = (s.tokenEnv ? opts.authGates?.get(s.tokenEnv) : undefined) ?? new AuthGate();
       return { name: s.name, check: mcpHealthCheck(s.url, s.transport ?? "sse", token, fetchFn, gate) };
     }

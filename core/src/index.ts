@@ -217,8 +217,13 @@ export async function main(): Promise<void> {
     deviceService ? [...cfg.services.services, deviceService.def] : cfg.services.services,
     { readOnly: cfg.readOnly },
   );
+  // One hold-off for a rejected HA_CORE_TOKEN (T20.1), shared by every user of that token: the MCP client,
+  // the HA health check and the HA WebSocket client. HA counts each rejected token as a failed login
+  // (ip_ban), so none of them retries it on every call or round.
+  const haAuthGate = new AuthGate();
+  const authGates: ReadonlyMap<string, AuthGate> = new Map([["HA_CORE_TOKEN", haAuthGate]]);
   // One MCP client per remote service, shared by tier 0 and the gateway (one SSE connection).
-  const mcpClient = new McpDirectClient(cfg.services.services, env);
+  const mcpClient = new McpDirectClient(cfg.services.services, env, { authGates });
   // Dev-notes (tools.json, turns.json) and the Development tab over them (docs/08 T7.w.3/T7.w.4).
   // Every writer tells the tab, which recounts the badge (coalesced) and broadcasts `dev_count`.
   // Assigned once the learned-rule store exists (below).
@@ -477,9 +482,6 @@ export async function main(): Promise<void> {
   for (const w of lexicon.warnings) logger.warn(`[shadow-core] pronunciations.yaml: ${w}`);
   const pronunciations = lexicon.lexicon;
 
-  // One hold-off for a rejected HA_CORE_TOKEN (T20.1), shared by the HA health check and the HA WebSocket
-  // client: HA counts each rejected token as a failed login (ip_ban), so neither retries it every round.
-  const haAuthGate = new AuthGate();
   // Read before the health targets: with the agent channel on, whisper-svc / tts-svc follow the PC state (T13.3).
   const agentConfig = loadAgentConfig(env);
   for (const w of agentConfig.warnings) logger.warn(`[shadow-core] ${w}`);
@@ -487,7 +489,7 @@ export async function main(): Promise<void> {
   const monitor = new HealthMonitor(buildHealthTargets(cfg.services.services, env, {
       vaultDir: cfg.vaultDir,
       ...(memory ? { memoryDir, memoryReadOnly: layout.readOnlyShared } : {}),
-      authGates: new Map([["HA_CORE_TOKEN", haAuthGate]]),
+      authGates,
       // Without the agent channel the PC state never leaves `off`: no gate, the services are checked as before.
       ...(agentConfig.config ? { pcState } : {}),
     }), {

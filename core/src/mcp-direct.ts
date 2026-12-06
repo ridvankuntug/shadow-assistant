@@ -7,11 +7,17 @@
  * connection per service is opened lazily and reused; any transport failure
  * drops it so the next call reconnects. Tokens are only placed in request
  * headers, never logged.
+ *
+ * With `authGates` (T20.1, keyed by `token_env`) a rejected token is held off
+ * here too: HA counts every rejected credential as a failed login (`ip_ban`),
+ * so while the gate holds the token no connection is opened; a 401/403 tells
+ * the gate, a finished handshake tells it the token was accepted.
  */
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { SSEClientTransport, SseError } from "@modelcontextprotocol/sdk/client/sse.js";
+import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ErrorCode, McpError, ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
+import type { AuthGate } from "./auth-gate.js";
 import type { ServiceDef } from "./services.js";
 
 export const DEFAULT_DIRECT_TIMEOUT_MS = 15_000;
@@ -74,6 +80,7 @@ interface Endpoint {
   transport: "sse" | "http";
   token?: string;
   timeoutMs: number;
+  gate?: AuthGate;
 }
 
 export class McpDirectClient implements RemoteMcpClient {
@@ -81,14 +88,16 @@ export class McpDirectClient implements RemoteMcpClient {
   private readonly clients = new Map<string, Promise<Client>>();
   private readonly listChangedListeners = new Set<(service: string) => void>();
 
-  constructor(services: readonly ServiceDef[], env: NodeJS.ProcessEnv) {
+  constructor(services: readonly ServiceDef[], env: NodeJS.ProcessEnv, opts: { authGates?: ReadonlyMap<string, AuthGate> } = {}) {
     for (const s of services) {
       if (s.kind !== "mcp" || !s.enabled || !s.url) continue;
+      const gate = s.tokenEnv ? opts.authGates?.get(s.tokenEnv) : undefined;
       this.endpoints.set(s.name, {
         url: s.url,
         transport: s.transport ?? "sse",
-        token: s.tokenEnv ? env[s.tokenEnv] : undefined,
+        token: s.tokenEnv ? env[s.tokenEnv]?.trim() || undefined : undefined,
         timeoutMs: s.timeoutMs ?? DEFAULT_DIRECT_TIMEOUT_MS,
+        ...(gate ? { gate } : {}),
       });
     }
   }
@@ -103,6 +112,8 @@ export class McpDirectClient implements RemoteMcpClient {
     const existing = this.clients.get(service);
     if (existing) return existing;
     const p: Promise<Client> = (async () => {
+      // A held-off token is not sent at all (no connection); once the hold is over one caller probes.
+      if (ep.gate && !ep.gate.tryAttempt()) throw new Error("token rejected earlier (HTTP 401/403); held off");
       // The SDK sends requestInit headers on the SSE GET and on every POST.
       const requestInit: RequestInit = { headers: ep.token ?{ Authorization: `Bearer ${ep.token}` } : {} };
       const url = new URL(ep.url);
@@ -124,9 +135,12 @@ export class McpDirectClient implements RemoteMcpClient {
       try {
         await untilAborted(client.connect(transport, { timeout: ep.timeoutMs }), AbortSignal.timeout(ep.timeoutMs));
       } catch (err) {
+        if (authRejected(err)) ep.gate?.rejectedNow();
         await transport.close().catch(() => {});
         throw err;
       }
+      // The SSE GET and `initialize` went through with the token.
+      ep.gate?.accepted();
       return client;
     })();
     this.clients.set(service, p);
@@ -169,6 +183,7 @@ export class McpDirectClient implements RemoteMcpClient {
         return { text: err.message, isError: true, protocolError: true };
       }
       // Transport/timeout problems: drop this connection so the next call reconnects.
+      if (authRejected(err)) ep.gate?.rejectedNow();
       this.drop(service, p);
       throw new DirectUnavailableError(service, `call failed: ${(err as Error).message}`);
     }
@@ -212,7 +227,10 @@ export class McpDirectClient implements RemoteMcpClient {
     } catch (err) {
       if (signal.aborted) throw err;
       const serverError = err instanceof McpError && err.code !== ErrorCode.RequestTimeout && err.code !== ErrorCode.ConnectionClosed;
-      if (!serverError) this.drop(service, p);
+      if (!serverError) {
+        if (authRejected(err)) ep.gate?.rejectedNow();
+        this.drop(service, p);
+      }
       throw new DirectUnavailableError(service, `list failed: ${(err as Error).message}`);
     }
   }
@@ -227,6 +245,16 @@ export class McpDirectClient implements RemoteMcpClient {
     this.clients.clear();
     await Promise.all(all.map((p) => p.then((c) => c.close()).catch(() => {})));
   }
+}
+
+/**
+ * Did the server refuse the credential? The SDK reports it as SseError /
+ * StreamableHTTPError with the HTTP status as `code`, and a refused SSE POST
+ * only in the message ("Error POSTing to endpoint (HTTP 401): …").
+ */
+export function authRejected(err: unknown): boolean {
+  if (err instanceof SseError || err instanceof StreamableHTTPError) return err.code === 401 || err.code === 403;
+  return err instanceof Error && /\(HTTP 40[13]\)/.test(err.message);
 }
 
 /** Rejects with the signal's reason as soon as it aborts; otherwise settles like `promise`. */

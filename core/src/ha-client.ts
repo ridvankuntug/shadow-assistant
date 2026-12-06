@@ -485,11 +485,16 @@ export class HaClient {
     }
   }
 
-  /** The token was accepted elsewhere (the health check): a reconnect waiting for the hold goes with the normal backoff. */
+  /**
+   * The token was accepted elsewhere (the health check, the MCP client): a reconnect waiting for the
+   * hold goes now with the first backoff step; the rounds held off by the gate were not connection
+   * failures, so their count does not stretch this retry to the backoff cap.
+   */
   private onGateAccepted(): void {
     if (this.closed || this.retryTimer === undefined) return;
     this.timers.clear(this.retryTimer);
     this.retryTimer = undefined;
+    this.failures = 0;
     this.scheduleReconnect();
   }
 
