@@ -355,13 +355,13 @@ test("corrupt file: not JSON, wrong version or one bad item → whole file quara
 
 /** Real fs with switches to fail writes (rename) or reads. */
 function flakyFs() {
-  const state = { failRename: false, failRead: false };
+  const state = { failRename: false, failRead: false, readCode: "EACCES" };
   const fs: AtomicFs = {
     mkdir: (p, o) => nodeFs.mkdir(p, o),
     open: (p, f, m) => nodeFs.open(p, f, m),
     rename: (a, b) => (state.failRename ? Promise.reject(Object.assign(new Error("simulated"), { code: "EIO" })) : nodeFs.rename(a, b)),
     unlink: (p) => nodeFs.unlink(p),
-    readFile: (p, e) => (state.failRead ? Promise.reject(Object.assign(new Error("simulated"), { code: "EACCES" })) : nodeFs.readFile(p, e)),
+    readFile: (p, e) => (state.failRead ? Promise.reject(Object.assign(new Error("simulated"), { code: state.readCode })) : nodeFs.readFile(p, e)),
     readdir: (p) => nodeFs.readdir(p),
   };
   return { fs, state };
@@ -451,6 +451,30 @@ test("an unreadable file is logged only when it becomes unreadable and when it c
   await store.list();
   assert.equal(recoveredLogs().length, 1);
   assert.equal(unreadableLogs().length, 1);
+});
+
+test("a different error code while the file stays unreadable is logged once more (T53)", async () => {
+  const dir = freshDir();
+  const logs: string[] = [];
+  const { fs, state } = flakyFs();
+  const store = new NotificationStore({ coalesceMs: 0, dir, fs, retryDelaysMs: [], log: (m) => logs.push(m) });
+  const unreadableLogs = () => logs.filter((l) => l.includes("could not be read"));
+
+  state.failRead = true;
+  await assert.rejects(store.unreadCount(), NotificationsUnavailableError);
+  await assert.rejects(store.unreadCount(), NotificationsUnavailableError);
+  state.readCode = "EBUSY";
+  await assert.rejects(store.unreadCount(), NotificationsUnavailableError);
+  await assert.rejects(store.unreadCount(), NotificationsUnavailableError);
+  assert.deepEqual(unreadableLogs(), [
+    "[shadow-core] notifications file could not be read: EACCES",
+    "[shadow-core] notifications file could not be read: EBUSY",
+  ]);
+  assert.equal(logs.filter((l) => l.includes("can be read again")).length, 0);
+
+  state.failRead = false;
+  assert.equal(await store.unreadCount(), 0);
+  assert.equal(logs.filter((l) => l.includes("can be read again")).length, 1);
 });
 
 test("an invalid file that cannot be moved aside is not replaced by an empty store", async () => {

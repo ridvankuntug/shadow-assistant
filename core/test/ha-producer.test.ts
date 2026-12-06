@@ -414,6 +414,25 @@ test("added / updated / removed: new item, update without renotify, unchanged wr
   }
 });
 
+test("T53: `removed` events after the resolve grace still resolve at once but are not kept (no growth on a long connection)", async () => {
+  const ha = new FakeHa();
+  const t = await setup({ ha });
+  const removedKeys = () => (t.producer as unknown as { removed: Set<string> }).removed;
+  try {
+    await waitFor(() => t.ha.subscribers === 1, "subscribed");
+    await t.passGrace();
+    for (const id of ["x1", "x2", "x3"]) {
+      t.ha.push("added", notif(id, id.toUpperCase()));
+      await waitFor(() => t.center.items.has(`pn:${id}`), `${id} raised`);
+      t.ha.push("removed", notif(id, id.toUpperCase()));
+      await waitFor(() => t.center.resolves.includes(`pn:${id}`), `${id} resolved`);
+    }
+    assert.equal(removedKeys().size, 0);
+  } finally {
+    await t.close();
+  }
+});
+
 test("disconnect resolves nothing; a reconnect with a smaller set resolves the missing id only", async () => {
   const ha = new FakeHa();
   ha.notifications.set("a", notif("a", "A"));

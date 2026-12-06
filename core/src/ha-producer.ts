@@ -311,7 +311,11 @@ export class HaAlertsProducer implements HaClientHandlers {
   private loggedSubscribeRefused = false;
   /** Keys missing from the listing are resolved from this time on (HA_RESOLVE_GRACE_MS after a `current`). */
   private resolveAfter = 0;
-  /** Keys named in `removed` events since the last `current`: resolved without the grace. */
+  /**
+   * Keys named in `removed` events since the last `current`, while its resolve
+   * grace runs: resolved without the grace. Only filled during the grace (after
+   * it every missing key is resolved anyway), so a long connection does not grow it (T53).
+   */
   private readonly removed = new Set<string>();
   /** Bumped per connection: events of an older subscription are ignored. */
   private generation = 0;
@@ -518,7 +522,7 @@ export class HaAlertsProducer implements HaClientHandlers {
         for (const [id, entry] of entries) {
           for (const key of [alertOf(id, entry).key, pnKey(id)]) {
             this.alerts.delete(key);
-            this.removed.add(key);
+            if (this.now() < this.resolveAfter) this.removed.add(key);
           }
         }
         break;

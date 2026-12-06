@@ -220,11 +220,13 @@ export class NotificationStore {
   /** In-memory changes not yet on disk (a coalesced change, or a failed write). */
   private pending = false;
   /**
-   * The last load failed. The center retries once a minute while the file is
-   * unreadable (T7.w.13), so the log line is written only when this flips
-   * (could not be read / can be read again), not on every failed call (T16.3).
+   * Error code (or name) of the last failed load; undefined when the last load
+   * worked. The center retries once a minute while the file is unreadable
+   * (T7.w.13), so the log line is written only when this changes (could not be
+   * read, a different error code, can be read again), not on every failed call
+   * (T16.3, T53).
    */
-  private unreadable = false;
+  private unreadable: string | undefined;
   private readonly setTimer: (fn: () => void, ms: number) => () => void;
   /** Cancels the scheduled coalesced write; undefined when none is scheduled. */
   private cancelScheduled: (() => void) | undefined;
@@ -397,7 +399,7 @@ export class NotificationStore {
    * `coalesceMs`. Rejects with NotificationsUnavailableError when the file
    * cannot be loaded; nothing is then written, so the file on disk is never
    * replaced by an empty inbox. An unreadable file is logged once when it
-   * becomes unreadable and once when it can be read again. A write failure is logged; `fn`'s result
+   * becomes unreadable (again when its error code changes) and once when it can be read again. A write failure is logged; `fn`'s result
    * still stands (the change is kept in memory and retried by the next write).
    */
   private change<T>(fn: (inbox: Inbox) => { result: T; changed: boolean }): Promise<T> {
@@ -406,14 +408,15 @@ export class NotificationStore {
       try {
         inbox = await this.load();
       } catch (err) {
-        if (!this.unreadable) {
-          this.unreadable = true;
-          this.o.log?.(`[shadow-core] notifications file could not be read: ${errName(err)}`);
+        const name = errName(err);
+        if (this.unreadable !== name) {
+          this.unreadable = name;
+          this.o.log?.(`[shadow-core] notifications file could not be read: ${name}`);
         }
         throw new NotificationsUnavailableError();
       }
-      if (this.unreadable) {
-        this.unreadable = false;
+      if (this.unreadable !== undefined) {
+        this.unreadable = undefined;
         this.o.log?.("[shadow-core] notifications file can be read again");
       }
       const { result, changed } = fn(inbox);
