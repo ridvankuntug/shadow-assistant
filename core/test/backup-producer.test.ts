@@ -271,7 +271,7 @@ test("stale: 26 h boundary, ok after resolves", async () => {
   h.set(T0 + BACKUP_STALE_MS + 1);
   await h.check();
   assert.equal(h.center.raises.length, 1);
-  const r = h.center.raises[0]!;
+  const r = (h.center.raises as RaiseInput[])[0]!;
   assert.equal(r.key, BACKUP_KEY_STALE);
   assert.equal(r.urgency, "normal");
   assert.equal(r.title, "Yedek alınmadı");
@@ -408,7 +408,7 @@ test("startup adoption: same failure is not renotified; a newer failed run is", 
   h2.set(at + 24 * H);
   await h2.check();
   assert.equal(h2.center.raises.length, 1);
-  assert.equal(h2.center.raises[0]!.renotify, true);
+  assert.equal((h2.center.raises as RaiseInput[])[0]!.renotify, true);
 
   // Adopted item older than the failed run in the file (it failed while the Core was down): renotify.
   const old = iso(at - 48 * H);

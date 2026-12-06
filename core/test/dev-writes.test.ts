@@ -300,10 +300,10 @@ test("memory_forget with a sink: forwards {ids} only (T21.3); a dropped write sa
 test("memory health check readOnly: creates nothing; a missing folder is ok", async () => {
   const data = freshDir();
   installDataWriteGuard(data);
-  assert.deepEqual(await memoryHealthCheck(join(data, "memory"), true)(), { status: "ok" });
+  assert.deepEqual(await memoryHealthCheck(join(data, "memory"), true)(new AbortController().signal), { status: "ok" });
   assert.deepEqual(readdirSync(data), []);
   writeFileSync(join(data, "memory"), "not a folder");
-  assert.deepEqual(await memoryHealthCheck(join(data, "memory"), true)(), { status: "down", detail: "not_found" });
+  assert.deepEqual(await memoryHealthCheck(join(data, "memory"), true)(new AbortController().signal), { status: "down", detail: "not_found" });
 });
 
 // ---------------------------------------------------------------------------
@@ -418,7 +418,7 @@ test("role dev: typical flows on the Core's stores open no write path outside de
   await turns.record({ kind: "missing_capability", reason: "builtin", tool: "case_battery" });
   await turns.flush();
   await sink.flush();
-  assert.deepEqual(await memoryHealthCheck(join(data, "memory"), true)(), { status: "ok" });
+  assert.deepEqual(await memoryHealthCheck(join(data, "memory"), true)(new AbortController().signal), { status: "ok" });
 
   // Nothing outside dev/ changed; dev/ holds the Core's own files.
   assert.deepEqual(snapshotOutsideDev(data), before);

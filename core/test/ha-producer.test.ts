@@ -1122,7 +1122,7 @@ test("repairs adoption: open repair items and suppressed repair keys count as op
   const center = new FakeCenter();
   const a = repairOf(issue("demo", "a"));
   assert.ok(a && a !== "ignored");
-  center.items.set(a.key, { source: HA_SOURCE, key: a.key, ...a.want });
+  center.items.set(a.key, { source: HA_SOURCE, key: a.key, ...a.want, urgency: a.want.urgency ?? "normal" });
   center.items.set("repair:demo:old", { source: HA_SOURCE, key: "repair:demo:old", urgency: "normal", title: "Old", body: "" });
   center.suppressedKeys = [
     { source: HA_SOURCE, key: "repair:demo:gone" },
@@ -1143,7 +1143,7 @@ test("repairs adoption: open repair items and suppressed repair keys count as op
     // The long one leaves the list: resolved under its hashed key.
     t.ha.issues = [issue("demo", "a"), issue("demo", "sup")];
     await t.poll();
-    assert.ok(t.center.resolves.includes(repairKey("demo", longId)));
+    assert.ok((t.center.resolves as string[]).includes(repairKey("demo", longId)));
   } finally {
     await t.close();
   }

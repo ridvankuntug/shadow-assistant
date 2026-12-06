@@ -84,7 +84,7 @@ test("one-shot background options are closed: no tools, no MCP, no settings, one
   assert.ok(guard);
   for (const name of ["Bash", "Read", "FutureTool", "mcp__home-assistant__intent__HassTurnOn", "mcp__shadow-memory__memory_forget", ""]) {
     const d = await guard(name, {}, { signal: new AbortController().signal, toolUseID: "t" } as Parameters<NonNullable<typeof guard>>[2]);
-    assert.equal(d.behavior, "deny", name);
+    assert.equal(d?.behavior, "deny", name);
   }
 });
 

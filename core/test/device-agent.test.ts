@@ -403,7 +403,7 @@ test("gate dispatcher bindTurn: pins the attempt current at the call's start; a 
   assert.deepEqual(asked, [], "turn B's gate is never asked for turn A's call");
   const boundB = dispatch.bindTurn?.();
   assert.ok(boundB?.isCurrent());
-  assert.equal((await boundB.gate("mcp__ha__Turn", {}, opts)).behavior, "allow");
+  assert.equal((await boundB!.gate("mcp__ha__Turn", {}, opts)).behavior, "allow");
   assert.deepEqual(asked, ["B:mcp__ha__Turn"]);
   await agent.interrupt();
   await hB.settled;
