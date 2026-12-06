@@ -41,7 +41,7 @@ export type PermissionCallback = (
 export type AttemptStatus = "ok" | "error" | "cancelled" | "usage_limit" | "timeout" | "tool_cap" | "dead";
 
 export interface AttemptRequest {
-  /** The turn envelope (agent.ts `buildTurnEnvelope`). */
+  /** The turn envelope (turn-envelope.ts `buildTurnEnvelope`). */
   text: string;
   /** Model for this attempt; the session switches only when it differs from the current one. */
   model: string;
