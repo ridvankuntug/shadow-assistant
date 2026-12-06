@@ -36,12 +36,22 @@ class UpdateActivity : Activity() {
     private var available: Updater.Check.Available? = null
     private var waitingForInstallAccess = false
 
+    /**
+     * The last install result this screen showed (also those delivered to [onNewIntent], which
+     * do not replace [getIntent]). Saved across recreation (locale or font size change is not in
+     * the manifest's `configChanges`), so the screen comes back to that result instead of the
+     * launch intent's (a buttonless "waiting", or a fresh check).
+     */
+    private var lastStatus: Intent? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setTitle(R.string.update_title)
         setFinishOnTouchOutside(false)
         buildViews()
+        val savedStatus = savedInstanceState?.let(::savedStatus)
         when {
+            savedStatus != null -> handleStatus(savedStatus, redraw = true)
             intent?.action != ACTION_INSTALL_STATUS -> startCheck()
             // Recreated (e.g. locale change, "don't keep activities"): this result was already
             // classified by the first instance; show its screen again instead of treating the
@@ -50,6 +60,19 @@ class UpdateActivity : Activity() {
             else -> handleStatus(intent)
         }
     }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        lastStatus?.let { outState.putParcelable(KEY_LAST_STATUS, it) }
+    }
+
+    private fun savedStatus(state: Bundle): Intent? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            state.getParcelable(KEY_LAST_STATUS, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            state.getParcelable(KEY_LAST_STATUS)
+        }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -116,6 +139,14 @@ class UpdateActivity : Activity() {
     }
 
     private fun closeButton() = R.string.update_button_close
+
+    /**
+     * Waiting for the system's confirmation dialog. Closable: the result may land on another
+     * instance (the status PendingIntent starts a new one when this is not on top) and would
+     * otherwise leave this screen without any button; a later result still opens the screen.
+     */
+    private fun showWaiting() =
+        show(getString(R.string.update_waiting_confirm), progressPercent = -1, primaryLabel = closeButton(), onPrimary = ::finish)
 
     private fun startCheck() {
         if (!Updater.inFlight.compareAndSet(false, true)) {
@@ -186,7 +217,7 @@ class UpdateActivity : Activity() {
                     // The result may already be here (Android can fail a session at once): then
                     // its screen (with buttons) stays; "waiting" must not replace it.
                     onSuccess = { sessionId ->
-                        if (!Updater.sessions.hasEnded(sessionId)) show(getString(R.string.update_waiting_confirm), progressPercent = -1)
+                        if (!Updater.sessions.hasEnded(sessionId)) showWaiting()
                     },
                     onFailure = { showError(it, retry = { startDownload(check) }) },
                 )
@@ -212,7 +243,8 @@ class UpdateActivity : Activity() {
         val sessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, Updater.NO_SESSION)
         val terminal = status != PackageInstaller.STATUS_PENDING_USER_ACTION
         if (redraw && !terminal) {
-            show(getString(R.string.update_waiting_confirm), progressPercent = -1)
+            lastStatus = intent
+            showWaiting()
             return
         }
         if (!redraw && Updater.sessions.onResult(sessionId, terminal) == InstallSessions.Verdict.STALE) {
@@ -222,6 +254,7 @@ class UpdateActivity : Activity() {
             if (intent === this.intent && available == null) finish()
             return
         }
+        lastStatus = intent
         when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 val confirm = confirmIntent(intent)
@@ -229,7 +262,7 @@ class UpdateActivity : Activity() {
                     show(getString(R.string.update_failed_install, status), primaryLabel = closeButton(), onPrimary = ::finish)
                     return
                 }
-                show(getString(R.string.update_waiting_confirm), progressPercent = -1)
+                showWaiting()
                 try {
                     startActivity(confirm)
                 } catch (e: Exception) {
@@ -310,5 +343,6 @@ class UpdateActivity : Activity() {
     companion object {
         const val ACTION_INSTALL_STATUS = "app.shadowassistant.android.action.UPDATE_INSTALL_STATUS"
         private const val TAG = "Shadow"
+        private const val KEY_LAST_STATUS = "lastStatus"
     }
 }
