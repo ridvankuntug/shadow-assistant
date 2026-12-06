@@ -19,7 +19,7 @@ const TOKEN = "test-token-not-real";
  * otherwise a minimal stateless streamable-HTTP MCP server (JSON answers,
  * `initialize` and `tools/call` only; no GET stream).
  */
-async function endpoint(o: { status?: number } = {}) {
+async function endpoint(o: { status?: number; getStatus?: number } = {}) {
   const seen: Array<string | undefined> = [];
   const server: Server = createServer((req: IncomingMessage, res: ServerResponse) => {
     seen.push(req.headers.authorization);
@@ -30,7 +30,7 @@ async function endpoint(o: { status?: number } = {}) {
     }
     if (req.method !== "POST") {
       req.resume();
-      res.writeHead(405).end();
+      res.writeHead(o.getStatus ?? 405).end();
       return;
     }
     let body = "";
@@ -51,7 +51,12 @@ async function endpoint(o: { status?: number } = {}) {
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
-  return { url, seen, close: () => new Promise<void>((r) => server.close(() => r())) };
+  const close = () =>
+    new Promise<void>((r) => {
+      server.close(() => r());
+      server.closeAllConnections();
+    });
+  return { url, seen, close };
 }
 
 function client(url: string, gate: AuthGate | undefined, token = TOKEN, transport: "sse" | "http" = "http") {
@@ -152,6 +157,49 @@ test("a gate closed by another user of the token (the health check) holds the MC
   }
 });
 
+test("a connection that was up before the token was rejected elsewhere is dropped: no request until the hold is over", async () => {
+  const ep = await endpoint();
+  const clock = { now: 0 };
+  const gate = new AuthGate(() => clock.now);
+  const { mcp } = client(ep.url, gate);
+  try {
+    assert.deepEqual(await mcp.callTool("home-assistant", "ping", {}, sig()), { text: "pong", isError: false });
+    const hits = ep.seen.length;
+    gate.rejectedNow(); // e.g. the health check or the WebSocket client
+    await assert.rejects(mcp.callTool("home-assistant", "ping", {}, sig()), DirectUnavailableError);
+    await assert.rejects(mcp.listTools("home-assistant", sig()), DirectUnavailableError);
+    assert.equal(ep.seen.length, hits, "the held token is not sent over the old connection");
+    clock.now += AUTH_HOLD_START_MS;
+    assert.deepEqual(await mcp.callTool("home-assistant", "ping", {}, sig()), { text: "pong", isError: false });
+    assert.equal(gate.rejected, false, "the probe went through");
+  } finally {
+    await mcp.close();
+    await ep.close();
+  }
+});
+
+test("a 401 on the SDK's background GET stream closes the gate and drops the connection", async () => {
+  const ep = await endpoint({ getStatus: 401 });
+  const clock = { now: 0 };
+  const gate = new AuthGate(() => clock.now);
+  const { mcp } = client(ep.url, gate);
+  try {
+    await mcp.callTool("home-assistant", "ping", {}, sig()).catch(() => {});
+    const until = Date.now() + 3_000;
+    while (!gate.rejected && Date.now() < until) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(gate.rejected, true);
+    // A call already on the wire when the GET was refused may still arrive (sent before the rejection was known).
+    await new Promise((r) => setTimeout(r, 100));
+    const hits = ep.seen.length;
+    await assert.rejects(mcp.callTool("home-assistant", "ping", {}, sig()), DirectUnavailableError);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(ep.seen.length, hits, "no request, no SDK reconnect with the token");
+  } finally {
+    await mcp.close();
+    await ep.close();
+  }
+});
+
 test("without a gate for its token_env the client works as before", async () => {
   const ep = await endpoint();
   const { mcp } = client(ep.url, undefined);
@@ -190,6 +238,7 @@ test("authRejected: 401/403 from either transport or a refused SSE POST; nothing
   assert.equal(authRejected(new Error("Error POSTing to endpoint (HTTP 401): Unauthorized")), true);
   assert.equal(authRejected(new Error("Error POSTing to endpoint (HTTP 403): Forbidden")), true);
   assert.equal(authRejected(new Error("Error POSTing to endpoint (HTTP 500): oops")), false);
+  assert.equal(authRejected(new Error("Error POSTing to endpoint (HTTP 500): upstream said (HTTP 401)")), false, "a body quoting a status");
   assert.equal(authRejected(new Error("ECONNREFUSED")), false);
   assert.equal(authRejected("401"), false);
 });

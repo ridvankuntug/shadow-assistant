@@ -86,6 +86,8 @@ interface Endpoint {
 export class McpDirectClient implements RemoteMcpClient {
   private readonly endpoints = new Map<string, Endpoint>();
   private readonly clients = new Map<string, Promise<Client>>();
+  /** Connections whose handshake finished (an in-flight one is not in here). */
+  private readonly established = new WeakSet<Promise<Client>>();
   private readonly listChangedListeners = new Set<(service: string) => void>();
 
   constructor(services: readonly ServiceDef[], env: NodeJS.ProcessEnv, opts: { authGates?: ReadonlyMap<string, AuthGate> } = {}) {
@@ -107,10 +109,15 @@ export class McpDirectClient implements RemoteMcpClient {
    * SSE GET, `endpoint` event and `initialize` — is bounded by the service
    * timeout; on failure the transport is closed so no EventSource keeps
    * reconnecting in the background.
+   *
+   * A connection that was up before its token was rejected (by any user of the
+   * gate) sends the token with every request: it is dropped, and the new one
+   * goes through the gate. An in-flight handshake is still shared.
    */
   private connect(service: string, ep: Endpoint): Promise<Client> {
     const existing = this.clients.get(service);
-    if (existing) return existing;
+    if (existing && !(ep.gate?.rejected && this.established.has(existing))) return existing;
+    if (existing) this.drop(service, existing);
     const p: Promise<Client> = (async () => {
       // A held-off token is not sent at all (no connection); once the hold is over one caller probes.
       if (ep.gate && !ep.gate.tryAttempt()) throw new Error("token rejected earlier (HTTP 401/403); held off");
@@ -132,6 +139,13 @@ export class McpDirectClient implements RemoteMcpClient {
       client.onclose = () => {
         if (this.clients.get(service) === p) this.clients.delete(service);
       };
+      // Rejections outside a call (the SDK reopening its SSE / GET stream in the background): the gate
+      // closes and the connection is dropped, which also stops the SDK's own reconnecting with the token.
+      client.onerror = (err) => {
+        if (!authRejected(err)) return;
+        ep.gate?.rejectedNow();
+        this.drop(service, p);
+      };
       try {
         await untilAborted(client.connect(transport, { timeout: ep.timeoutMs }), AbortSignal.timeout(ep.timeoutMs));
       } catch (err) {
@@ -144,7 +158,10 @@ export class McpDirectClient implements RemoteMcpClient {
       return client;
     })();
     this.clients.set(service, p);
-    p.catch(() => this.drop(service, p));
+    p.then(
+      () => this.established.add(p),
+      () => this.drop(service, p),
+    );
     return p;
   }
 
@@ -254,7 +271,8 @@ export class McpDirectClient implements RemoteMcpClient {
  */
 export function authRejected(err: unknown): boolean {
   if (err instanceof SseError || err instanceof StreamableHTTPError) return err.code === 401 || err.code === 403;
-  return err instanceof Error && /\(HTTP 40[13]\)/.test(err.message);
+  // Only the SDK's own prefix: a response body quoting "(HTTP 401)" in a 500 must not close the gate.
+  return err instanceof Error && /^Error POSTing to endpoint \(HTTP 40[13]\):/.test(err.message);
 }
 
 /** Rejects with the signal's reason as soon as it aborts; otherwise settles like `promise`. */
