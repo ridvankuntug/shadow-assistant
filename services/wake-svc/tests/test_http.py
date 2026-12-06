@@ -367,3 +367,26 @@ def test_request_cut_at_the_deadline_is_not_acted_on(service, sender: FakeSender
         assert sender.payloads == []
     finally:
         stop_server(server, thread)
+
+
+def test_request_cut_at_the_deadline_while_headers_trickle_is_not_acted_on(service, sender: FakeSender, monkeypatch) -> None:
+    """The deadline also covers the header phase: a /wake whose headers never end sends nothing."""
+    import time
+
+    monkeypatch.setattr(WakeRequestHandler, "connection_deadline_s", 0.4)
+    server, thread = run_server(service, max_concurrent=1)
+    try:
+        sock = socket.create_connection(server.server_address, timeout=5)
+        sock.sendall(("POST /wake HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + TOKEN.decode() + "\r\n").encode())
+        start = time.monotonic()
+        try:
+            while time.monotonic() - start < 1.0:  # one header line every 100 ms, never the blank line
+                sock.sendall(b"X-Slow: 1\r\n")
+                time.sleep(0.1)
+        except OSError:
+            pass  # the server cut the connection
+        sock.close()
+        assert wait_for_slot(server.server_address, 3) < 3
+        assert sender.payloads == []
+    finally:
+        stop_server(server, thread)

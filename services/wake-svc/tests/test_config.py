@@ -263,3 +263,26 @@ def test_a_mac_pasted_into_the_wrong_variable_is_not_echoed(name, capsys) -> Non
     err = capsys.readouterr().err.lower()
     assert err.startswith("wake-svc: ")
     assert "aa:bb:cc" not in err
+
+
+def test_main_sigterm_stops_serving_closes_the_socket_and_exits_0(tmp_path, monkeypatch) -> None:
+    """systemd stops the service with SIGTERM: the handler ends serve_forever, the listening socket is closed."""
+    path = tmp_path / "wake-token"
+    path.write_bytes(TOKEN + b"\n")
+    handlers: dict = {}
+    monkeypatch.setattr(server.signal, "signal", lambda signum, handler: handlers.__setitem__(signum, handler))
+
+    class FakeServer:
+        closed = False
+
+        def serve_forever(self) -> None:
+            handlers[server.signal.SIGTERM](server.signal.SIGTERM, None)  # as if systemd sent it now
+
+        def server_close(self) -> None:
+            FakeServer.closed = True
+
+    monkeypatch.setattr(server, "make_server", lambda bind, port, service: FakeServer())
+    with pytest.raises(SystemExit) as exc:
+        server.main(base_env(WAKE_TOKEN_FILE=str(path)))
+    assert exc.value.code == 0
+    assert FakeServer.closed

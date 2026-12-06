@@ -373,8 +373,9 @@ class RateLimiter:
         """Gives back a reservation whose packet never left (send failed).
 
         Known, accepted side effect: a second request that arrived while the
-        failing send was in progress already got ``429 interval`` although no
-        packet went out (needs two presses within ~0.3 s).
+        failing send was in progress already got ``429 rate_limited`` (log
+        reason ``interval``) although no packet went out (needs two presses
+        within ~0.3 s).
         """
         with self._lock:
             try:
