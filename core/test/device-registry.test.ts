@@ -464,6 +464,36 @@ test("briefChanged during a turn: the session restarts after the turn, or when t
   assert.equal((b as FakeSession).isClosed, true);
 });
 
+test("a tier-0 turn in progress (beginActivity) is not idle: briefChanged and prewarm leave the device alone (T55)", async () => {
+  const provider = new FakeProvider();
+  const reg = new DeviceRegistry({ provider, model: "haiku", systemAppend: async () => "B" });
+  const a = (await reg.acquire("browser")) as FakeSession;
+  a.seeId("conv-1");
+  const release = reg.beginActivity("browser");
+  reg.briefChanged();
+  await tick();
+  assert.equal(a.isClosed, false, "the live session stays while the tier-0 turn runs");
+  assert.equal(provider.sessions.length, 1);
+  release();
+  // The stale session is replaced when the next turn acquires it.
+  const b = await reg.acquire("browser");
+  assert.notEqual(b, a);
+  assert.equal(a.isClosed, true);
+  assert.equal((b as FakeSession).opts.resume, "conv-1");
+
+  // prewarm on hello is skipped while a tier-0 turn of the device runs.
+  const p2 = new FakeProvider();
+  const reg2 = new DeviceRegistry({ provider: p2, model: "haiku" });
+  const release2 = reg2.beginActivity("phone");
+  reg2.prewarm("phone");
+  await tick();
+  assert.equal(p2.sessions.length, 0);
+  release2();
+  reg2.prewarm("phone");
+  await tick();
+  assert.equal(p2.sessions.length, 1);
+});
+
 test("hold: turns wait in acquire while maintenance runs; prewarm is skipped", async () => {
   const provider = new FakeProvider();
   const reg = new DeviceRegistry({ provider, model: "haiku" });

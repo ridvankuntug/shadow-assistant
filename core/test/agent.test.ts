@@ -166,6 +166,11 @@ test("TurnStream folds deltas, tool events and usage", () => {
   assert.equal(r.durationMs, 1234);
   assert.equal(r.costUsd, 0.001);
   assert.equal(r.error, undefined);
+  // A resumed query's total includes the session's earlier turns: no cost, exact tokens (T55).
+  const resumed = s.result(9999, { resumed: true });
+  assert.equal(resumed.costUsd, undefined);
+  assert.equal(resumed.inputTokens, 100);
+  assert.equal(resumed.outputTokens, 7);
 });
 
 test("TurnStream: no partials → final text; error results surface", () => {

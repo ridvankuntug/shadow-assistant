@@ -274,7 +274,9 @@ export class SdkAgentRunner implements AgentRunner {
     } finally {
       req.signal.removeEventListener("abort", onAbort);
     }
-    return stream.result(Date.now() - started);
+    // A resumed query's `total_cost_usd` starts from the saved total of the session (docs/07
+    // §Spike results), so it is no cost of this turn: left out, as in DeviceAgent (T55).
+    return stream.result(Date.now() - started, { resumed: req.resume !== undefined });
   }
 }
 
@@ -402,9 +404,11 @@ export class TurnStream {
   /**
    * `fallbackText: false` skips emitting the final `result` text when nothing
    * was streamed (used when the turn already ended visibly, or for a usage-limit
-   * message that is reported as an error frame instead).
+   * message that is reported as an error frame instead). `resumed`: the query
+   * continued a saved session, whose cumulative `total_cost_usd` includes its
+   * earlier turns, so `costUsd` is left out (the token fields stay exact).
    */
-  result(elapsedMs: number, o: { fallbackText?: boolean } = {}): TurnResult {
+  result(elapsedMs: number, o: { fallbackText?: boolean; resumed?: boolean } = {}): TurnResult {
     // Without partial messages (or if streaming produced nothing) fall back to the final text.
     if (o.fallbackText !== false && this.text === "" && this.finalText) this.emit(this.finalText);
     return {
@@ -416,7 +420,7 @@ export class TurnStream {
       cacheWriteTokens: this.cacheWriteTokens,
       tools: [...this.tools],
       durationMs: this.durationMs ?? elapsedMs,
-      costUsd: this.costUsd,
+      costUsd: o.resumed ? undefined : this.costUsd,
       error: this.error,
       ...(this.error !== undefined && this.errorKind ? { errorKind: this.errorKind } : {}),
     };

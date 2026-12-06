@@ -191,13 +191,13 @@ export class DeviceRegistry {
 
   /**
    * Starts the device's session in the background (on `hello`), unless one
-   * runs. Skipped while a turn of the device runs: a legacy fallback turn may
-   * still be writing the conversation a new session would resume.
+   * runs. Skipped while a turn of the device (any tier, T55) runs: a legacy
+   * fallback turn may still be writing the conversation a new session would resume.
    */
   prewarm(device: string): void {
     if (this.o.prewarm === false || this.closed) return;
     const e = this.entries.get(device);
-    if (e?.turnBusy || e?.hold) return;
+    if (e?.turnBusy || (e?.active ?? 0) > 0 || e?.hold) return;
     void this.acquire(device).catch(() => {});
   }
 
@@ -418,9 +418,13 @@ export class DeviceRegistry {
     this.log("info", `[shadow-core] agent for ${device} restarts: memory brief changed`);
   }
 
-  /** Replaces a stale session when the device is idle; it starts again in the background when prewarm is on. */
+  /**
+   * Replaces a stale session when the device is idle; it starts again in the background when prewarm is on.
+   * A tier-0 turn in progress (`active`, e.g. one storing its note) counts as busy (T55); the stale
+   * session is then replaced at the next `acquire`.
+   */
   private restartIfIdle(device: string, e: Entry): void {
-    if (this.closed || e.turnBusy || e.hold || e.starting) return;
+    if (this.closed || e.turnBusy || e.active > 0 || e.hold || e.starting) return;
     const s = this.live(device);
     if (!s || s.busy || !this.isStale(e)) return;
     this.retire(device, e);

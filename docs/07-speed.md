@@ -298,7 +298,8 @@ per-turn closure today. The agent therefore passes one dispatcher:
   0. The first result after a `resume` has no baseline (it already contains
   earlier turns), so `costUsd` is left out for that turn; so is a result whose
   total is lower than the baseline (a crash result may carry zeroed totals). The
-  token fields are still exact.
+  token fields are still exact. The legacy runner (one `query()` per turn) leaves
+  `costUsd` out of every turn that resumes a session, for the same reason (T55).
 - The model of a turn is read from its top-level `assistant` messages
   (`message.model`), falling back to the requested model. `modelUsage` is
   cumulative across models in one query (spike Q3) and is not used per turn.
