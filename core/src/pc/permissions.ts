@@ -95,7 +95,7 @@ const isKind = (v: unknown): v is PcTargetKind => typeof v === "string" && (PC_T
 
 /**
  * A site host as a row key (D3 "Row identity", D5 "Sites"): trimmed, lower
- * case, IDNA ASCII form, one leading `www.` removed. Undefined for anything
+ * case, one trailing dot dropped, IDNA ASCII form, every leading `www.` removed. Undefined for anything
  * that is not a plain host name (scheme, port, path, spaces, empty). Exact host:
  * `music.youtube.com` and `youtube.com` stay separate rows (Q13). Whether the
  * host may be opened at all (IP literals, `localhost`, private names, DNS) is

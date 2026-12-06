@@ -229,8 +229,8 @@ tool per action).
 | Target kind | Canonical id | Example label |
 |---|---|---|
 | `app` | AppsFolder parsing name, lower-cased (an AUMID, or the known-folder path of a Win32 exe) | "Steam · aç" |
-| `steam` / `epic` / `battlenet` | Steam app id, Epic app name, Battle.net product code | "World of Warcraft · başlat" |
-| `site` | host, lower-cased, IDNA ASCII form, leading `www.` removed | "youtube.com · aç" |
+| `steam` / `epic` / `battlenet` | Steam app id, Epic app name, Battle.net product code; trimmed, case kept (store ids are case-sensitive) | "World of Warcraft · başlat" |
+| `site` | exact host (`music.youtube.com` and `youtube.com` are two rows): trimmed, lower-cased, one trailing `.` dropped, IDNA ASCII form, every leading `www.` removed; a value that would still change on a second pass is refused | "youtube.com · aç" |
 | `search` | `web`, `youtube`, `youtube-music`, `prime-video`, `hbo-max` | "YouTube Music · ara" |
 | `system` | `volume`, `media`, `lock`, `sleep`, `shutdown`, `restart` | "Ses düzeyi · değiştir" |
 
