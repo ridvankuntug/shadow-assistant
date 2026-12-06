@@ -12,6 +12,7 @@ import {
   INVALID_NAME,
   MAX_NOTES,
   MAX_SPOKEN_NAME,
+  MAX_UNKNOWN_NAME_NOTES,
   MAX_WANDER_TOOLS,
   normalizeSpokenName,
   observeNote,
@@ -344,6 +345,34 @@ test("turns.json: an invalid file is quarantined; unknown note kinds dropped; ca
   assert.ok(f.notes.some((x) => x.tool === `t${MAX_NOTES + 4}`));
 });
 
+test("turns.json: unknown_name notes have their own cap and never push the other kinds out (T50)", async () => {
+  let now = T0;
+  const turns = new TurnNotes({ dir: join(base, `d${++n}`), now: () => now, coalesceMs: 0 });
+  await turns.record({ kind: "tool_error", service: "ha", tool: "old_error", errorClass: "error" });
+  await turns.record({ kind: "rule_suspended", ruleId: "r1", reason: "failures" });
+  const names = MAX_NOTES + 10;
+  for (let i = 0; i < names; i++) {
+    now += 1;
+    await turns.record({ kind: "unknown_name", name: `oda ${i}` });
+  }
+  const f = await turns.read();
+  const unknown = f.notes.filter((x) => x.kind === "unknown_name");
+  assert.equal(unknown.length, MAX_UNKNOWN_NAME_NOTES);
+  // The most recently seen names are kept, the oldest dropped.
+  assert.ok(unknown.some((x) => x.name === `oda ${names - 1}`));
+  assert.ok(!unknown.some((x) => x.name === "oda 0"));
+  // Older notes of other kinds survive.
+  assert.ok(f.notes.some((x) => x.kind === "tool_error" && x.tool === "old_error"));
+  assert.ok(f.notes.some((x) => x.kind === "rule_suspended"));
+  assert.equal(f.notes.length, MAX_UNKNOWN_NAME_NOTES + 2);
+  // A name seen again is counted, not re-added, and stays within the cap.
+  now += 1;
+  await turns.record({ kind: "unknown_name", name: `oda ${names - 1}` });
+  const g = await turns.read();
+  assert.equal(g.notes.filter((x) => x.kind === "unknown_name").length, MAX_UNKNOWN_NAME_NOTES);
+  assert.equal(g.notes.find((x) => x.name === `oda ${names - 1}`)?.count, 2);
+});
+
 test("privacy: arguments, user text, entity names and error messages never reach tools.json or turns.json", async () => {
   const dir = join(base, `d${++n}`);
   // Test values only; deliberately not shaped like any real token format.
@@ -417,7 +446,6 @@ test("classifyToolError: one class per observable error text, first match wins, 
     // timeout (before unreachable: a timed-out call is also a failed call)
     ["call failed: Request timed out", "timeout"],
     ["MCP error -32001: Request timed out", "timeout"],
-    ["The approval came too late to run the action within this tool call's time limit; it was not run.", "timeout"],
     ["connect ETIMEDOUT", "timeout"],
     // unreachable (ENOTFOUND is DNS, not a missing target)
     ["The service 'ha' is not reachable right now. Tell the user; do not retry immediately.", "unreachable"],
@@ -438,13 +466,17 @@ test("classifyToolError: one class per observable error text, first match wins, 
     ["Error calling tool: expected int for dictionary value @ data['brightness']", "invalid_value"],
     ["Error calling tool: value must be at most 100", "invalid_value"],
     ["Invalid arguments for 'save': v: Required", "invalid_value"],
-    ["The service did not accept the call to 'x' (unknown tool or invalid arguments).", "invalid_value"],
     ["MCP error -32602: Invalid params", "invalid_value"],
     // cancelled: never a tool error
     ["Turn was cancelled.", "cancelled"],
     ["The turn this call belonged to is over; the action was not run.", "cancelled"],
+    // a late approval: the tool was never called, so it is no tool error (T50)
+    ["The approval came too late to run the action within this tool call's time limit; it was not run. Ask the user again if needed.", "cancelled"],
     // fallback
     ["The tool 'x' failed.", "error"],
+    // any JSON-RPC error of the service, whatever the gateway's wording says (T50); a tool name never decides
+    ["The service did not accept the call to 'x' (unknown tool or invalid arguments).", "error"],
+    ["The service did not accept the call to 'get_timeout' (unknown tool or invalid arguments).", "error"],
     ["Error calling tool: something odd happened", "error"],
     ["", "error"],
     [undefined, "error"],

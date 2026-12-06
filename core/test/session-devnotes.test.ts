@@ -457,13 +457,13 @@ test("tool_error at tier 0: an isError result is classified from its text (not_f
   );
 });
 
-test("tool_error classes (T7.w.10j): the model path classifies the error text; cancel texts are not errors", async () => {
+test("tool_error classes (T7.w.10j): the model path classifies the error text; cancel and late-approval texts are not errors", async () => {
   const h = harness();
   const on = (errorText: string | undefined): ToolUse => ({ tool: "intent__HassTurnOn", args: { name: "Salon Lamba" }, isError: true, ...(errorText !== undefined ? { errorText } : {}) });
   h.agent.queue.push({
     uses: [
       on("Error calling tool: MatchFailedError: no entity matched the name"),
-      on(GATEWAY_MESSAGES.tooLate),
+      on("MCP error -32001: Request timed out"),
       on(GATEWAY_MESSAGES.unavailable("home-assistant")),
       on("Error calling tool: 403 Forbidden"),
       on("Error calling tool: expected int for dictionary value @ data['brightness']"),
@@ -472,6 +472,8 @@ test("tool_error classes (T7.w.10j): the model path classifies the error text; c
       // Only says the turn is cancelled / over: never a tool error (T7.w.10k).
       on(GATEWAY_MESSAGES.cancelled),
       on(GATEWAY_MESSAGES.noTurn),
+      // An approval that came too late: the tool was never called (T50).
+      on(GATEWAY_MESSAGES.tooLate),
     ],
   });
   await h.say("salonu aç lütfen");

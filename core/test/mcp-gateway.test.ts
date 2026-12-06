@@ -713,9 +713,11 @@ test("unknown_tool notes carry the turn id of the gate the call came through (bo
 test("the gateway's own failure texts map to the tool_error classes (pins GATEWAY_MESSAGES to classifyToolError)", () => {
   assert.equal(classifyToolError(GATEWAY_MESSAGES.cancelled), "cancelled");
   assert.equal(classifyToolError(GATEWAY_MESSAGES.noTurn), "cancelled");
-  assert.equal(classifyToolError(GATEWAY_MESSAGES.tooLate), "timeout");
+  // A late approval: the tool was never called (T50).
+  assert.equal(classifyToolError(GATEWAY_MESSAGES.tooLate), "cancelled");
   assert.equal(classifyToolError(GATEWAY_MESSAGES.unavailable(HA)), "unreachable");
   assert.equal(classifyToolError(GATEWAY_MESSAGES.invalidArgs("echo", "say: Too big")), "invalid_value");
-  assert.equal(classifyToolError(GATEWAY_MESSAGES.rejected("intent__HassTurnOn")), "invalid_value");
+  // Any JSON-RPC error of the service, not only a rejected value (T50).
+  assert.equal(classifyToolError(GATEWAY_MESSAGES.rejected("intent__HassTurnOn")), "error");
   assert.equal(classifyToolError(GATEWAY_MESSAGES.failed("echo")), "error");
 });

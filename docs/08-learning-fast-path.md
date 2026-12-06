@@ -558,12 +558,13 @@ Each note: key fields, a short Turkish `message`, `count`, `firstSeen`,
 
   | Class | Matches (case-insensitive) |
   |---|---|
-  | (not a tool error) | exactly the gateway's "Turn was cancelled." or "The turn this call belonged to is over…" |
-  | `timeout` | "timeout", "timed out", "time limit" (the gateway's late approval), `ETIMEDOUT`, "deadline", JSON-RPC `-32001`, "zaman aşımı" |
+  | (not a tool error) | exactly the gateway's "Turn was cancelled." or "The turn this call belonged to is over…", or its late approval "The approval came too late…" (the tool was never called; T50) |
+  | `error` | the gateway's rejected-call text "The service did not accept the call to '…'": it stands for any JSON-RPC error of the service (the code is only in the Core log), so its wording does not decide (T50) |
+  | `timeout` | "timeout", "timed out", "time limit", `ETIMEDOUT`, "deadline", JSON-RPC `-32001`, "zaman aşımı" |
   | `unreachable` | "not reachable" (the gateway's unavailable text), "unreachable", `ECONNREFUSED` / `ECONNRESET` / `EHOSTUNREACH` / `ENETUNREACH` / `ENOTFOUND` / `EAI_AGAIN`, "connect(ion) failed/refused/closed/reset", "socket hang up", "fetch failed", "service unavailable", "bad gateway", HTTP 502/503/504, JSON-RPC `-32000`, "ulaşılamıyor" |
   | `forbidden` | "forbidden", "unauthorized", "permission denied", "access denied", "not permitted", "not authorized", HTTP 401/403, "yetki" |
   | `not_found` | "not found", "no such", "does not exist", "unknown entity/device/area/name/target", "no (matching) entity/device/area/target", HA `MatchFailedError`, `no_valid_targets`, HTTP 404, "bulunamadı" |
-  | `invalid_value` | "invalid" (also the gateway's invalid-arguments and rejected-call texts), "out of range", "not a valid", "must be", "validation", "expected", "(not) supported", "bad request", HTTP 400/422, JSON-RPC `-32602`, "geçersiz" |
+  | `invalid_value` | "invalid" (also the gateway's invalid-arguments text), "out of range", "not a valid", "must be", "validation", "expected", "(not) supported", "bad request", HTTP 400/422, JSON-RPC `-32602`, "geçersiz" |
   | `error` | anything else, or no text |
 
   Notes written before T7.w.10j may hold class `unavailable`; they are kept as
@@ -584,7 +585,9 @@ Each note: key fields, a short Turkish `message`, `count`, `firstSeen`,
 - Every occurrence counts (the one-hour `touchMs` stays for `tools.json`, where the
   same list is seen every minute). These events are rare; writes are coalesced
   (at most one per few seconds, flushed on shutdown). Cap 500 notes, least
-  recently seen dropped.
+  recently seen dropped; `unknown_name` notes have their own cap of 100 inside
+  it (least recently seen dropped), so misheard names never push the rarer
+  kinds out (T50).
 - A `fixed` note observed again after `statusAt` is open again (badge). An
   `ignored` note keeps counting but never badges.
 - "Missing capability" from the model's own words ("bunu yapamıyorum") is not

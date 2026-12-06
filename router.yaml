@@ -85,9 +85,10 @@ direct:
   max_name_words: 4
   # Captured names that never mean a device: such requests go to the model.
   stop_names: [şunu, bunu, onu, şu, bu, o, hepsini, her şeyi, onları, bunları, şunları, ışık, ışığı, ışığını, ışıkları, ışıklarını, lamba, lambayı, lambasını, lambaları, lambalarını]
-  # A captured name holding one of these words is a second clause or a
-  # question, not a name ("ışığı kapat ve mutfağı aç"): go to the model.
-  name_stop_words: [ve, veya, ya, sonra, ama, ile, da, de, ki, mı, mi, mu, mü, ne, neden, nasıl, kim]
+  # A captured name holding one of these words is a second clause, a
+  # question or a quantity, not a name ("ışığı kapat ve mutfağı aç", "tüm
+  # ışıkları kapat"): go to the model, with no "unknown name" note.
+  name_stop_words: [ve, veya, ya, sonra, ama, ile, da, de, ki, mı, mi, mu, mü, ne, neden, nasıl, kim, tüm, bütün, evdeki, biraz]
   # Place names that mean the same thing. When the spoken name matches no
   # entity, its synonyms are tried (each in turn). Generic Turkish vocabulary
   # only — a home's own room names belong in Home Assistant (names/aliases).

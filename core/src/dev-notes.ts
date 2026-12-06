@@ -29,7 +29,8 @@
  *   - `tool_error`         key: service + tool + errorClass (`classifyToolError`)
  *   - `rule_suspended`     key: rule id + reason
  *   - `unknown_name`       key: the spoken name (normalized): a tier-0 rule found no
- *                          entity for it and the turn fell back to the model (T7.w.10i)
+ *                          entity for it and the turn fell back to the model (T7.w.10i);
+ *                          at most MAX_UNKNOWN_NAME_NOTES of them (T50)
  *   Every occurrence counts; writes are coalesced (at most one per `coalesceMs`,
  *   `flush()` on shutdown).
  *
@@ -591,6 +592,23 @@ const UNKNOWN_NAME_MESSAGE = "bilinmeyen ad: hızlı yol bu adı bulamadı; HA'd
 
 /** Longest spoken name an `unknown_name` note keeps (a longer one is not recorded). */
 export const MAX_SPOKEN_NAME = 64;
+/**
+ * Most `unknown_name` notes kept (the most recently seen; T50). Every misheard
+ * name is a new note, so without their own limit they could push the other
+ * kinds out of the shared MAX_NOTES.
+ */
+export const MAX_UNKNOWN_NAME_NOTES = 100;
+
+/** Drops the least recently seen notes of `kind` beyond `max` (in place, order of the rest kept). */
+function capKind(notes: TurnNote[], kind: TurnNoteKind, max: number): void {
+  const same = notes.filter((n) => n.kind === kind);
+  if (same.length <= max) return;
+  same.sort((a, b) => Date.parse(b.lastSeen) - Date.parse(a.lastSeen));
+  const drop = new Set(same.slice(max));
+  let w = 0;
+  for (const n of notes) if (!drop.has(n)) notes[w++] = n;
+  notes.length = w;
+}
 /** A normalized spoken name: starts with a letter or digit; then letters, digits, spaces, `'`, `.`, `-`. */
 const SPOKEN_NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N}' .-]*$/u;
 
@@ -610,8 +628,10 @@ export function normalizeSpokenName(v: unknown): string | undefined {
 
 /**
  * What `classifyToolError` says about a failed result: one of the classes, or
- * `cancelled` for a result that only says the turn was cancelled or is over
- * (the gateway's GATEWAY_MESSAGES.cancelled / noTurn): never a `tool_error`.
+ * `cancelled` for a result that only says the turn was cancelled or is over,
+ * or that an approval came too late to run the action (the gateway's
+ * GATEWAY_MESSAGES.cancelled / noTurn / tooLate): the tool was never called,
+ * so it is never a `tool_error` (T50).
  */
 export type ToolErrorVerdict = ToolErrorClass | "cancelled";
 
@@ -630,7 +650,10 @@ const CLASSIFY_MAX_CHARS = 2_000;
  * (`status 502`, `HTTP 403`), so a stray number is never a class.
  */
 const ERROR_PATTERNS: ReadonlyArray<readonly [ToolErrorVerdict, RegExp]> = [
-  ["cancelled", /^turn was cancelled\.?$|^the turn this call belonged to is over\b/],
+  ["cancelled", /^turn was cancelled\.?$|^the turn this call belonged to is over\b|^the approval came too late to run the action\b/],
+  // GATEWAY_MESSAGES.rejected stands for any JSON-RPC error of the service (its code is only in the
+  // Core log), not only a rejected value: its own wording ("invalid arguments") must not decide (T50).
+  ["error", /^the service did not accept the call to '/],
   ["timeout", /\btime[d ]?out\b|\btimed out\b|\btime limit\b|\betimedout\b|\bdeadline\b|-32001\b|zaman aşımı/],
   ["forbidden", /\bforbidden\b|\bunauthori[sz]ed\b|\bpermission denied\b|\baccess denied\b|\bnot permitted\b|\bnot authori[sz]ed\b|(?:\bstatus(?: code)?|\bhttp(?:\/[\d.]+)?|\berror|\bcode)\s*[:=]?\s*40[13]\b|yetki/],
   [
@@ -795,6 +818,7 @@ export class TurnNotes {
       }));
       if (!r.created && fields.trigger !== undefined) r.note.trigger = fields.trigger;
       if (turnId !== undefined) r.note.lastTurnId = turnId;
+      if (fields.kind === "unknown_name") capKind(data.notes, "unknown_name", MAX_UNKNOWN_NAME_NOTES);
       capNotes(data.notes, MAX_NOTES);
       // The key fields only (DevNoteOp): no message (the Pi builds it), no turn id (it points into this Core's log).
       const wire: Partial<typeof fields> = { ...fields };

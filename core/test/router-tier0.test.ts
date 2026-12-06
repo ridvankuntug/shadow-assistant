@@ -171,6 +171,12 @@ describe("not tier 0 (go to the model)", () => {
     "ışığı kapat",
     "ışığın seviyesini %50 yap",
     "%50 değil. %50.",
+    // a quantity, not a name: no "unknown name" note (T50)
+    "tüm ışıkları kapat",
+    "bütün ışıkları aç",
+    "evdeki ışıkları kapat",
+    "biraz aç",
+    "salonu biraz aç",
     // compound / second clause captured as a name
     "ışığı kapat ve mutfağı aç",
     "ışığı aç sonra mutfak",
