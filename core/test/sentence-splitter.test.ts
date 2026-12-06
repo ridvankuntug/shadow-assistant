@@ -41,6 +41,13 @@ const cases: { name: string; text: string; want: string[] }[] = [
   { name: "short trailing sentence is still flushed", text: `${S1} Tamam.`, want: [S1, "Tamam."] },
   { name: "emoji kept inside, emoji-only chunk dropped", text: "Harika bir haber bu! 😀 Bir şey daha söylemem lazım sana. 🎉", want: ["Harika bir haber bu!", "😀 Bir şey daha söylemem lazım sana."] },
   { name: "empty and whitespace", text: "   \n\n  ", want: [] },
+  { name: "a single capital letter is an initial (T55)", text: "Bugün M. Kemal Bey aradı, seni sordu. Yarın tekrar arayacak.", want: ["Bugün M. Kemal Bey aradı, seni sordu.", "Yarın tekrar arayacak."] },
+  {
+    name: "Markdown marks are not spoken (T55)",
+    text: "**Salon** ışığı açıldı.\n- Mutfak ışığı kapalı.\n# Özet\n`kod` örneği ve __vurgu__ ~~eski~~ var.",
+    want: ["Salon ışığı açıldı.", "Mutfak ışığı kapalı. Özet", "kod örneği ve vurgu eski var."],
+  },
+  { name: "no Markdown: -5, #1, a single _ and a mid-line dash stay", text: "Dışarısı -5 derece, oda #1 sıcak. Cihaz living_room - salon olarak kayıtlı.", want: ["Dışarısı -5 derece, oda #1 sıcak.", "Cihaz living_room - salon olarak kayıtlı."] },
   { name: "whitespace collapsed", text: "Birinci   cümle  burada\tbitti.   İkinci cümle de buradaydı.", want: ["Birinci cümle burada bitti.", "İkinci cümle de buradaydı."] },
 ];
 

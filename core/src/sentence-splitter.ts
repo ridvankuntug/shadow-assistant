@@ -13,7 +13,12 @@
  *   - a mark not followed by whitespace: decimals `21.5`, URLs and file names
  *     `ornek.com/a.b`, a dot run glued to the next word `Hmm...evet`;
  *   - an ordinal: digits + `.` + whitespace + a lower-case letter (`3. kat`);
- *   - a dot after a listed abbreviation (`Dr.`, `vb.`, …), whatever follows.
+ *   - a dot after a listed abbreviation (`Dr.`, `vb.`, …) or after a single
+ *     capital letter (an initial, `M. Kemal`), whatever follows.
+ * Markdown marks are not spoken (the system prompt forbids Markdown, but a
+ * model may still write it): `*`, backticks, `__`, `~~` are removed, and so
+ * are a heading `#`, a quote `>` and a bullet `-`/`*`/`+` at the start of a
+ * line (`stripMarkdown`, T55). The text shown to the user is not changed.
  *
  * Sizes (characters):
  *   - the first chunk is emitted as soon as it ends at a boundary and has at
@@ -65,6 +70,16 @@ function normalize(text: string): string {
   return text.replace(/\s+/gu, " ").trim();
 }
 
+/** Markdown line marks: heading, quote, bullet, each followed by a space (not "-5", not "#1"). */
+const MD_LINE_MARK = /^[ \t]*(?:#{1,6}|>|[-*+])[ \t]+/gmu;
+/** Inline Markdown marks: emphasis and code. A single `_` stays (names such as `living_room`). */
+const MD_INLINE_MARK = /[*`]+|_{2,}|~~/gu;
+
+/** Removes Markdown marks a TTS voice would read out; see the module comment. */
+export function stripMarkdown(text: string): string {
+  return text.replace(MD_LINE_MARK, "").replace(MD_INLINE_MARK, "");
+}
+
 function wordCount(text: string): number {
   let n = 0;
   for (const w of text.split(" ")) if (SPEAKABLE.test(w)) n++;
@@ -111,7 +126,7 @@ export class SentenceSplitter {
   flush(): string[] {
     const out: string[] = [];
     this.scan(out, true);
-    const rest = normalize(`${this.acc} ${this.buf}`);
+    const rest = normalize(`${this.acc} ${stripMarkdown(this.buf)}`);
     this.acc = "";
     this.buf = "";
     this.emitSized(rest, out, true);
@@ -124,7 +139,7 @@ export class SentenceSplitter {
     for (;;) {
       const end = this.findBoundary(atEnd);
       if (end === undefined) break;
-      const sentence = normalize(this.buf.slice(0, end));
+      const sentence = normalize(stripMarkdown(this.buf.slice(0, end)));
       this.buf = this.buf.slice(end);
       if (sentence !== "") this.addSentence(sentence, out);
     }
@@ -135,7 +150,7 @@ export class SentenceSplitter {
     if (raw.length <= this.maxChars) return;
     while (raw.length > this.maxChars) {
       const cut = cutPoint(raw, this.maxChars);
-      this.emit(normalize(raw.slice(0, cut)), out);
+      this.emit(normalize(stripMarkdown(raw.slice(0, cut))), out);
       raw = raw.slice(cut).trimStart();
     }
     this.acc = "";
@@ -165,6 +180,8 @@ export class SentenceSplitter {
         // A single dot: abbreviation or ordinal?
         const word = /[\p{L}\p{N}]+$/u.exec(s.slice(0, i))?.[0] ?? "";
         if (ABBREVIATIONS.has(word.toLocaleLowerCase("tr-TR"))) continue;
+        // A single capital letter is an initial ("M. Kemal"), not a sentence end (T55).
+        if (/^\p{Lu}$/u.test(word)) continue;
         if (/^\d+$/.test(word)) {
           let k = j;
           while (k < s.length && isSpace(s.charAt(k)) && s.charAt(k) !== "\n") k++;
