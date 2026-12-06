@@ -6,6 +6,7 @@ import {
   devDomainsText,
   devErrorText,
   devKindText,
+  devNoteMetaText,
   devPatternText,
   devRuleDetails,
   devStatusText,
@@ -136,5 +137,12 @@ describe("stage label", () => {
   it("keeps a running phase's own label", () => {
     expect(stageLabel("speaking", "reconnecting")).toBe("Konuşuyorum");
     expect(stageLabel("thinking", "connected")).toBe("Düşünüyorum");
+  });
+});
+
+describe("dev note meta text", () => {
+  it("shows status and count, and the last-seen part only when present", () => {
+    expect(devNoteMetaText("open", 3, "")).toBe("açık · 3 kez");
+    expect(devNoteMetaText("fixed", 1, "12:30")).toBe("düzeltildi · 1 kez · son: 12:30");
   });
 });

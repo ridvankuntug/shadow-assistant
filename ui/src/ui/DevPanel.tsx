@@ -3,10 +3,17 @@ import { devItemActions, type DevView } from "../assistant/state.ts";
 import type { DevAction, DevItem } from "../protocol/types.ts";
 import { Drawer } from "./Panels.tsx";
 import {
+  DEV_CANNOT_MANAGE,
+  DEV_EMPTY,
+  DEV_INTRO,
+  DEV_RULES_HEADING,
+  DEV_TITLE,
+  DEV_UI,
   devActionLabel,
   devConfirmText,
   devErrorText,
   devKindText,
+  devNoteMetaText,
   devOpenText,
   devPatternText,
   devRuleDetails,
@@ -74,7 +81,7 @@ export function DevPanel({ dev, connected, onRefresh, onAction, onClose }: Props
             {question.yes}
           </button>
           <button type="button" className="btn btn-ghost" onClick={() => setConfirming(null)}>
-            Vazgeç
+            {DEV_UI.cancel}
           </button>
         </div>
       );
@@ -89,7 +96,7 @@ export function DevPanel({ dev, connected, onRefresh, onAction, onClose }: Props
             disabled={!usable}
             onClick={() => (devConfirmText(a, item.status) ? setConfirming({ itemId: item.itemId, action: a }) : onAction(item.itemId, a))}
           >
-            {dev.acting?.itemId === item.itemId && dev.acting.action === a ? "İşleniyor…" : devActionLabel(a, item.status)}
+            {dev.acting?.itemId === item.itemId && dev.acting.action === a ? DEV_UI.acting : devActionLabel(a, item.status)}
           </button>
         ))}
       </div>
@@ -97,16 +104,16 @@ export function DevPanel({ dev, connected, onRefresh, onAction, onClose }: Props
   };
 
   return (
-    <Drawer title="Geliştirme" onClose={onClose}>
+    <Drawer title={DEV_TITLE} onClose={onClose}>
       <button type="button" className="btn btn-ghost" disabled={!usable} onClick={onRefresh}>
-        Yenile
+        {DEV_UI.refresh}
       </button>
       {!connected ? (
-        <p className="hint">Bağlantı yok.</p>
+        <p className="hint">{DEV_UI.offline}</p>
       ) : (
         busy && (
           <p className="hint" role="status">
-            {dev.acting ? "İşleniyor…" : "Yükleniyor…"}
+            {dev.acting ? DEV_UI.acting : DEV_UI.loading}
           </p>
         )
       )}
@@ -118,18 +125,18 @@ export function DevPanel({ dev, connected, onRefresh, onAction, onClose }: Props
       {dev.items !== null && (
         <p className="hint">
           {dev.open !== null && dev.open > 0 ? `${devOpenText(dev.open)}. ` : ""}
-          Öğrenilen kurallar ve geliştirme notları; bildirim gönderilmez.
+          {DEV_INTRO}
         </p>
       )}
       {dev.items !== null && hasManageable && !dev.canManage && (
         <p className="hint">
-          Bu cihaz kural ekleyemez veya kaldıramaz. Çekirdekte CORE_DEV_DEVICES ayarına bu cihazın adı eklenmeli.
+          {DEV_CANNOT_MANAGE}
         </p>
       )}
-      {dev.items !== null && items.length === 0 && <p className="hint">Geliştirme öğesi yok.</p>}
+      {dev.items !== null && items.length === 0 && <p className="hint">{DEV_EMPTY}</p>}
       {rules.length > 0 && (
         <section className="memory-section">
-          <h3>Öğrenilen kurallar</h3>
+          <h3>{DEV_RULES_HEADING}</h3>
           <ul className="memory-list">
             {rules.map((r) => (
               <li key={r.itemId} className="memory-entry">
@@ -161,8 +168,7 @@ export function DevPanel({ dev, connected, onRefresh, onAction, onClose }: Props
                 <li key={n.itemId} className="memory-entry">
                   <p>{n.message || devKindText(n.kind)}</p>
                   <span className="history-meta">
-                    {devStatusText(n.status)} · {n.count} kez
-                    {seenText(n.lastSeen) && ` · son: ${seenText(n.lastSeen)}`}
+                    {devNoteMetaText(n.status, n.count, seenText(n.lastSeen))}
                   </span>
                   {actionButtons(n)}
                 </li>

@@ -330,6 +330,31 @@ export function devOpenText(open: number): string {
   return `${open} açık öğe`;
 }
 
+export const DEV_TITLE = "Geliştirme";
+
+export const DEV_INTRO = "Öğrenilen kurallar ve geliştirme notları; bildirim gönderilmez.";
+
+export const DEV_CANNOT_MANAGE =
+  "Bu cihaz kural ekleyemez veya kaldıramaz. Çekirdekte CORE_DEV_DEVICES ayarına bu cihazın adı eklenmeli.";
+
+export const DEV_EMPTY = "Geliştirme öğesi yok.";
+
+export const DEV_RULES_HEADING = "Öğrenilen kurallar";
+
+/** Fixed texts of the development panel (buttons and states). */
+export const DEV_UI = {
+  refresh: "Yenile",
+  offline: "Bağlantı yok.",
+  loading: "Yükleniyor…",
+  acting: "İşleniyor…",
+  cancel: "Vazgeç",
+} as const;
+
+/** Meta line of a dev-note: "açık · 3 kez · son: 12:30" (`seen` empty → no "son" part). */
+export function devNoteMetaText(status: string, count: number, seen: string): string {
+  return `${devStatusText(status)} · ${count} kez${seen ? ` · son: ${seen}` : ""}`;
+}
+
 /** Why the last Development request failed (`timeout` / `connection` are local codes). */
 export function devErrorText(code: string, message?: string | null): string {
   switch (code) {
