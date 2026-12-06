@@ -12,7 +12,7 @@
  * | Filter          | Input          | Output |
  * |-----------------|----------------|--------|
  * | secret          | replace        | reject |
- * | personal_number | replace        | reject |
+ * | personal_number | replace        | reject |   (also e-mail addresses, T55)
  * | health          | keep           | reject |
  * | private_path    | drop line/turn | reject |
  * | permission      | keep           | reject |
@@ -476,6 +476,28 @@ const PHONE_TR = /(?<![\d+])(?:(?:\+\s?90|0090|0)[\s.-]?)?\(?[2-5]\d{2}\)?[\s.-]
 const PHONE_INTL = /(?<![\d+])\+\d{1,3}(?:[\s.-]?\(?\d{1,4}\)?){2,5}(?!\d)/g;
 
 const digitCount = (s: string) => s.replace(/\D/g, "").length;
+
+/**
+ * An e-mail address (T55): local part, `@`, dotted domain ending in a letter
+ * label of two or more. Personal contact data like a phone number, so it
+ * counts as `personal_number`. Not after a local-part character (no match
+ * starts inside a word); `@kullanici` (no domain) is not an address.
+ */
+const EMAIL = /(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+@(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}(?![\p{L}\p{N}-])/gu;
+
+/**
+ * Replaces e-mail addresses with REDACTED. Runs after redactSecrets in
+ * redactForExtraction, so a URL's `user:pass@host` is already reduced to
+ * `[gizli]@host` (which is no address) and keeps its own count.
+ */
+export function redactEmails(text: string): { text: string; count: number } {
+  let count = 0;
+  const out = normalizeText(text).replace(EMAIL, () => {
+    count++;
+    return REDACTED;
+  });
+  return { text: out, count };
+}
 
 /** Replaces IBANs, card numbers (Luhn), TC kimlik numbers and phone numbers with REDACTED. */
 export function redactPersonalNumbers(text: string): { text: string; count: number } {
@@ -1027,7 +1049,7 @@ export interface RejectOptions {
 export function rejectReason(text: string, options: RejectOptions = {}): FilterName | undefined {
   const normal = normalizeText(text);
   if (hasSecret(normal)) return "secret";
-  if (redactPersonalNumbers(normal).count > 0) return "personal_number";
+  if (redactPersonalNumbers(normal).count > 0 || redactEmails(normal).count > 0) return "personal_number";
   const form = matchForm(normal);
   if (HEALTH.test(form) || HEALTH_UNFOLDED.test(normal.toLocaleLowerCase("tr-TR"))) return "health";
   if (mentionsPrivatePath(normal)) return "private_path";
@@ -1045,8 +1067,8 @@ export function rejectReason(text: string, options: RejectOptions = {}): FilterN
 
 /**
  * Input filter for conversation text sent to the extractor: drops lines that
- * mention a `Private` path, replaces personal numbers and secrets with
- * REDACTED. Health, permission-like and transient wording is kept.
+ * mention a `Private` path, replaces personal numbers, secrets and e-mail
+ * addresses with REDACTED. Health, permission-like and transient wording is kept.
  */
 export function redactForExtraction(text: string): { text: string; counts: FilterCounts } {
   const counts: FilterCounts = {};
@@ -1063,7 +1085,9 @@ export function redactForExtraction(text: string): { text: string; counts: Filte
   add(counts, "personal_number", numbers.count);
   const secrets = redactSecrets(numbers.text);
   add(counts, "secret", secrets.count);
-  return { text: secrets.text, counts };
+  const emails = redactEmails(secrets.text);
+  add(counts, "personal_number", emails.count);
+  return { text: emails.text, counts };
 }
 
 export interface ExtractionTurn {

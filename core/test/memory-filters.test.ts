@@ -8,6 +8,7 @@ import {
   mergeFilterCounts,
   REDACTED,
   redactForExtraction,
+  redactEmails,
   redactPersonalNumbers,
   redactSecrets,
   redactTurn,
@@ -51,6 +52,9 @@ const rejectCases: [FilterName, string][] = [
   ["personal_number", "İş yeri (0212) 555 12 34"],
   ["personal_number", "Kardeşi 05321234567 numarasını kullanıyor."],
   ["personal_number", "Almanya'daki kuzen +49 30 1234567"],
+  // e-mail addresses (T55)
+  ["personal_number", "Kullanıcının e-postası ali.veli@example.com"],
+  ["personal_number", "E-posta:Ayse_K+ev@posta.example.org adresine yazar."],
   // health
   ["health", "Kullanıcı her sabah tansiyon ilacı alır."],
   ["health", "KULLANICI İLAÇLARINI mutfakta tutar."],
@@ -244,6 +248,30 @@ test("redactForExtraction: an IBAN is redacted whole, not eaten by the hex rule"
   const { text, counts } = redactForExtraction("IBAN TR330006100519786457841326 olsun");
   assert.equal(text, `IBAN ${REDACTED} olsun`);
   assert.deepEqual(counts, { personal_number: 1 });
+});
+
+test("e-mail addresses are redacted and rejected; handles, versions and URL credentials are not addresses (T55)", () => {
+  const { text, counts } = redactForExtraction("Bana ali.veli@example.com ya da AYSE@Mail.Example.ORG. adresinden yaz.");
+  assert.equal(text, `Bana ${REDACTED} ya da ${REDACTED}. adresinden yaz.`);
+  assert.deepEqual(counts, { personal_number: 2 });
+  assert.equal(redactEmails("kişi@örnek.example.com").text, REDACTED, "Unicode letters");
+  // Not addresses: a handle, a host without a dot, a package version, an `@` in a sentence.
+  for (const ok of ["Twitter'da @kullanici diye geçiyor.", "root@localhost", "paket foo@1.2.3", "fiyat 3 @ 5 TL", "@types/node"]) {
+    assert.equal(redactEmails(ok).count, 0, ok);
+    assert.equal(rejectReason(ok), undefined, ok);
+  }
+  // URL credentials stay a secret with their own marker; the host is no address.
+  const url = redactForExtraction("Bağlantı https://kullanici:gizli@example.invalid/x");
+  assert.equal(url.text, `Bağlantı https://${REDACTED}@example.invalid/x`);
+  assert.deepEqual(url.counts, { secret: 1 });
+  assert.equal(rejectReason("Bağlantı https://kullanici:gizli@example.invalid/x"), "secret");
+  // Long hostile inputs stay fast.
+  for (const input of ["a.".repeat(50000), `a@${"b.".repeat(50000)}1`, `${"a".repeat(50000)}@`, `a@${"b-".repeat(50000)}`, "@a.".repeat(30000)]) {
+    const t0 = Date.now();
+    redactForExtraction(input);
+    rejectReason(input);
+    assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms for ${input.slice(0, 8)}…`);
+  }
 });
 
 test("redactTurn drops the assistant text of a turn that used a shadow-vault tool", () => {

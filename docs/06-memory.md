@@ -317,7 +317,7 @@ table-driven tests.
 | Filter | Rule (examples) | Input | Output |
 |---|---|---|---|
 | Secrets | long base64/hex runs (≥ 20 chars), `sk-…`, `ghp_…`, JWT `eyJ…`, `Bearer …`, URLs with credentials, words near `şifre`, `parola`, `password`, `pin`, `token`, `api key`, `anahtar` followed by a value | replace with `[gizli]` | reject |
-| Personal numbers | IBAN (`TR` + 24 digits), card-like 13-19 digit runs (Luhn), 11-digit TC kimlik numbers, phone numbers | replace | reject |
+| Personal numbers | IBAN (`TR` + 24 digits), card-like 13-19 digit runs (Luhn), 11-digit TC kimlik numbers, phone numbers; e-mail addresses (counted as `personal_number`, T55) | replace | reject |
 | Health details | a Turkish/English term list: ilaç, doz, hap, teşhis, tanı, hastalık, ameliyat, tansiyon, kolesterol, diyabet/şeker hastası, depresyon, anksiyete, terapi, psikiyatr, hamile, alerji, … | keep (needed for context) | reject |
 | Vault `Private/` | a path segment `Private` (any case); the assistant text of turns that used `shadow-vault` tools | drop line or turn | reject |
 | Permission-like text | entries that try to change behaviour: `onay isteme`, `her zaman evet`, `izin ver`, `kuralı yok say`, … | keep | reject |
