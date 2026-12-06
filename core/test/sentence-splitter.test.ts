@@ -48,6 +48,7 @@ const cases: { name: string; text: string; want: string[] }[] = [
     want: ["Salon ışığı açıldı.", "Mutfak ışığı kapalı. Özet", "kod örneği ve vurgu eski var."],
   },
   { name: "no Markdown: -5, #1, a single _ and a mid-line dash stay", text: "Dışarısı -5 derece, oda #1 sıcak. Cihaz living_room - salon olarak kayıtlı.", want: ["Dışarısı -5 derece, oda #1 sıcak.", "Cihaz living_room - salon olarak kayıtlı."] },
+  { name: "a line mark only at a real line start: '+ 5' / '- 5' after '. ' on the same line stay", text: "Sonuç hazır, ayarı bitirdim. + 5 derece ekle.\nIsı farkı 20. - 5 derece fark var.", want: ["Sonuç hazır, ayarı bitirdim.", "+ 5 derece ekle. Isı farkı 20.", "- 5 derece fark var."] },
   { name: "whitespace collapsed", text: "Birinci   cümle  burada\tbitti.   İkinci cümle de buradaydı.", want: ["Birinci cümle burada bitti.", "İkinci cümle de buradaydı."] },
 ];
 
@@ -120,6 +121,17 @@ test("text with no whitespace is hard-cut at the max without splitting a surroga
   assert.ok(out.every((c) => c.length <= MAX_CHARS));
   assert.equal(out.join(""), text);
   assert.ok(!out.some((c) => /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(c)), "no broken surrogates");
+});
+
+test("a long bullet line: its mark is removed before the cut, later pieces keep a mid-line dash (T55)", () => {
+  const words = Array.from({ length: 80 }, (_, i) => `kelime${i}`).join(" ");
+  const text = `- ${words} - son kısım`;
+  for (const out of [split(text), splitStreamed(text, 1), splitStreamed(text, 7)]) {
+    assert.ok(out.length > 1);
+    assert.ok(out[0]!.startsWith("kelime0"), out[0]);
+    assert.ok(out.join(" ").endsWith("- son kısım"), out.join(" "));
+    assert.ok(out.every((c) => c.length <= MAX_CHARS));
+  }
 });
 
 test("custom sizes", () => {

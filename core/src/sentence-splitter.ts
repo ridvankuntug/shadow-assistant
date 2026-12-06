@@ -71,13 +71,17 @@ function normalize(text: string): string {
 }
 
 /** Markdown line marks: heading, quote, bullet, each followed by a space (not "-5", not "#1"). */
-const MD_LINE_MARK = /^[ \t]*(?:#{1,6}|>|[-*+])[ \t]+/gmu;
+const MD_LINE_MARK = /^[ \t]*(?:#{1,6}|>|[-*+])[ \t]+/u;
 /** Inline Markdown marks: emphasis and code. A single `_` stays (names such as `living_room`). */
 const MD_INLINE_MARK = /[*`]+|_{2,}|~~/gu;
 
-/** Removes Markdown marks a TTS voice would read out; see the module comment. */
-export function stripMarkdown(text: string): string {
-  return text.replace(MD_LINE_MARK, "").replace(MD_INLINE_MARK, "");
+/**
+ * Removes Markdown marks a TTS voice would read out; see the module comment.
+ * `atLineStart`: `text` starts a line of the answer, so a line mark at its
+ * start is one (a sentence after ". " on the same line keeps "+ 5", "- 5").
+ */
+export function stripMarkdown(text: string, atLineStart: boolean): string {
+  return (atLineStart ? text.replace(MD_LINE_MARK, "") : text).replace(MD_INLINE_MARK, "");
 }
 
 function wordCount(text: string): number {
@@ -106,6 +110,8 @@ export class SentenceSplitter {
   /** Finished sentences waiting to reach the minimum size (normalized). */
   private acc = "";
   private emittedAny = false;
+  /** `buf` starts a line of the answer (its start, or right after a newline). */
+  private lineStart = true;
 
   constructor(options: SentenceSplitterOptions = {}) {
     this.firstMinWords = options.firstMinWords ?? FIRST_MIN_WORDS;
@@ -126,11 +132,12 @@ export class SentenceSplitter {
   flush(): string[] {
     const out: string[] = [];
     this.scan(out, true);
-    const rest = normalize(`${this.acc} ${stripMarkdown(this.buf)}`);
+    const rest = normalize(`${this.acc} ${stripMarkdown(this.buf, this.lineStart)}`);
     this.acc = "";
     this.buf = "";
     this.emitSized(rest, out, true);
     this.emittedAny = false;
+    this.lineStart = true;
     return out;
   }
 
@@ -139,22 +146,29 @@ export class SentenceSplitter {
     for (;;) {
       const end = this.findBoundary(atEnd);
       if (end === undefined) break;
-      const sentence = normalize(stripMarkdown(this.buf.slice(0, end)));
+      const slice = this.buf.slice(0, end);
+      const sentence = normalize(stripMarkdown(slice, this.lineStart));
+      this.lineStart = slice.endsWith("\n");
       this.buf = this.buf.slice(end);
       if (sentence !== "") this.addSentence(sentence, out);
     }
     // A long run without a boundary: cut it now instead of waiting for the end.
     // Works on the raw text (only leading whitespace dropped): a trailing space
     // still separates it from the next delta.
-    let raw = this.acc === "" ? this.buf.trimStart() : `${this.acc} ${this.buf.trimStart()}`;
+    // (`buf` holds no newline here: a newline is a boundary.)
+    const join = (head: string) => (this.acc === "" ? head : `${this.acc} ${head}`);
+    let raw = join(this.buf.trimStart());
     if (raw.length <= this.maxChars) return;
+    // The line mark of `buf` goes before cutting: after the cut its start is no line start.
+    if (this.lineStart) raw = join(stripMarkdown(this.buf.trimStart(), true));
     while (raw.length > this.maxChars) {
       const cut = cutPoint(raw, this.maxChars);
-      this.emit(normalize(stripMarkdown(raw.slice(0, cut))), out);
+      this.emit(normalize(stripMarkdown(raw.slice(0, cut), false)), out);
       raw = raw.slice(cut).trimStart();
     }
     this.acc = "";
     this.buf = raw;
+    this.lineStart = false;
   }
 
   /**
