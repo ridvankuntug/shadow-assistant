@@ -379,12 +379,19 @@ def test_request_cut_at_the_deadline_while_headers_trickle_is_not_acted_on(servi
         sock = socket.create_connection(server.server_address, timeout=5)
         sock.sendall(("POST /wake HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + TOKEN.decode() + "\r\n").encode())
         start = time.monotonic()
-        try:
-            while time.monotonic() - start < 1.0:  # one header line every 100 ms, never the blank line
+        cut = False
+        sock.settimeout(0.1)
+        while not cut and time.monotonic() - start < 3.0:  # one header line every 100 ms, never the blank line
+            try:
                 sock.sendall(b"X-Slow: 1\r\n")
-                time.sleep(0.1)
-        except OSError:
-            pass  # the server cut the connection
+                cut = sock.recv(100) == b""  # the server shut the socket down
+            except socket.timeout:
+                pass
+            except OSError:
+                cut = True  # reset by the server
+        elapsed = time.monotonic() - start
+        assert cut, "the server cut the connection while the client still trickled"
+        assert elapsed < 2.0
         sock.close()
         assert wait_for_slot(server.server_address, 3) < 3
         assert sender.payloads == []
