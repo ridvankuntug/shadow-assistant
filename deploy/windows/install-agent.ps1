@@ -213,7 +213,8 @@ function Test-DataFile([string] $Path) {
     return $found
 }
 
-if (-not $PiAddress -and -not (Test-DataFile $settingsFile)) {
+$settingsExists = Test-DataFile $settingsFile
+if (-not $PiAddress -and -not $settingsExists) {
     throw "First install: -PiAddress and -PiPort are required ($settingsFile does not exist)."
 }
 if (-not $NoTray -and -not $willCopy -and -not (Test-Path -LiteralPath (Join-Path $release 'ShadowTray.exe') -PathType Leaf)) {
@@ -327,7 +328,7 @@ try {
         Write-FileAtomic $settingsFile ([Text.UTF8Encoding]::new($false).GetBytes($json))
         Set-FileAcl $settingsFile $fileGrants
     }
-    elseif (-not $PiAddress -and (Test-Path -LiteralPath $settingsFile -PathType Leaf)) {
+    elseif (-not $PiAddress -and $settingsExists) {
         Set-FileAcl $settingsFile $fileGrants
     }
 
