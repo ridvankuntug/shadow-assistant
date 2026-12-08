@@ -22,6 +22,7 @@ import {
   renderDevNotes,
   renderMemorySummary,
   renderNotes,
+  inlineText,
   type ContentSink,
   type ContentSources,
 } from "../src/assistant-content.js";
@@ -112,9 +113,16 @@ test("renderMemorySummary: counts and state.json in words, never entry text", as
   assert.match(md, /\| Tercihler \| 1 \| \d+ \| 2000 \|/);
   assert.match(md, /Toplam kayıt: 3 \/ 200/);
   assert.match(md, /Uyarılar: yok/);
-  assert.match(md, /Bugünkü çalışma \(2026-12-08\): 3/);
   assert.match(md, /Kullanım sınırı: yok/);
-  assert.match(md, /\| browser \| 2026-12-07 22:00 \| 2026-12-07 22:01 \| 0 \| 1 \|\n\| phone \| 2026-12-08 10:05 \| 2026-12-08 10:06 \| 2 \| 0 \|/);
+  assert.match(md, /\| browser \| 2026-12-07 \| 1 \|\n\| phone \| 2026-12-08 \| 0 \|/);
+  assert.doesNotMatch(md, /10:0[56]|22:0[01]/, "no minute-level usage times in a tracked file");
+  // A newer cursor, run time or turn count on the same day changes nothing (no commit per conversation).
+  const later: MemoryState = {
+    ...STATE,
+    runsToday: 9,
+    devices: { ...STATE.devices, phone: { cursorTs: at(2026, 12, 8, 17), lastRunAt: at(2026, 12, 8, 17, 1), modelTurnsSinceRun: 7 } },
+  };
+  assert.equal(renderMemorySummary(snap, later), md);
   for (const text of ["Kahveyi", "Arabanın", "Otomodos"]) assert.doesNotMatch(md, new RegExp(text));
   assert.match(renderMemorySummary(snap, { ...STATE, usageLimitUntil: at(2026, 12, 8, 15, 30) }), /Kullanım sınırı: 2026-12-08 15:30 saatine kadar/);
   assert.match(renderMemorySummary(snap, undefined), /Durum dosyası yok ya da okunamadı\./);
@@ -133,6 +141,12 @@ test("renderDevNotes: open first, newest first; no spoken name, no turn id; pipe
   assert.ok(turns.indexOf("HassTurnOn") < turns.indexOf("bilinmeyen ad"), "newest first");
   assert.match(turns, /\| açık \| araç zaman aşımına uğradı \| ha \/ HassTurnOn \/ timeout \| 4 \| 2026-12-05 12:00 \| 2026-12-08 12:00 \|/);
   assert.match(renderDevNotes({ version: 1, catalog: {}, notes: [] }, { version: 1, notes: [] }), /Not yok\.\n\n## Turlar\n\nNot yok\.\n$/);
+});
+
+test("inlineText: Obsidian/Markdown syntax in free text is escaped", () => {
+  assert.equal(inlineText("![[Private/x]] <b>hi</b> `c` a|b"), "\\!\\[\\[Private/x\\]\\] \\<b\\>hi\\</b\\> \\`c\\` a\\|b");
+  assert.equal(inlineText("Kahveyi sütsüz içer."), "Kahveyi sütsüz içer.");
+  assert.equal(inlineText("a\n#b"), "a \\#b");
 });
 
 test("renderDaily: counts, notification titles in time order (no body), the day's notes", () => {
@@ -190,7 +204,7 @@ interface Rig {
   writes: string[];
 }
 
-async function rig(o: { memory?: boolean; sink?: (area: AssistantArea) => ContentSink } = {}): Promise<Rig> {
+async function rig(o: { memory?: boolean; sink?: (area: AssistantArea) => ContentSink; snapshotFails?: () => boolean } = {}): Promise<Rig> {
   const vault = temp("content-vault-");
   mkdirSync(join(vault, COMPANION));
   const area = new AssistantArea({ vaultDir: vault, companion: [COMPANION] });
@@ -206,7 +220,14 @@ async function rig(o: { memory?: boolean; sink?: (area: AssistantArea) => Conten
   const notifications: NotificationItem[] = [];
   const memory = o.memory === false ? undefined : await memoryWith();
   const sources: ContentSources = {
-    ...(memory ? { memory: { snapshot: () => memory.snapshot(), readState: async () => STATE } } : {}),
+    ...(memory
+      ? {
+          memory: {
+            snapshot: () => (o.snapshotFails?.() ? Promise.reject(new Error("disk")) : memory.snapshot()),
+            readState: async () => STATE,
+          },
+        }
+      : {}),
     devNotes: { tools: async () => TOOLS, turns: async () => TURNS },
     notifications: { list: async () => notifications.map((n) => ({ ...n })) },
     conversationsDir: conv,
@@ -254,6 +275,48 @@ test("producer: after midnight the day before is rendered once more, then only t
   assert.match(readFileSync(join(r.areaDir, "daily", "2026-12-08.md"), "utf8"), /23:50 Gece bildirimi/);
   r.notifications.push(item(at(2026, 12, 8, 23, 59), "Geç kalan"));
   assert.deepEqual((await r.content.run()).written, [], "the day before is not read again");
+});
+
+test("producer: a memory read error writes no daily file and retries the day before", async () => {
+  let fail = false;
+  const r = await rig({ snapshotFails: () => fail });
+  await r.content.run();
+  const good = readFileSync(join(r.areaDir, "daily", "2026-12-08.md"), "utf8");
+  fail = true;
+  r.setNow(at(2026, 12, 9, 0, 10));
+  const rep = await r.content.run();
+  assert.deepEqual(rep.failed.sort(), [MEMORY_SUMMARY_FILE, NOTES_FILE].sort());
+  assert.equal(readFileSync(join(r.areaDir, "daily", "2026-12-08.md"), "utf8"), good, "yesterday keeps its notes");
+  // Memory back: the day before is still rendered (lastDay did not move).
+  fail = false;
+  r.notifications.push(item(at(2026, 12, 8, 23, 50), "Gece bildirimi"));
+  assert.deepEqual((await r.content.run()).written, [dailyFile("2026-12-08")]);
+});
+
+test("producer: close() stops a run before its next write", async () => {
+  const writes: string[] = [];
+  const r = await rig();
+  const holder: { c?: AssistantContent } = {};
+  holder.c = new AssistantContent({
+    sink: {
+      writeIfChanged: async (rel) => {
+        writes.push(rel);
+        await holder.c?.close(0);
+        return { changed: true };
+      },
+    },
+    sources: {
+      devNotes: { tools: async () => TOOLS, turns: async () => TURNS },
+      notifications: { list: async () => [item(at(2026, 12, 8, 9), "x")] },
+      conversationsDir: r.areaDir,
+    },
+    intervalMs: 60_000,
+    logger: { info() {}, warn() {} },
+    now: () => new Date(at(2026, 12, 8, 18)),
+    timers: { set: () => 0, clear: () => {} },
+  });
+  await holder.c.run();
+  assert.deepEqual(writes, [DEV_NOTES_SUMMARY_FILE], "nothing queued after close");
 });
 
 test("producer: memory off → no notes, no memory summary; dev-notes still written", async () => {

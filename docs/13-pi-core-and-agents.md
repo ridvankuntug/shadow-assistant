@@ -1119,9 +1119,11 @@ tray's `UiServer`.
   - `Notlar.md`: memory entries written by `memory_note` ("not al", source
     `tool`), grouped by place, with their date.
   - `Hafiza.md`: entry count and characters per place against the budgets,
-    memory warnings, and `state.json` in words (runs today, usage limit, per
-    device: last read conversation, last run, waiting turns, failures). No
-    entry text.
+    memory warnings, and `state.json` in words, kept coarse (usage limit, a
+    reset or an unfinished pass, per device the day of the last run and the
+    failures in a row; no cursors, turn counters or runs per day, which change
+    with every conversation and would put usage times into git history and a
+    commit into nearly every cycle). No entry text.
   - `Gelistirme-Notlari.md`: both dev-notes files as tables (status, message,
     subject, count, first/last seen); open first, newest first, at most 200 rows
     each. The spoken name of an `unknown_name` note and turn ids are left out
@@ -1129,12 +1131,17 @@ tray's `UiServer`.
   - `daily/<YYYY-MM-DD>.md` (outside git): the day's sessions per device,
     message / reply / tool call / error counts, notification titles with time
     and source (no body), and the day's "not al" notes. A day with none of
-    these gets no file.
+    these gets no file. Each run renders the day from the current data, so a
+    notification or note deleted later drops out of the summary too (a day
+    whose content was all deleted keeps its last file). Without the memory
+    snapshot (read error) no daily file is written that run.
+  - Note texts and notification titles are escaped (`[`, `]`, `<`, `` ` ``,
+    `!`, ...), so Obsidian never embeds, links or renders HTML from them.
   - *Deterministic:* no "generated at" line, Core-host local minutes; the write
     goes through `VaultSync.writeIfChanged` (`AssistantArea.writeIfChanged`):
     a file that already holds the same bytes is not touched and not queued, so
     an unchanged render makes no commit. A hand edit of a copy is overwritten on
-    the next change (each file says so at the top).
+    the next run (each file says so at the top).
   - *When:* only where the sync runs (Pi, `CORE_VAULT_SYNC=on`, role prod),
     rehearsal included like the sync. The PC Core writes nothing into the
     user's vault working copy (its `daily/` comes from the mirror, M6). First

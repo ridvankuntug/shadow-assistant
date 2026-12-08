@@ -1682,7 +1682,7 @@ content: on, every <n> min` or `off (vault sync off)`. A file that cannot be
 written logs `assistant content: <file> not written (<reason>); retried next
 run` once, and `<file> written again` when it works again. These files are
 copies: deleting one in the vault is harmless (it comes back), and a hand
-edit is overwritten on the next change. Check after enabling: the four files
+edit is overwritten on the next run. Check after enabling: the four files
 appear in the Pi clone under `<companion>/Assistant/`, the next cycle commits
 the three tracked ones, and `git -C <clone> status --short` never lists
 `daily/`.

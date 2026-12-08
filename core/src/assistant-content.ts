@@ -82,6 +82,16 @@ function oneLine(s: string, max = 200): string {
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 }
 
+/**
+ * Free text (a note, a notification title) as plain Markdown text: one line,
+ * with `\`, `[`, `]`, `<`, `>`, `` ` ``, `|`, `*`, `_`, `#`, `!`, `^`, `=` and `~`
+ * escaped, so Obsidian never embeds (`![[...]]`), links, renders HTML or
+ * starts a block from it.
+ */
+export function inlineText(s: string, max = 200): string {
+  return oneLine(s, max).replace(/[\\[\]<>`|*_#!^=~]/gu, (c) => `\\${c}`);
+}
+
 /** A table cell: one line, `|` escaped. */
 function cell(s: string | number | undefined): string {
   if (s === undefined || s === "") return "-";
@@ -117,13 +127,19 @@ export function renderNotes(snapshot: MemorySnapshot): string {
     const here = notes.filter((e) => e.location === loc);
     if (here.length === 0) continue;
     lines.push(`## ${TOPIC_TITLES[loc]}`, "");
-    for (const e of here) lines.push(`- ${oneLine(e.text, 400)} (${dayStamp(new Date(e.createdAt))})`);
+    for (const e of here) lines.push(`- ${inlineText(e.text, 400)} (${dayStamp(new Date(e.createdAt))})`);
     lines.push("");
   }
   return `${lines.join("\n").trimEnd()}\n`;
 }
 
-/** `Hafiza.md`: counts and budgets per place, warnings, extraction state. No entry text. */
+/**
+ * `Hafiza.md`: counts and budgets per place, warnings, extraction state. No
+ * entry text. The extraction state is coarse on purpose (day of the last run,
+ * failures; no cursors, turn counters or runs per day): those change with
+ * every conversation and would put minute-level usage times into git history
+ * and a commit into nearly every sync cycle (review T18.5).
+ */
 export function renderMemorySummary(snapshot: MemorySnapshot, state: MemoryState | undefined): string {
   const lines = ["# Hafıza özeti", "", GENERATED, "", "## Kayıtlar", "", "| Yer | Kayıt | Karakter | Uyarı eşiği |", "|---|---|---|---|"];
   lines.push(`| ${TOPIC_TITLES.brief} | ${snapshot.brief.entries.length} | ${snapshot.brief.chars} | ${snapshot.brief.budget} |`);
@@ -134,19 +150,18 @@ export function renderMemorySummary(snapshot: MemorySnapshot, state: MemoryState
   if (state === undefined) {
     lines.push("Durum dosyası yok ya da okunamadı.");
   } else {
-    lines.push(`Bugünkü çalışma (${state.day}): ${state.runsToday}`);
     lines.push(`Kullanım sınırı: ${state.usageLimitUntil > 0 ? `${localMinute(state.usageLimitUntil)} saatine kadar` : "yok"}`);
     if (state.resetAt !== undefined) lines.push(`Sıfırlandı: ${localMinute(state.resetAt)}`);
-    if (state.pending !== undefined) lines.push(`Yarım kalan geçiş: ${cell(state.pending.device)}`);
+    if (state.pending !== undefined) lines.push("Yarım kalan bir öğrenme geçişi var.");
     const devices = Object.keys(state.devices).sort();
     lines.push("");
     if (devices.length === 0) lines.push("Henüz cihaz yok.");
     else {
-      lines.push("| Cihaz | Son okunan konuşma | Son çalışma | Bekleyen tur | Art arda hata |", "|---|---|---|---|---|");
+      lines.push("| Cihaz | Son öğrenme günü | Art arda hata |", "|---|---|---|");
       for (const d of devices) {
         const s = state.devices[d];
         if (!s) continue;
-        lines.push(`| ${cell(d)} | ${localMinute(s.cursorTs)} | ${localMinute(s.lastRunAt)} | ${s.modelTurnsSinceRun} | ${s.failures ?? 0} |`);
+        lines.push(`| ${cell(d)} | ${s.lastRunAt > 0 ? dayStamp(new Date(s.lastRunAt)) : "-"} | ${s.failures ?? 0} |`);
       }
     }
   }
@@ -292,13 +307,13 @@ export function renderDaily(d: DailyInput): string {
   if (items.length === 0) lines.push("Bildirim yok.");
   for (const n of items.slice(0, MAX_DAILY_NOTIFICATIONS)) {
     const at = isoMinute(n.createdAt).slice(11) || "-";
-    lines.push(`- ${at} ${oneLine(n.title)}${n.urgency === "urgent" ? " (acil)" : ""} [${cell(n.source)}]`);
+    lines.push(`- ${at} ${inlineText(n.title)}${n.urgency === "urgent" ? " (acil)" : ""} [${cell(n.source)}]`);
   }
   if (items.length > MAX_DAILY_NOTIFICATIONS) lines.push(`- (${items.length - MAX_DAILY_NOTIFICATIONS} bildirim daha)`);
   lines.push("", "## Alınan notlar", "");
   const notes = [...d.notes].sort((x, y) => x.createdAt - y.createdAt || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
   if (notes.length === 0) lines.push("Not yok.");
-  for (const n of notes) lines.push(`- ${localMinute(n.createdAt).slice(11)} ${oneLine(n.text, 400)}`);
+  for (const n of notes) lines.push(`- ${localMinute(n.createdAt).slice(11)} ${inlineText(n.text, 400)}`);
   return `${lines.join("\n").trimEnd()}\n`;
 }
 
@@ -418,12 +433,15 @@ export class AssistantContent {
     }
     await this.emit(report, DEV_NOTES_SUMMARY_FILE, async () => renderDevNotes(await devNotes.tools(), await devNotes.turns()));
     let allDaysOk = true;
-    for (const day of days) {
+    // Without the memory snapshot the day's notes are unknown: no daily file this run (and the day before
+    // is tried again), so a read error never replaces a good summary with one that lists no notes.
+    const dailyBlocked = memory !== undefined && snapshot === undefined;
+    for (const day of dailyBlocked ? [] : days) {
       const ok = await this.emit(report, dailyFile(day), () => this.renderDay(day, snapshot));
       if (!ok) allDaysOk = false;
     }
-    // A failed day before is tried again next run.
-    if (allDaysOk) this.lastDay = today;
+    // A failed (or skipped) day before is tried again next run.
+    if (allDaysOk && !dailyBlocked && !this.closed) this.lastDay = today;
     return report;
   }
 
@@ -438,9 +456,12 @@ export class AssistantContent {
 
   /** Renders and writes one file; true when it is in place (written, unchanged or nothing to write). */
   private async emit(report: ContentRunReport, rel: string, render: () => Promise<string | undefined>): Promise<boolean> {
+    // After close() nothing new is queued for the sync (it is closing right after this producer).
+    if (this.closed) return false;
     try {
       const content = await render();
       if (content === undefined) return true;
+      if (this.closed) return false;
       const r = await this.o.sink.writeIfChanged(rel, content);
       if (r.changed) report.written.push(rel);
       if (this.lastError.delete(rel)) this.o.logger.info(`[shadow-core] assistant content: ${rel} written again`);
