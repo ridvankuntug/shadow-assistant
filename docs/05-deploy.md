@@ -1480,6 +1480,71 @@ Rules:
 - **Not `claude/`.** `/var/lib/shadow-assistant/claude/` holds the Claude
   login (see "Claude login"); it is not data and is not read or copied.
 
+### Copying the PC data to the Pi (T17.2, T23.2 step 3)
+
+`deploy/windows/copy-data-to-pi.ps1` puts a copy of the PC Core's data folder
+into the Pi Core's data folder and checks it. The rehearsal (T17.2) runs it
+while the PC Core keeps running; the move (T23.2 step 3) runs it again after
+the PC Core is stopped. Run it from the repository on the PC, with `node`,
+`ssh`/`scp` to the Pi and an account there that may `sudo`:
+
+```powershell
+.\deploy\windows\copy-data-to-pi.ps1 -PiHost <pi> -DryRun
+.\deploy\windows\copy-data-to-pi.ps1 -PiHost <pi>
+```
+
+What it does:
+
+1. **Snapshot on the PC.** The data folder (the Core's rule, "Data folder" in
+   section 3; `-DataDir` overrides) is read twice and copied into a new
+   folder under `%TEMP%` only when both reads agree, so a write by the running
+   Core cannot give a mixed copy (retried up to 5 times). The PC folder is
+   only read. Atomic-write temp files (`*.tmp-<pid>-<hex>`) are skipped, and
+   by default the top-level folders `android-signing` (a signing key, not Core
+   data) and `dev` (the development Core's state); `-Exclude` changes the list.
+2. **Transfer.** The snapshot is packed as a `.tar.gz` and copied with
+   `deploy/linux/import-data.sh` and `deploy/linux/data-manifest.mjs` into a
+   new `0700` folder in the SSH account's home on the Pi.
+3. **Import on the Pi** (`sudo bash import-data.sh`): checks the archive
+   (relative names only, regular files and folders only), stops
+   `shadow-core`, renames `/var/lib/shadow-assistant/data` to
+   `data.bak-<UTC stamp>` (the backup; nothing in it changes), puts the copy
+   in its place owned by the Core's account (folders `0700`, files `0600`)
+   and starts the Core. It prints the rehearsal flag (`CORE_REHEARSAL`), never
+   changes it, then the Core's journal lines since the stop that name the data
+   folder or a load problem (quarantine, corrupt file) and the `/health`
+   answer. If anything fails before the copy is in place, the old folder is
+   renamed back and the Core started again.
+4. **Comparison.** The same `data-manifest.mjs` counts records on both sides
+   from the Core's own files: conversations (`conversations/<day>/*.jsonl`)
+   and their lines, memory entries (bullet lines of `memory/brief.md` and
+   `memory/notes/*.md`) and `memory/index.json`, dev-notes (`tools.json`,
+   `turns.json`), inbox items, usage lines, session devices; plus the
+   sha256 of every file. It prints them side by side for the copy as placed
+   (must be `RESULT: MATCH`; the exit code is 0 only then) and after the Core
+   started (for information: the running Core writes, e.g. a device that
+   reconnects starts a new conversation).
+5. **Cleanup.** The temporary folders on both sides are removed (they hold
+   conversations and memory; `-KeepCopy` keeps the local one). The Pi backup
+   stays: delete `data.bak-*` by hand once the copy is accepted.
+
+`-DryRun` does steps 1 and 2 and checks the archive on the Pi in a temporary
+folder, compares it, and changes nothing there. `-NoStart` leaves the Pi Core
+stopped after the copy. Back to the previous Pi data: `sudo systemctl stop
+shadow-core`, rename `data` away, rename `data.bak-<stamp>` to `data`, start.
+
+Files only the Pi had (written by the rehearsal Core) are not carried over;
+they stay in the backup. The script first prints the snapshot against the
+Pi's previous folder (for information), so the lines `only in Pi` there name
+them.
+
+**In T23.2 step 3:** stop the PC Core first (step 1) and take the last
+encrypted backup (step 2); then run the script. With the PC Core stopped the
+snapshot is the final state, and the placed copy must match it before step 4
+(the rehearsal flag is turned off only there, by hand, as in "Install" step
+5). Keep the `RESULT: MATCH` output with the move notes (T23.1 gate: counts
+and file digests equal).
+
 ## 8. PC agent service (in progress)
 
 Design: [docs/13](13-pi-core-and-agents.md) sections 1, 6.4 and 8. The service
