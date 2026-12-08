@@ -1890,3 +1890,19 @@ that uses it.
   resent; reconnect with backoff, 5 min after a refusal; `dev_link` frame and
   the "[dev] Pi'ye ulaşılamıyor" band. Notifications stay in the development
   UI and tray either way. Not run against a real Pi.
+- 2026-12-08: T62.1 built (vault plan; Core only): the built-in `shadow-pc`
+  service (`core/src/pc/tools.ts`) with the four actions the PC runs today,
+  `pc_lock` (level `write`) and `pc_sleep` / `pc_shutdown` / `pc_restart`
+  (`confirm`, every time), each one `pc_request` `op:"run"` with the tool name
+  as action and no target or params through `AgentChannel.request()`. Levels
+  are fixed in code; `shadow-pc` in services.yaml is a start error. The tools
+  exist only with `/agent` configured and follow 2.2 (T13.2). Before the gate a
+  local tool's new `prepare` step (docs/11 D4, refusal part only) checks the
+  permission row: missing or off adds an off row and answers "bu komut izinli
+  değil" without a confirmation; the row is checked again after the
+  confirmation. Every PC code (and the Core's `interrupted` / `timeout`) has
+  its tool text; failures tell the model not to fall back to a Home Assistant
+  device (the live HA has one named "Bilgisayar"). The desktop actions the
+  tray answers `unsupported` get no tool (Group F). A replacing agent (4409)
+  already interrupted open requests (T13.1/T14). Not run against the real PC
+  yet (T62.2).

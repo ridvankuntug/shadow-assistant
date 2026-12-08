@@ -11,10 +11,16 @@ export type PermissionLevel = "read" | "write" | "confirm";
 export const PERMISSION_LEVELS: readonly PermissionLevel[] = ["read", "write", "confirm"];
 
 /**
- * `device` is Core-internal (the built-in `shadow-device` service, device-state.ts);
- * services.yaml cannot declare it.
+ * `device` and `pc` are Core-internal (the built-in `shadow-device` service, device-state.ts, and
+ * `shadow-pc`, pc/tools.ts); services.yaml cannot declare either kind.
  */
-export type ServiceKind = "mcp" | "http" | "vault" | "memory" | "device";
+export type ServiceKind = "mcp" | "http" | "vault" | "memory" | "device" | "pc";
+
+/**
+ * Names services.yaml may not use: the PC tools' levels are fixed in code (docs/11 D2), so a
+ * file entry must not be able to lower them. Unlike `shadow-device`, this is a start error.
+ */
+export const RESERVED_SERVICE_NAMES: readonly string[] = ["shadow-pc"];
 export type McpTransport = "sse" | "http";
 
 export interface ToolRule {
@@ -141,6 +147,10 @@ export function parseServices(text: string, env: NodeJS.ProcessEnv = process.env
       return;
     }
     const at = `service '${name}'`;
+    if (RESERVED_SERVICE_NAMES.includes(name)) {
+      problems.push(`${at}: the name is reserved for the Core's built-in PC tools`);
+      return;
+    }
     if (seen.has(name)) problems.push(`${at}: duplicate name`);
     seen.add(name);
 

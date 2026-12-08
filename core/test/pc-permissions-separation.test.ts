@@ -53,7 +53,7 @@ const rel = (p: string) => relative(SRC, p).replace(/\\/g, "/");
 
 // ------------------------------------------------------------------ 1. source pins
 
-test("only session.ts and index.ts import the PC permission store; no turn, router, gateway, tier-0 or learning module does", () => {
+test("only session.ts and index.ts import the PC permission store (pc/tools.ts its types); no turn, router, gateway, tier-0 or learning module does", () => {
   const importsStore = (f: string) => {
     const text = readText(f);
     // From outside pc/: ".../pc/permissions.js"; from inside pc/: "./permissions.js" (core/src/permissions.ts is the gate, another file).
@@ -64,7 +64,12 @@ test("only session.ts and index.ts import the PC permission store; no turn, rout
     .filter(importsStore)
     .map(rel)
     .sort();
-  assert.deepEqual(importers, ["index.ts", "session.ts"]);
+  assert.deepEqual(importers, ["index.ts", "pc/tools.ts", "session.ts"]);
+  // The model tools (T62.1) get the narrow PcPermissionView from index.ts; they import types only.
+  const tools = readText(join(SRC, "pc", "tools.ts"));
+  const toolImports = [...tools.matchAll(/^import[^;]*["']\.\/permissions\.js["'];/gm)].map((m) => m[0]);
+  assert.equal(toolImports.length, 1, toolImports.join(" | "));
+  assert.match(toolImports[0] ?? "", /^import type \{/);
   // session.ts takes the store as a type only (it never constructs or reaches another instance).
   assert.match(readText(join(SRC, "session.ts")), /import type \{ PcPermissionStore \} from "\.\/pc\/permissions\.js";/);
 });

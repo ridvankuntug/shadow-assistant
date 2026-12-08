@@ -42,9 +42,10 @@ import { SuppressionStore } from "./notification-suppressions.js";
 import { HaUrgencyStore, haUrgencyFeedback } from "./ha-urgency.js";
 import { buildOneShotOptions } from "./one-shot.js";
 import { PermissionPolicy } from "./permissions.js";
-import { PC_DIR, PcPermissionStore } from "./pc/permissions.js";
+import { PC_DIR, PcPermissionStore, pcPermissionView } from "./pc/permissions.js";
 import { PcStateTracker } from "./pc-state.js";
 import { pcToolAvailability } from "./pc/tool-availability.js";
+import { pcService } from "./pc/tools.js";
 import { checkRouterServices } from "./router-config.js";
 import { rehearsalFeatures, startNotificationProducers } from "./rehearsal.js";
 import { prefixLines, roleFeatures, roleLogPrefix, roleNotificationTitlePrefix, urgentSpeechEnabled } from "./role.js";
@@ -213,8 +214,35 @@ export async function main(): Promise<void> {
   });
   const deviceService = deviceStateService(cfg.services.services, deviceState);
   if (!deviceService) logger.warn(`[shadow-core] services.yaml declares '${DEVICE_SERVICE_NAME}'; the built-in case_battery tool is off`);
+  // Read before the health targets (with the agent channel on, whisper-svc / tts-svc follow the PC state, T13.3)
+  // and before the gateway (the `shadow-pc` tools exist only with the channel).
+  const agentConfig = loadAgentConfig(env);
+  for (const w of agentConfig.warnings) logger.warn(`[shadow-core] ${w}`);
+  // The PC permission list (docs/11 D3, T17.2): read once; a corrupt or unreadable file leaves it
+  // unavailable (fail closed, nothing written) until a restart. Switching only for
+  // CORE_PC_PERMISSION_DEVICES; unset = nobody. The `shadow-pc` tools read it through the narrow view only (T62.1).
+  for (const d of cfg.pcPermissionDevices) {
+    if (!tokens.digests.has(d)) logger.warn(`[shadow-core] CORE_PC_PERMISSION_DEVICES: '${d}' has no DEVICE_TOKEN_<NAME>; ignored in practice`);
+  }
+  const pcPermissions = new PcPermissionStore({
+    dir: join(layout.stateDir, PC_DIR),
+    managers: cfg.pcPermissionDevices,
+    log: (m) => logger.warn(m),
+  });
+  await pcPermissions.load(); // the first badge count, for /health `inbox`
+  // The agent channel (T13.1) is built further down; the PC tools read it through this holder at call time.
+  const pcChannel: { current?: AgentChannel } = {};
+  // The `shadow-pc` tools (T62.1): lock and the power actions over the agent channel. Only with /agent configured;
+  // their levels are code-fixed (services.yaml cannot declare the name).
+  const pcToolService = agentConfig.config
+    ? pcService({
+        channel: () => pcChannel.current,
+        permissions: pcPermissionView(pcPermissions),
+        log: (level, m) => (level === "warn" ? logger.warn(m) : logger.info(m)),
+      })
+    : undefined;
   const policy = new PermissionPolicy(
-    deviceService ? [...cfg.services.services, deviceService.def] : cfg.services.services,
+    [...cfg.services.services, ...(deviceService ? [deviceService.def] : []), ...(pcToolService ? [pcToolService.def] : [])],
     { readOnly: cfg.readOnly },
   );
   // One hold-off for a rejected HA_CORE_TOKEN (T20.1), shared by every user of that token: the MCP client,
@@ -241,7 +269,11 @@ export async function main(): Promise<void> {
   const gateway = new McpGateway({
     // PC tools follow the PC state: hidden and refused when it cannot run them, cut off on a drop (T13.2).
     availability: pcToolAvailability(pcState),
-    sources: [...buildGatewaySources(cfg, mcpClient, memory, env, devWrites), ...(deviceService ? [deviceService.source] : [])],
+    sources: [
+      ...buildGatewaySources(cfg, mcpClient, memory, env, devWrites),
+      ...(deviceService ? [deviceService.source] : []),
+      ...(pcToolService ? [pcToolService.source] : []),
+    ],
     classifier: policy,
     devNotes: {
       recordCatalog: (service, tools, exactRules) => toolNotes.recordCatalog(service, tools, exactRules).finally(() => devTab?.changed()),
@@ -446,18 +478,6 @@ export async function main(): Promise<void> {
     ...(devWrites ? { onRaised: devNotifyForwarder(devWrites) } : {}),
   });
   await notificationCenter.refresh(); // the first unread count, for /health `inbox`
-  // The PC permission list (docs/11 D3, T17.2): read once; a corrupt or unreadable file leaves it
-  // unavailable (fail closed, nothing written) until a restart. Switching only for
-  // CORE_PC_PERMISSION_DEVICES; unset = nobody. No PC action runs yet (T17.4+).
-  for (const d of cfg.pcPermissionDevices) {
-    if (!tokens.digests.has(d)) logger.warn(`[shadow-core] CORE_PC_PERMISSION_DEVICES: '${d}' has no DEVICE_TOKEN_<NAME>; ignored in practice`);
-  }
-  const pcPermissions = new PcPermissionStore({
-    dir: join(layout.stateDir, PC_DIR),
-    managers: cfg.pcPermissionDevices,
-    log: (m) => logger.warn(m),
-  });
-  await pcPermissions.load(); // the first badge count, for /health `inbox`
   // Confirmed device names (docs/14 Decision 6, T4.4b): "Evet, hep bu" entries used by tier 0 and the
   // write gate, listed and deleted in the "Cihaz adları" panel. Independent of memory. A corrupt file is
   // quarantined (the Core starts with no confirmed names); the log carries ids and counts only.
@@ -482,9 +502,6 @@ export async function main(): Promise<void> {
   for (const w of lexicon.warnings) logger.warn(`[shadow-core] pronunciations.yaml: ${w}`);
   const pronunciations = lexicon.lexicon;
 
-  // Read before the health targets: with the agent channel on, whisper-svc / tts-svc follow the PC state (T13.3).
-  const agentConfig = loadAgentConfig(env);
-  for (const w of agentConfig.warnings) logger.warn(`[shadow-core] ${w}`);
   // Built after the vault check above so a missing vault dir reads as disabled.
   const monitor = new HealthMonitor(buildHealthTargets(cfg.services.services, env, {
       vaultDir: cfg.vaultDir,
@@ -542,6 +559,7 @@ export async function main(): Promise<void> {
         mirror: new MirrorProvider({ roots: mirrorRoots.roots }),
       })
     : undefined;
+  pcChannel.current = agentChannel;
 
   // The development Core's write link (T21.3, docs/13 §7.7): role prod only, with CORE_DEV_ROLE_DEVICES and
   // CORE_AGENT_SOURCE; writes go through this Core's own stores with origin "dev". Independent of the PC's

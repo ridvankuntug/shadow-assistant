@@ -49,6 +49,13 @@ export interface LocalTool {
   description: string;
   shape: z.ZodRawShape;
   annotations?: Record<string, unknown>;
+  /**
+   * Optional step before the gate (docs/11 D4 `prepare`, only its refusal part so far): runs after
+   * the arguments are validated and the availability check passed. A result ends the call there,
+   * without a confirmation (a refused PC permission row must never turn into a "shall I?" card);
+   * undefined goes on to the gate. A throw ends the call with the tool's "failed" text.
+   */
+  prepare?(args: Record<string, unknown>): Promise<{ text: string; isError: boolean } | undefined>;
   handler(args: Record<string, unknown>): Promise<{ text: string; isError: boolean }>;
 }
 
@@ -505,11 +512,13 @@ export class McpGateway {
     // 1) The tool must be one the gateway offers; local arguments are validated first.
     let local: LocalTool | undefined;
     let input = args ?? {};
+    let localArgs: Record<string, unknown> = {};
     if (src.kind === "local") {
       local = src.tools.find((t) => t.name === tool);
       if (!local) return this.unknownTool(service, tool, bound.turnId);
       const parsed = z.object(local.shape).safeParse(input);
       if (!parsed.success) return text(GATEWAY_MESSAGES.invalidArgs(tool, zodSummary(parsed.error)), true);
+      localArgs = parsed.data as Record<string, unknown>;
     } else {
       let known = this.cache.get(service)?.names.has(tool) ?? false;
       if (!known) {
@@ -527,6 +536,19 @@ export class McpGateway {
     // A known tool that cannot run now (PC state, T13.2): refused before any confirmation.
     const refusedBefore = this.o.availability?.unavailable(service, tool);
     if (refusedBefore) return text(refusedBefore, true);
+    // A local tool's own check before any confirmation (docs/11 D4: the PC permission row).
+    if (local?.prepare) {
+      let early: { text: string; isError: boolean } | undefined;
+      try {
+        early = await local.prepare(localArgs);
+      } catch (err) {
+        this.o.log?.("warn", `[shadow-core] gateway: prepare failed for ${service}/${tool}: ${(err as Error)?.name ?? "error"}`);
+        return text(GATEWAY_MESSAGES.failed(tool), true);
+      }
+      if (early) return text(early.text, early.isError);
+      if (signal.aborted) return text(GATEWAY_MESSAGES.cancelled, true);
+      if (!bound.isCurrent()) return text(GATEWAY_MESSAGES.noTurn, true);
+    }
 
     // 2) The Core's permission gate (confirm, cancel, read-only, tier services…).
     let decision;
