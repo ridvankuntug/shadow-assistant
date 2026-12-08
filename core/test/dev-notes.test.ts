@@ -282,10 +282,12 @@ test("turns.json: writes are coalesced and flushed; a failed write keeps the not
   await turns.flush();
   assert.equal(statSync(file).mtimeMs, mtime);
 
-  // The timer writes without a flush.
+  // The timer writes without a flush. Polled up to a generous deadline instead of one fixed
+  // sleep (T54): on a busy machine the timer, the write and a rename retry can take longer.
   const quick = new TurnNotes({ dir: join(base, `d${++n}`), now: () => T0, coalesceMs: 20 });
   await quick.record({ kind: "missing_capability", reason: "builtin", tool: "Bash" });
-  await new Promise((r) => setTimeout(r, 150));
+  const deadline = Date.now() + 5_000;
+  while (!existsSync(quick.file) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
   assert.equal(existsSync(quick.file), true);
 
   // Write failure: the target is a directory, so the rename fails. Logged, not thrown; notes kept.

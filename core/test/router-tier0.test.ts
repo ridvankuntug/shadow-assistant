@@ -384,15 +384,20 @@ describe("long input", () => {
     }
   });
 
+  // Wall-clock budget for the ReDoS guards below. Generous on purpose so a slow or busy
+  // machine does not fail them (T54): the linear code needs ~50 ms for the 100k-digit inputs
+  // (~30x headroom), while the old quadratic `(\d+)\s*%` took ~0.4 s at 20k digits, i.e.
+  // ~10 s at 100k, still well over the budget.
+  const REDOS_BUDGET_MS = 1500;
+
   test("a long digit run is normalized in linear time", () => {
-    // 50k digits: the old unbounded `(\d+)\s*%` took ~2 s here, the bounded form well under 1 ms.
-    const digits = "1".repeat(50_000);
-    for (const text of [digits, `${digits} x`, `${digits}%`, `%${digits}`, `-${digits}`, `${"1 ".repeat(10_000)}%`]) {
+    const digits = "1".repeat(100_000);
+    for (const text of [digits, `${digits} x`, `${digits}%`, `%${digits}`, `-${digits}`, `${"1 ".repeat(20_000)}%`]) {
       const start = performance.now();
       cleanTurkish(text);
       route(text);
       const ms = performance.now() - start;
-      assert.ok(ms < 500, `${text.slice(0, 20)}… (${text.length} chars) took ${ms.toFixed(0)} ms`);
+      assert.ok(ms < REDOS_BUDGET_MS, `${text.slice(0, 20)}… (${text.length} chars) took ${ms.toFixed(0)} ms`);
     }
   });
 
@@ -401,7 +406,7 @@ describe("long input", () => {
     const long = `${pad}salon ışığını aç`;
     const start = performance.now();
     assert.notEqual(route(long).tier, 0);
-    assert.ok(performance.now() - start < 500);
+    assert.ok(performance.now() - start < REDOS_BUDGET_MS);
 
     const name = "x".repeat(TIER0_MAX_CHARS - " ışığını aç".length);
     assert.equal(prepareText(`${name} ışığını aç`).folded.length, TIER0_MAX_CHARS);
