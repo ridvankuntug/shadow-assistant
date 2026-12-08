@@ -284,6 +284,7 @@ const DEV_KIND: Record<string, string> = {
   wandering: "Uzayan tur",
   tool_error: "Araç hatası",
   rule_suspended: "Askıya alınan kural",
+  unknown_name: "Bilinmeyen ad",
   ha_urgency: "Ev uyarısı aciliyet önerisi",
 };
 

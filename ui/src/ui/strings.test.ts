@@ -74,6 +74,7 @@ describe("development panel texts", () => {
     expect(devKindText("future_kind")).toBe("future_kind");
     expect(DEV_ACTION_LABEL).toEqual({ add_rule: "Kuralı ekle", ignore: "Yok say", fixed: "Düzeltildi", remove_rule: "Kaldır", accept: "Kabul" });
     expect(devKindText("ha_urgency")).toBe("Ev uyarısı aciliyet önerisi");
+    expect(devKindText("unknown_name")).toBe("Bilinmeyen ad"); // T51: the Core's tier-0 name note
     expect(devConfirmText("accept", "open")).toBeNull(); // "Kabul" asks nothing more: the suggestion is the question
   });
 
