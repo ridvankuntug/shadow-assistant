@@ -125,6 +125,86 @@ function wordRegex(alternatives: readonly string[]): RegExp {
 }
 
 // ---------------------------------------------------------------------------
+// Redaction with origin tracking
+
+/** A range of the original text that a rule hid; `url` marks URL credentials (`user:pass`, the `@` right after). */
+interface HiddenRange {
+  start: number;
+  end: number;
+  url: boolean;
+}
+
+/**
+ * Text that rules redact pass by pass (T55.3). Every character of the current
+ * text remembers the range of the original text it stands for (a marker
+ * character: the whole range its cut covered), so the e-mail rule can see
+ * which original characters the number and secret rules hid and merge its
+ * addresses with them instead of cutting across their markers.
+ */
+class Redaction {
+  /** For each character of `text`: start and end of the original range it stands for (both nondecreasing). */
+  private from: Int32Array;
+  private to: Int32Array;
+  readonly ranges: HiddenRange[] = [];
+
+  constructor(public text: string) {
+    this.from = new Int32Array(text.length);
+    this.to = new Int32Array(text.length);
+    for (let i = 0; i < text.length; i++) {
+      this.from[i] = i;
+      this.to[i] = i + 1;
+    }
+  }
+
+  /** The original range behind the current characters [start, end) (end > start). */
+  origin(start: number, end: number): [number, number] {
+    return [this.from[start]!, this.to[end - 1]!];
+  }
+
+  /** Replaces the sorted, disjoint, non-empty spans [start, end) of the current text with REDACTED. */
+  cut(spans: readonly [number, number][], url = false): number {
+    if (spans.length === 0) return 0;
+    const parts: string[] = [];
+    const length = this.text.length + spans.reduce((n, [s, e]) => n + REDACTED.length - (e - s), 0);
+    const from = new Int32Array(length);
+    const to = new Int32Array(length);
+    let last = 0;
+    let at = 0;
+    const keep = (end: number) => {
+      parts.push(this.text.slice(last, end));
+      from.set(this.from.subarray(last, end), at);
+      to.set(this.to.subarray(last, end), at);
+      at += end - last;
+    };
+    for (const [start, end] of spans) {
+      keep(start);
+      const [s, e] = this.origin(start, end);
+      this.ranges.push({ start: s, end: e, url });
+      parts.push(REDACTED);
+      from.fill(s, at, at + REDACTED.length);
+      to.fill(e, at, at + REDACTED.length);
+      at += REDACTED.length;
+      last = end;
+    }
+    keep(this.text.length);
+    this.text = parts.join("");
+    this.from = from;
+    this.to = to;
+    return spans.length;
+  }
+}
+
+/** Cuts every match of global `re` for which `span` returns a span (offsets into the current text). */
+function cutMatches(r: Redaction, re: RegExp, span: (m: RegExpMatchArray & { index: number }) => [number, number] | undefined): number {
+  const spans: [number, number][] = [];
+  for (const m of r.text.matchAll(re)) {
+    const s = span(m as RegExpMatchArray & { index: number });
+    if (s) spans.push(s);
+  }
+  return r.cut(spans);
+}
+
+// ---------------------------------------------------------------------------
 // Secrets
 
 /**
@@ -167,10 +247,9 @@ const URL_USERINFO = /[^\s/:@]+:[^\s/@]+@/y;
  * "a-a-a-…" run is quadratic. Instead every "://" is found with indexOf and
  * its scheme is scanned backwards, at most 32 characters.
  */
-function redactUrlCredentials(text: string): { text: string; count: number } {
-  let count = 0;
-  let out = "";
-  let last = 0;
+function redactUrlCredentials(r: Redaction): number {
+  const text = r.text;
+  const spans: [number, number][] = [];
   for (let at = text.indexOf("://"); at !== -1; at = text.indexOf("://", at + 3)) {
     let start = at;
     while (start > 0 && at - start < 32 && SCHEME_CHAR.test(text.charAt(start - 1))) start--;
@@ -183,11 +262,10 @@ function redactUrlCredentials(text: string): { text: string; count: number } {
     URL_USERINFO.lastIndex = userStart;
     const m = URL_USERINFO.exec(text);
     if (!m) continue;
-    out += `${text.slice(last, userStart)}${REDACTED}@`;
-    last = userStart + m[0].length;
-    count++;
+    // `user:pass` is cut; the `@` stays.
+    spans.push([userStart, userStart + m[0].length - 1]);
   }
-  return { text: out + text.slice(last), count };
+  return r.cut(spans, true);
 }
 
 /** Long base64-like run (≥ 20): only with digits and both letter cases, so words and ids are not hit. */
@@ -312,23 +390,24 @@ function trimValueEnd(original: string, start: number, end: number, quotes = fal
  * normalizeText) and how many were replaced.
  */
 export function redactSecrets(text: string): { text: string; count: number } {
-  const url = redactUrlCredentials(normalizeText(text));
-  let count = url.count;
-  let out = url.text;
+  const r = new Redaction(normalizeText(text));
+  const count = cutSecrets(r);
+  return { text: r.text, count };
+}
+
+/** The secret rules on `r` (normalized), in order; returns how many values were cut. */
+function cutSecrets(r: Redaction): number {
+  let count = redactUrlCredentials(r);
   for (const { re, keep, accept } of SECRET_PATTERNS) {
-    out = out.replace(re, (m: string, prefix: unknown) => {
-      const p = typeof prefix === "string" ? prefix : "";
-      if (accept && !accept(m, p)) return m;
-      count++;
-      return keep ? `${p}${REDACTED}` : REDACTED;
+    count += cutMatches(r, re, (m) => {
+      const p = m[1] ?? "";
+      if (accept && !accept(m[0], p)) return undefined;
+      return [m.index + (keep ? p.length : 0), m.index + m[0].length];
     });
   }
-  out = out.replace(BASE64_RUN, (m) => {
-    if (!looksRandom(m)) return m;
-    count++;
-    return REDACTED;
-  });
+  count += cutMatches(r, BASE64_RUN, (m) => (looksRandom(m[0]) ? [m.index, m.index + m[0].length] : undefined));
   // Keyword + value: find on the match form (same length as `out`), cut from `out`.
+  const out = r.text;
   const form = matchForm(out);
   const cuts: [number, number][] = [];
   const addCut = (index: number, whole: string, value: string | undefined) => {
@@ -352,11 +431,7 @@ export function redactSecrets(text: string): { text: string; count: number } {
     if (prev && start < prev[1]) prev[1] = Math.max(prev[1], end);
     else merged.push([start, end]);
   }
-  for (const [start, end] of merged.reverse()) {
-    out = `${out.slice(0, start)}${REDACTED}${out.slice(end)}`;
-    count++;
-  }
-  return { text: out, count };
+  return count + r.cut(merged);
 }
 
 /** `text` must already be normalized. */
@@ -486,9 +561,9 @@ const digitCount = (s: string) => s.replace(/\D/g, "").length;
 const EMAIL = /(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+@(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}(?![\p{L}\p{N}-])/gu;
 
 /**
- * Replaces e-mail addresses with REDACTED. Runs after redactSecrets in
- * redactForExtraction, so a URL's `user:pass@host` is already reduced to
- * `[gizli]@host` (which is no address) and keeps its own count.
+ * Replaces e-mail addresses with REDACTED (a text on its own). In
+ * redactForExtraction the addresses are merged with the number and secret
+ * rules' ranges instead (see hideEmails).
  */
 export function redactEmails(text: string): { text: string; count: number } {
   let count = 0;
@@ -501,36 +576,37 @@ export function redactEmails(text: string): { text: string; count: number } {
 
 /** Replaces IBANs, card numbers (Luhn), TC kimlik numbers and phone numbers with REDACTED. */
 export function redactPersonalNumbers(text: string): { text: string; count: number } {
-  let count = 0;
-  const sub = (re: RegExp, accept: (m: string) => boolean) => (s: string) =>
-    s.replace(re, (m) => {
-      if (!accept(m)) return m;
-      count++;
-      return REDACTED;
-    });
-  let out = normalizeText(text);
-  out = sub(IBAN_TR, () => true)(out);
-  out = out.replace(DIGIT_RUN, (run: string, offset: number, whole: string) => {
-    const spans = digitRunSpans(whole, offset, run);
-    if (spans.length === 0) return run;
-    let res = "";
-    let last = offset;
-    for (const [start, end] of spans) {
-      res += `${whole.slice(last, start)}${REDACTED}`;
-      last = end;
-      count++;
-    }
-    return res + whole.slice(last, offset + run.length);
-  });
-  out = sub(PHONE_TR, (m) => {
-    const n = digitCount(m);
-    return n >= 10 && n <= 12;
-  })(out);
-  out = sub(PHONE_INTL, (m) => {
-    const n = digitCount(m);
-    return n >= 8 && n <= 15;
-  })(out);
-  return { text: out, count };
+  const r = new Redaction(normalizeText(text));
+  const count = cutPersonalNumbers(r);
+  return { text: r.text, count };
+}
+
+/** The number rules on `r` (normalized), in order; returns how many numbers were cut. */
+function cutPersonalNumbers(r: Redaction): number {
+  const whole = (accept: (m: string) => boolean) => (m: RegExpMatchArray & { index: number }): [number, number] | undefined =>
+    accept(m[0]) ? [m.index, m.index + m[0].length] : undefined;
+  let count = cutMatches(r, IBAN_TR, whole(() => true));
+  const runs: [number, number][] = [];
+  // A loop, not push(...spans): one long run can give more spans than a call takes arguments.
+  for (const m of r.text.matchAll(DIGIT_RUN)) for (const span of digitRunSpans(r.text, m.index!, m[0])) runs.push(span);
+  count += r.cut(runs);
+  count += cutMatches(
+    r,
+    PHONE_TR,
+    whole((m) => {
+      const n = digitCount(m);
+      return n >= 10 && n <= 12;
+    }),
+  );
+  count += cutMatches(
+    r,
+    PHONE_INTL,
+    whole((m) => {
+      const n = digitCount(m);
+      return n >= 8 && n <= 15;
+    }),
+  );
+  return count;
 }
 
 // ---------------------------------------------------------------------------
@@ -1080,14 +1156,64 @@ export function redactForExtraction(text: string): { text: string; counts: Filte
     }
     kept.push(line);
   }
+  const original = kept.join("\n");
+  const r = new Redaction(original);
   // Numbers first: an IBAN or a long number must not be half-eaten by the hex rule.
-  const numbers = redactPersonalNumbers(kept.join("\n"));
-  add(counts, "personal_number", numbers.count);
-  const secrets = redactSecrets(numbers.text);
-  add(counts, "secret", secrets.count);
-  const emails = redactEmails(secrets.text);
+  add(counts, "personal_number", cutPersonalNumbers(r));
+  add(counts, "secret", cutSecrets(r));
+  const emails = hideEmails(original, r);
   add(counts, "personal_number", emails.count);
   return { text: emails.text, counts };
+}
+
+/**
+ * E-mail addresses in the extractor input (T55.3). They are found on the
+ * original text, so no number or secret rule has split them yet
+ * (`ali+905321234567@example.com`), and also on the redacted text (as before
+ * T55.3). They do not cut the other rules' markers: every hidden range (the
+ * rules' and the addresses') is merged with the ranges it overlaps, and the
+ * original text is rebuilt with one REDACTED per merged range. So an address
+ * that a number or secret falls into is hidden whole, and no character a
+ * secret rule hid can come back. A URL's `pass@host` is no address (its `@`
+ * ends a URL-credentials range): the host stays, as with the secret rule
+ * alone. An address counts when it hides a character no other rule hid.
+ */
+function hideEmails(original: string, r: Redaction): { text: string; count: number } {
+  const urlAt = new Set(r.ranges.filter((h) => h.url).map((h) => h.end));
+  const found: [number, number][] = [];
+  for (const m of original.matchAll(EMAIL)) {
+    if (!urlAt.has(m.index! + m[0].indexOf("@"))) found.push([m.index!, m.index! + m[0].length]);
+  }
+  for (const m of r.text.matchAll(EMAIL)) found.push(r.origin(m.index!, m.index! + m[0].length));
+  const hidden = r.ranges.map((h): [number, number] => [h.start, h.end]);
+  const rules = mergeRanges(hidden);
+  let count = 0;
+  let k = 0;
+  for (const [start, end] of mergeRanges(found)) {
+    // Both lists are sorted and disjoint: the only rule range that can hold
+    // [start, end) whole is the last one starting at or before `start`.
+    while (k + 1 < rules.length && rules[k + 1]![0] <= start) k++;
+    const rule = rules[k];
+    if (!rule || rule[0] > start || rule[1] < end) count++;
+  }
+  let text = "";
+  let last = 0;
+  for (const [start, end] of mergeRanges([...hidden, ...found])) {
+    text += `${original.slice(last, start)}${REDACTED}`;
+    last = end;
+  }
+  return { text: text + original.slice(last), count };
+}
+
+/** Sorts ranges and merges those that overlap (touching ranges stay apart, as separate markers did). */
+function mergeRanges(ranges: [number, number][]): [number, number][] {
+  const merged: [number, number][] = [];
+  for (const [start, end] of [...ranges].sort((a, b) => a[0] - b[0])) {
+    const prev = merged[merged.length - 1];
+    if (prev && start < prev[1]) prev[1] = Math.max(prev[1], end);
+    else merged.push([start, end]);
+  }
+  return merged;
 }
 
 export interface ExtractionTurn {

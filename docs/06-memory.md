@@ -326,6 +326,7 @@ table-driven tests.
 | Lessons (kind `lesson` only) | replaces the permission row: the text must be one of two fixed templates (T5.4) and the target must pass a sanity check; see *Behaviour lessons* | keep | reject (`permission` / `lesson`) |
 
 A rejection is logged as a count per filter, never with the text.
+On the input, an e-mail address that a number or secret match falls into is hidden whole together with that match (the ranges are merged, so no rule cuts another's marker; T55.3); a URL's `user:pass@host` keeps the secret marker and the host.
 
 ## Voice commands: "neyi hatırlıyorsun", "bunu unut"
 

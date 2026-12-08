@@ -274,6 +274,39 @@ test("e-mail addresses are redacted and rejected; handles, versions and URL cred
   }
 });
 
+test("an address that a number or secret falls into is hidden whole; no secret part leaks (T55.3)", () => {
+  const hides = (input: string, expected: string, counts: Record<string, number>, parts: string[]) => {
+    const r = redactForExtraction(input);
+    assert.equal(r.text, expected, input);
+    assert.deepEqual(r.counts, counts, input);
+    for (const p of parts) assert.ok(!r.text.includes(p), `${p} leaked from ${input}: ${r.text}`);
+  };
+  // A phone number inside the local part: no part of the address stays (review P1).
+  hides("Yaz: ali+905321234567@example.com olsun", `Yaz: ${REDACTED} olsun`, { personal_number: 2 }, ["ali", "+", "9053", "@", "example"]);
+  // A number in the domain, a hex run in the local part, a token in the local part.
+  hides("ali@05321234567.example.com yaz", `${REDACTED} yaz`, { personal_number: 2 }, ["ali", "0532", "example"]);
+  hides("0123456789abcdef0123@example.com yaz", `${REDACTED} yaz`, { secret: 1, personal_number: 1 }, ["0123", "example"]);
+  hides("token sk-abcdefghijklmnop1234@example.com", `token ${REDACTED}`, { secret: 2 }, ["sk-", "abcd", "example"]);
+  // URL credentials with "!" in the password: the e-mail rule does not cut the secret (252bcb4, reverted in d64778b).
+  hides("Bağlantı https://kullanici:Pa!ss12w0rd@example.invalid/x", `Bağlantı https://${REDACTED}@example.invalid/x`, { secret: 1 }, ["kullanici", "Pa!", "ss12", "w0rd"]);
+  hides("https://ali:05321234567@host.example.com/x", `https://${REDACTED}@host.example.com/x`, { personal_number: 1, secret: 1 }, ["ali", "0532"]);
+  // A Bearer token with "@": the token and the address around it are hidden together.
+  hides("Authorization: Bearer Zx9Qw8Er7Ty6@ab.example.com sonra", `Authorization: Bearer ${REDACTED} sonra`, { secret: 1, personal_number: 1 }, ["Zx9", "Ty6", "ab.example"]);
+  hides("Bearer Zx9Qw8Er7Ty6@ab.example.com sonra", `Bearer ${REDACTED} sonra`, { secret: 1, personal_number: 1 }, ["Zx9", "Ty6", "ab.example"]);
+  // An address next to a secret, and an address as a secret's value.
+  hides("ali@example.com şifre: Kedi1234 ve veli@example.org", `${REDACTED} şifre: ${REDACTED} ve ${REDACTED}`, { secret: 1, personal_number: 2 }, ["ali", "Kedi", "veli", "example"]);
+  hides("şifre: ali.veli@example.com", `şifre: ${REDACTED}`, { secret: 1 }, ["ali", "veli", "example"]);
+  hides("Parola=Gizli12@example.com!x", `Parola=${REDACTED}`, { secret: 1 }, ["Gizli12", "example", "!x"]);
+  // An IBAN as the local part.
+  hides("TR330006100519786457841326@example.com", REDACTED, { personal_number: 2 }, ["TR33", "1326", "example"]);
+  // Many addresses and hidden ranges stay fast (the merge is linear after sorting).
+  for (const input of [`${"a://u:".repeat(20000)}p@h.example.com`, "x+05321234567@ab.example.com 4111111111111111 ".repeat(5000), "4111111111111111 ".repeat(200000)]) {
+    const t0 = Date.now();
+    redactForExtraction(input);
+    assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms for ${input.slice(0, 8)}…`);
+  }
+});
+
 test("redactTurn drops the assistant text of a turn that used a shadow-vault tool", () => {
   const vault = redactTurn({
     user: "Notlarımda kira ne kadar yazıyor?",
