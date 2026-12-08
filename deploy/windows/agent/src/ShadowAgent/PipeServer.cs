@@ -13,8 +13,9 @@ public sealed class PipeServerOptions
     public string PipeName { get; init; } = PipeProtocol.PipeName;
 
     /// <summary>
-    /// The SID granted full access besides the console user. Default (null): the process's own
-    /// user, which for the installed service is <c>NT SERVICE\ShadowAgent</c>. Tests set
+    /// The SID granted full access besides the console user. Default (null): the pipe's owner,
+    /// which for the installed service is <c>NT SERVICE\ShadowAgent</c> (see
+    /// <see cref="PipeServer.ChooseOwner"/>), else the process's own user. Tests set
     /// another SID so the current user gets in only through the console-user entry.
     /// </summary>
     public SecurityIdentifier? ServiceSid { get; init; }
@@ -89,8 +90,27 @@ public sealed class PipeServer
         _log = log ?? throw new ArgumentNullException(nameof(log));
         _audit = audit ?? throw new ArgumentNullException(nameof(audit));
         using var self = WindowsIdentity.GetCurrent();
-        _owner = self.User ?? throw new InvalidOperationException("process token has no user SID");
+        _owner = ChooseOwner(self.User ?? throw new InvalidOperationException("process token has no user SID"), self.Groups,
+            Shadow.Pipe.ServiceSid.For(InstalledServiceCheck.DefaultServiceName));
         _service = opts.ServiceSid ?? _owner;
+    }
+
+    /// <summary>
+    /// The pipe's owner (and, unless <see cref="PipeServerOptions.ServiceSid"/> is set, the SID
+    /// granted full access): the per-service SID when the process token carries it, else the
+    /// token's user. The installed service runs as <c>NT AUTHORITY\LocalService</c> with a
+    /// restricted service SID (docs/13 §8.2), so its token user is LocalService, shared by many
+    /// other services; the service SID <c>NT SERVICE\ShadowAgent</c> is a token group with
+    /// <c>SE_GROUP_OWNER</c> (SERVICE_SID_INFO), so it can own the pipe, and the tray accepts no
+    /// other owner (<see cref="InstalledServiceCheck"/>, §8.4). Started by hand or in tests the
+    /// token has no such group and the user is used, as before.
+    /// </summary>
+    internal static SecurityIdentifier ChooseOwner(SecurityIdentifier user, IEnumerable<IdentityReference>? groups, SecurityIdentifier serviceSid)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+        ArgumentNullException.ThrowIfNull(serviceSid);
+        if (user == serviceSid) return user;
+        return groups is not null && groups.Any(g => g is SecurityIdentifier sid && sid == serviceSid) ? serviceSid : user;
     }
 
     /// <summary>Raised after the pipe was (re)created, with the console session its ACL admits (null: none). For tests and diagnostics.</summary>

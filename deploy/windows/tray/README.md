@@ -153,7 +153,7 @@ is ended at once by Ctrl+Break, while Ctrl+C stops every build cleanly.
 
 `dotnet ShadowTray.dll` (e.g. from the build folder) works too: the helper
 is then started as `dotnet ShadowTray.dll --send-ctrl-c <pid>`. The
-scheduled task uses the published `ShadowTray.exe`.
+scheduled task uses the installed `ShadowTray.exe` (see Build below).
 
 ## Settings
 
@@ -236,9 +236,15 @@ dotnet test ShadowTray.slnx
 dotnet publish src\ShadowTray\ShadowTray.csproj -c Release -o publish
 ```
 
-`publish\ShadowTray.exe` is the default the installer uses. The tray app locks
-its files while running: stop it (menu → Çıkış, or `Stop-ScheduledTask`)
-before publishing again.
+`..\install-agent.ps1` (elevated) copies `publish\` into
+`%ProgramFiles%\ShadowAssistant\releases\<version>\` next to the PC agent
+service, and `..\install-core-task.ps1` starts
+`%ProgramFiles%\ShadowAssistant\current\ShadowTray.exe` with `--repo-root` and
+`--node-path` by default: the service accepts only a tray from there on its
+pipe (docs/13 3.1, 8.4), and the installed exe cannot find the repository on
+its own. `publish\ShadowTray.exe` started by hand runs the Core, but gets no
+pipe. The tray app locks its files while running: stop it (menu → Çıkış, or
+`Stop-ScheduledTask`) before publishing or installing again.
 
 If `dotnet` on PATH is a runtime-only install without the SDK, call the SDK's
 `dotnet.exe` by its full path.

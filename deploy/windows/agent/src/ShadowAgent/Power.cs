@@ -26,8 +26,8 @@ public interface IPowerActions
 /// <summary>
 /// The real calls: <c>SetSuspendState</c> (sleep, not hibernate) and <c>InitiateShutdown</c>
 /// (power off / restart), after enabling <c>SeShutdownPrivilege</c> in the process token
-/// (install-agent.ps1 grants it to <c>NT SERVICE\ShadowAgent</c>; a granted privilege is
-/// disabled until the process enables it).
+/// (LocalService, the service account, holds it, and install-agent.ps1 also grants it to
+/// <c>NT SERVICE\ShadowAgent</c>; a held privilege is disabled until the process enables it).
 /// </summary>
 /// <remarks>
 /// <c>InitiateShutdown</c> gets <c>SHUTDOWN_FORCE_OTHERS</c>: from session 0 the signed-in console

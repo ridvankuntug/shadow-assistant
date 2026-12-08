@@ -135,6 +135,21 @@ public sealed class PipeSecurityTests(ITestOutputHelper output) : IAsyncDisposab
     // ------------------------------------------------------------------ ACL
 
     [Fact]
+    public void Owner_is_the_service_sid_when_the_token_carries_it_else_the_token_user()
+    {
+        var service = ServiceSid.For(InstalledServiceCheck.DefaultServiceName);
+        var localService = new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null);
+        var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+        // Installed: LocalService with the restricted service SID as a token group (docs/13 §8.2).
+        Assert.Equal(service, PipeServer.ChooseOwner(localService, [users, service], service));
+        // Virtual account: the service SID is the token user.
+        Assert.Equal(service, PipeServer.ChooseOwner(service, [users], service));
+        // Started by hand or in tests: no service SID, the token user as before.
+        Assert.Equal(Me, PipeServer.ChooseOwner(Me, [users], service));
+        Assert.Equal(localService, PipeServer.ChooseOwner(localService, null, service));
+    }
+
+    [Fact]
     public void Acl_holds_exactly_deny_network_service_and_console_user()
     {
         var acl = PipeAcl.Build(Me, System, Me == System ? null : Me);

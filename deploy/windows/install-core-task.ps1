@@ -20,7 +20,9 @@
     itself fails. The task has no execution time limit and ignores a second
     start while it is already running.
 
-    Build the tray app first (dotnet publish, see docs/05-deploy.md).
+    Publish the tray app first and install it with install-agent.ps1 (it copies
+    the tray next to the PC agent service under Program Files; see
+    docs/05-deploy.md).
     Administrator rights are not needed for a task that runs as the current
     user only. Nothing is registered with -WhatIf.
 
@@ -32,9 +34,14 @@
 .PARAMETER TaskPath
     Task Scheduler folder. Default: \ShadowAssistant\
 .PARAMETER TrayPath
-    ShadowTray.exe to start. Default: tray\publish\ShadowTray.exe next to this script.
+    ShadowTray.exe to start. Default: the tray install-agent.ps1 installs,
+    %ProgramFiles%\ShadowAssistant\current\ShadowTray.exe. The PC agent service
+    accepts only that tray on its pipe (docs/13 3.1, 8.4); a tray started from
+    elsewhere (e.g. tray\publish\ShadowTray.exe) runs the Core but gets no pipe.
 .PARAMETER RepoRoot
-    Repository root passed to the tray app. Default: SHADOW_REPO_ROOT, else two levels above this script.
+    Repository root passed to the tray app (--repo-root; the installed exe is not
+    under the repository, so it cannot find it on its own). Default:
+    SHADOW_REPO_ROOT, else two levels above this script.
 .PARAMETER NodePath
     node.exe passed to the tray app. Default: SHADOW_NODE_PATH, else `node` from PATH at install time.
 .PARAMETER LogDir
@@ -109,7 +116,7 @@ if (-not $NodePath) {
     if ($cmd) { $NodePath = $cmd.Source }
 }
 if ($LogDir) { $LogDir = [IO.Path]::GetFullPath($LogDir).TrimEnd('\') }
-if (-not $TrayPath) { $TrayPath = Join-Path $PSScriptRoot 'tray\publish\ShadowTray.exe' }
+if (-not $TrayPath) { $TrayPath = Join-Path $env:ProgramFiles 'ShadowAssistant\current\ShadowTray.exe' }
 $TrayPath = [IO.Path]::GetFullPath($TrayPath)
 
 if (-not $TaskPath.StartsWith('\')) { $TaskPath = '\' + $TaskPath }
@@ -126,7 +133,7 @@ if ($ShortcutOnly) {
 # Same checks the tray app makes before starting the Core.
 $problems = @()
 if (-not (Test-Path -LiteralPath $TrayPath -PathType Leaf)) {
-    $problems += "Tray app not built: $TrayPath is missing (see 'Build the tray app' in docs/05-deploy.md, or pass -TrayPath)."
+    $problems += "Tray app not installed: $TrayPath is missing (publish it and run install-agent.ps1, see docs/05-deploy.md, or pass -TrayPath)."
 }
 if (-not $NodePath) { $problems += 'node.exe not found: install Node.js 22+ or pass -NodePath / set SHADOW_NODE_PATH.' }
 elseif (-not (Test-Path -LiteralPath $NodePath -PathType Leaf)) { $problems += "NodePath does not exist: $NodePath" }

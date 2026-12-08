@@ -16,7 +16,7 @@ its own.
 | Backup | Script (optionally a daily scheduled task), your user | `deploy/backup/` |
 | wake-svc | systemd unit on the always-on Linux box, throw-away user (`DynamicUser`), LAN address only | `deploy/linux/` |
 | Core on the Pi (in progress, docs/13) | systemd unit, the account that owns the Claude login (section 7) | `deploy/linux/` |
-| PC agent service (in progress, docs/13) | Windows service `ShadowAgent`, virtual account `NT SERVICE\ShadowAgent`, no sign-in needed (section 8) | `deploy/windows/agent/`, `deploy/windows/install-agent.ps1` |
+| PC agent service (in progress, docs/13) | Windows service `ShadowAgent`, account `NT AUTHORITY\LocalService` with the service SID `NT SERVICE\ShadowAgent`, no sign-in needed (section 8) | `deploy/windows/agent/`, `deploy/windows/install-agent.ps1` |
 
 ## 1. Prerequisites
 
@@ -130,8 +130,11 @@ are signed in. Locking the screen is fine; signing out stops it.
 
 ### What runs
 
-The task starts the tray app `deploy/windows/tray/publish/ShadowTray.exe`
-([README](../deploy/windows/tray/README.md)), which:
+The task starts the tray app installed next to the PC agent service,
+`%ProgramFiles%\ShadowAssistant\current\ShadowTray.exe` (copied there from
+`deploy/windows/tray/publish/` by `install-agent.ps1`, section 8; the service
+talks only to a tray from there), with `--repo-root` and `--node-path`
+([README](../deploy/windows/tray/README.md)). It:
 
 - runs `node core/dist/index.js` from the repo root **directly**: no
   PowerShell or cmd.exe in between and no console window (the Core reads
@@ -195,10 +198,15 @@ dotnet publish src\ShadowTray\ShadowTray.csproj -c Release -o publish  # framewo
 
 Output: `deploy/windows/tray/publish/ShadowTray.exe` (git-ignored). Stop the
 tray app (menu → Çıkış) before publishing again: a running exe is locked.
+This is not the copy the task starts: `install-agent.ps1` (section 8, elevated)
+copies it with the service to `%ProgramFiles%\ShadowAssistant\releases\<version>\`.
+A tray started from `publish` runs the Core, but the PC agent service refuses
+it on its pipe.
 
 ### Install
 
-From `deploy/windows/` in a normal (non-admin) PowerShell:
+First install the tray with the service (section 8, `install-agent.ps1`). Then,
+from `deploy/windows/` in a normal (non-admin) PowerShell:
 
 ```powershell
 .\install-core-task.ps1 -WhatIf      # checks the tray exe, node, core\dist and .env; shows the task, registers nothing
@@ -1480,12 +1488,21 @@ runs the power commands (T14.3), opens the tray pipe
 `\\.\pipe\ShadowAssistant.Agent` and reports the session and tray state
 (T14.4); the tray side of the pipe comes with T16. Details of its behaviour:
 [deploy/windows/agent/README.md](../deploy/windows/agent/README.md). The PC
-Core of section 3 is unchanged. Nothing in this section has been run on a
-machine yet; the scripts were checked with `-WhatIf` only.
+Core of section 3 still runs in the tray, but the tray is now started from the
+installed copy next to the service (below). First real install: T14.8
+(2026-12-08); it moved the service from the virtual account
+`NT SERVICE\ShadowAgent` to LocalService (docs/13 8.2).
+
+**Account:** the service logs on as `NT AUTHORITY\LocalService` with the
+restricted per-service SID `NT SERVICE\ShadowAgent` in its token; "service" in
+the table below means that SID (LocalService itself is given nothing). Not the
+virtual account: Windows lets a virtual account not query the console session
+(`WTSQuerySessionInformation`: "Access is denied"), so the service could not
+tell who is signed in and opened its pipe for nobody.
 
 | Path on the PC | What | Access (inheritance off) |
 | --- | --- | --- |
-| `C:\Program Files\ShadowAssistant\releases\<version>\`, `current` | The service (`ShadowAgent.exe` and its DLLs); `current` is a directory junction, the service's image path is `current\ShadowAgent.exe` | Administrators, SYSTEM: full; Users, service: read and execute |
+| `C:\Program Files\ShadowAssistant\releases\<version>\`, `current` | The service (`ShadowAgent.exe` and its DLLs) and the tray (`ShadowTray.exe` and its DLLs) in one folder; `current` is a directory junction, the service's image path is `current\ShadowAgent.exe`, the tray's sign-in task starts `current\ShadowTray.exe`. The service accepts only a tray from here on its pipe | Administrators, SYSTEM: full; Users, service: read and execute |
 | `%ProgramData%\ShadowAssistant\agent\agent.json` | Pi LAN address and Core port | Administrators, SYSTEM: full; service: read |
 | `%ProgramData%\ShadowAssistant\agent\agent.token` | Agent token, DPAPI (LocalMachine) | Administrators, SYSTEM: full; service: read |
 | `%ProgramData%\ShadowAssistant\logs\agent.log` | Service log, 10 MB x 5 | Administrators, SYSTEM: full; service: modify; Users: read |
@@ -1502,13 +1519,18 @@ machine yet; the scripts were checked with `-WhatIf` only.
    cd deploy\windows\agent
    dotnet test ShadowAgent.slnx
    dotnet publish src\ShadowAgent -c Release -o publish
-   powershell -NoProfile -File ..\test-agent-scripts.ps1   # installer tests, no admin rights
+   cd ..\tray
+   dotnet publish src\ShadowTray\ShadowTray.csproj -c Release -o publish   # the tray is installed with the service
+   cd ..
+   powershell -NoProfile -File .\test-agent-scripts.ps1   # installer tests, no admin rights
    ```
+
+   Publish both from the same commit: the installer stops if their versions
+   differ or a file both hold (`Shadow.Pipe.dll`) is not identical.
 
 3. Check what the installer would do (no admin rights needed, changes nothing):
 
    ```powershell
-   cd ..
    .\install-agent.ps1 -PiAddress <pi-lan-ip> -PiPort <core-port> -WhatIf
    ```
 
@@ -1531,22 +1553,40 @@ machine yet; the scripts were checked with `-WhatIf` only.
    ACL is written whole (owner Administrators, nothing inherited, exactly the
    entries in the table above), read back, and the install stops on any
    difference. It copies the
-   release, creates the service (automatic start, `NT SERVICE\ShadowAgent`,
+   release (service and tray, from `agent\publish` and `tray\publish`;
+   `-TrayPublishDir` for another folder, `-NoTray` for the service alone),
+   creates the service (automatic start, `NT AUTHORITY\LocalService`,
    `sc privs` SeShutdownPrivilege + SeChangeNotifyPrivilege, `sc sidtype
    restricted`, restart after 5 s / 10 s / 60 s with the counter reset after a
-   day), grants the account right SeShutdownPrivilege, sets the folder ACLs,
-   writes `agent.json` and the encrypted token, registers the event source and
-   starts the service.
+   day), grants the account right SeShutdownPrivilege to the service SID, sets
+   the folder ACLs, writes `agent.json` and the encrypted token, registers the
+   event source and starts the service. An existing service under the virtual
+   account is switched to LocalService (it says so).
 
-5. Check: `Get-Content $env:ProgramData\ShadowAssistant\logs\agent.log -Tail 20`
+5. **[USER ACTION]** Point the tray's sign-in task at the installed tray (normal
+   PowerShell, not elevated; section 3 "Install"):
+
+   ```powershell
+   .\install-core-task.ps1 -Force
+   ```
+
+   Its default tray is now `%ProgramFiles%\ShadowAssistant\current\ShadowTray.exe`,
+   started with `--repo-root <repo>` and `--node-path <node>` (the installed exe
+   is not under the repository, so it cannot find the repository on its own).
+
+6. Check: `Get-Content $env:ProgramData\ShadowAssistant\logs\agent.log -Tail 20`
    shows `agent channel connected to ws://<pi-lan-ip>:<core-port>/agent (role
-   prod, ...)`; on the Pi the Core logs `agent connected`.
+   prod, ...)` and the pipe listening for the console user; on the Pi the Core
+   logs `agent connected`.
 
 A later run of `install-agent.ps1` (new publish) stops the service (it says
 goodbye to the Core), copies the new version beside the old one, switches
 `current` and starts it again; `agent.json` and the token are kept unless
 `-PiAddress` / `-SetToken` are given. A version already installed is not
-copied again (`-Force` overwrites it).
+copied again (`-Force` overwrites it; exit the tray first, a running exe
+cannot be deleted). A version installed before the tray was part of the
+release has no `ShadowTray.exe`: the installer then stops and asks for
+`-Force`.
 
 ### Change the address or the token
 
@@ -1568,3 +1608,6 @@ service then tries again every 5 minutes only.
 
 Without switches it removes the service, the account right and the event
 source, and keeps the files, the settings, the token and the logs.
+`-RemoveFiles` also removes the installed tray: exit it first and remove or
+re-point its sign-in task (`uninstall-core-task.ps1`, or
+`install-core-task.ps1 -Force -TrayPath <exe>`).

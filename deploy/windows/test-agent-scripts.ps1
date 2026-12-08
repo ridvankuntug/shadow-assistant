@@ -209,14 +209,63 @@ Test 'token: a short piped token is refused without the value' {
     catch { Assert ($_.Exception.Message -notmatch 'short-secret|not refused') $_.Exception.Message }
 }
 
+# ------------------------------------------------------------------ service + tray publish folders
+
+function New-TempDir {
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ('shadow-agent-test-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $dir | Out-Null
+    return $dir
+}
+
+Test 'publish clash: a shared file must be identical, other files may differ' {
+    $svc = New-TempDir; $tray = New-TempDir
+    try {
+        [IO.File]::WriteAllBytes((Join-Path $svc 'Shadow.Pipe.dll'), [byte[]](1, 2, 3))
+        [IO.File]::WriteAllBytes((Join-Path $tray 'Shadow.Pipe.dll'), [byte[]](1, 2, 3))
+        [IO.File]::WriteAllBytes((Join-Path $svc 'ShadowAgent.dll'), [byte[]](9))
+        [IO.File]::WriteAllBytes((Join-Path $tray 'ShadowTray.dll'), [byte[]](8))
+        Assert ($null -eq (Get-PublishClash $svc $tray)) "identical shared file refused: $(Get-PublishClash $svc $tray)"
+        [IO.File]::WriteAllBytes((Join-Path $tray 'Shadow.Pipe.dll'), [byte[]](1, 2, 4))
+        Assert ((Get-PublishClash $svc $tray) -like 'Shadow.Pipe.dll differs*') 'different shared file accepted'
+        New-Item -ItemType Directory -Path (Join-Path $svc 'sub'), (Join-Path $tray 'sub') | Out-Null
+        [IO.File]::WriteAllBytes((Join-Path $tray 'Shadow.Pipe.dll'), [byte[]](1, 2, 3))
+        [IO.File]::WriteAllBytes((Join-Path $svc 'sub\x.txt'), [byte[]](1))
+        [IO.File]::WriteAllBytes((Join-Path $tray 'sub\x.txt'), [byte[]](2))
+        Assert ((Get-PublishClash $svc $tray) -like 'sub\x.txt differs*') 'different file in a subfolder accepted'
+    }
+    finally { Remove-Item -LiteralPath $svc, $tray -Recurse -Force }
+}
+
+Test 'service account: LocalService logon, ACLs and the LSA right on the service SID' {
+    Assert ($ServiceAccount -eq 'NT AUTHORITY\LocalService') "account $ServiceAccount"
+    Assert ($ServiceSidName -eq 'NT SERVICE\ShadowAgent') "service SID name $ServiceSidName"
+    Assert ($svcSid -like 'S-1-5-80-*') "service SID $svcSid"
+}
+
 $installer = Join-Path $PSScriptRoot 'install-agent.ps1'
+$uninstaller = Join-Path $PSScriptRoot 'uninstall-agent.ps1'
 $publish = Join-Path $PSScriptRoot 'agent\publish'
-$canRunInstaller = Test-Path -LiteralPath (Join-Path $publish 'ShadowAgent.dll')
+$trayPublish = Join-Path $PSScriptRoot 'tray\publish'
+$canRunInstaller = (Test-Path -LiteralPath (Join-Path $publish 'ShadowAgent.dll')) -and (Test-Path -LiteralPath (Join-Path $trayPublish 'ShadowTray.dll'))
 
 # Everything the installer writes on any stream, or the error it stops with, as text.
 function Invoke-Installer([scriptblock] $Call) {
     $out = try { & $Call *>&1 | Out-String } catch { "ERROR: $($_.Exception.Message)" }
     return $out
+}
+
+# The -WhatIf plan ("What if: ..." lines) of a script run in a child process of the same
+# PowerShell: those lines go to the host, which in this process no redirection captures.
+function Invoke-Plan([string] $Script, [string[]] $Arguments) {
+    $exe = (Get-Process -Id $PID).Path
+    $out = & $exe -NoProfile -NonInteractive -File $Script @Arguments 2>&1 | Out-String
+    return "$out`nEXIT $LASTEXITCODE"
+}
+
+# One plan line names both the operation and the target. Literal text, any order: the
+# "What if" sentence around them is localised (PowerShell 7 on a non-English Windows).
+function Test-PlanLine([string] $Plan, [string] $Operation, [string] $Target) {
+    return [bool](@($Plan -split "`n" | Where-Object { $_.Contains($Operation) -and $_.Contains($Target) }).Count)
 }
 
 Test 'installer: piped token without -TokenFromStdin is refused and not quoted' {
@@ -237,16 +286,69 @@ Test 'installer: -TokenFromStdin with nothing piped is refused' {
 }
 
 if ($canRunInstaller) {
-    Test 'installer: piped token with -TokenFromStdin -WhatIf -Verbose runs and never prints it' {
-        $out = Invoke-Installer { @($token, 'ignored') | & $installer -TokenFromStdin -SetToken -PiAddress 192.0.2.10 -PiPort 8700 -WhatIf -Verbose }
-        Assert ($out -match 'Dry run') $out
-        Assert ($out -notmatch 'ERROR:') $out
-        Assert ($out -notmatch [regex]::Escape($token)) 'token in output'
-        Assert ($out -match 'ProgramData|ShadowAssistant\\agent') 'no data path in the plan'
+    # A temporary install root, so an installation on this machine does not change the plan.
+    $root = New-TempDir
+    try {
+        Test 'installer: piped token with -TokenFromStdin -WhatIf -Verbose runs and never prints it' {
+            $out = Invoke-Installer { @($token, 'ignored') | & $installer -TokenFromStdin -SetToken -PiAddress 192.0.2.10 -PiPort 8700 -InstallRoot $root -WhatIf -Verbose }
+            Assert ($out -match 'Dry run') $out
+            Assert ($out -notmatch 'ERROR:') $out
+            Assert ($out -notmatch [regex]::Escape($token)) 'token in output'
+            Assert ($out -match 'ProgramData|ShadowAssistant\\agent') 'no data path in the plan'
+        }
+
+        Test 'installer -WhatIf: LocalService logon with an empty password, LSA right to the service SID, tray copied' {
+            $out = Invoke-Plan $installer @('-PiAddress', '192.0.2.10', '-PiPort', '8700', '-InstallRoot', $root, '-WhatIf', '-NoStart')
+            Assert ($out -match 'EXIT 0\s*$') $out
+            Assert ($out -match 'sc\.exe (create|config) ShadowAgent .*obj= "NT AUTHORITY\\LocalService" password= ""') "no LocalService logon: $out"
+            Assert ($out -notmatch 'obj= "NT SERVICE') 'virtual account still in the plan'
+            Assert ($out -match 'sc\.exe sidtype ShadowAgent restricted') 'no restricted service SID'
+            Assert ($out -match 'sc\.exe privs ShadowAgent SeShutdownPrivilege/SeChangeNotifyPrivilege') 'privileges changed'
+            Assert (Test-PlanLine $out 'Grant account right SeShutdownPrivilege (LSA)' '"NT SERVICE\ShadowAgent"') 'LSA right not on the service SID'
+            Assert ($out -match 'Copy the tray') 'tray not copied'
+            Assert ($out -match [regex]::Escape((Join-Path $root 'current\ShadowTray.exe'))) 'installed tray path not shown'
+        }
+
+        Test 'installer -WhatIf -NoTray: no tray copy' {
+            $out = Invoke-Plan $installer @('-PiAddress', '192.0.2.10', '-PiPort', '8700', '-InstallRoot', $root, '-NoTray', '-WhatIf', '-NoStart')
+            Assert ($out -match 'EXIT 0\s*$') $out
+            Assert ($out -match 'Copy .*agent\\publish') "service not copied: $out"
+            Assert ($out -notmatch 'Copy the tray') 'tray copied with -NoTray'
+        }
+
+        Test 'installer: a missing tray publish, a tray of another version, a release without the tray are refused' {
+            $empty = New-TempDir
+            $other = New-TempDir
+            try {
+                $out = Invoke-Installer { & $installer -PiAddress 192.0.2.10 -PiPort 8700 -InstallRoot $root -TrayPublishDir $empty -WhatIf -NoStart }
+                Assert ($out -match 'ERROR: Tray not published') $out
+                # The tray publish with a ShadowTray.dll that has no product version.
+                Copy-Item -Path (Join-Path $trayPublish '*') -Destination $other -Recurse
+                Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'agent-common.ps1') -Destination (Join-Path $other 'ShadowTray.dll') -Force
+                $out = Invoke-Installer { & $installer -PiAddress 192.0.2.10 -PiPort 8700 -InstallRoot $root -TrayPublishDir $other -WhatIf -NoStart }
+                Assert ($out -match "ERROR: Tray version '' .* is not the service version") $out
+
+                $version = (Get-Item -LiteralPath (Join-Path $publish 'ShadowAgent.dll')).VersionInfo.ProductVersion.Trim()
+                New-Item -ItemType Directory -Path (Join-Path $root "releases\$version") -Force | Out-Null
+                $out = Invoke-Installer { & $installer -PiAddress 192.0.2.10 -PiPort 8700 -InstallRoot $root -WhatIf -NoStart }
+                Assert ($out -match 'ERROR: Release .* is installed without the tray') $out
+                $out = Invoke-Plan $installer @('-PiAddress', '192.0.2.10', '-PiPort', '8700', '-InstallRoot', $root, '-Force', '-WhatIf', '-NoStart')
+                Assert ($out -match 'EXIT 0\s*$') $out
+                Assert ($out -match 'Copy the tray') 'tray not copied with -Force'
+            }
+            finally { Remove-Item -LiteralPath $empty, $other -Recurse -Force }
+        }
     }
+    finally { Remove-Item -LiteralPath $root -Recurse -Force }
 }
 else {
-    Write-Output "skip installer -WhatIf run: $publish has no published service (dotnet publish src\ShadowAgent -c Release -o publish)"
+    Write-Output "skip installer -WhatIf runs: $publish or $trayPublish is not published (dotnet publish src\ShadowAgent -c Release -o publish; dotnet publish src\ShadowTray\ShadowTray.csproj -c Release -o publish)"
+}
+
+Test 'uninstaller -WhatIf: the LSA right is removed from the service SID' {
+    $out = Invoke-Plan $uninstaller @('-WhatIf')
+    Assert ($out -match 'EXIT 0\s*$') $out
+    Assert (Test-PlanLine $out 'Remove account right SeShutdownPrivilege (LSA)' '"NT SERVICE\ShadowAgent"') $out
 }
 
 if ($script:failed) { Write-Output "$script:failed test(s) failed"; exit 1 }

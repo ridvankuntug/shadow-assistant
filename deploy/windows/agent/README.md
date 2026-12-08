@@ -14,6 +14,16 @@ and T14.6 (the service side of the mirror). The service opens the pipe
 at start. Not yet: `core_status` to the tray, speech forwarding; the tray's
 mirror writer is T16.3.
 
+**Account** (docs/13 8.2): `NT AUTHORITY\LocalService` with the restricted
+service SID `NT SERVICE\ShadowAgent` in its token. Every grant (file ACLs, the
+LSA right `SeShutdownPrivilege`, the pipe) is to the service SID, never to
+LocalService. Not the virtual account `NT SERVICE\ShadowAgent` any more: the
+first install (T14.8) showed that a virtual account may not query the console
+session (`WTSQuerySessionInformation`: "Access is denied"), so the service
+never knew who was signed in and opened the pipe for nobody. The installer
+also copies the tray (`..\tray\publish`) into the service's release folder:
+the service accepts only a tray from there.
+
 ## Layout
 
 | Path | What |
@@ -226,13 +236,17 @@ token) and checks hello -> welcome, ping -> pong, `agent_bye`, a wrong token
   process holds the name, the service does not join its pipe; it logs and
   tries again every 5 s). Between two clients the instance is disconnected
   and reused, so the name stays held.
-- **ACL** (`PipeAcl`), protected, owner the service: deny NETWORK; service SID
-  full; the active console user read/write (no `CreateNewInstance`); nobody
+- **ACL** (`PipeAcl`), protected, owner the service SID (`PipeServer.ChooseOwner`:
+  the service SID when the token carries it, as a group with `SE_GROUP_OWNER`
+  under LocalService; else the token user, e.g. started by hand or in tests):
+  deny NETWORK; service SID full; the active console user read/write (no `CreateNewInstance`); nobody
   else. With no user at the console only the service is in it.
 - **Console user** (`IConsoleSessionSource`, `WtsConsoleSessionSource`):
   `WTSGetActiveConsoleSessionId`, the session must be active, its user and
   domain names are looked up to a SID (`WTSQueryUserToken` would need
-  `SeTcbPrivilege`). The server compares it every 5 s with the user its ACL
+  `SeTcbPrivilege`; `WTSQuerySessionInformation` needs the session's "query
+  information" permission, which LocalService has and a virtual account has
+  not). The server compares it every 5 s with the user its ACL
   was built for; on a change (sign-out, user switch; a lock is no change) it
   closes the connection and creates the pipe again.
   `PipeServer.NotifyConsoleChanged()` does the same at once (for the session
@@ -274,20 +288,25 @@ token) and checks hello -> welcome, ping -> pong, `agent_bye`, a wrong token
 ## Not verified
 
 - The power calls as the service account (`SeShutdownPrivilege` under a
-  restricted SID), and `SetSuspendState` on a Modern Standby (S0) machine,
+  restricted SID; LocalService holds it by default, the installer also grants
+  it to the service SID; the T14.8 power test decides), and `SetSuspendState` on a Modern Standby (S0) machine,
   where it can fail or hibernate instead; the `done` is sent before the call.
 - Session notifications through `SessionAwareServiceLifetime` (only the
   reaction to them is tested, with `SessionEvents`).
 
-- The service has not been installed on a machine yet: `install-agent.ps1` and
-  `uninstall-agent.ps1` were only run with `-WhatIf`.
+- The first install (T14.8, 2026-12-08) is in progress: under the virtual
+  account the console user could not be read; LocalService was then set by
+  hand and the Pi connection came up. The installer's LocalService path, the
+  installed tray and the pipe owned by the service SID under LocalService are
+  not yet run as installed (scripts checked with `-WhatIf`).
 - That the restricted service SID may write to the Application event log; if
   not, the service notes it once in `agent.log` and audit entries stay in the
   file.
 - That the SCM, `sc sidtype restricted` and the image path behave as expected
   with the `current` junction (docs/13 6.4 "Not verified").
-- The pipe checks as the real service account: that `NT SERVICE\ShadowAgent`
-  can query the console session's user name, look it up and read an
+- The pipe checks as the real service account: that LocalService with the
+  service SID can query the console session's user name (it did in T14.8),
+  look it up and read an
   identification-level client token, and that the image lookup without a
   process handle works from that account (the tests run as the signed-in
   user).

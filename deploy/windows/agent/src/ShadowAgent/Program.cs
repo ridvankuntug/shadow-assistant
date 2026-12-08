@@ -5,7 +5,7 @@ using Microsoft.Extensions.Logging;
 using ShadowAgent;
 
 // ShadowAgent: the PC system service (docs/13 §1, §3, §8; T14.2-T14.5). Runs as the Windows service
-// "ShadowAgent" (NT SERVICE\ShadowAgent, install-agent.ps1); started by hand it runs in the
+// "ShadowAgent" (LocalService with the service SID NT SERVICE\ShadowAgent, install-agent.ps1); started by hand it runs in the
 // console with the same code, e.g. `ShadowAgent.exe --data-dir C:\tmp\agent-test` against a
 // folder holding agent\agent.json and agent\agent.token.
 

@@ -8,12 +8,16 @@
 
     Always:
       - stops the service (it sends agent_bye "stopping" to the Core) and deletes it;
-      - removes the account right SeShutdownPrivilege from NT SERVICE\ShadowAgent;
+      - removes the account right SeShutdownPrivilege from the service SID
+        NT SERVICE\ShadowAgent (the logon account, NT AUTHORITY\LocalService, was given
+        nothing and is left alone);
       - removes the event log source "ShadowAgent" (past entries stay in the log).
     Only when asked:
-      -RemoveFiles  the "current" junction and releases\ under Program Files\ShadowAssistant
-                    (the folder itself is kept while anything else is in it: later releases
-                    also hold the tray and the updater);
+      -RemoveFiles  the "current" junction and releases\ under Program Files\ShadowAssistant,
+                    the installed tray included: exit the tray first (a running exe cannot
+                    be deleted) and point its sign-in task elsewhere or remove it
+                    (uninstall-core-task.ps1). The folder itself is kept while anything else
+                    is in it (later releases also hold the updater);
       -RemoveData   %ProgramData%\ShadowAssistant\agent\ (agent.json and the token);
       -RemoveLogs   %ProgramData%\ShadowAssistant\logs\.
 
@@ -64,7 +68,7 @@ else {
     if (-not $dryRun) { Write-Output "Deleted service $ServiceName." }
 }
 
-if ($PSCmdlet.ShouldProcess($ServiceAccount, 'Remove account right SeShutdownPrivilege (LSA)')) {
+if ($PSCmdlet.ShouldProcess($ServiceSidName, 'Remove account right SeShutdownPrivilege (LSA)')) {
     Set-AccountRight -Sid (Get-ServiceSid $ServiceName) -Right 'SeShutdownPrivilege'
 }
 if ($PSCmdlet.ShouldProcess("Application log, source $ServiceName", 'Remove event log source')) {

@@ -35,8 +35,12 @@ public interface IConsoleSessionSource
 /// </summary>
 /// <remarks>
 /// Not <c>WTSQueryUserToken</c>: it needs <c>SeTcbPrivilege</c>, which the service account does
-/// not have (docs/13 §8.2). Querying a session's user name needs no privilege. A locked session
-/// is still active with the same user, so a lock is not a change (§3.1).
+/// not have (docs/13 §8.2). <c>WTSQuerySessionInformation</c> needs no privilege, but it needs
+/// the "query information" permission on the session, which Windows gives LocalService and not
+/// a virtual account: as <c>NT SERVICE\ShadowAgent</c> every query failed with "Access is denied"
+/// and the console user stayed unknown (T14.8). That is why the service runs as
+/// <c>NT AUTHORITY\LocalService</c> with the restricted service SID (§8.2). A locked session is
+/// still active with the same user, so a lock is not a change (§3.1).
 /// </remarks>
 [SupportedOSPlatform("windows")]
 public sealed class WtsConsoleSessionSource(ILogger<WtsConsoleSessionSource> log) : IConsoleSessionSource

@@ -11,17 +11,27 @@
       1. Read the version of the published service (ShadowAgent.dll product version,
          built from the repo-root VERSION) and stop a running ShadowAgent (it sends
          agent_bye "stopping" to the Core).
-      2. Copy the publish folder to
-         C:\Program Files\ShadowAssistant\releases\<version>\ and point the
-         "current" directory junction at it.
-      3. Create or update the service: automatic start, virtual account
-         NT SERVICE\ShadowAgent, image path ...\current\ShadowAgent.exe; required
-         privileges SeShutdownPrivilege + SeChangeNotifyPrivilege only (sc privs);
-         restricted service SID (sc sidtype restricted); recovery restart after
-         5 s / 10 s / 60 s, counter reset after one day, also on a non-crash failure
-         (sc failure + sc failureflag).
-      4. Grant the account right SeShutdownPrivilege to NT SERVICE\ShadowAgent
-         (LSA, LsaAddAccountRights).
+      2. Copy the service's publish folder and the tray's publish folder (both into
+         the same folder: the service accepts only a tray next to itself, docs/13
+         3.1 and 8.4) to C:\Program Files\ShadowAssistant\releases\<version>\ and
+         point the "current" directory junction at it. Both must be the same
+         version, and a file both publish folders hold (Shadow.Pipe.dll) must be
+         identical; otherwise the install stops before changing anything.
+      3. Create or update the service: automatic start, account
+         NT AUTHORITY\LocalService (an existing install under the earlier virtual
+         account NT SERVICE\ShadowAgent is switched over), image path
+         ...\current\ShadowAgent.exe; required privileges SeShutdownPrivilege +
+         SeChangeNotifyPrivilege only (sc privs); restricted service SID
+         NT SERVICE\ShadowAgent (sc sidtype restricted), which every ACL below is
+         given; recovery restart after 5 s / 10 s / 60 s, counter reset after one
+         day, also on a non-crash failure (sc failure + sc failureflag).
+         LocalService, not the virtual account: a virtual account gets no
+         permission to query the console session (WTSQuerySessionInformation:
+         "Access is denied"), so the service could not tell who is signed in
+         (docs/13 8.2).
+      4. Grant the account right SeShutdownPrivilege to the service SID
+         NT SERVICE\ShadowAgent (LSA, LsaAddAccountRights). Nothing is granted to
+         LocalService itself.
       5. Folders and ACLs (docs/13 8.3), each written whole: owner Administrators,
          inheritance from the parent disabled, exactly these entries and no other
          (read back and checked; the install stops on any difference):
@@ -41,7 +51,9 @@
       8. Register the event log source "ShadowAgent" (Application log).
       9. Start the service (not with -NoStart).
 
-    Not done here (later tasks): the updater task and health.json (6.4), the tray.
+    Not done here (later tasks): the updater task and health.json (6.4). The tray's
+    sign-in task is install-core-task.ps1 (run it again after this script; by default
+    it starts the tray installed here).
 
 .PARAMETER PiAddress
     The Pi's IPv4 LAN address (never the Tailscale name, docs/13 1.1). Required on
@@ -51,6 +63,11 @@
 .PARAMETER PublishDir
     Output of `dotnet publish src\ShadowAgent -c Release -o publish` in
     deploy\windows\agent. Default: agent\publish next to this script.
+.PARAMETER TrayPublishDir
+    Output of `dotnet publish src\ShadowTray\ShadowTray.csproj -c Release -o publish`
+    in deploy\windows\tray. Default: tray\publish next to this script.
+.PARAMETER NoTray
+    Install the service without the tray (the service then refuses every tray).
 .PARAMETER InstallRoot
     Default: C:\Program Files\ShadowAssistant.
     The data folder is always %ProgramData%\ShadowAssistant (the service's
@@ -71,7 +88,8 @@
     Ask for a new token even if agent.token exists.
 .PARAMETER Force
     Overwrite an existing releases\<version> folder (by default an installed
-    version's files are kept, so a re-run only reconfigures).
+    version's files are kept, so a re-run only reconfigures). Exit a tray running
+    from that folder first (tray menu: Cikis): a running exe cannot be deleted.
 .PARAMETER NoStart
     Do not start the service at the end.
 
@@ -89,6 +107,8 @@ param(
     [string] $PiAddress,
     [ValidateRange(1, 65535)] [int] $PiPort,
     [string] $PublishDir,
+    [string] $TrayPublishDir,
+    [switch] $NoTray,
     [string] $InstallRoot,
     [string] $TokenFile,
     [switch] $TokenFromStdin,
@@ -145,6 +165,25 @@ if (-not $version -or $version -notmatch '^\d+\.\d+(\.\d+)?$') {
     throw "Cannot read a release version (X.Y or X.Y.Z) from $dll (got '$version')."
 }
 
+# The tray goes into the same release folder: the service accepts only a tray next to itself
+# (InstalledTrayImageCheck), i.e. under Program Files, which only administrators can write.
+if (-not $NoTray) {
+    if (-not $TrayPublishDir) { $TrayPublishDir = Join-Path $PSScriptRoot 'tray\publish' }
+    $TrayPublishDir = [IO.Path]::GetFullPath($TrayPublishDir)
+    $trayExe = Join-Path $TrayPublishDir 'ShadowTray.exe'
+    $trayDll = Join-Path $TrayPublishDir 'ShadowTray.dll'
+    if (-not (Test-Path -LiteralPath $trayExe -PathType Leaf) -or -not (Test-Path -LiteralPath $trayDll -PathType Leaf)) {
+        throw "Tray not published: $trayExe is missing. In deploy\windows\tray run: dotnet publish src\ShadowTray\ShadowTray.csproj -c Release -o publish (or add -NoTray)"
+    }
+    $trayVersion = (Get-Item -LiteralPath $trayDll).VersionInfo.ProductVersion
+    if ($trayVersion) { $trayVersion = $trayVersion.Trim() }
+    if ($trayVersion -ne $version) {
+        throw "Tray version '$trayVersion' ($trayDll) is not the service version '$version': publish both from the same commit (and the same -p:ShadowVersion)."
+    }
+    $clash = Get-PublishClash $PublishDir $TrayPublishDir
+    if ($clash) { throw "$clash Publish the service and the tray from the same commit." }
+}
+
 $releases = Join-Path $InstallRoot 'releases'
 $release = Join-Path $releases $version
 $current = Join-Path $InstallRoot 'current'
@@ -158,13 +197,27 @@ $serviceSid = Get-ServiceSid $ServiceName
 if (-not $PiAddress -and -not (Test-Path -LiteralPath $settingsFile -PathType Leaf)) {
     throw "First install: -PiAddress and -PiPort are required ($settingsFile does not exist)."
 }
-$tokenExists = Test-Path -LiteralPath $tokenPath -PathType Leaf
+if (-not $NoTray -and -not $Force -and (Test-Path -LiteralPath $release) -and
+    -not (Test-Path -LiteralPath (Join-Path $release 'ShadowTray.exe') -PathType Leaf)) {
+    throw "Release $version is installed without the tray ($release has no ShadowTray.exe): add -Force to copy it again with the tray (exit a running tray first)."
+}
+# Without elevation (only -WhatIf gets here so) the agent folder of an installed machine is not
+# listable (8.3 ACL): the dry run then plans as if there were no token instead of stopping.
+# (Test-Path writes False before the error, so its output is not used on that path.)
+$tokenExists = $false
+try { $tokenExists = [bool](Test-Path -LiteralPath $tokenPath -PathType Leaf) }
+catch [UnauthorizedAccessException] {
+    if (-not $dryRun) { throw }
+    $tokenExists = $false
+    Write-Warning "$tokenPath not readable without elevation; planned as missing."
+}
 $wantToken = $SetToken -or $TokenFile -or $TokenFromStdin -or -not $tokenExists
 
 Write-Output "Version      : $version"
 Write-Output "Release      : $release"
 Write-Output "Image path   : $imagePath"
-Write-Output "Account      : $ServiceAccount ($serviceSid)"
+Write-Output "Account      : $ServiceAccount, service SID $ServiceSidName ($serviceSid)"
+Write-Output "Tray         : $(if ($NoTray) { 'not installed (-NoTray)' } else { "$TrayPublishDir -> $(Join-Path $current 'ShadowTray.exe')" })"
 Write-Output "Settings     : $settingsFile$(if ($PiAddress) { " (pi $PiAddress`:$PiPort)" } else { ' (kept)' })"
 Write-Output "Token        : $tokenPath$(if ($wantToken) { ' (new, DPAPI LocalMachine)' } else { ' (kept)' })"
 Write-Output "Logs         : $logDir"
@@ -204,6 +257,10 @@ try {
     if ($copy -and $PSCmdlet.ShouldProcess($release, "Copy $PublishDir")) {
         Copy-Item -LiteralPath $PublishDir -Destination $release -Recurse
     }
+    # Files both hold were checked identical above, so the overwrite changes nothing.
+    if ($copy -and -not $NoTray -and $PSCmdlet.ShouldProcess($release, "Copy the tray $TrayPublishDir")) {
+        Copy-Item -Path (Join-Path $TrayPublishDir '*') -Destination $release -Recurse -Force
+    }
     if ($PSCmdlet.ShouldProcess($current, "Point junction at $release")) {
         Remove-Junction $current
         New-Item -ItemType Junction -Path $current -Target $release | Out-Null
@@ -211,11 +268,18 @@ try {
 
     # -------------------------------------------------------------- 3. service
     $binPath = "`"$imagePath`""
+    # LocalService has no password; sc takes it as an empty one.
+    $logon = @('obj=', $ServiceAccount, 'password=', '')
     if ($svc) {
-        Invoke-Sc @('config', $ServiceName, 'binPath=', $binPath, 'start=', 'auto', 'obj=', $ServiceAccount, 'DisplayName=', $DisplayName)
+        # The logon account as the SCM stores it (registry, not CIM: importing CimCmdlets under
+        # -WhatIf prints a line per alias it would set).
+        $key = Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName" -ErrorAction SilentlyContinue
+        $was = if ($key -and $key.PSObject.Properties['ObjectName']) { $key.ObjectName } else { $null }
+        if ($was -and $was -ne $ServiceAccount) { Write-Output "Account change: $was -> $ServiceAccount (docs/13 8.2)." }
+        Invoke-Sc (@('config', $ServiceName, 'binPath=', $binPath, 'start=', 'auto') + $logon + @('DisplayName=', $DisplayName))
     }
     else {
-        Invoke-Sc @('create', $ServiceName, 'binPath=', $binPath, 'start=', 'auto', 'obj=', $ServiceAccount, 'DisplayName=', $DisplayName)
+        Invoke-Sc (@('create', $ServiceName, 'binPath=', $binPath, 'start=', 'auto') + $logon + @('DisplayName=', $DisplayName))
     }
     Invoke-Sc @('description', $ServiceName, 'Shadow Assistant PC agent: the PC side of the agent channel to the Pi (docs/13).')
     Invoke-Sc @('privs', $ServiceName, 'SeShutdownPrivilege/SeChangeNotifyPrivilege')
@@ -224,7 +288,7 @@ try {
     Invoke-Sc @('failureflag', $ServiceName, '1')
 
     # -------------------------------------------------------------- 4. LSA right
-    if ($PSCmdlet.ShouldProcess($ServiceAccount, 'Grant account right SeShutdownPrivilege (LSA)')) {
+    if ($PSCmdlet.ShouldProcess($ServiceSidName, 'Grant account right SeShutdownPrivilege (LSA)')) {
         Set-AccountRight -Sid $serviceSid -Right 'SeShutdownPrivilege' -Grant
     }
 

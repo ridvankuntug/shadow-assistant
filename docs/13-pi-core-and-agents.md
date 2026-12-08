@@ -69,7 +69,9 @@ the user's vault copy. This document fixes the contracts between the parts:
   LAN** with its own certificate, trusted once on the PC (section 4).
 - **Q2 (2026-11-27):** `/agent` stays plain `ws://` on the LAN.
 - **Q3 (2026-11-27):** the service runs as a virtual service account, built
-  with care (section 8).
+  with care (section 8). Changed 2026-12-08 (T14.8): LocalService with the
+  restricted service SID, because a virtual account may not query the console
+  session (8.2).
 - **Q4 (2026-11-27):** Pi deploy files live in `deploy/linux/`.
 - **Q5 (2026-11-27):** the service and the tray get a CI release and an updater
   on the PC, like Android and the Core (section 6.4).
@@ -148,7 +150,7 @@ Checked in the code on 2026-11-27.
  PC service ──ws:// LAN /agent─────────────►┘     /agent (LAN, PC address only)
                                                 data dir, vault clone, backups
  PC ─────────────────────────────────────────────────────────────────────────
-  service (session-less Windows service, virtual account)
+  service (session-less Windows service, LocalService + service SID)
     ├─ power commands (itself)
     ├─ whisper-svc / tts-svc on 127.0.0.1 (http_request forwarder)
     └─ named pipe ──► tray (signed-in user; no token)
@@ -509,10 +511,14 @@ keeps the model from offering what cannot run (T13.2).
   token (by impersonating the pipe client) must belong to the console user and
   the active console session; the client process's image path must equal the
   installed tray path (`C:\Program Files\ShadowAssistant\…`, not
-  user-writable). Any mismatch: disconnect and log.
+  user-writable): the tray of the service's own release folder
+  (`releases\<version>\ShadowTray.exe`, also reached as `current\`), which
+  `install-agent.ps1` copies there next to the service. A tray started from
+  the repository's `publish` folder is refused. Any mismatch: disconnect and
+  log.
 - **Tray checks the server:** `GetNamedPipeServerProcessId` -> the process must
   be the installed service executable (blocks a user process that grabbed the
-  name first).
+  name first), and the pipe must be owned by the service SID (8.2, 8.4).
 - On session change (sign-out, user switch; lock is **not** a change) the
   service closes the pipe connection.
 - First message from the tray: `{"type":"pipe_hello","pipeProtocol":1,"version":"0.2.57"}`;
@@ -599,8 +605,9 @@ T14.4a are no longer needed in their planned form (implementation map).
 
 **Not verified.**
 
-- Pipe peer checks from .NET in both directions under a virtual service account
-  (8.4).
+- Pipe peer checks from .NET in both directions under the service account
+  (8.4). The first install (T14.8) found that a virtual account cannot read
+  the console user; the account is now LocalService (8.2).
 - Pipe ACL re-creation when the console user changes without the service
   restarting.
 
@@ -1457,13 +1464,29 @@ listen on any network port.
 
 ### 8.2 Account and privileges
 
-- **Virtual service account** `NT SERVICE\ShadowAgent` (no password, local
-  only, network access as the computer account; nothing on the network needs
-  it).
+- **Logon account `NT AUTHORITY\LocalService`** (no password, local only,
+  anonymous on the network; nothing on the network needs it), with the
+  per-service SID `NT SERVICE\ShadowAgent` in its token (next items). Every
+  grant of this design (file ACLs 8.3, the LSA right below, the pipe 8.4) goes
+  to the service SID, never to LocalService, which many other services share.
+  **Why not the virtual account `NT SERVICE\ShadowAgent`** (the first choice,
+  Q3): Windows gives a virtual account no "query information" permission on the
+  console session, so `WTSQuerySessionInformation` (who is signed in, 3.1) failed
+  with "Access is denied"; the service took the console as empty and opened the
+  pipe for nobody. Found in the first real install (T14.8, 2026-12-08): an
+  unrestricted service SID did not help; LocalService (restricted or
+  unrestricted service SID) worked. LocalService has that permission by
+  default, and `WTSQueryUserToken` stays out of reach (no `SeTcbPrivilege`).
+- **Pipe owner:** the service SID, which the SCM adds to the token with
+  `SE_GROUP_OWNER` (`SERVICE_SID_INFO`), so the pipe is owned by it and not by
+  LocalService; the tray accepts no other owner (8.4).
 - **Required privileges list** (`sc privs`): `SeShutdownPrivilege` and
   `SeChangeNotifyPrivilege` only; Windows strips every other privilege from the
-  service's token. `SeShutdownPrivilege` is also granted to the account by the
-  installer (LSA account rights).
+  service's token. LocalService holds `SeShutdownPrivilege` (disabled until the
+  process enables it) by default; the installer also grants it to the service
+  SID (LSA account rights), nothing to LocalService. Not verified: whether the
+  right on the service SID alone would bring it into the token; the power test
+  of T14.8 checks the result as installed.
 - **Restricted service SID** (`sc sidtype ShadowAgent restricted`): the process
   can write only where its service SID is granted write explicitly (8.3), even
   if a broader group would allow it.
@@ -1474,7 +1497,7 @@ listen on any network port.
 
 | Object | Access |
 |---|---|
-| `Program Files\ShadowAssistant\` (all releases) | Administrators, SYSTEM: full; Users and the service SID: read and execute |
+| `Program Files\ShadowAssistant\` (all releases: service and tray) | Administrators, SYSTEM: full; Users and the service SID: read and execute |
 | `%ProgramData%\ShadowAssistant\agent\agent.json` | Administrators, SYSTEM: full; service SID: read |
 | `…\agent\agent.token` | Administrators, SYSTEM: full; service SID: read. Encrypted with DPAPI (machine scope) so a copied file is useless elsewhere; the ACL is the real boundary on this machine. |
 | `…\agent\health.json`, `%ProgramData%\ShadowAssistant\logs\` | Administrators, SYSTEM: full; service SID: modify; Users: read on logs |
@@ -1494,7 +1517,7 @@ Inheritance is disabled on these folders so a later broad ACE on
      session id = active console session (`WTSGetActiveConsoleSessionId`),
      then revert. No process access needed for this step.
   2. `GetNamedPipeClientProcessId` -> `QueryFullProcessImageName` must equal
-     the installed tray path. If a virtual service account cannot open the
+     the installed tray path. If the service account cannot open the
      user's process for `PROCESS_QUERY_LIMITED_INFORMATION` (to be checked in
      T14.5), step 2 falls back to step 1 plus a per-boot pipe secret: the
      service writes it to a file readable only by the console user and the
@@ -1553,7 +1576,7 @@ The Pi is trusted, but the service treats every frame as input:
 | Attacker controls | Can | Cannot |
 |---|---|---|
 | **The Pi's Core** (or the agent token **and** the PC's source address) | sleep / shut down / restart the PC; run catalogue desktop actions (open inventory apps, `https` sites by template, media, volume, lock); send audio to the local speech services; write files into the two mirror roots (which Claude Code and Obsidian read: a prompt-injection risk, bounded by the roots) | run arbitrary commands or paths, read files on the PC, reach the user's session other than through the tray's catalogue, listen on the PC |
-| **The service process** (code running as `NT SERVICE\ShadowAgent`) | everything in the row above, plus: read the agent token and impersonate the PC to the Pi from the PC's address, which gives `mirror_get` access to the Pi's **data folder** (conversations, memory); send forged `agent_state` | write `Program Files` or other services' files (restricted SID), get other privileges (stripped), act in the user's session except through the tray's re-validated catalogue |
+| **The service process** (code running as LocalService with the service SID `NT SERVICE\ShadowAgent`) | everything in the row above, plus: read the agent token and impersonate the PC to the Pi from the PC's address, which gives `mirror_get` access to the Pi's **data folder** (conversations, memory); send forged `agent_state` | write `Program Files` or other services' files (restricted SID), get other privileges (stripped), act in the user's session except through the tray's re-validated catalogue |
 | **A process of the signed-in user** | what the user can already do; with the pipe secret fallback (8.4) it could pose as the tray | gain the service's privileges (the pipe gives it only the tray's messages) |
 | **Someone on the LAN** (`/agent` is plain, Q2) | read the agent token and PC traffic (desktop commands, speech, mirrored data) on the wire; to use the token they must also send from the PC's address (ARP spoofing) | — (accepted residual risk of Q2; the same holds for the phone's plain home connection today) |
 
@@ -1569,7 +1592,7 @@ security test).
 
 **Not verified.**
 
-- `PROCESS_QUERY_LIMITED_INFORMATION` on a user process from a virtual service
+- `PROCESS_QUERY_LIMITED_INFORMATION` on a user process from the service
   account (decides 8.4 step 2). Since T14.5 it no longer decides it: when the
   handle is refused, the image path is read without one (progress log
   2026-12-04).
@@ -1646,7 +1669,7 @@ was decided by the user on 2026-12-04: back to the Pi after 60 s, see 2.3
 
 Listed per section above. The ones that can change the design: tool hiding with
 the persistent SDK session (2), the source address behind the subnet router (1),
-pipe peer checks from a virtual service account (8.4), IP and DNS name
+pipe peer checks from the service account (8.4), IP and DNS name
 constraints in the browser and microphone access on the Pi origin (4), lazy fetch with sparse + partial clone
 (7.3), junction paths in the PC update (6.4). Each is checked first in the task
 that uses it.

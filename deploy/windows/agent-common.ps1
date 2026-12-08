@@ -4,7 +4,13 @@
 Set-StrictMode -Version Latest
 
 $ServiceName = 'ShadowAgent'
-$ServiceAccount = "NT SERVICE\$ServiceName"
+# The logon account (docs/13 8.2). Not the virtual account NT SERVICE\ShadowAgent: Windows gives a
+# virtual account no "query information" permission on the console session, so
+# WTSQuerySessionInformation failed with "Access is denied" and the console user stayed unknown
+# (T14.8). The per-service SID below is still in the token (sc sidtype restricted) and is what
+# every ACL, the LSA right and the pipe are given; LocalService itself gets nothing from here.
+$ServiceAccount = 'NT AUTHORITY\LocalService'
+$ServiceSidName = "NT SERVICE\$ServiceName"
 $DisplayName = 'Shadow Assistant PC agent'
 # Built-in principals by SID: names are localised on non-English Windows.
 $AdminsSid = 'S-1-5-32-544'
@@ -181,6 +187,26 @@ function Remove-Junction([string] $Path) {
     }
     # Directory.Delete on a reparse point removes the link only.
     [IO.Directory]::Delete($Path, $false)
+}
+
+# The service and the tray are copied into one release folder. A relative path both publish
+# folders hold (Shadow.Pipe.dll, built from one project for both) must be byte-identical, else
+# one copy would silently replace the other's file. Returns why not, or $null. Pure (reads only).
+function Get-PublishClash([string] $ServiceDir, [string] $TrayDir) {
+    $serviceRoot = [IO.Path]::GetFullPath($ServiceDir).TrimEnd('\') + '\'
+    $trayRoot = [IO.Path]::GetFullPath($TrayDir).TrimEnd('\') + '\'
+    foreach ($file in Get-ChildItem -LiteralPath $trayRoot -File -Recurse -Force) {
+        $relative = $file.FullName.Substring($trayRoot.Length)
+        $other = Join-Path $serviceRoot $relative
+        if (-not (Test-Path -LiteralPath $other -PathType Leaf)) { continue }
+        # Bytes, not Get-FileHash: on Windows PowerShell 5.1 Get-FileHash obeys -WhatIf and returns nothing.
+        $a = [IO.File]::ReadAllBytes($other)
+        $b = [IO.File]::ReadAllBytes($file.FullName)
+        if ($a.Length -ne $b.Length -or [Convert]::ToBase64String($a) -ne [Convert]::ToBase64String($b)) {
+            return "$relative differs between the service ($serviceRoot) and the tray ($trayRoot) publish folders."
+        }
+    }
+    return $null
 }
 
 function Write-FileAtomic([string] $Path, [byte[]] $Bytes) {
