@@ -95,17 +95,20 @@ $exitCode = 1
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
     # 1. Snapshot (reads the PC folder only).
-    $snapArgs = @($manifestJs, 'snapshot', $source, $snap)
+    # Node writes the manifest file itself (UTF-8): no console code page in between.
+    $snapArgs = @($manifestJs, 'snapshot', $source, $snap, '--out', $pcManifest)
     if ($excludeArg) { $snapArgs += @('--exclude', $excludeArg) }
-    $json = & $node @snapArgs
+    & $node @snapArgs
     if ($LASTEXITCODE -ne 0) { throw "snapshot failed (exit code $LASTEXITCODE)" }
-    [IO.File]::WriteAllText($pcManifest, ($json -join "`n"))
     Write-Host "snapshot: $snap"
 
     # 2. Pack and copy.
     Invoke-Native 'tar' { & $tar -czf $archive -C $snap . }
-    $remote = (& ssh -- $PiHost 'mktemp -d "$HOME/shadow-data-import.XXXXXX"' | Select-Object -Last 1)
-    if ($LASTEXITCODE -ne 0 -or $remote -notmatch '^/[A-Za-z0-9_./-]+/shadow-data-import\.[A-Za-z0-9]{6}$') { $remote = $null; throw "could not make the folder on the Pi" }
+    $made = (& ssh -- $PiHost 'mktemp -d "$HOME/shadow-data-import.XXXXXX"' | Select-Object -Last 1)
+    $mkExit = $LASTEXITCODE
+    # Only a path of the expected shape is ever removed in the cleanup below.
+    if ($made -match '^/[A-Za-z0-9_./-]+/shadow-data-import\.[A-Za-z0-9]{6}$') { $remote = $made }
+    if ($mkExit -ne 0 -or -not $remote) { throw "could not make the folder on the Pi (ssh exit code $mkExit)" }
     Invoke-Native 'scp' { & scp -q -- $archive $importSh $manifestJs "${PiHost}:$remote/" }
 
     # 3. Import with sudo (-t: sudo may ask for a password).
@@ -118,11 +121,16 @@ try {
 
     # 4. Compare.
     # The check is pi-staged (dry run) or pi-placed; pi-before and pi-started are for information.
-    $names = if ($DryRun) { @('pi-staged') } else { @('pi-before', 'pi-placed', 'pi-started') }
+    $names = if ($DryRun) { @('pi-staged') } elseif ($NoStart) { @('pi-before', 'pi-placed') } else { @('pi-before', 'pi-placed', 'pi-started') }
     foreach ($n in $names) {
         $local = Join-Path $work "$n.json"
+        # A missing file is expected (pi-before on a first copy, anything after a failed import):
+        # Windows PowerShell 5.1 would turn scp's redirected stderr into a terminating error under 'Stop'.
+        $ErrorActionPreference = 'Continue'
         & scp -q -- "${PiHost}:$remote/$n.json" $local 2>$null
-        if ($LASTEXITCODE -ne 0) {
+        $scpExit = $LASTEXITCODE
+        $ErrorActionPreference = 'Stop'
+        if ($scpExit -ne 0) {
             if ($n -ne 'pi-before') { Write-Warning "no $n.json from the Pi" }
             continue
         }

@@ -4,9 +4,9 @@
 // modules, so the same file runs on the PC (PowerShell wrapper) and on the Pi
 // (import-data.sh): both sides count and hash with the same code.
 //
-//   node data-manifest.mjs scan <dir> [--exclude a,b]
+//   node data-manifest.mjs scan <dir> [--exclude a,b] [--out <file>]
 //       JSON to stdout: every file's size and sha256 plus record counts.
-//   node data-manifest.mjs snapshot <src> <dest> [--exclude a,b] [--attempts n]
+//   node data-manifest.mjs snapshot <src> <dest> [--exclude a,b] [--attempts n] [--out <file>]
 //       Copies <src> to the new folder <dest> (must not exist) and checks that
 //       the copy is consistent: <src> scanned before and after the copy is the
 //       same, and every copied file hashes as in that scan. Retries while the
@@ -30,7 +30,7 @@
 
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync, utimesSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, relative, resolve, isAbsolute, sep } from "node:path";
 
 const ATOMIC_TEMP = /\.tmp-\d+-[0-9a-f]{8}$/;
 const BULLET_RE = /^(\s*[-*+]\s+)(.*)$/;
@@ -167,7 +167,8 @@ function countRecords(contents) {
 }
 
 function manifestOf(contents, root, exclude) {
-  const files = {};
+  // No prototype: a file named `__proto__` or `constructor` is an ordinary key.
+  const files = Object.create(null);
   for (const [rel, buf] of contents) files[rel] = { size: buf.length, sha256: sha256(buf) };
   return { version: 1, root, excluded: [...exclude].sort(), files, counts: countRecords(contents) };
 }
@@ -185,7 +186,14 @@ function readAll(root, exclude, mtimes) {
 function sameFiles(a, b) {
   const ka = Object.keys(a);
   if (ka.length !== Object.keys(b).length) return false;
-  return ka.every((k) => b[k] && b[k].sha256 === a[k].sha256 && b[k].size === a[k].size);
+  return ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) && b[k].sha256 === a[k].sha256 && b[k].size === a[k].size);
+}
+
+/** Whether `child` is `parent` or lies under it (case-insensitive on Windows). */
+function inside(parent, child) {
+  const norm = (x) => (process.platform === "win32" ? x.toLowerCase() : x);
+  const r = relative(norm(parent), norm(child));
+  return r === "" || (r !== ".." && !r.startsWith(`..${sep}`) && !isAbsolute(r));
 }
 
 function scan(root, exclude) {
@@ -196,6 +204,7 @@ function scan(root, exclude) {
 function snapshot(src, dest, exclude, attempts) {
   if (!lstatSync(src).isDirectory()) throw new Error(`not a folder: ${src}`);
   if (existsSync(dest)) throw new Error(`destination exists: ${dest}`);
+  if (inside(src, dest) || inside(dest, src)) throw new Error("the destination must lie outside the source (and the other way round)");
   for (let i = 1; i <= attempts; i++) {
     let before;
     let after;
@@ -264,11 +273,12 @@ function compare(a, b, labels) {
   const onlyA = [];
   const onlyB = [];
   const changed = [];
+  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
   for (const k of Object.keys(a.files)) {
-    if (!b.files[k]) onlyA.push(k);
-    else if (b.files[k].sha256 !== a.files[k].sha256) changed.push(k);
+    if (!has(b.files, k)) onlyA.push(k);
+    else if (b.files[k].sha256 !== a.files[k].sha256 || b.files[k].size !== a.files[k].size) changed.push(k);
   }
-  for (const k of Object.keys(b.files)) if (!a.files[k]) onlyB.push(k);
+  for (const k of Object.keys(b.files)) if (!has(a.files, k)) onlyB.push(k);
   const same = Object.keys(a.files).length - onlyA.length - changed.length;
   lines.push("");
   lines.push(`files: ${same} identical (sha256), ${changed.length} different, ${onlyA.length} only in ${la}, ${onlyB.length} only in ${lb}`);
@@ -280,6 +290,13 @@ function compare(a, b, labels) {
   return { text: lines.join("\n"), match };
 }
 
+/** The manifest as UTF-8 JSON: to --out <file> (no console code page in between), else stdout. */
+function emit(manifest, out) {
+  const text = `${JSON.stringify(manifest, null, 1)}\n`;
+  if (out) writeFileSync(out, text, { encoding: "utf8", flag: "wx" });
+  else process.stdout.write(text);
+}
+
 function main(argv) {
   const [cmd, ...rest] = argv;
   const { pos, opt } = parseArgs(rest);
@@ -287,13 +304,13 @@ function main(argv) {
   switch (cmd) {
     case "scan":
       if (pos.length !== 1) throw new UsageError("scan <dir>");
-      process.stdout.write(`${JSON.stringify(scan(resolve(pos[0]), exclude), null, 1)}\n`);
+      emit(scan(resolve(pos[0]), exclude), opt.out);
       return 0;
     case "snapshot": {
       if (pos.length !== 2) throw new UsageError("snapshot <src> <dest>");
       const attempts = Number(opt.attempts ?? "5");
       if (!Number.isInteger(attempts) || attempts < 1) throw new UsageError("--attempts must be a positive integer");
-      process.stdout.write(`${JSON.stringify(snapshot(resolve(pos[0]), resolve(pos[1]), exclude, attempts), null, 1)}\n`);
+      emit(snapshot(resolve(pos[0]), resolve(pos[1]), exclude, attempts), opt.out);
       return 0;
     }
     case "compare": {

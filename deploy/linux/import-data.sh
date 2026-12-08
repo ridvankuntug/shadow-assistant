@@ -128,6 +128,10 @@ write_manifest() { # write_manifest <name> <folder>
 # ---------------------------------------------------------------- 1. check and stage
 bad_name="$(tar -tzf "$ARCHIVE" | grep -E '^/|(^|/)\.\.(/|$)' | head -n 1 || true)"
 [[ -z "$bad_name" ]] || die "unsafe name in the archive: $bad_name"
+# Member types from the verbose list: only regular files (-) and folders (d); no
+# hard links (h), symbolic links (l) or devices.
+bad_type="$(tar -tvzf "$ARCHIVE" | cut -c1 | grep -v -E '^[-d]$' | head -n 1 || true)"
+[[ -z "$bad_type" ]] || die "the archive holds a member of type '$bad_type' (only files and folders are allowed)"
 if [[ $DRY_RUN -eq 1 ]]; then STAGING="$(mktemp -d)"; else STAGING="$(mktemp -d "$PARENT/.$(basename -- "$DATA").import-XXXXXX")"; fi
 PLACED=0
 MOVED=0
@@ -142,7 +146,10 @@ on_exit() {
       if [[ -e "$DATA" ]]; then mv -- "$DATA" "$DATA.failed-$STAMP" || true; fi
       if [[ ! -e "$DATA" ]] && mv -- "$BACKUP" "$DATA"; then MOVED=0; else warn "could not put it back: the old data is in ${BACKUP#"$ROOT"}"; fi
     fi
-    if [[ $STOPPED -eq 1 && $NO_START -eq 0 ]]; then
+    if [[ $STOPPED -eq 1 && $MOVED -eq 1 ]]; then
+      # The old data is not back in place: a started Core would write into a wrong or empty folder.
+      warn "$UNIT left stopped: put ${BACKUP#"$ROOT"} back at $DATA_DIR by hand, then start it"
+    elif [[ $STOPPED -eq 1 && $NO_START -eq 0 ]]; then
       warn "starting $UNIT again with the old data"
       systemctl_do start "$UNIT" || true
     fi
@@ -158,6 +165,8 @@ trap on_exit EXIT
 tar -xzf "$ARCHIVE" -C "$STAGING" --no-same-owner --no-same-permissions
 odd="$(find "$STAGING" -mindepth 1 ! -type f ! -type d -printf '%P\n' | head -n 1)"
 [[ -z "$odd" ]] || die "not a regular file or folder in the archive: $odd"
+shared="$(find "$STAGING" -type f -links +1 -printf '%P\n' | head -n 1)"
+[[ -z "$shared" ]] || die "a file in the archive is a hard link: $shared"
 write_manifest pi-staged "$STAGING"
 
 if [[ $DRY_RUN -eq 1 ]]; then
