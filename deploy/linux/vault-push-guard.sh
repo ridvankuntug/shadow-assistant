@@ -30,6 +30,13 @@
 #     - each merge commit in the range: the paths that differ from every parent
 #       (a conflict resolution or an "evil merge"); paths taken unchanged from
 #       one side are covered by that side's own commits.
+#     Known limit (review T18.1): a merge that takes a forbidden path's
+#     version unchanged from one parent is not reported, also when chained
+#     merges flip that path between two versions both already in the
+#     remote's history. No new content can pass this way (every version is
+#     a parent's, and a parent in the range is checked itself), only history
+#     that moves such a path between known versions. The Core (T18.3) may
+#     refuse merge commits altogether if it pushes linear history only.
 #   Renames count as a deletion plus an addition (--no-renames): both ends must
 #   pass. Paths are read NUL-separated (-z), so core.quotepath and non-ASCII or
 #   emoji names do not matter.

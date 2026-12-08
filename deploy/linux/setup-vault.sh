@@ -288,11 +288,19 @@ EOF
 
 # The vault folder: a clone of REPO already, or empty (a non-empty folder that
 # is not a clone is moved aside). Sets CLONE_NEEDED.
+# Its parent (the StateDirectory) belongs to the Core's account, which could
+# swap the folder for a symlink at any moment: so every change there (rename,
+# mkdir, chmod) runs AS that account (user_sh), never as root, and root never
+# chowns or chmods a path inside it. The checks below are only for clear
+# messages; a race cannot gain anything beyond the account's own rights.
 CLONE_NEEDED=0
+# user_sh <script> [args]: a small shell script as the Core's account.
+user_sh() { runuser -u "$USER_NAME" -- env HOME="$USER_HOME" LC_ALL=C sh -c "$@"; }
 prepare_vault_dir() {
   local parent
   parent="$(dirname -- "$VAULT")"
   [[ -d "$parent" ]] || die "$parent is missing: run install-core.sh install first"
+  [[ "$(stat -c '%U' -- "$parent")" == "$USER_NAME" ]] || die "$parent is not owned by $USER_NAME (install-core.sh install sets it)"
   [[ ! -L "$VAULT" ]] || die "$VAULT is a symlink; refusing"
   if [[ -d "$VAULT/.git" ]]; then
     local origin
@@ -307,22 +315,26 @@ prepare_vault_dir() {
     return 0
   fi
   [[ -n "$REPO" ]] || die "no clone at $VAULT yet: --repo <ssh url> is needed"
-  [[ "$REPO" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._/-]+$ || "$REPO" =~ ^ssh://[A-Za-z0-9._@:/-]+$ ]] \
-    || die "--repo must be an ssh address (git@<host>:<owner>/<repo>.git or ssh://...)"
-  if [[ -e "$VAULT" ]]; then
-    [[ -d "$VAULT" ]] || die "$VAULT exists and is not a folder"
-    if [[ -n "$(find "$VAULT" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
-      local bak
-      bak="$VAULT.bak-$(date -u +%Y%m%d-%H%M%S)"
-      [[ ! -e "$bak" ]] || die "$bak exists"
-      mv -T -- "$VAULT" "$bak"
-      info "$VAULT was not empty and not a clone: moved to $bak (nothing deleted)"
+  [[ "$REPO" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._/-]+$ || "$REPO" =~ ^ssh://[A-Za-z0-9._@:/-]+$ ]]     || die "--repo must be an ssh address (git@<host>:<owner>/<repo>.git or ssh://...)"
+  local bak
+  bak="$VAULT.bak-$(date -u +%Y%m%d-%H%M%S)"
+  # As the account: move a non-empty folder aside, create an empty 0700 one.
+  # (-h/-L tests: a symlink is refused, never followed.)
+  user_sh '
+    v="$1"; bak="$2"
+    if [ -L "$v" ]; then echo "$v is a symlink; refusing" >&2; exit 1; fi
+    if [ -e "$v" ]; then
+      [ -d "$v" ] || { echo "$v exists and is not a folder" >&2; exit 1; }
+      if [ -n "$(find "$v" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+        [ ! -e "$bak" ] || { echo "$bak exists" >&2; exit 1; }
+        mv -T -- "$v" "$bak" || exit 1
+        echo "setup-vault: $v was not empty and not a clone: moved to $bak (nothing deleted)"
+      fi
     fi
-  fi
-  if [[ ! -d "$VAULT" ]]; then
-    mkdir -m 0700 -- "$VAULT"
-  fi
-  chown "$USER_NAME:$USER_GROUP" -- "$VAULT"; chmod 0700 -- "$VAULT"
+    [ -d "$v" ] || mkdir -m 0700 -- "$v" || exit 1
+    [ ! -L "$v" ] && [ -O "$v" ] || { echo "$v is not a folder of this account" >&2; exit 1; }
+    chmod 0700 -- "$v"
+  ' sh "$VAULT" "$bak" || die "cannot prepare $VAULT as $USER_NAME (owned by another account? move it aside by hand)"
   CLONE_NEEDED=1
 }
 
@@ -410,12 +422,23 @@ check_main() {
   if [[ "$tagged" == 0 ]]; then ok "$PRIVATE_DIR/: $entries index entr(y/ies), all skip-worktree (S)"; else fail "$PRIVATE_DIR/: $tagged index entr(y/ies) without skip-worktree"; fi
   # The tracked Private/ blobs must be missing from the object database
   # (GIT_NO_LAZY_FETCH=1 in as_user: cat-file -e would otherwise download them).
-  local oid present=0 total=0
+  # The list is taken first and its exit code checked: a list that cannot be
+  # read (missing tree) must fail the check, not count as "no blob".
+  local oid present=0 total=0 tree
+  if ! tree="$(as_user ls-tree -r HEAD -- "$PRIVATE_DIR/")"; then
+    fail "$PRIVATE_DIR/: cannot list the tracked files (git ls-tree HEAD failed)"
+    tree=""; present=-1
+  fi
   while read -r _ _ oid; do
+    [[ -n "$oid" ]] || continue
     total=$((total + 1))
     if as_user cat-file -e "$oid" 2>/dev/null; then present=$((present + 1)); fi
-  done < <(as_user ls-tree -r HEAD -- "$PRIVATE_DIR/" | cut -f1)
-  if (( present == 0 )); then ok "$PRIVATE_DIR/: $total tracked blob(s), none in the object database"; else fail "$PRIVATE_DIR/: $present of $total tracked blob(s) ARE in the object database"; fi
+  done < <(cut -f1 <<<"$tree")
+  if (( present == -1 )); then
+    :
+  elif (( total == 0 )); then
+    ok "$PRIVATE_DIR/: no tracked file in HEAD"
+  elif (( present == 0 )); then ok "$PRIVATE_DIR/: $total tracked blob(s), none in the object database"; else fail "$PRIVATE_DIR/: $present of $total tracked blob(s) ARE in the object database"; fi
   if (( FAILS )); then printf '%d check(s) failed\n' "$FAILS"; exit 1; fi
   info "all checks passed"
 }
