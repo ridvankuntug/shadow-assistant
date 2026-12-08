@@ -365,6 +365,18 @@ export class VaultSync {
     });
   }
 
+  /**
+   * `write`, but an unchanged file is not touched and not queued for a commit
+   * (T18.5, generated notes; AssistantArea.writeIfChanged).
+   */
+  writeIfChanged(rel: string, content: string | Uint8Array): Promise<AreaWriteResult & { changed: boolean }> {
+    return this.locked(async () => {
+      const r = await this.o.area.writeIfChanged(rel, content);
+      if (r.changed && r.tracked) this.pending.add(r.vaultRel);
+      return r;
+    });
+  }
+
   /** Commit + pull now, no push ("hafızanı güncelle"). */
   refresh(): Promise<SyncReport> {
     return this.locked(() => this.cycle(false));

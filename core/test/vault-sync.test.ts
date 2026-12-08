@@ -239,6 +239,26 @@ test("sync: several writes become one batch commit", async () => {
   assert.equal(bareFile(w, `${A}/a.md`), "a2\n");
 });
 
+test("writeIfChanged (T18.5): an unchanged render is not queued, so the cycle commits nothing", async () => {
+  const w = world();
+  const h = harness(w);
+  // note.md is in the seed with "base\n": same content, nothing to commit.
+  assert.equal((await h.sync.writeIfChanged("note.md", "base\n")).changed, false);
+  assert.equal((await h.sync.writeIfChanged("daily/2026-12-08.md", "g\n")).changed, true);
+  assert.deepEqual(h.sync.pendingPaths(), [], "daily is never queued");
+  const before = git(w.bare, "rev-parse", "main").trim();
+  const idle = await h.sync.sync();
+  assert.equal(idle.committed, 0);
+  assert.equal(git(w.bare, "rev-parse", "main").trim(), before);
+  assert.equal((await h.sync.writeIfChanged("Hafiza.md", "h\n")).changed, true);
+  assert.deepEqual(h.sync.pendingPaths(), [`${A}/Hafiza.md`]);
+  const r = await h.sync.sync();
+  assert.equal(r.committed, 1);
+  assert.equal(bareFile(w, `${A}/Hafiza.md`), "h\n");
+  assert.equal((await h.sync.writeIfChanged("Hafiza.md", "h\n")).changed, false);
+  assert.deepEqual(h.sync.pendingPaths(), []);
+});
+
 test("sync: a write refused by the gate is not queued", async () => {
   const w = world();
   const h = harness(w);

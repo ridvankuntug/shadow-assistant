@@ -1112,6 +1112,35 @@ tray's `UiServer`.
     gate refuses; a tracked path is committed with the next cycle) and
     `AssistantArea.write` where the sync is off. `index.ts` holds both
     (`setupVault`).
+- **Contents (T18.5, 2026-12-09):** `core/src/assistant-content.ts`
+  (`AssistantContent`) renders readable copies of the Core's own data, no
+  model call; the data folder stays the source of truth (copies, not moves:
+  nothing reads them back, removing the producer changes no store).
+  - `Notlar.md`: memory entries written by `memory_note` ("not al", source
+    `tool`), grouped by place, with their date.
+  - `Hafiza.md`: entry count and characters per place against the budgets,
+    memory warnings, and `state.json` in words (runs today, usage limit, per
+    device: last read conversation, last run, waiting turns, failures). No
+    entry text.
+  - `Gelistirme-Notlari.md`: both dev-notes files as tables (status, message,
+    subject, count, first/last seen); open first, newest first, at most 200 rows
+    each. The spoken name of an `unknown_name` note and turn ids are left out
+    (they stay in the local file, docs/08).
+  - `daily/<YYYY-MM-DD>.md` (outside git): the day's sessions per device,
+    message / reply / tool call / error counts, notification titles with time
+    and source (no body), and the day's "not al" notes. A day with none of
+    these gets no file.
+  - *Deterministic:* no "generated at" line, Core-host local minutes; the write
+    goes through `VaultSync.writeIfChanged` (`AssistantArea.writeIfChanged`):
+    a file that already holds the same bytes is not touched and not queued, so
+    an unchanged render makes no commit. A hand edit of a copy is overwritten on
+    the next change (each file says so at the top).
+  - *When:* only where the sync runs (Pi, `CORE_VAULT_SYNC=on`, role prod),
+    rehearsal included like the sync. The PC Core writes nothing into the
+    user's vault working copy (its `daily/` comes from the mirror, M6). First
+    run 30 s after the start (before the sync's first cycle), then every sync
+    interval; the day before is rendered once more at the start and after
+    midnight. A failed file is logged once and retried next run.
 - **Daily summaries stay out of git (T18.6):** the vault's root `.gitignore` gets
   `/<companion>/Assistant/daily/`. This line is outside the write area, so the
   push guard would refuse it from the Pi: **the user adds it once from the PC**

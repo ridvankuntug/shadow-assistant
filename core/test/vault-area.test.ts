@@ -4,7 +4,7 @@
  * Temp folders only.
  */
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -215,4 +215,24 @@ test("foldName and limits: Greek sigma forms and dotless i are one name; copies 
   checkAreaPath(`${"a".repeat(197)}.assistant-2026-12-08-50.md`, COPY_LIMITS);
   checkAreaPath(`${"b/".repeat(132)}ccc.md`);
   checkAreaPath(`${"b/".repeat(132)}ccc.assistant-2026-12-08-50.md`, COPY_LIMITS);
+});
+
+test("writeIfChanged (T18.5): same bytes leave the file alone; new bytes are written; gate rules still apply", async () => {
+  const v = vault();
+  const first = await v.area.writeIfChanged("Hafiza.md", "a\n");
+  assert.equal(first.changed, true);
+  const file = join(v.areaDir, "Hafiza.md");
+  const before = statSync(file).mtimeMs;
+  await new Promise((res) => setTimeout(res, 20));
+  assert.equal((await v.area.writeIfChanged("Hafiza.md", "a\n")).changed, false);
+  assert.equal((await v.area.writeIfChanged("Hafiza.md", Buffer.from("a\n"))).changed, false);
+  assert.equal(statSync(file).mtimeMs, before, "unchanged file not touched");
+  // Same size, other bytes.
+  assert.equal((await v.area.writeIfChanged("Hafiza.md", "b\n")).changed, true);
+  assert.equal(readFileSync(file, "utf8"), "b\n");
+  await refused(v.area.writeIfChanged("../x.md", "x"));
+  await refused(v.area.writeIfChanged("hafiza.md", "x"), /case variant/);
+  await refused(v.area.writeIfChanged("big.md", "x".repeat(MAX_AREA_FILE_BYTES + 1)), /too large/);
+  mkdirSync(join(v.areaDir, "dir.md"));
+  await refused(v.area.writeIfChanged("dir.md", "x"), /not a regular file/);
 });

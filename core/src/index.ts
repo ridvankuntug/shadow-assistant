@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { getSessionInfo, query } from "@anthropic-ai/claude-agent-sdk";
 import { SdkAgentRunner, subprocessEnv } from "./agent.js";
 import { AgentChannel, loadAgentConfig } from "./agent-channel.js";
+import { AssistantContent } from "./assistant-content.js";
 import { loadDeviceTokens } from "./auth.js";
 import { loadCredentials } from "./credentials.js";
 import { loadConfig, loadDotEnv, loadPronunciationsFile, REPO_ROOT, type CoreConfig } from "./config.js";
@@ -734,6 +735,24 @@ export async function main(): Promise<void> {
   devWrites?.start();
   vaultSync?.start();
   logger.info(`[shadow-core] ${vault.status}`);
+  // T18.5 (docs/13 §7.3): readable copies in Assistant/ (notes, memory summary, dev-notes, daily summary),
+  // only where the sync runs (the Pi), so the PC Core never writes into the user's vault working copy.
+  // Rendered from local data on the sync's interval, no model call; runs in rehearsal like the sync.
+  const assistantContent = vaultSync
+    ? new AssistantContent({
+        sink: vaultSync,
+        sources: {
+          ...(memory ? { memory } : {}),
+          devNotes: { tools: () => toolNotes.read(), turns: () => turnNotes.read() },
+          notifications: notificationStore,
+          conversationsDir: join(layout.stateDir, "conversations"),
+        },
+        intervalMs: vaultSync.intervalMs,
+        logger,
+      })
+    : undefined;
+  assistantContent?.start();
+  logger.info(`[shadow-core] assistant content: ${assistantContent ? `on, every ${assistantContent.intervalMs / 60_000} min` : "off (vault sync off)"}`);
   // CORE_REHEARSAL (T11.5): none started; one warn line says what is off. The Claude login check
   // (T20) starts in both modes: the Pi's own login is not something the live PC Core reports.
   startNotificationProducers(cfg.rehearsal, [backupProducer, serviceProducer, haAlerts], logger, [claudeLogin]);
@@ -761,6 +780,8 @@ export async function main(): Promise<void> {
           { name: "service producer", run: () => serviceProducer.close() },
           { name: "claude login check", run: () => claudeLogin.close() },
           { name: "ha alerts", run: () => haAlerts?.close() },
+          // Before the sync: a run in progress may still queue a write.
+          { name: "assistant content", run: () => assistantContent?.close() },
           // Waits for a write or sync cycle in progress (each git call has its own time limit).
           { name: "vault sync", run: () => vaultSync?.close() },
           // Closes every socket; each session flushes its conversation log lines.

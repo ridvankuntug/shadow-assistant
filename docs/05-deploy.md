@@ -1673,6 +1673,20 @@ Journal lines (`journalctl -u shadow-core | grep vault-sync`):
 "Hafızanı güncelle" (tool `vault_refresh`) runs the commit and the pull at
 once, without a push.
 
+**Assistant/ contents (T18.5).** With the sync on (and only then), the Core
+renders `Notlar.md`, `Hafiza.md`, `Gelistirme-Notlari.md` and
+`daily/<YYYY-MM-DD>.md` from its data folder 30 s after the start and then
+every `CORE_VAULT_SYNC_MIN` minutes; a file whose content did not change is
+not written, so a quiet day makes no commit. The start log says `assistant
+content: on, every <n> min` or `off (vault sync off)`. A file that cannot be
+written logs `assistant content: <file> not written (<reason>); retried next
+run` once, and `<file> written again` when it works again. These files are
+copies: deleting one in the vault is harmless (it comes back), and a hand
+edit is overwritten on the next change. Check after enabling: the four files
+appear in the Pi clone under `<companion>/Assistant/`, the next cycle commits
+the three tracked ones, and `git -C <clone> status --short` never lists
+`daily/`.
+
 ## 8. PC agent service (in progress)
 
 Design: [docs/13](13-pi-core-and-agents.md) sections 1, 6.4 and 8. The service

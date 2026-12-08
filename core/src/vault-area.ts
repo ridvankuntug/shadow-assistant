@@ -42,7 +42,7 @@
  * only other writer under the area on the Pi is git itself (pull), and writes
  * and pulls are serialized by vault-sync.ts.
  */
-import { lstat, mkdir, readdir, realpath } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { writeFileAtomic } from "./atomic-file.js";
 
@@ -276,6 +276,26 @@ export class AssistantArea {
     const r = await this.resolve(requested);
     await this.writeFile(r.abs, content);
     return r;
+  }
+
+  /**
+   * Like `write`, but leaves the file alone when it already holds exactly
+   * `content` (T18.5: generated notes are rendered on a timer; an unchanged
+   * render must not touch the file, so the sync has nothing to commit). The
+   * comparison runs after every gate check, on the checked regular file.
+   */
+  async writeIfChanged(requested: string, content: string | Uint8Array): Promise<AreaWriteResult & { changed: boolean }> {
+    const bytes = typeof content === "string" ? Buffer.from(content, "utf8") : Buffer.from(content);
+    if (bytes.byteLength > MAX_AREA_FILE_BYTES) throw new AreaWriteError("note is too large");
+    const r = await this.resolve(requested);
+    try {
+      const st = await lstat(r.abs);
+      if (st.isFile() && st.size === bytes.byteLength && (await readFile(r.abs)).equals(bytes)) return { ...r, changed: false };
+    } catch (err) {
+      if (!isErrno(err, "ENOENT")) throw new AreaWriteError("the target is not readable");
+    }
+    await this.writeFile(r.abs, content);
+    return { ...r, changed: true };
   }
 
   /**
