@@ -1058,8 +1058,11 @@ tray's `UiServer`.
     `daily` in another case is refused. On disk: the area root's real path must
     equal `<real vault>/<companion>/Assistant` byte for byte (no link, exact
     case), every existing part is checked with lstat (no symlink or junction),
-    an entry that differs only in case refuses the write, missing folders are
-    created one level at a time; the file is written atomically. `daily/` is
+    an entry that differs only in case refuses the write (names compared in
+    upper case, so `ς`/`Σ` and `ı`/`I` count as one name, fail closed),
+    missing folders are created one level at a time; the file is written
+    atomically. Limits: 270 characters, 200 bytes per name (room for a
+    conflict copy's suffix). `daily/` is
     inside the area but never committed. `<companion>` is
     `SHADOW_ASSISTANT_DIR`.
   - *Sync:* `core/src/vault-sync.ts` (`VaultSync`), on only with
@@ -1075,7 +1078,12 @@ tray's `UiServer`.
     the remote tip in a temporary index (blobs already here), then one `git
     reset --keep` moves branch and working tree. So the push guard's known merge
     limit (T18.1) does not apply to the Core's pushes. A local commit that
-    touches anything outside the area stops the cycle (fixed by hand).
+    touches anything outside the area stops the cycle (fixed by hand) and
+    raises the same inbox item as a refused push. If the branch moved during
+    the replay (a commit by hand), the reset is not done. The replay follows
+    the remote's case: a folder the user renamed to another case is used as
+    renamed, and a note the user has under another case is a conflict, so no
+    two paths that differ only in case are pushed.
   - *Push guard in the Core:* the Core runs the guard script itself
     (`vault-push-guard check <remote tip> <HEAD>`, `CORE_VAULT_PUSH_GUARD`)
     instead of a second copy of the rule in TypeScript: one written rule, the
@@ -1093,6 +1101,7 @@ tray's `UiServer`.
     taken) and pushed with the replay commit. A conflict is logged as a warning.
   - *Failures:* every git call has a time limit (60 s local, 180 s network);
     a failure ends the cycle with one warning line and the next cycle retries.
+    At shutdown the Core waits at most 0.5 s for a cycle in progress.
     Lazy fetching stays off except for `merge --ff-only` and `reset --keep`
     (the sparse pattern keeps `Private/` out of those).
   - *"Hafızanı güncelle":* the `shadow-vault` tool `vault_refresh` (level

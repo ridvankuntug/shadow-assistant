@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { AreaWriteError, AssistantArea, MAX_AREA_FILE_BYTES, checkAreaPath, companionSegments } from "../src/vault-area.js";
+import { AreaWriteError, AssistantArea, COPY_LIMITS, MAX_AREA_FILE_BYTES, checkAreaPath, companionSegments, foldName } from "../src/vault-area.js";
 
 const COMPANION = "🔮 850-Companion";
 const dirs: string[] = [];
@@ -75,6 +75,7 @@ test("checkAreaPath: refuses traversal, absolute, hidden, odd names, case varian
     "daily.md/",
     "cafe\u0301.md",
     `${"a".repeat(300)}.md`,
+    `${"ş".repeat(101)}.md`,
   ];
   for (const p of bad) assert.throws(() => checkAreaPath(p), AreaWriteError, JSON.stringify(p));
   assert.throws(() => checkAreaPath(undefined), AreaWriteError);
@@ -198,4 +199,20 @@ test("isCommittable: only existing, tracked, regular area files with exact names
   assert.equal(await v.area.isCommittable("k.md"), null);
   writeFileSync(join(v.areaDir, "notes", "a.md.tmp-1-abcdef01"), "temp");
   assert.equal(await v.area.isCommittable(`${COMPANION}/Assistant/notes/a.md.tmp-1-abcdef01`), null);
+});
+
+test("foldName and limits: Greek sigma forms and dotless i are one name; copies get extra room", async () => {
+  assert.equal(foldName("Σ.md"), foldName("ς.md"));
+  assert.equal(foldName("σ.md"), foldName("ς.md"));
+  assert.equal(foldName("ılık.md"), foldName("ILIK.md"));
+  const v = vault();
+  mkdirSync(v.areaDir);
+  writeFileSync(join(v.areaDir, "Σ.md"), "user");
+  await refused(v.area.write("ς.md", "x"), /case variant/);
+  assert.equal(readFileSync(join(v.areaDir, "Σ.md"), "utf8"), "user");
+  // The longest write name and path plus the longest copy suffix still pass the copy limits.
+  checkAreaPath(`${"a".repeat(197)}.md`);
+  checkAreaPath(`${"a".repeat(197)}.assistant-2026-12-08-50.md`, COPY_LIMITS);
+  checkAreaPath(`${"b/".repeat(132)}ccc.md`);
+  checkAreaPath(`${"b/".repeat(132)}ccc.assistant-2026-12-08-50.md`, COPY_LIMITS);
 });

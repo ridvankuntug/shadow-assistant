@@ -352,6 +352,38 @@ test("replay: local commits outside the write area are not replayed (cycle stops
   assert.equal(r.ok, false);
   assert.match(r.error ?? "", /outside the write area/);
   assert.equal(bareFile(w, "knowledge.md"), "k\n");
+  // R6: the user is told, as for a refused push.
+  assert.equal(h.raised.length, 1);
+  assert.equal(h.raised[0]?.key, PUSH_REFUSED_KEY);
+});
+
+test("conflict: the user has the note under another case: theirs wins, ours goes beside it (no case twins pushed)", async () => {
+  const w = world();
+  const h = harness(w);
+  await h.sync.write("notes/plan.md", "assistant\n");
+  await h.sync.refresh();
+  userPush(w, { [`${A}/notes/Plan.md`]: "user\n" });
+  // Also a user file that takes the first copy name in another case.
+  userPush(w, { [`${A}/notes/Plan.Assistant-2026-12-08.md`]: "user copy\n" });
+  const r = await h.sync.sync();
+  assert.equal(r.ok, true, JSON.stringify(r) + h.logs.join("\n"));
+  assert.deepEqual(r.conflicts, [{ path: `${A}/notes/plan.md`, copy: `${A}/notes/Plan.assistant-2026-12-08-2.md` }]);
+  const names = git(w.bare, "-c", "core.quotepath=off", "ls-tree", "-r", "--name-only", "main").split("\n").filter(Boolean);
+  const folded = names.map((n) => n.toUpperCase());
+  assert.equal(new Set(folded).size, folded.length, `case twins: ${names.join(", ")}`);
+  assert.equal(bareFile(w, `${A}/notes/Plan.md`), "user\n");
+  assert.equal(bareFile(w, `${A}/notes/Plan.assistant-2026-12-08-2.md`), "assistant\n");
+});
+
+test("replay: a folder the user renamed to another case is followed", async () => {
+  const w = world();
+  const h = harness(w);
+  userPush(w, { [`${A}/Notes/user.md`]: "u\n" });
+  await h.sync.write("notes/new.md", "assistant\n");
+  const r = await h.sync.sync();
+  assert.equal(r.ok, true, JSON.stringify(r) + h.logs.join("\n"));
+  assert.equal(bareFile(w, `${A}/Notes/new.md`), "assistant\n");
+  assert.equal(bareFile(w, `${A}/notes/new.md`), null);
 });
 
 // ---------------------------------------------------------------- push guard (R6)
@@ -536,4 +568,22 @@ test("parseVaultSync: off by default, strict on/off, interval and guard path che
   assert.equal(parseVaultSync({ CORE_VAULT_SYNC_MIN: "5" }).intervalMs, 5 * 60_000);
   for (const v of ["0", "-1", "1.5", "x", "1441"]) assert.throws(() => parseVaultSync({ CORE_VAULT_SYNC_MIN: v }), /CORE_VAULT_SYNC_MIN/, v);
   assert.throws(() => parseVaultSync({ CORE_VAULT_PUSH_GUARD: "relative/guard" }), /absolute/);
+});
+
+test("close: waits only briefly for a cycle in progress", async () => {
+  const w = world();
+  const realGit = nodeGit(w.pi);
+  const sync = new VaultSync({
+    vaultDir: w.pi,
+    area: new AssistantArea({ vaultDir: w.pi, companion: [C] }),
+    git: async (args, o) => (args[0] === "fetch" ? new Promise(() => {}) : realGit(args, o)),
+    guard: allow,
+    logger: { info() {}, warn() {} },
+    intervalMs: 60_000,
+    timers: { set: () => 0, clear: () => {} },
+  });
+  void sync.sync();
+  const t0 = Date.now();
+  await sync.close(50);
+  assert.ok(Date.now() - t0 < 2_000);
 });

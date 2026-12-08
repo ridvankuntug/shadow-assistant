@@ -10,7 +10,9 @@
  * Lexical (`checkAreaPath`, pure):
  *   - a plain relative forward-slash path: no leading `/`, no drive (`C:`), no
  *     backslash, no NUL or control character, no empty, `.` or `..` segment,
- *     at most MAX_AREA_PATH_CHARS characters;
+ *     at most MAX_AREA_PATH_CHARS characters and MAX_SEGMENT_BYTES UTF-8 bytes
+ *     per name (room is left for a conflict copy's `.assistant-<date>-<n>`
+ *     suffix, T18.4, below the file systems' limits);
  *   - no segment starting with `.` (hidden files, `.git`, `.obsidian`);
  *   - every segment is a name the PC (Windows, where the vault is checked out
  *     too) can hold: none of `<>:"|?*`, no trailing dot or space, not a
@@ -30,7 +32,9 @@
  *     must be a folder, the file itself (if present) a regular file;
  *   - an existing entry whose name differs from the requested one only in case
  *     refuses the write (`notes/` vs `Notes/`: two folders on the Pi, one on
- *     the PC);
+ *     the PC). Names are compared with `foldName` (upper case), which also
+ *     joins `σ`/`ς`/`Σ` and `ı`/`i`/`I` like the PC's case-insensitive file
+ *     system; it may refuse a few names NTFS would keep apart (fail closed);
  *   - missing folders are created one level at a time, each checked again.
  * The file is written atomically (temp file + rename: a rename replaces a link
  * that appears in the meantime instead of following it). Limit: a link swapped
@@ -46,7 +50,26 @@ import { writeFileAtomic } from "./atomic-file.js";
 export const AREA_DIR = "Assistant";
 /** The area's top-level folder that stays out of git (T18.6). */
 export const DAILY_DIR = "daily";
-export const MAX_AREA_PATH_CHARS = 300;
+export const MAX_AREA_PATH_CHARS = 270;
+/** Longest name (UTF-8 bytes) a write may use; a conflict copy adds up to 25 ASCII characters. */
+export const MAX_SEGMENT_BYTES = 200;
+/** Limits of a conflict copy's path (T18.4): the area's own limit plus the suffix, and ext4's 255-byte names. */
+export const COPY_LIMITS: PathLimits = { maxChars: 300, maxSegmentBytes: 255 };
+const WRITE_LIMITS: PathLimits = { maxChars: MAX_AREA_PATH_CHARS, maxSegmentBytes: MAX_SEGMENT_BYTES };
+
+export interface PathLimits {
+  maxChars: number;
+  maxSegmentBytes: number;
+}
+
+/**
+ * The form two names are compared in for "same name in another case": upper
+ * case (JS full mapping). Joins what a case-insensitive file system joins
+ * (`ς`/`σ`/`Σ`, `ı`/`i`), over-joins a few (`ß`/`SS`): fail closed.
+ */
+export function foldName(name: string): string {
+  return name.normalize("NFC").toUpperCase();
+}
 /** Upper bound of one note; a larger write is refused. */
 export const MAX_AREA_FILE_BYTES = 1024 * 1024;
 
@@ -85,19 +108,20 @@ function badSegment(seg: string): string | null {
  * The lexical rules (see the module comment). Throws AreaWriteError; the
  * message never repeats the requested path (it may come from the model).
  */
-export function checkAreaPath(requested: unknown): AreaPath {
+export function checkAreaPath(requested: unknown, limits: PathLimits = WRITE_LIMITS): AreaPath {
   if (typeof requested !== "string" || requested === "") throw new AreaWriteError("path is required");
-  if (requested.length > MAX_AREA_PATH_CHARS) throw new AreaWriteError("path is too long");
+  if (requested.length > limits.maxChars) throw new AreaWriteError("path is too long");
   if (requested.startsWith("/") || /^[A-Za-z]:/u.test(requested)) throw new AreaWriteError("path must be relative to the write area");
   const segments = requested.split("/");
   for (const seg of segments) {
     const bad = badSegment(seg);
     if (bad) throw new AreaWriteError(bad);
+    if (Buffer.byteLength(seg, "utf8") > limits.maxSegmentBytes) throw new AreaWriteError("a name is too long");
   }
   const name = segments[segments.length - 1] as string;
   if (!name.endsWith(".md") || name === ".md") throw new AreaWriteError("only .md notes are written");
   const first = segments[0] as string;
-  const isDaily = first.toLowerCase() === DAILY_DIR;
+  const isDaily = foldName(first) === foldName(DAILY_DIR);
   if (isDaily && first !== DAILY_DIR) throw new AreaWriteError("case variant of the daily folder");
   if (isDaily && segments.length === 1) throw new AreaWriteError("only .md notes are written");
   return { segments, rel: segments.join("/"), tracked: !isDaily };
@@ -196,11 +220,11 @@ export class AssistantArea {
     } catch {
       throw new AreaWriteError("write area folder is not readable");
     }
-    const lower = name.toLowerCase();
+    const folded = foldName(name);
     let exact = false;
     for (const n of names) {
       if (n === name) exact = true;
-      else if (n.toLowerCase() === lower) throw new AreaWriteError("a case variant of this name already exists");
+      else if (foldName(n) === folded) throw new AreaWriteError("a case variant of this name already exists");
     }
     return exact ? "exact" : "missing";
   }
@@ -263,7 +287,7 @@ export class AssistantArea {
     if (!vaultRel.startsWith(`${this.prefix}/`)) return null;
     let p: AreaPath;
     try {
-      p = checkAreaPath(vaultRel.slice(this.prefix.length + 1));
+      p = checkAreaPath(vaultRel.slice(this.prefix.length + 1), COPY_LIMITS);
     } catch {
       return null;
     }
@@ -286,4 +310,3 @@ export class AssistantArea {
     return p;
   }
 }
-

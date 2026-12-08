@@ -53,7 +53,7 @@
 import { execFile } from "node:child_process";
 import { lstat, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { AREA_DIR, AreaWriteError, AssistantArea, checkAreaPath, companionSegments, type AreaWriteResult } from "./vault-area.js";
+import { AREA_DIR, AssistantArea, COPY_LIMITS, checkAreaPath, companionSegments, foldName, type AreaWriteResult } from "./vault-area.js";
 import type { RaiseInput, RaiseResult } from "./notifications.js";
 import type { ProducerTimers } from "./service-producer.js";
 import type { Logger } from "./session.js";
@@ -69,6 +69,8 @@ export const GIT_LOCAL_TIMEOUT_MS = 60_000;
 /** fetch, push, and checkouts that may download blobs. */
 export const GIT_NETWORK_TIMEOUT_MS = 180_000;
 const MAX_SIDECAR_TRIES = 50;
+/** Longest wait of `close()` for a cycle in progress. */
+export const CLOSE_WAIT_MS = 500;
 
 // ---------------------------------------------------------------- git runner
 
@@ -256,6 +258,27 @@ export function sidecarName(areaRel: string, date: string, n = 1): string {
   return `${stem}.assistant-${date}${n > 1 ? `-${n}` : ""}.md`;
 }
 
+export interface TreeEntry {
+  /** The entry's own name (last path part). */
+  name: string;
+  mode: string;
+  oid: string;
+}
+
+/** Parses `git ls-tree -z <tree> -- <dir>/` output, keyed by folded name (`foldName`). */
+export function parseTree(out: string): Map<string, TreeEntry> {
+  const map = new Map<string, TreeEntry>();
+  for (const line of out.split("\0")) {
+    const tab = line.indexOf("\t");
+    if (tab < 0) continue;
+    const [mode = "", , oid = ""] = line.slice(0, tab).split(" ");
+    const path = line.slice(tab + 1);
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    map.set(foldName(name), { name, mode, oid });
+  }
+  return map;
+}
+
 /** Parses `git diff-tree -r -z --raw --no-renames` output. */
 export function parseRaw(out: string): Map<string, RawEntry> {
   const map = new Map<string, RawEntry>();
@@ -308,12 +331,19 @@ export class VaultSync {
     }, ms);
   }
 
-  /** Stops the timer and waits for the write or cycle in progress. */
-  async close(): Promise<void> {
+  /**
+   * Stops the timer and waits at most `waitMs` for the write or cycle in
+   * progress, so a slow fetch or push never eats the shutdown budget of the
+   * other closes. A cycle cut off by the exit leaves a consistent clone: every
+   * step is one git command, and the replay's only change is one `reset`.
+   */
+  async close(waitMs = CLOSE_WAIT_MS): Promise<void> {
     this.closed = true;
     if (this.timer !== undefined) this.timers.clear(this.timer);
     this.timer = undefined;
-    await this.chain.catch(() => {});
+    let t: NodeJS.Timeout | undefined;
+    await Promise.race([this.chain.catch(() => {}), new Promise<void>((res) => (t = setTimeout(res, waitMs)))]);
+    clearTimeout(t);
   }
 
   private locked<T>(fn: () => Promise<T>): Promise<T> {
@@ -470,50 +500,118 @@ export class VaultSync {
     const date = localDate(this.o.now?.() ?? new Date());
     const ops: { path: string; mode: string; oid: string | null }[] = [];
     const conflicts: { path: string; copy: string | null }[] = [];
+    /** Folded vault paths this replay adds (no two may differ only in case). */
     const taken = new Set<string>();
-
-    for (const [path, l] of local) {
-      // The Core's own commits only hold tracked area files; anything else is not replayed.
-      let areaRel: string;
-      try {
-        if (!path.startsWith(prefix)) throw new AreaWriteError("outside");
-        areaRel = path.slice(prefix.length);
-        if (!checkAreaPath(areaRel).tracked) throw new AreaWriteError("daily");
-      } catch {
-        throw new CycleError("replay: local commits change a path outside the write area; not replayed (fix the clone by hand)");
+    const listings = new Map<string, Map<string, TreeEntry>>();
+    /** The remote's entries of one folder, by folded name. */
+    const list = async (dir: string): Promise<Map<string, TreeEntry>> => {
+      let m = listings.get(dir);
+      if (m === undefined) {
+        m = parseTree(await this.must("ls-tree", ["ls-tree", "-z", remote, "--", `${dir}/`]));
+        listings.set(dir, m);
       }
-      const deleted = l.status === "D" || ZERO_OID.test(l.oid);
-      if (!deleted && l.mode !== "100644" && l.mode !== "100755") throw new CycleError("replay: a local change is not a regular file");
-      const r = theirs.get(path);
-      if (r === undefined) {
-        ops.push({ path, mode: l.mode, oid: deleted ? null : l.oid });
-        continue;
+      return m;
+    };
+    /**
+     * `areaRel` with its folders in the remote's case (a folder the user
+     * renamed to another case is followed), plus the remote's entry at the
+     * file name: `exact` (same bytes) or `clash` (same name in another case).
+     */
+    const canon = async (areaRel: string): Promise<{ rel: string; exact?: TreeEntry; clash?: TreeEntry }> => {
+      const segs = areaRel.split("/");
+      const out: string[] = [];
+      let dir = this.o.area.prefix;
+      for (let i = 0; i < segs.length; i++) {
+        const seg = segs[i] as string;
+        const m = (await list(dir)).get(foldName(seg));
+        if (i === segs.length - 1) {
+          out.push(seg);
+          const rel = out.join("/");
+          if (m === undefined) return { rel };
+          return m.name === seg ? { rel, exact: m } : { rel, clash: m };
+        }
+        if (m === undefined) return { rel: [...out, ...segs.slice(i)].join("/") };
+        out.push(m.name);
+        dir = `${dir}/${m.name}`;
       }
-      const rDeleted = r.status === "D" || ZERO_OID.test(r.oid);
-      if (deleted ? rDeleted : !rDeleted && r.oid === l.oid && r.mode === l.mode) continue;
-      // Conflict: the user's version (remote) stays; the assistant's goes beside it.
-      if (deleted) {
-        conflicts.push({ path, copy: null });
-        continue;
-      }
-      let copy: string | null = null;
-      for (let n = 1; n <= MAX_SIDECAR_TRIES && copy === null; n++) {
+      return { rel: out.join("/") };
+    };
+    const add = (path: string, mode: string, oid: string) => {
+      const f = foldName(path);
+      if (taken.has(f)) throw new CycleError("replay: two notes differ only in case");
+      taken.add(f);
+      ops.push({ path, mode, oid });
+    };
+    /** A free `<name>.assistant-<date>[-n].md` beside `areaRel` (already in the remote's folder case). */
+    const copyFor = async (areaRel: string, oid: string, mode: string): Promise<string> => {
+      const slash = areaRel.lastIndexOf("/");
+      const dir = slash < 0 ? this.o.area.prefix : `${prefix}${areaRel.slice(0, slash)}`;
+      for (let n = 1; n <= MAX_SIDECAR_TRIES; n++) {
         const candidate = sidecarName(areaRel, date, n);
         try {
-          checkAreaPath(candidate);
+          checkAreaPath(candidate, COPY_LIMITS);
         } catch {
           break;
         }
         const full = `${prefix}${candidate}`;
-        if (taken.has(full) || local.has(full)) continue;
-        const exists = await this.must("ls-tree", ["ls-tree", "-z", "--name-only", remote, "--", full]);
-        if (exists !== "") continue;
-        copy = full;
+        const name = candidate.slice(slash + 1);
+        if (taken.has(foldName(full)) || (await list(dir)).has(foldName(name))) continue;
+        add(full, mode, oid);
+        return full;
       }
-      if (copy === null) throw new CycleError("replay: no free name for a conflict copy");
-      taken.add(copy);
-      ops.push({ path: copy, mode: "100644", oid: l.oid });
-      conflicts.push({ path, copy });
+      throw new CycleError("replay: no free name for a conflict copy");
+    };
+
+    for (const [path, l] of local) {
+      // The Core's own commits only hold tracked area files; anything else is not replayed.
+      let areaRel = "";
+      let inArea = path.startsWith(prefix);
+      if (inArea) {
+        areaRel = path.slice(prefix.length);
+        try {
+          inArea = checkAreaPath(areaRel, COPY_LIMITS).tracked;
+        } catch {
+          inArea = false;
+        }
+      }
+      if (!inArea) {
+        // Same answer the push guard would give; the user is told (R6).
+        await this.raiseRefused(head);
+        throw new CycleError("replay: local commits change a path outside the write area or in daily/; nothing pushed (fix the clone by hand)");
+      }
+      const deleted = l.status === "D" || ZERO_OID.test(l.oid);
+      const r = theirs.get(path);
+      const rDeleted = r !== undefined && (r.status === "D" || ZERO_OID.test(r.oid));
+      if (deleted) {
+        // The user's version wins: a note the user changed again stays.
+        if (r === undefined) ops.push({ path, mode: l.mode, oid: null });
+        else if (!rDeleted) conflicts.push({ path, copy: null });
+        continue;
+      }
+      if (l.mode !== "100644" && l.mode !== "100755") throw new CycleError("replay: a local change is not a regular file");
+      const c = await canon(areaRel);
+      const target = `${prefix}${c.rel}`;
+      if (c.clash !== undefined) {
+        // The user has this note under another case: theirs wins, ours goes beside it.
+        const slash = c.rel.lastIndexOf("/");
+        const userRel = `${slash < 0 ? "" : `${c.rel.slice(0, slash)}/`}${c.clash.name}`;
+        if (c.clash.oid === l.oid) continue;
+        conflicts.push({ path, copy: await copyFor(userRel, l.oid, l.mode) });
+        continue;
+      }
+      if (r === undefined && target === path) {
+        add(path, l.mode, l.oid);
+        continue;
+      }
+      const there = c.exact;
+      if (there === undefined && target !== path) {
+        // The user only renamed a folder to another case: follow it.
+        add(target, l.mode, l.oid);
+        continue;
+      }
+      if (there !== undefined && there.oid === l.oid && there.mode === l.mode) continue;
+      // Changed or deleted by the user: the user's version stays, the assistant's goes beside it.
+      conflicts.push({ path, copy: await copyFor(c.rel, l.oid, l.mode) });
     }
 
     const gitDir = (await this.must("rev-parse", ["rev-parse", "--absolute-git-dir"])).trim();
@@ -532,6 +630,9 @@ export class VaultSync {
           ? `assistant: replay local notes onto ${remote.slice(0, 12)} (${conflicts.length} conflict(s): user's version kept)`
           : `assistant: replay local notes onto ${remote.slice(0, 12)}`;
       const commit = (await this.must("commit-tree", ["commit-tree", tree, "-p", remote, "-m", msg])).trim();
+      // A commit made by hand meanwhile would be dropped by the reset: stop instead (next cycle replays it,
+      // or refuses it when it is outside the area). The remaining window is the reset itself.
+      if ((await this.revParse("HEAD")) !== head) throw new CycleError("replay: the branch moved meanwhile; retried next cycle");
       // One step for the branch and the working tree; refuses (changes nothing) if a local edit would be lost.
       await this.must("reset", ["reset", "--keep", commit], { lazyFetch: true, timeoutMs: GIT_NETWORK_TIMEOUT_MS });
     } finally {
