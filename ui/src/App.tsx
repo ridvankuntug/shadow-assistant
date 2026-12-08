@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+} from "react";
 import {
   canPreviewVoice,
   canStop,
@@ -42,7 +51,7 @@ import { PermissionsPanel } from "./ui/PermissionsPanel.tsx";
 import { ServiceIndicator } from "./ui/ServiceIndicator.tsx";
 import { serviceIssues, sttStatus } from "./ui/serviceHealth.ts";
 import { watchGemini } from "./ui/gemini.ts";
-import { CROWDED_FROM, topbarIconCount } from "./ui/topbar.ts";
+import { CROWDED_FROM, measureTopbar, topbarIconCount, watchTopbar } from "./ui/topbar.ts";
 import { VersionPanel } from "./ui/VersionPanel.tsx";
 import { clearTrayHash, trayTarget, watchTrayHash } from "./ui/trayHash.ts";
 import { VoicePicker } from "./ui/VoicePicker.tsx";
@@ -238,6 +247,18 @@ export default function App({ adapter, controller }: Props) {
 
   useEffect(() => () => controller.dispose(), [controller]);
 
+  // Measured overflow guard (T51.3, ui/topbar.ts). Callback refs: the bar mounts only after the connect
+  // screen, so the watch starts (and stops) with it. Undefined without ResizeObserver: the icon count decides.
+  const [topbarEl, setTopbarEl] = useState<HTMLElement | null>(null);
+  const [brandProbeEl, setBrandProbeEl] = useState<HTMLElement | null>(null);
+  const [topbarActionsEl, setTopbarActionsEl] = useState<HTMLElement | null>(null);
+  const [topbarTight, setTopbarTight] = useState<boolean | undefined>(undefined);
+  // Layout effect: the first measurement lands before the first paint, no flash of the brand.
+  useLayoutEffect(() => {
+    if (!topbarEl || !brandProbeEl || !topbarActionsEl) return undefined;
+    return watchTopbar({ bar: topbarEl, brandProbe: brandProbeEl, actions: topbarActionsEl }, measureTopbar, setTopbarTight);
+  }, [topbarEl, brandProbeEl, topbarActionsEl]);
+
   const level = useCallback(() => Math.max(adapter.mic.level(), adapter.playback.level()), [adapter]);
 
   const saveConnection = (url: string, newToken: string) => {
@@ -315,8 +336,9 @@ export default function App({ adapter, controller }: Props) {
   const connected = status === "connected";
   const notice = state.notice;
   const accent = PHASE_COLOR[phase];
-  // Too many icons for a phone-wide bar: the brand text gives way (T16.3, ui/topbar.ts).
-  // A count on the "⋮" button (new İzinler rows) widens it like a badge: counted as one more icon.
+  // Too many icons for a phone-wide bar: the brand text gives way (T16.3, ui/topbar.ts). The fallback
+  // without a measurement (T51.3): a count on the "⋮" button (new İzinler rows) widens it like a badge,
+  // counted as one more icon.
   const crowded =
     topbarIconCount({
       services: connected && serviceIssues(state.services) !== null,
@@ -329,8 +351,23 @@ export default function App({ adapter, controller }: Props) {
 
   return (
     <div className={`app phase-${phase}`} style={{ "--accent": accent } as CSSProperties}>
-      <header className={crowded ? "topbar topbar-crowded" : "topbar"}>
+      <header
+        ref={setTopbarEl}
+        className={
+          topbarTight === undefined
+            ? crowded
+              ? "topbar topbar-crowded"
+              : "topbar"
+            : topbarTight
+              ? "topbar topbar-tight"
+              : "topbar"
+        }
+      >
         <span className="brand">SHADOW</span>
+        {/* The brand's width for the measured guard: never hidden, out of the flow, unseen (T51.3). */}
+        <span ref={setBrandProbeEl} className="brand brand-probe" aria-hidden="true">
+          SHADOW
+        </span>
         <span className={`conn conn-${status}`} role="status">
           <span className="conn-dot" aria-hidden="true" />
           {CONNECTION_LABEL[status]}
@@ -338,7 +375,7 @@ export default function App({ adapter, controller }: Props) {
             <> · {Math.ceil(state.connection.retryInMs / 1000)} sn içinde yeniden denenecek</>
           )}
         </span>
-        <nav className="topbar-actions">
+        <nav ref={setTopbarActionsEl} className="topbar-actions">
           {/* Only while connected: after a disconnect the last list is stale. */}
           {connected && <ServiceIndicator services={state.services} />}
           {/* Inbox: always reachable with the Core feature; the count only while something is unread. */}

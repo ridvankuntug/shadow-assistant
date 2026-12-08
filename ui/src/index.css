@@ -200,13 +200,27 @@ input:focus-visible {
     min-width: 40px;
   }
 }
-/* Overflow guard (T16.3, ui/topbar.ts): with six or more icons the brand gives way;
-   the connection status shrinks to its dot by itself. Up to 480 px: above 420 px the
-   icons are 44 px and the brand wider, so seven icons need ~460 px with the brand. */
+/* Overflow guard (T16.3, ui/topbar.ts): the connection status shrinks to its dot by itself;
+   when even that is not enough the brand gives way. Measured (T51.3): `.topbar-tight` when the
+   bar is really too narrow, at any width. Fallback without ResizeObserver: with six or more
+   icons, up to 480 px (above 420 px the icons are 44 px and the brand wider, so seven icons
+   need ~460 px with the brand). */
+.topbar-tight > .brand:not(.brand-probe) {
+  display: none;
+}
 @media (max-width: 480px) {
-  .topbar-crowded .brand {
+  .topbar-crowded > .brand:not(.brand-probe) {
     display: none;
   }
+}
+/* The brand's natural width for the measured guard: same styles, out of the flow (no flex gap), unseen. */
+.brand-probe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: nowrap;
 }
 
 /* "⋮" menu (T16.2): a short list under the button, anchored to the bar like .svc-list. */
