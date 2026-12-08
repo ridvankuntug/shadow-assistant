@@ -386,6 +386,67 @@ test("replay: a folder the user renamed to another case is followed", async () =
   assert.equal(bareFile(w, `${A}/notes/new.md`), null);
 });
 
+/**
+ * PC side through the index only (renames that differ only in case work on any
+ * file system): `null` removes the path, a string adds it with that content.
+ */
+function userIndexPush(w: World, files: Record<string, string | null>, msg = "user index edit"): void {
+  gitLazy(w.pc, "pull", "-q", "--ff-only");
+  for (const [rel, content] of Object.entries(files)) {
+    if (content === null) git(w.pc, "rm", "-q", "--cached", "--", rel);
+    else {
+      const tmp = join(w.root, "blob.tmp");
+      writeFileSync(tmp, content);
+      const oid = git(w.pc, "hash-object", "-w", "--", tmp).trim();
+      git(w.pc, "update-index", "--add", "--cacheinfo", `100644,${oid},${rel}`);
+    }
+  }
+  git(w.pc, "commit", "-q", "-m", msg);
+  git(w.pc, "push", "-q", "origin", "main");
+  // Working tree to the new commit (a later userPush pulls on top of it).
+  git(w.pc, "reset", "-q", "--hard", "HEAD");
+}
+
+test("conflict: the user renamed the folder to another case and deleted the note the assistant changed: deletion kept, text beside it", async () => {
+  const w = world();
+  const h = harness(w);
+  userPush(w, { [`${A}/Notes/x.md`]: "base\n", [`${A}/Notes/other.md`]: "o\n" });
+  assert.equal((await h.sync.refresh()).pulled, "fast-forward");
+  await h.sync.write("Notes/x.md", "assistant\n");
+  userIndexPush(w, { [`${A}/Notes/x.md`]: null, [`${A}/Notes/other.md`]: null, [`${A}/notes/other.md`]: "o\n" });
+  const r = await h.sync.sync();
+  assert.equal(r.ok, true, JSON.stringify(r) + h.logs.join("\n"));
+  assert.deepEqual(r.conflicts, [{ path: `${A}/Notes/x.md`, copy: `${A}/notes/x.assistant-2026-12-08.md` }]);
+  assert.equal(bareFile(w, `${A}/notes/x.md`), null, "the user's deletion is kept");
+  assert.equal(bareFile(w, `${A}/Notes/x.md`), null);
+  assert.equal(bareFile(w, `${A}/notes/x.assistant-2026-12-08.md`), "assistant\n");
+  assert.equal(bareFile(w, `${A}/notes/other.md`), "o\n");
+  assert.equal(git(w.pi, "status", "--porcelain").trim(), "");
+});
+
+test("conflict: a copy name never takes a local note of the same replay (the user renamed the note to another case)", async () => {
+  const w = world();
+  const h = harness(w);
+  userPush(w, { [`${A}/Plan.md`]: "base\n" });
+  assert.equal((await h.sync.refresh()).pulled, "fast-forward");
+  await h.sync.write("Plan.md", "assistant\n");
+  await h.sync.write("plan.assistant-2026-12-08.md", "earlier copy\n");
+  userIndexPush(w, { [`${A}/Plan.md`]: null, [`${A}/plan.md`]: "user\n" });
+  const r = await h.sync.sync();
+  assert.equal(r.ok, true, JSON.stringify(r) + h.logs.join("\n"));
+  assert.deepEqual(r.conflicts, [{ path: `${A}/Plan.md`, copy: `${A}/plan.assistant-2026-12-08-2.md` }]);
+  assert.equal(bareFile(w, `${A}/plan.md`), "user\n");
+  assert.equal(bareFile(w, `${A}/Plan.md`), null);
+  assert.equal(bareFile(w, `${A}/plan.assistant-2026-12-08.md`), "earlier copy\n");
+  assert.equal(bareFile(w, `${A}/plan.assistant-2026-12-08-2.md`), "assistant\n");
+  const names = git(w.bare, "-c", "core.quotepath=off", "ls-tree", "-r", "--name-only", "main").split("\n").filter(Boolean);
+  const folded = names.map((n) => n.toUpperCase());
+  assert.equal(new Set(folded).size, folded.length, `case twins: ${names.join(", ")}`);
+  // Not stuck: the next cycle is clean.
+  const r2 = await h.sync.sync();
+  assert.equal(r2.ok, true, JSON.stringify(r2));
+});
+
 // ---------------------------------------------------------------- push guard (R6)
 
 test("push guard (injected): a refusal pushes nothing, logs the reasons, raises one item; a good push resolves it", async () => {

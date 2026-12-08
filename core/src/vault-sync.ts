@@ -502,6 +502,13 @@ export class VaultSync {
     const conflicts: { path: string; copy: string | null }[] = [];
     /** Folded vault paths this replay adds (no two may differ only in case). */
     const taken = new Set<string>();
+    /**
+     * Folded paths of every local change, decided before any copy name is
+     * chosen: a copy never takes the name of a local note handled later in
+     * this loop (that `add` would fail on every cycle). Folding also covers a
+     * folder renamed to another case (`canon` only changes case).
+     */
+    const localNames = new Set([...local.keys()].map(foldName));
     const listings = new Map<string, Map<string, TreeEntry>>();
     /** The remote's entries of one folder, by folded name. */
     const list = async (dir: string): Promise<Map<string, TreeEntry>> => {
@@ -555,7 +562,7 @@ export class VaultSync {
         }
         const full = `${prefix}${candidate}`;
         const name = candidate.slice(slash + 1);
-        if (taken.has(foldName(full)) || (await list(dir)).has(foldName(name))) continue;
+        if (taken.has(foldName(full)) || localNames.has(foldName(full)) || (await list(dir)).has(foldName(name))) continue;
         add(full, mode, oid);
         return full;
       }
@@ -604,8 +611,11 @@ export class VaultSync {
         continue;
       }
       const there = c.exact;
-      if (there === undefined && target !== path) {
-        // The user only renamed a folder to another case: follow it.
+      if (there === undefined && target !== path && r === undefined) {
+        // The user only renamed a folder to another case (and did not touch
+        // this note: a new one, or one the remote has no change for): follow it.
+        // When the remote changed or deleted the note (`r`), the user's version
+        // wins below, as for a note deleted without a folder rename.
         add(target, l.mode, l.oid);
         continue;
       }
