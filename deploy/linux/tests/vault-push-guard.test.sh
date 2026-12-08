@@ -273,6 +273,55 @@ check '[[ $RC -eq 2 ]]' "an unknown commit should give 2 (rc=$RC)"
 run bash -c 'cd "$1" && bash "$2" bogus' _ "$P" "$GUARD"
 check '[[ $RC -eq 2 ]]' "an unknown command should give 2 (rc=$RC)"
 
+# ---------------------------------------------------------------- extra (T18.1 tester)
+scenario "allowed: uncommitted changes outside Assistant/ do not matter (only commits are pushed)"
+fresh; put "$P" "$A/u1.md" u; commit "$P" u1
+echo dirty >> "$P/README.md"; put "$P" "$C/Other.md" staged-not-committed
+expect_allowed
+fresh
+
+scenario "allowed: an empty commit (no change)"
+fresh; pc commit -q --allow-empty -m empty
+expect_allowed
+
+scenario "refused: several commits in the range, a bad one in the middle that stays in the net change"
+fresh; put "$P" "$A/m1.md" 1; commit "$P" good1
+put "$P" "$C/mid.md" 2; commit "$P" bad-mid
+put "$P" "$A/m3.md" 3; commit "$P" good3
+expect_refused "mid.md is outside"
+check 'has "commit "' "no per-commit label"
+
+scenario "refused: path with newline and tab outside Assistant/, control characters shown as ?"
+fresh; put "$P" "$C/x"$'\n'"y"$'\t'"z.md" nl; commit "$P" nl
+expect_refused "x?y?z.md is outside"
+check '[[ "$(grep -c "z.md is outside" "$W/out")" -eq 2 ]] && ! grep -q "^y" "$W/out"' "the newline split a message line (expected the net change and the commit line, each whole)"
+
+scenario "refused: submodule (gitlink) inside Assistant/"
+fresh; pc update-index --add --cacheinfo "160000,$(pc rev-parse HEAD),$A/sub"; commit "$P" gitlink
+expect_refused "is a symlink or a submodule"
+check 'has "mode 160000"' "no mode 160000 in the message"
+
+scenario "pre-push hook with several ref lines: one good, one bad (direct call)"
+fresh; base="$(pc rev-parse HEAD)"
+put "$P" "$A/g.md" g; commit "$P" g; good="$(pc rev-parse HEAD)"
+put "$P" "$C/b.md" b; commit "$P" b; badtip="$(pc rev-parse HEAD)"
+run bash -c 'cd "$1" && printf "refs/heads/g %s refs/heads/master %s\nrefs/heads/b %s refs/heads/master %s\n" "$3" "$2" "$4" "$2" | bash "$5" pre-push origin url' _ "$P" "$base" "$good" "$badtip" "$GUARD"
+check '[[ $RC -eq 1 ]]' "rc should be 1 (rc=$RC)"
+check 'has "b.md is outside"' "the bad line was not reported"
+check '! has "g.md is outside"' "the good line was reported"
+check 'has "nothing was sent"' "no 'nothing was sent' line"
+run bash -c 'cd "$1" && printf "refs/heads/g %s refs/heads/master %s\n" "$3" "$2" | bash "$4" pre-push origin url' _ "$P" "$base" "$good" "$GUARD"
+check '[[ $RC -eq 0 ]]' "the good line alone should pass (rc=$RC)"
+run bash -c 'cd "$1" && printf "refs/heads/g %s refs/heads/master\n" "$2" | bash "$3" pre-push origin url' _ "$P" "$good" "$GUARD"
+check '[[ $RC -eq 2 ]]' "a malformed line should give 2 (rc=$RC)"
+
+scenario "check mode: shadow.companionDir not set gives 1"
+fresh; base="$(pc rev-parse HEAD)"; put "$P" "$A/k2.md" k; commit "$P" k; tip="$(pc rev-parse HEAD)"
+pc config --unset shadow.companionDir
+run bash -c 'cd "$1" && bash "$2" check "$3" "$4"' _ "$P" "$GUARD" "$base" "$tip"
+check '[[ $RC -eq 1 ]] && has "shadow.companionDir is not set"' "check without companionDir should refuse (rc=$RC)"
+pc config shadow.companionDir "$C"
+
 # ---------------------------------------------------------------- partial clone
 scenario "partial sparse clone: the guard never downloads a missing blob"
 Q="$W/partial"
