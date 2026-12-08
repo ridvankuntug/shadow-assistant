@@ -1043,7 +1043,11 @@ tray's `UiServer`.
   change (`git diff --name-only <remote>/<branch>..HEAD`); any path outside
   `<companion>/Assistant/`, or inside `<companion>/Assistant/daily/`, stops the
   push: nothing is pushed, the reason is logged and a notification is raised. A
-  `pre-push` hook runs the same check as a second line.
+  `pre-push` hook runs the same check as a second line. The rule is written
+  once, in `deploy/linux/vault-push-guard.sh` (T18.1; also usable as
+  `vault-push-guard check <base> <tip>`); the clone, the deploy key as the
+  credential `vault-deploy-key` and git's `core.sshCommand` are in docs/05
+  section 7 "Vault clone".
 - **Conflicts (T18.4, decision 3):** the user's version wins; the assistant's
   version is written to `<name>.assistant-<date>.md` beside it.
 - **Daily summaries stay out of git (T18.6):** the vault's root `.gitignore` gets

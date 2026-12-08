@@ -1545,6 +1545,95 @@ snapshot is the final state, and the placed copy must match it before step 4
 5). Keep the `RESULT: MATCH` output with the move notes (T23.1 gate: counts
 and file digests equal).
 
+### Vault clone (T18.1)
+
+Design: [docs/13](13-pi-core-and-agents.md) section 7.3 (K7, R6).
+`deploy/linux/setup-vault.sh` clones the vault repository into
+`SHADOW_VAULT_DIR` (`core.env`) as the Core's account: partial
+(`--filter=blob:none`) and sparse with the non-cone pattern `/*`, `!/Private/`,
+so neither the files nor the blobs of `Private/` reach the Pi. Pushes go
+through a deploy key that may write to that one repository and through the
+push guard. Run it as root from a copy of `deploy/linux/`, after
+`install-core.sh install`; every command can run again.
+
+| Path on the Pi | What | Owner, mode |
+| --- | --- | --- |
+| `/etc/credstore/shadow-core.vault-deploy-key` | The deploy key (ed25519, private half; never printed). The Core ignores this credential ID itself; git uses it | `root:root 0600` |
+| `/etc/shadow-assistant/vault-deploy-key.pub` | Its public half | `root:root 0644` |
+| `/etc/systemd/system/shadow-core.service.d/vault.conf` | `LoadCredential=vault-deploy-key:...` for the Core (not in `local.conf`, which `install-core.sh` regenerates) | `root:root 0644` |
+| `/etc/shadow-assistant/vault-known_hosts` | The pinned host key of the git server (GitHub's ed25519 key unless `--known-hosts`) | `root:root 0644` |
+| `/usr/local/lib/shadow-assistant/vault-ssh` | git's `core.sshCommand` (`deploy/linux/vault-ssh.sh`) | `root:root 0755` |
+| `/usr/local/lib/shadow-assistant/vault-push-guard`, `vault-hooks/pre-push` | The push rule (`deploy/linux/vault-push-guard.sh`) and the hook that runs it (`core.hooksPath`) | `root:root 0755` |
+
+Steps (placeholders: `<owner>/<repo>` the vault repository, `<companion>` the
+companion folder relative to the vault root):
+
+1. `sudo bash setup-vault.sh keygen`: creates the key once (an existing key
+   is kept) and writes the public half.
+2. Add the public key to the vault repository as a deploy key **with write
+   access**, e.g. from a machine with `gh`: `gh repo deploy-key add
+   vault-deploy-key.pub --repo <owner>/<repo> --allow-write --title
+   "shadow-core vault (Pi)"`.
+3. `sudo bash setup-vault.sh install --companion '<companion>' --repo
+   git@github.com:<owner>/<repo>.git`: installs the files above, reloads
+   systemd, clones (a non-empty folder that is not a clone is renamed to
+   `vault.bak-<UTC stamp>` first; a clone of another repository stops the
+   script), sets the clone's configuration and runs `check`. Later runs need
+   no `--repo` (taken from the clone's `origin`).
+4. `sudo systemctl restart shadow-core`, so the Core gets the key (used from
+   T18.3; the Core logs `credentials not read by the Core ...:
+   vault-deploy-key`, which is expected).
+
+`sudo bash setup-vault.sh check` repeats the checks: partial clone, the exact
+sparse pattern, no `Private/` in the working tree (`git ls-files -t Private`
+still lists the index entry, marked `S` for skip-worktree), and the blobs of
+the tracked `Private/` files missing from the object database (`git cat-file
+-e` fails), plus the files and configuration of `install`.
+
+**How git reaches the key.** The key file is root's; the Core's account never
+reads it directly. It reaches git only as a systemd credential,
+`$CREDENTIALS_DIRECTORY/vault-deploy-key`, which `vault-ssh` uses (only that
+key, no agent, no `~/.ssh`, pinned host key, `BatchMode`):
+
+- in the Core: through `vault.conf`;
+- by hand: `sudo bash setup-vault.sh git <arguments>`, which runs git in the
+  clone as the Core's account in a transient unit with the same
+  `LoadCredential=` line (`git fetch`, `git status`, ...). Plain `git` as the
+  account fails at the network step (`vault-ssh: no vault-deploy-key
+  credential`).
+
+**Lazy fetching.** A partial clone downloads a missing blob whenever a command
+needs it; `GIT_NO_LAZY_FETCH=1` (git 2.45 or newer; the Pi has 2.47) turns that
+off. Verified on the Pi: with it, `git show HEAD:Private/README.md` and `git
+cat-file -e <blob>` fail and download nothing. `setup-vault.sh git` and the
+push guard always set it. A checkout or merge that brings new files of the
+sparse set needs lazy fetching (`setup-vault.sh git --lazy-fetch ...`); the
+sparse pattern keeps it from asking for `Private/` files, but other commands
+(`log -p`, `show`, `diff` of old commits) would, so they must run with
+`GIT_NO_LAZY_FETCH=1`. `diff.renames=false` is set in the clone (rename
+detection reads file contents; it also turns off `merge.renames`).
+
+**Push guard (R6).** `vault-push-guard.sh` holds the rule, written once in its
+header: only fast-forward updates of existing branches; every path the push
+changes (net change, each commit in the range, a merge's own changes; a
+rename counts as both ends) must be under `<companion>/Assistant/` (exact
+bytes) and not in `<companion>/Assistant/daily/` (any case); no symlinks or
+submodules there. `<companion>` is the clone's `git config
+shadow.companionDir`; without it every push is refused. The pre-push hook is
+the second line; the Core's own check before a push (T18.3) runs the same
+rule (`vault-push-guard check <base> <tip>`: exit 0 allowed, 1 refused, 2
+error). A refused push sends nothing; the reasons are printed one per line.
+
+**Tests.** `deploy/linux/tests/vault-push-guard.test.sh` runs offline against a
+local bare repository (the guard as a real hook; a refused push leaves the
+remote unchanged), with emoji and Turkish path names, renames, deletions,
+merges, refs, and a partial sparse clone whose `Private/` blob must stay
+missing. Needs bash and git 2.45 or newer.
+
+**Note for T18.6.** The vault's root `.gitignore` line
+`/<companion>/Assistant/daily/` is added from the PC (docs/13 section 7.3);
+the clone gets it with the next pull after that commit is pushed.
+
 ## 8. PC agent service (in progress)
 
 Design: [docs/13](13-pi-core-and-agents.md) sections 1, 6.4 and 8. The service

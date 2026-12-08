@@ -46,7 +46,7 @@
 # What it does not: download anything (shadow-core-update does, T12.2), install Node, touch the Claude login
 # (T11.3: done once by hand into /var/lib/shadow-assistant/claude, the unit's
 # CLAUDE_CONFIG_DIR), create the TLS CA or certificate (shadow-core-tls init,
-# T11.6), agent:// lines (T11.4), the vault clone (T18), uninstall
+# T11.6), agent:// lines (T11.4), the vault clone (setup-vault.sh, T18.1), uninstall
 # (docs/05 section 7).
 #
 # This file holds no user names, addresses or tokens.
@@ -704,6 +704,8 @@ credential_lines() {
       fi
       continue
     fi
+    # The vault deploy key has its own drop-in, vault.conf (setup-vault.sh, T18.1).
+    [[ "$name" != vault-deploy-key ]] || continue
     if [[ ! "$name" =~ $SECRET_NAME_RE ]]; then
       info "credstore: ${f#"$ROOT"} is neither a Core secret (DEVICE_TOKEN_<NAME>, HA_CORE_TOKEN, CORE_AGENT_TOKEN) nor the TLS key ($TLS_KEY_ID); not listed in local.conf" >&2
       continue
