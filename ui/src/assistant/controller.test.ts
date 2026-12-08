@@ -1938,6 +1938,103 @@ describe("notification inbox (T7.w.5c)", () => {
     expect(t.sentTypes()).not.toContain("speak");
   });
 
+  /** Answers every `speak` with a synthesis error (the next item may start) and returns the spoken texts. */
+  async function speakAll(t: ReturnType<typeof inbox>): Promise<string[]> {
+    const texts: string[] = [];
+    for (let i = 0; i < 20; i++) {
+      await flush();
+      const next = t.sent.find((m) => m.type === "speak");
+      if (!next || next.type !== "speak") break;
+      t.sent.splice(t.sent.indexOf(next), 1);
+      texts.push(next.text);
+      t.receive({ type: "error", id: next.id, code: "tts_unavailable", message: "x" });
+    }
+    return texts;
+  }
+
+  it("over 5 urgent items: the 5 queued are spoken, then one summary with the count (T48.3)", async () => {
+    const urgent = (id: string): ServerMessage => ({ type: "notification", item: item(id, { urgency: "urgent", body: "" }), speak: true });
+    const t = inbox([]);
+    t.controller.sendText("merhaba"); // the queue waits behind this turn
+    t.sent.length = 0;
+    for (let i = 1; i <= 6; i++) t.receive(urgent(`n-${i}`));
+    t.receive({ type: "state", state: "thinking" });
+    t.receive({ type: "state", state: "idle" });
+    expect(await speakAll(t)).toEqual(["Başlık n-1", "Başlık n-2", "Başlık n-3", "Başlık n-4", "Başlık n-5", "1 acil uyarı daha var"]);
+    // The count is reset: a later item is spoken on its own, without a summary.
+    t.receive(urgent("n-7"));
+    expect(await speakAll(t)).toEqual(["Başlık n-7"]);
+  });
+
+  it("several dropped urgent items are counted into one summary (T48.3)", async () => {
+    const urgent = (id: string): ServerMessage => ({ type: "notification", item: item(id, { urgency: "urgent", body: "" }), speak: true });
+    const t = inbox([]);
+    t.controller.sendText("merhaba");
+    t.sent.length = 0;
+    for (let i = 1; i <= 8; i++) t.receive(urgent(`n-${i}`));
+    // The chat notice stays as before (T48).
+    expect(t.controller.getState().notice).toEqual({ code: "announcements_dropped" });
+    t.receive({ type: "state", state: "thinking" });
+    t.receive({ type: "state", state: "idle" });
+    const spoken = await speakAll(t);
+    expect(spoken).toHaveLength(6);
+    expect(spoken[5]).toBe("3 acil uyarı daha var");
+  });
+
+  it("no overflow summary with voice replies off, nor after Durdur (T48.3)", async () => {
+    const urgent = (id: string): ServerMessage => ({ type: "notification", item: item(id, { urgency: "urgent", body: "" }), speak: true });
+    const t = inbox([]);
+    t.controller.sendText("merhaba");
+    t.sent.length = 0;
+    for (let i = 1; i <= 7; i++) t.receive(urgent(`n-${i}`));
+    t.controller.setVoiceReplies(false);
+    t.controller.setVoiceReplies(true);
+    t.receive({ type: "state", state: "thinking" });
+    t.receive({ type: "state", state: "idle" });
+    expect(await speakAll(t)).toEqual([]);
+
+    // Voice replies off: nothing is queued or counted.
+    t.controller.setVoiceReplies(false);
+    for (let i = 8; i <= 14; i++) t.receive(urgent(`n-${i}`));
+    t.controller.setVoiceReplies(true);
+    expect(await speakAll(t)).toEqual([]);
+
+    // Durdur drops the queue and the count.
+    t.controller.sendText("tekrar");
+    t.sent.length = 0;
+    for (let i = 15; i <= 21; i++) t.receive(urgent(`n-${i}`));
+    t.controller.stop();
+    t.receive({ type: "state", state: "idle" });
+    expect(await speakAll(t)).toEqual([]);
+  });
+
+  it("overflow: an item arriving while the queue drains is spoken before the summary; stopSpeaking and a drop reset the count (T48.3)", async () => {
+    const urgent = (id: string): ServerMessage => ({ type: "notification", item: item(id, { urgency: "urgent", body: "" }), speak: true });
+    const t = inbox([]);
+    t.controller.sendText("merhaba");
+    t.sent.length = 0;
+    for (let i = 1; i <= 6; i++) t.receive(urgent(`n-${i}`));
+    t.receive({ type: "state", state: "thinking" });
+    t.receive({ type: "state", state: "idle" });
+    await flush();
+    t.receive(urgent("n-7")); // n-1 is being spoken: there is room again
+    expect(await speakAll(t)).toEqual(["Başlık n-1", "Başlık n-2", "Başlık n-3", "Başlık n-4", "Başlık n-5", "Başlık n-7", "1 acil uyarı daha var"]);
+
+    t.controller.sendText("tekrar");
+    t.sent.length = 0;
+    for (let i = 8; i <= 14; i++) t.receive(urgent(`n-${i}`));
+    t.controller.stopSpeaking();
+    t.receive({ type: "state", state: "idle" });
+    expect(await speakAll(t)).toEqual([]);
+
+    t.controller.sendText("bir daha");
+    t.sent.length = 0;
+    for (let i = 15; i <= 21; i++) t.receive(urgent(`n-${i}`));
+    t.reconnect([]);
+    t.sent.length = 0;
+    expect(await speakAll(t)).toEqual([]);
+  });
+
   it("a full urgent queue does not replace a notice already shown (T48)", async () => {
     const urgent = (id: string): ServerMessage => ({ type: "notification", item: item(id, { urgency: "urgent" }), speak: true });
     const t = inbox([]);

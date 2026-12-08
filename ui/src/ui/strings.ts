@@ -80,6 +80,11 @@ const NOTICE_TEXT: Record<string, string> = {
   announcements_dropped: "Bazı acil bildirimler sesli okunmadı (sırada çok fazla vardı); Bildirimler panelinde duruyorlar.",
 };
 
+/** Spoken once after the queued urgent items: how many were not read aloud (T48.3). */
+export function announcementsOverflowText(count: number): string {
+  return `${count} acil uyarı daha var`;
+}
+
 /**
  * Note under the mic button for the speech-to-text health (null = none).
  * `off`/`loading` come with a disabled mic; `failed` keeps the mic usable so

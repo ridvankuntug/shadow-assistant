@@ -18,6 +18,7 @@ import type {
   SpeechPrefsMessage,
 } from "../protocol/types.ts";
 import { STORAGE_KEYS, toPlatformError, type AudioClip, type PlatformAdapter } from "../platform/types.ts";
+import { announcementsOverflowText } from "../ui/strings.ts";
 import {
   bargeInTarget,
   canPreviewVoice,
@@ -98,7 +99,8 @@ export function catchUpSummaryText(count: number): { title: string; body: string
 /**
  * Urgent items waiting to be spoken (the UI was busy); more are not queued.
  * A dropped one stays in the inbox and is not lost silently: the chat shows
- * the `announcements_dropped` notice (T48).
+ * the `announcements_dropped` notice (T48), and the dropped ones are counted
+ * and spoken as one summary sentence after the queue (T48.3).
  */
 const MAX_ANNOUNCEMENTS = 5;
 /**
@@ -233,6 +235,12 @@ export class AssistantController {
    * reply speech is in the way. Dropped with the connection.
    */
   private readonly announcements: string[] = [];
+  /**
+   * Urgent items not queued because `announcements` was full; spoken as one
+   * summary ("N acil uyarı daha var") once the queue is empty, then reset.
+   * Cleared together with `announcements`.
+   */
+  private announcementsOverflow = 0;
   /** A flushAnnouncement() microtask is queued. */
   private flushScheduled = false;
   /**
@@ -284,7 +292,7 @@ export class AssistantController {
     if (next === this.state) return;
     this.state = next;
     for (const l of this.listeners) l();
-    if (this.announcements.length > 0) this.scheduleAnnouncement();
+    if (this.hasAnnouncements()) this.scheduleAnnouncement();
     this.syncNotificationsRetry();
   }
 
@@ -356,7 +364,7 @@ export class AssistantController {
     this.clearNamesTimer();
     this.clearNotificationsTimer();
     // The Core picked this socket to speak them; a new connection never speaks them again.
-    this.announcements.length = 0;
+    this.clearAnnouncements();
     // No more chunks can come: play what arrived, then end. The next Core
     // session needs its own speech_prefs; old turn ids are meaningless there.
     this.sentPrefs = null;
@@ -493,7 +501,7 @@ export class AssistantController {
   /** Stops speaking / the turn in flight without starting to listen. */
   stop(): void {
     // "Durdur" also silences urgent items still waiting to be spoken (they stay in the inbox).
-    this.announcements.length = 0;
+    this.clearAnnouncements();
     this.bargeIn();
   }
 
@@ -502,7 +510,7 @@ export class AssistantController {
    * the model turn keeps running. Used when voice replies are switched off.
    */
   stopSpeaking(): void {
-    this.announcements.length = 0;
+    this.clearAnnouncements();
     this.dropPendingSpeech();
     this.stopLocalAudio();
     this.dispatch({ type: "speech_stopped" });
@@ -548,7 +556,7 @@ export class AssistantController {
 
   setVoiceReplies(enabled: boolean): void {
     this.voiceReplies = enabled;
-    if (!enabled) this.announcements.length = 0;
+    if (!enabled) this.clearAnnouncements();
     this.syncSpeechPrefs();
   }
 
@@ -1155,13 +1163,26 @@ export class AssistantController {
     const text = clipForSpeech([item.title, item.body].map((t) => t.trim()).filter(Boolean).join(". "));
     if (!text) return;
     if (this.announcements.length >= MAX_ANNOUNCEMENTS) {
-      // Not spoken; say so instead of dropping it silently. Another notice
-      // already shown (e.g. usage_limit with its reset time) is not replaced.
+      // Not spoken on its own: counted for the summary after the queue, and
+      // the chat says so. Another notice already shown (e.g. usage_limit with
+      // its reset time) is not replaced.
+      this.announcementsOverflow++;
       if (this.state.notice === null) this.dispatch({ type: "notice", notice: { code: "announcements_dropped" } });
       return;
     }
     this.announcements.push(text);
     this.scheduleAnnouncement();
+  }
+
+  /** Urgent items (or an overflow summary) still wait to be spoken. */
+  private hasAnnouncements(): boolean {
+    return this.announcements.length > 0 || this.announcementsOverflow > 0;
+  }
+
+  /** Drops the waiting urgent items and the overflow count (they stay in the inbox). */
+  private clearAnnouncements(): void {
+    this.announcements.length = 0;
+    this.announcementsOverflow = 0;
   }
 
   /**
@@ -1182,12 +1203,13 @@ export class AssistantController {
   /**
    * Speaks the next queued urgent item once nothing else is in the way, as a
    * `speak` like a reply after `assistant_done`: the Core voice, the native
-   * fallback when synthesis fails, "Durdur" and barge-in stop it.
+   * fallback when synthesis fails, "Durdur" and barge-in stop it. After the
+   * last queued item, the overflow count is spoken as one summary the same way.
    */
   private flushAnnouncement(): void {
-    if (this.announcements.length === 0) return;
+    if (!this.hasAnnouncements()) return;
     if (!this.voiceReplies) {
-      this.announcements.length = 0;
+      this.clearAnnouncements();
       return;
     }
     const s = this.state;
@@ -1198,7 +1220,11 @@ export class AssistantController {
     // send a chunk and must not hold the queue.
     const t = this.lastDoneTurn;
     if (t !== null && this.pendingSpeech.has(t) && this.lastDoneText.trim()) return;
-    const text = this.announcements.shift();
+    let text = this.announcements.shift();
+    if (text === undefined) {
+      text = announcementsOverflowText(this.announcementsOverflow);
+      this.announcementsOverflow = 0;
+    }
     if (text) this.speakReply(this.newId(), text);
   }
 
@@ -1377,7 +1403,7 @@ export class AssistantController {
     this.clearSpeechFinalTimer();
     if (q.started) this.dispatch({ type: "playback_ended", id: q.turnId });
     // A queue that never played dispatches nothing: wake a waiting urgent item here.
-    else if (this.announcements.length > 0) this.scheduleAnnouncement();
+    else if (this.hasAnnouncements()) this.scheduleAnnouncement();
   }
 
   /** Stops the queue without dispatching (the caller updates the state). */
