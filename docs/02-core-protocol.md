@@ -1076,6 +1076,13 @@ does not show whether the case is charging. Without any reading it says
   `SHADOW_VAULT_DIR`, limited to the `allow` globs in `services.yaml`. `Private`
   path segments, dot-folders, paths outside the vault (including via symlinks)
   are always refused; each read returns at most `max_bytes`.
+- `vault_refresh` (T18.3, `shadow-vault`, level `read`) exists only on the
+  Core that syncs the vault clone (the Pi, `CORE_VAULT_SYNC=on`): no
+  arguments; commits the assistant's pending notes and pulls the vault now
+  ("hafızanı güncelle"), never pushes. A Turkish text answers whether the vault
+  changed and how many conflicts kept the user's version; a pull longer than
+  45 s is answered "sürüyor" and finishes in the background. The WebSocket
+  protocol does not change.
 
 ## Conversation records
 

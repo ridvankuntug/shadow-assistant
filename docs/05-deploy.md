@@ -1634,6 +1634,45 @@ missing. Needs bash and git 2.45 or newer.
 `/<companion>/Assistant/daily/` is added from the PC (docs/13 section 7.3);
 the clone gets it with the next pull after that commit is pushed.
 
+### Vault sync (T18.3, T18.4)
+
+Design and behaviour: [docs/13](13-pi-core-and-agents.md) section 7.3
+("Implementation"). The Core commits its own notes below
+`<companion>/Assistant/` (never `daily/`), pulls and pushes the clone of
+"Vault clone" above. Settings in `/etc/shadow-assistant/core.env`:
+
+| Setting | Value on the Pi |
+| --- | --- |
+| `SHADOW_ASSISTANT_DIR` | The companion folder, exactly as `setup-vault.sh --companion` (`git config shadow.companionDir`) |
+| `CORE_VAULT_SYNC` | `on` (default off; keep it off on the PC) |
+| `CORE_VAULT_SYNC_MIN` | Minutes between cycles, default 15 |
+| `CORE_VAULT_PUSH_GUARD` | Default `/usr/local/lib/shadow-assistant/vault-push-guard` |
+
+The sync also needs the `vault-deploy-key` credential (`vault.conf`, "Vault
+clone" step 4). After a change: `sudo systemctl restart shadow-core`. The
+start log says `vault sync: on, every <n> min ...` or `vault sync: off
+(<reason>)`; with `CORE_VAULT_SYNC=on` and a failed condition (not a clone,
+another `shadow.companionDir`, role dev) there is a warning line as well.
+The first cycle runs one minute after the start.
+
+Journal lines (`journalctl -u shadow-core | grep vault-sync`):
+
+- `cycle: <n> file(s) committed, pull <none|fast-forward|replayed>, ...,
+  pushed`: a cycle that changed something (quiet cycles log nothing).
+- `cycle stopped, retried next cycle: <stage>: <git text>`: network down, git
+  error, a missing guard; nothing is lost, the commit stays local.
+- `push refused by the push guard; nothing was pushed` and one line per
+  reason, plus the inbox item "Vault gönderimi durduruldu": an outgoing
+  commit touches a path outside `<companion>/Assistant/` or in `daily/`.
+  Find it with `sudo bash setup-vault.sh git log --stat <remote>/<branch>..HEAD`,
+  remove it by hand (e.g. `git reset --keep <remote>/<branch>` after saving
+  what should stay); the next successful push resolves the item.
+- `conflict on <path>: the user's version is kept, the assistant's is in
+  <path>.assistant-<date>.md`: the user edited the same note on the PC.
+
+"Hafızanı güncelle" (tool `vault_refresh`) runs the commit and the pull at
+once, without a push.
+
 ## 8. PC agent service (in progress)
 
 Design: [docs/13](13-pi-core-and-agents.md) sections 1, 6.4 and 8. The service

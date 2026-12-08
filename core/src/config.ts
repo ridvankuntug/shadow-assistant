@@ -13,6 +13,7 @@ import { parseRole, type CoreRole } from "./role.js";
 import { loadRouterFile, type CompiledRouterConfig } from "./router-config.js";
 import type { TierModels } from "./router.js";
 import { findService, loadServicesFile, type ServiceDef, type ServicesConfig } from "./services.js";
+import { DEFAULT_PUSH_GUARD, DEFAULT_VAULT_SYNC_MIN } from "./vault-sync.js";
 
 /** Repo root: `core/src/..` or `core/dist/..` → two levels up from this module. */
 export const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -76,6 +77,17 @@ export interface CoreConfig {
   role: CoreRole;
   /** Set when SHADOW_ROLE was invalid and `prod` is used; the Core logs it at startup. */
   roleWarning?: string;
+  /** Vault sync of the Pi's clone (T18.3, docs/13 §7.3); see `parseVaultSync`. */
+  vaultSync: VaultSyncConfig;
+}
+
+export interface VaultSyncConfig {
+  /** CORE_VAULT_SYNC (default off): commit, pull and push the vault clone. Index.ts also checks the clone. */
+  enabled: boolean;
+  /** CORE_VAULT_SYNC_MIN (default 15, at most 1440): minutes between cycles (commit, pull, push). */
+  intervalMs: number;
+  /** CORE_VAULT_PUSH_GUARD (default /usr/local/lib/shadow-assistant/vault-push-guard): absolute path of the guard. */
+  guard: string;
 }
 
 export interface MemoryConfig {
@@ -166,6 +178,25 @@ export function parseRehearsal(v: string | undefined): boolean {
   if (s === "" || /^(0|false|no|off)$/i.test(s)) return false;
   if (/^(1|true|yes|on)$/i.test(s)) return true;
   throw new Error("CORE_REHEARSAL must be on or off (1/0, true/false, yes/no)");
+}
+
+/**
+ * CORE_VAULT_SYNC (T18.3): strict on/off like CORE_REHEARSAL; unset or blank =
+ * off, so the PC Core (whose vault is the user's working copy) never commits
+ * or pushes. A typo stops the Core rather than silently meaning "off".
+ * CORE_VAULT_SYNC_MIN: 1..1440 minutes. CORE_VAULT_PUSH_GUARD: an absolute path.
+ */
+export function parseVaultSync(env: NodeJS.ProcessEnv): VaultSyncConfig {
+  const s = env.CORE_VAULT_SYNC?.trim() ?? "";
+  let enabled: boolean;
+  if (s === "" || /^(0|false|no|off)$/i.test(s)) enabled = false;
+  else if (/^(1|true|yes|on)$/i.test(s)) enabled = true;
+  else throw new Error("CORE_VAULT_SYNC must be on or off (1/0, true/false, yes/no)");
+  const min = positiveInt("CORE_VAULT_SYNC_MIN", env.CORE_VAULT_SYNC_MIN, DEFAULT_VAULT_SYNC_MIN);
+  if (min > 1440) throw new Error("CORE_VAULT_SYNC_MIN must be at most 1440 (minutes)");
+  const guard = env.CORE_VAULT_PUSH_GUARD?.trim() || DEFAULT_PUSH_GUARD;
+  if (!isAbsolute(guard)) throw new Error("CORE_VAULT_PUSH_GUARD must be an absolute path");
+  return { enabled, intervalMs: min * 60_000, guard };
 }
 
 function positiveInt(name: string, v: string | undefined, def: number): number {
@@ -322,6 +353,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CoreConfig {
     rehearsal: parseRehearsal(env.CORE_REHEARSAL),
     role: parsedRole.role,
     ...(parsedRole.warning ? { roleWarning: parsedRole.warning } : {}),
+    vaultSync: parseVaultSync(env),
   };
 }
 

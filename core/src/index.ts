@@ -56,7 +56,8 @@ import { DevelopmentTab, NotificationCenter, Session, type Logger, type SessionG
 import { onShutdownSignal, runShutdown, SHUTDOWN_SIGNALS } from "./shutdown.js";
 import { PiperTtsClient, WhisperClient } from "./speech.js";
 import { UsageLog } from "./usage-log.js";
-import { VaultReader, vaultTools } from "./vault.js";
+import { VaultReader, vaultTools, type VaultRefresher } from "./vault.js";
+import { setupVault } from "./vault-sync.js";
 import { readCoreVersion } from "./version.js";
 
 /** `[dev] ` in role dev (T21.1), set once the config is read; lines before that have none. */
@@ -79,6 +80,8 @@ export function buildGatewaySources(
   env: NodeJS.ProcessEnv = process.env,
   /** Role dev: the memory write tools forward here instead of writing (docs/13 §7.7). */
   devWrites?: DevWriteSink,
+  /** The Pi's vault sync (T18.3): adds `vault_refresh` to the vault tools. */
+  vaultRefresher?: VaultRefresher,
 ): GatewaySource[] {
   const out: GatewaySource[] = [];
   for (const svc of cfg.services.services) {
@@ -94,7 +97,7 @@ export function buildGatewaySources(
       });
     } else if (svc.kind === "vault" && cfg.vaultDir) {
       const reader = new VaultReader({ root: cfg.vaultDir, allow: svc.allow ?? [], maxBytes: svc.maxBytes });
-      out.push({ kind: "local", service: svc.name, tools: vaultTools(reader) });
+      out.push({ kind: "local", service: svc.name, tools: vaultTools(reader, vaultRefresher) });
     } else if (svc.kind === "memory" && memory) {
       out.push({ kind: "local", service: svc.name, tools: memoryTools(memory, devWrites) });
     }
@@ -181,6 +184,24 @@ export async function main(): Promise<void> {
     vaultSvc.enabled = false;
     vaultSvc.disabledReason = "SHADOW_VAULT_DIR not set or not a directory";
   }
+
+  // The assistant's write area and the vault sync (T18.2, T18.3; docs/13 §7.3). The sync runs only with
+  // CORE_VAULT_SYNC on, role prod and a clone set up by setup-vault.sh (shadow.companionDir equal to
+  // SHADOW_ASSISTANT_DIR); the PC Core never commits or pushes. Its refusal notification is raised in
+  // rehearsal too (like the Claude login check): only this Core pushes the clone, nothing is raised twice.
+  const vault = await setupVault({
+    sync: cfg.vaultSync,
+    vaultDir: cfg.vaultDir,
+    companion: env.SHADOW_ASSISTANT_DIR,
+    role: cfg.role,
+    notifications: {
+      raise: (input) => notificationCenter.raise(input),
+      resolve: (source, key) => notificationCenter.resolve(source, key),
+    },
+    logger,
+  });
+  for (const w of vault.warnings) logger.warn(`[shadow-core] ${w}`);
+  const vaultSync = vault.sync;
 
   // Memory (docs/06): CORE_MEMORY=off turns off the store, its tools, the brief and the frames.
   const memorySvc = cfg.services.services.find((s) => s.kind === "memory");
@@ -270,7 +291,7 @@ export async function main(): Promise<void> {
     // PC tools follow the PC state: hidden and refused when it cannot run them, cut off on a drop (T13.2).
     availability: pcToolAvailability(pcState),
     sources: [
-      ...buildGatewaySources(cfg, mcpClient, memory, env, devWrites),
+      ...buildGatewaySources(cfg, mcpClient, memory, env, devWrites, vaultSync),
       ...(deviceService ? [deviceService.source] : []),
       ...(pcToolService ? [pcToolService.source] : []),
     ],
@@ -711,6 +732,8 @@ export async function main(): Promise<void> {
   );
   monitor.start();
   devWrites?.start();
+  vaultSync?.start();
+  logger.info(`[shadow-core] ${vault.status}`);
   // CORE_REHEARSAL (T11.5): none started; one warn line says what is off. The Claude login check
   // (T20) starts in both modes: the Pi's own login is not something the live PC Core reports.
   startNotificationProducers(cfg.rehearsal, [backupProducer, serviceProducer, haAlerts], logger, [claudeLogin]);
@@ -738,6 +761,8 @@ export async function main(): Promise<void> {
           { name: "service producer", run: () => serviceProducer.close() },
           { name: "claude login check", run: () => claudeLogin.close() },
           { name: "ha alerts", run: () => haAlerts?.close() },
+          // Waits for a write or sync cycle in progress (each git call has its own time limit).
+          { name: "vault sync", run: () => vaultSync?.close() },
           // Closes every socket; each session flushes its conversation log lines.
           { name: "server", run: () => server.close() },
           // Closes the model sessions and flushes the continuity pointers.

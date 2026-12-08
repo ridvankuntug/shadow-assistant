@@ -14,6 +14,7 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { z } from "zod";
 import { matchGlob } from "./glob.js";
 import type { LocalTool } from "./mcp-gateway.js";
+import type { SyncReport } from "./vault-sync.js";
 
 export const DEFAULT_MAX_BYTES = 64 * 1024;
 const MAX_LIST_ENTRIES = 300;
@@ -197,8 +198,61 @@ export class VaultReader {
 
 export const VAULT_SERVER_NAME = "shadow-vault";
 
-/** The vault's tools for the gateway (`kind: local` source). */
-export function vaultTools(reader: VaultReader): LocalTool[] {
+/** Longest wait of `vault_refresh` for the pull; the pull itself goes on after it. */
+export const VAULT_REFRESH_WAIT_MS = 45_000;
+
+/** What `vault_refresh` needs from the sync (vault-sync.ts `VaultSync.refresh`). */
+export interface VaultRefresher {
+  refresh(): Promise<SyncReport>;
+}
+
+/** The Turkish answer of `vault_refresh` for a finished refresh. */
+export function refreshText(r: SyncReport): { text: string; isError: boolean } {
+  if (r.error !== undefined) {
+    return { text: "Vault şu an güncellenemedi (ağ ya da git hatası); bir sonraki eşitlemede yeniden denenecek.", isError: true };
+  }
+  if (r.pulled === "none") return { text: "Vault zaten güncel.", isError: false };
+  const kept = r.conflicts.length;
+  return {
+    text:
+      kept > 0
+        ? `Vault güncellendi. ${kept} notta kullanıcının sürümü korundu; asistanın sürümü yanına '.assistant-<tarih>.md' dosyası olarak yazıldı.`
+        : "Vault güncellendi.",
+    isError: false,
+  };
+}
+
+/**
+ * The vault's tools for the gateway (`kind: local` source). `refresher` (the
+ * Pi's vault sync, T18.3) adds `vault_refresh`: a pull now ("hafızanı
+ * güncelle"); without the sync (the PC) the tool does not exist.
+ */
+export function vaultTools(reader: VaultReader, refresher?: VaultRefresher, waitMs = VAULT_REFRESH_WAIT_MS): LocalTool[] {
+  const refresh: LocalTool[] = refresher
+    ? [
+        {
+          name: "vault_refresh",
+          description:
+            "Vault'taki notların Pi'deki kopyasını hemen günceller (kullanıcının PC'de yaptığı değişiklikleri çeker). " +
+            "Kullanıcı 'hafızanı güncelle', 'notlarını güncelle', 'vault'u yenile' dediğinde kullan.",
+          shape: {},
+          annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+          handler: async () => {
+            let timer: NodeJS.Timeout | undefined;
+            const late = new Promise<"late">((res) => {
+              timer = setTimeout(() => res("late"), waitMs);
+            });
+            try {
+              const r = await Promise.race([refresher.refresh(), late]);
+              if (r === "late") return { text: "Güncelleme sürüyor; birazdan tamamlanır.", isError: false };
+              return refreshText(r);
+            } finally {
+              clearTimeout(timer);
+            }
+          },
+        },
+      ]
+    : [];
   return [
     {
       name: "list_notes",
@@ -230,5 +284,6 @@ export function vaultTools(reader: VaultReader): LocalTool[] {
         }
       },
     },
+    ...refresh,
   ];
 }

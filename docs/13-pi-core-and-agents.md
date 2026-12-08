@@ -1050,6 +1050,59 @@ tray's `UiServer`.
   section 7 "Vault clone".
 - **Conflicts (T18.4, decision 3):** the user's version wins; the assistant's
   version is written to `<name>.assistant-<date>.md` beside it.
+- **Implementation (T18.2-T18.4, 2026-12-08).**
+  - *Write gate:* `core/src/vault-area.ts` (`AssistantArea`) is the only code
+    that writes vault notes. A request is a path relative to `Assistant/`:
+    plain relative forward-slash `.md` path, no hidden segment, no name the PC
+    cannot hold (`<>:"|?*`, trailing dot or space, `CON`/`NUL`/...), NFC only;
+    `daily` in another case is refused. On disk: the area root's real path must
+    equal `<real vault>/<companion>/Assistant` byte for byte (no link, exact
+    case), every existing part is checked with lstat (no symlink or junction),
+    an entry that differs only in case refuses the write, missing folders are
+    created one level at a time; the file is written atomically. `daily/` is
+    inside the area but never committed. `<companion>` is
+    `SHADOW_ASSISTANT_DIR`.
+  - *Sync:* `core/src/vault-sync.ts` (`VaultSync`), on only with
+    `CORE_VAULT_SYNC=on`, role `prod`, `SHADOW_VAULT_DIR` the top folder of a
+    clone and its `shadow.companionDir` equal to `SHADOW_ASSISTANT_DIR`; else
+    off (the PC Core: the setting is off and the user's vault has no
+    `shadow.companionDir`). Every `CORE_VAULT_SYNC_MIN` minutes (default 15)
+    one cycle: commit the remembered area paths (`git add -- <paths>`, `git
+    commit -- <paths>`; the first cycle also picks up area files a restart left
+    uncommitted), fetch, pull, guard, push. Writes and cycles run one at a time.
+  - *Linear history:* the Core never creates a merge commit. Behind only:
+    `merge --ff-only`. Diverged: the local commits are rebuilt as one commit on
+    the remote tip in a temporary index (blobs already here), then one `git
+    reset --keep` moves branch and working tree. So the push guard's known merge
+    limit (T18.1) does not apply to the Core's pushes. A local commit that
+    touches anything outside the area stops the cycle (fixed by hand).
+  - *Push guard in the Core:* the Core runs the guard script itself
+    (`vault-push-guard check <remote tip> <HEAD>`, `CORE_VAULT_PUSH_GUARD`)
+    instead of a second copy of the rule in TypeScript: one written rule, the
+    hook and the Core cannot drift apart, and the script's tests are the rule's
+    tests. Exit 1: nothing pushed, the reasons in the journal, inbox item
+    `vault-sync`/`push-refused` (raised unread again only for a new tip,
+    resolved by the next successful push; raised in rehearsal too, like the
+    Claude login check, because only the Pi pushes the clone). Any other exit
+    (missing guard, 2): nothing pushed, logged. The push is `git push <remote>
+    <HEAD oid>:<branch>`, so the pre-push hook checks the same commits again.
+  - *Conflicts (T18.4):* a path both the local commits and the remote changed
+    (and not to the same content) keeps the remote (user's) version, deletion
+    included; the assistant's version is added as
+    `<name>.assistant-<YYYY-MM-DD>.md` (Core host date; `-2`, `-3`, ... when
+    taken) and pushed with the replay commit. A conflict is logged as a warning.
+  - *Failures:* every git call has a time limit (60 s local, 180 s network);
+    a failure ends the cycle with one warning line and the next cycle retries.
+    Lazy fetching stays off except for `merge --ff-only` and `reset --keep`
+    (the sparse pattern keeps `Private/` out of those).
+  - *"Hafızanı güncelle":* the `shadow-vault` tool `vault_refresh` (level
+    `read` like the service; only when the sync is on) runs commit + pull at
+    once, no push; it answers within 45 s and lets a slower pull finish.
+  - *API for T18.5:* `VaultSync.write(rel, content)` (`rel` relative to
+    `Assistant/`, e.g. `notes/2026-12-08.md`; throws `AreaWriteError` when the
+    gate refuses; a tracked path is committed with the next cycle) and
+    `AssistantArea.write` where the sync is off. `index.ts` holds both
+    (`setupVault`).
 - **Daily summaries stay out of git (T18.6):** the vault's root `.gitignore` gets
   `/<companion>/Assistant/daily/`. This line is outside the write area, so the
   push guard would refuse it from the Pi: **the user adds it once from the PC**
