@@ -1,11 +1,25 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import type { HistoryItem } from "../protocol/types.ts";
 import { QUALITIES, type Quality } from "../scene/quality.ts";
+import { returnFocus } from "./focusReturn.ts";
 import { ADDRESSES_HINT, QUALITY_LABEL, devOpenText, formatTime } from "./strings.ts";
 
 /** Slide-in side panel (modal on phones, docked look on wide screens). */
 export function Drawer({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const closeRef = useRef<HTMLButtonElement>(null);
+  // The control that opened the drawer, taken before the close button gets the
+  // focus (declared first, so it runs first) and only once: a re-run (React's
+  // StrictMode mounts twice in development) would take the close button. On
+  // close the focus goes back to it (T51). Every opener is a button; anything
+  // else (Safari does not focus a clicked button, so it can be e.g. the text
+  // box focused before) is not taken: refocusing it would pop up the keyboard.
+  const openerRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (openerRef.current === null && document.activeElement instanceof HTMLButtonElement) openerRef.current = document.activeElement;
+    return () => {
+      returnFocus(openerRef.current, document.activeElement as HTMLElement | null, document.body);
+    };
+  }, []);
   useEffect(() => {
     closeRef.current?.focus();
     const onKey = (e: globalThis.KeyboardEvent) => {

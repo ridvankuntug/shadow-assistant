@@ -12,7 +12,8 @@ export type AppMenuItem = { id: string; label: string; onSelect: () => void; cou
  * The top bar's "⋮" menu (T16.2): a button and a small list of entries. Opens
  * with the first entry focused; Escape (or Tab, or a tap outside) closes it,
  * Escape returning the focus to the button; arrow keys / Home / End move
- * between entries. Choosing an entry closes the menu first.
+ * between entries. Choosing an entry closes the menu first and puts the focus
+ * on the button.
  */
 export function AppMenu({ items }: { items: readonly AppMenuItem[] }) {
   const [open, setOpen] = useState(false);
@@ -87,6 +88,9 @@ export function AppMenu({ items }: { items: readonly AppMenuItem[] }) {
                 className="app-menu-item"
                 onClick={() => {
                   setOpen(false);
+                  // The entry goes away with the list: the focus moves to the button
+                  // first, so a panel opened from here returns it there on close (T51).
+                  buttonRef.current?.focus();
                   item.onSelect();
                 }}
               >
