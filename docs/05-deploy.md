@@ -280,7 +280,7 @@ paths must match. When the status file is missing, the Core logs its path once
 the two sides disagree. `backup-data.ps1 -DataDir` overrides the rule; the Core
 then does not see that run's status.
 
-### Persistent sessions and memory
+### Optional Core settings: sessions, memory, notifications, rehearsal
 
 All optional, set in `.env` (defaults in `.env.example`; details in
 [07-speed.md](07-speed.md) and [06-memory.md](06-memory.md)):

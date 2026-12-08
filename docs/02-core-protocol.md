@@ -508,7 +508,8 @@ With the feature `notifications`. Design:
 [`docs/08-learning-fast-path.md` §T7.w.5](08-learning-fast-path.md#t7w5-notification-store).
 One shared inbox for the home, kept by the Core in
 `<SHADOW_DATA_DIR>/notifications/notifications.json`. Items come from producers
-inside the Core (none yet); clients list them and mark them read / unread or
+inside the Core (backup, service health, Home Assistant, Claude login; see
+[`docs/09`](09-notification-producers.md)); clients list them and mark them read / unread or
 delete them. Development items are not notifications.
 
 ```json

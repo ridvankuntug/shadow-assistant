@@ -20,7 +20,7 @@ service the Core depends on going down, and Home Assistant's own alerts.
   removes it. `NotificationCenter.raise` speaks an urgent item once, on the most
   recent speech-enabled socket, only when it is new or re-raised with `renotify`;
   with no such socket it is pending speech (T7.w.11.4, implemented; see
-  [Urgent items while no client is connected](#urgent-items-while-no-client-is-connected-protocol-change-proposed)).
+  [Urgent items while no client is connected](#urgent-items-while-no-client-is-connected-protocol-change-implemented)).
 - **Services.** `HealthMonitor` ([`health.ts`](../core/src/health.ts)) polls every
   `services.yaml` entry every 30 s (timeout 3 s, `CORE_HEALTH_*`); `subscribe()`
   fires only when a status or detail **changes**, `snapshot()` gives the latest
@@ -459,7 +459,7 @@ wired in `index.ts`; tests in `core/test/claude-login.test.ts`.
 - **Rehearsal.** Runs with CORE_REHEARSAL on too: it watches this Core's own
   login, which the live PC Core does not report.
 
-### Urgent items while no client is connected (protocol change, proposed)
+### Urgent items while no client is connected (protocol change, implemented)
 
 Implemented (T7.w.11.4): `NotificationCenter.speechOn()`, called by the session
 when its speech turns on (first `speech_prefs` with `enabled:true`, or on
