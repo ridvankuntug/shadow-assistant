@@ -648,3 +648,33 @@ test("close: waits only briefly for a cycle in progress", async () => {
   await sync.close(50);
   assert.ok(Date.now() - t0 < 2_000);
 });
+
+test("edge: one batch with a conflicting note, a clean note and a Turkish/space name: one linear commit, only the conflict gets a copy", async () => {
+  const w = world();
+  const h = harness(w);
+  await h.sync.write("note.md", "assistant\n");
+  await h.sync.write("notes/Günlük not ş.md", "yeni\n");
+  await h.sync.write("clean.md", "clean\n");
+  userPush(w, { [`${A}/note.md`]: "user\n" });
+  const r = await h.sync.sync();
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual(r.conflicts, [{ path: `${A}/note.md`, copy: `${A}/note.assistant-2026-12-08.md` }]);
+  assert.equal(bareFile(w, `${A}/note.md`), "user\n");
+  assert.equal(bareFile(w, `${A}/note.assistant-2026-12-08.md`), "assistant\n");
+  assert.equal(bareFile(w, `${A}/clean.md`), "clean\n");
+  assert.equal(bareFile(w, `${A}/notes/Günlük not ş.md`), "yeni\n");
+  assert.equal(git(w.bare, "rev-list", "--merges", "main").trim(), "");
+  assert.equal(git(w.pi, "status", "--porcelain").trim(), "");
+  assert.ok(privateBlobMissing(w.pi));
+});
+
+test("edge: a second cycle with nothing to do is a no-op (no new commit, no push)", async () => {
+  const w = world();
+  const h = harness(w);
+  await h.sync.write("note.md", "a\n");
+  assert.equal((await h.sync.sync()).ok, true);
+  const before = git(w.bare, "rev-parse", "main").trim();
+  const r = await h.sync.sync();
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(git(w.bare, "rev-parse", "main").trim(), before);
+});
