@@ -73,6 +73,8 @@ public sealed class PipeServer
     private readonly IAuditLog _audit;
     private readonly SecurityIdentifier _owner;
     private readonly SecurityIdentifier _service;
+    // Set when no safe pipe owner exists (ChooseOwner refused); the pipe is then never created.
+    private readonly string? _ownerProblem;
     private readonly object _gate = new();
     private CancellationTokenSource? _generation;
     // The console the current generation's ACL was built for; meaningful only when _builtKnown.
@@ -90,8 +92,18 @@ public sealed class PipeServer
         _log = log ?? throw new ArgumentNullException(nameof(log));
         _audit = audit ?? throw new ArgumentNullException(nameof(audit));
         using var self = WindowsIdentity.GetCurrent();
-        _owner = ChooseOwner(self.User ?? throw new InvalidOperationException("process token has no user SID"), self.Groups,
-            Shadow.Pipe.ServiceSid.For(InstalledServiceCheck.DefaultServiceName));
+        var user = self.User ?? throw new InvalidOperationException("process token has no user SID");
+        try
+        {
+            _owner = ChooseOwner(user, self.Groups, Shadow.Pipe.ServiceSid.For(InstalledServiceCheck.DefaultServiceName));
+        }
+        catch (InvalidOperationException e)
+        {
+            // Not thrown here: the rest of the service (the Pi link) keeps running; RunAsync
+            // reports it and never creates the pipe.
+            _ownerProblem = e.Message;
+            _owner = user;
+        }
         _service = opts.ServiceSid ?? _owner;
     }
 
@@ -103,14 +115,24 @@ public sealed class PipeServer
     /// other services; the service SID <c>NT SERVICE\ShadowAgent</c> is a token group with
     /// <c>SE_GROUP_OWNER</c> (SERVICE_SID_INFO), so it can own the pipe, and the tray accepts no
     /// other owner (<see cref="InstalledServiceCheck"/>, §8.4). Started by hand or in tests the
-    /// token has no such group and the user is used, as before.
+    /// token has no such group and the user is used, as before. A shared service account
+    /// (LocalService, NetworkService, LocalSystem) without the service SID is refused: as owner
+    /// and full-access SID it would let every other service of that account open or add
+    /// instances of the pipe (e.g. <c>sc sidtype ShadowAgent none</c> set by hand).
     /// </summary>
+    /// <exception cref="InvalidOperationException">The user is a shared service account and the token has no service SID (the constructor keeps it and <see cref="RunAsync"/> throws it, so the pipe is never created while the rest of the service runs).</exception>
     internal static SecurityIdentifier ChooseOwner(SecurityIdentifier user, IEnumerable<IdentityReference>? groups, SecurityIdentifier serviceSid)
     {
         ArgumentNullException.ThrowIfNull(user);
         ArgumentNullException.ThrowIfNull(serviceSid);
         if (user == serviceSid) return user;
-        return groups is not null && groups.Any(g => g is SecurityIdentifier sid && sid == serviceSid) ? serviceSid : user;
+        if (groups is not null && groups.Any(g => g is SecurityIdentifier sid && sid == serviceSid)) return serviceSid;
+        if (user.IsWellKnown(WellKnownSidType.LocalServiceSid) || user.IsWellKnown(WellKnownSidType.NetworkServiceSid) ||
+            user.IsWellKnown(WellKnownSidType.LocalSystemSid))
+            throw new InvalidOperationException(
+                $"running as the shared account {user.Value} without the service SID {serviceSid.Value} in the token " +
+                "(sc sidtype ShadowAgent restricted missing?); the pipe is not created");
+        return user;
     }
 
     /// <summary>Raised after the pipe was (re)created, with the console session its ACL admits (null: none). For tests and diagnostics.</summary>
@@ -146,6 +168,7 @@ public sealed class PipeServer
     public async Task RunAsync(Func<PipeConnection, CancellationToken, Task> handler, CancellationToken stop)
     {
         ArgumentNullException.ThrowIfNull(handler);
+        if (_ownerProblem is not null) throw new InvalidOperationException(_ownerProblem);
         while (!stop.IsCancellationRequested)
         {
             using var generation = CancellationTokenSource.CreateLinkedTokenSource(stop);

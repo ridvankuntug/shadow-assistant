@@ -338,6 +338,25 @@ if ($canRunInstaller) {
             }
             finally { Remove-Item -LiteralPath $empty, $other -Recurse -Force }
         }
+
+        Test 'installer: a re-run that keeps an installed release with its tray needs no tray publish' {
+            $empty = New-TempDir
+            try {
+                $version = (Get-Item -LiteralPath (Join-Path $publish 'ShadowAgent.dll')).VersionInfo.ProductVersion.Trim()
+                $kept = Join-Path $root "releases\$version"
+                New-Item -ItemType Directory -Path $kept -Force | Out-Null
+                [IO.File]::WriteAllBytes((Join-Path $kept 'ShadowTray.exe'), [byte[]](1))
+                $out = Invoke-Plan $installer @('-PiAddress', '192.0.2.10', '-PiPort', '8700', '-InstallRoot', $root, '-TrayPublishDir', $empty, '-WhatIf', '-NoStart')
+                Assert ($out -match 'EXIT 0\s*$') $out
+                Assert ($out -match 'already installed') "release not kept: $out"
+                Assert ($out -notmatch 'Copy the tray') 'tray copied into a kept release'
+            }
+            finally { Remove-Item -LiteralPath $empty -Recurse -Force }
+        }
+
+        Test 'running tray: none runs from a folder that holds no tray' {
+            Assert (@(Get-TrayProcessesIn @($root)).Count -eq 0) 'a tray reported in an empty install root'
+        }
     }
     finally { Remove-Item -LiteralPath $root -Recurse -Force }
 }

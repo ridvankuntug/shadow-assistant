@@ -55,6 +55,12 @@ if (-not (Test-Elevated)) {
 }
 if ($dryRun) { Write-Output 'Dry run (-WhatIf): nothing is changed.' }
 
+# Before anything is changed: a tray running from the installation holds its files.
+if ($RemoveFiles) {
+    $running = @(Get-TrayProcessesIn @((Join-Path $InstallRoot 'releases'), (Join-Path $InstallRoot 'current')))
+    if ($running) { throw "A tray runs from $InstallRoot (process $($running -join ', ')): exit it first (tray menu: Cikis), then run again." }
+}
+
 $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if (-not $svc) {
     Write-Output "Service $ServiceName is not installed."

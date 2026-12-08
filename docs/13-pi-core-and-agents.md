@@ -1490,6 +1490,16 @@ listen on any network port.
 - **Restricted service SID** (`sc sidtype ShadowAgent restricted`): the process
   can write only where its service SID is granted write explicitly (8.3), even
   if a broader group would allow it.
+- **Not verified (T14.8):** the DACL of the service *process* (it comes from the
+  token's default DACL). If it grants LocalService itself access (memory read,
+  for instance), another LocalService service could read the decrypted agent
+  token from memory; under the virtual account that path did not exist. Check
+  on the installed machine (e.g. `accesschk -p ShadowAgent` or Process
+  Explorer, Security tab); if LocalService has access, this is an accepted risk
+  only by a user decision.
+- If the token has no service SID (e.g. `sc sidtype ShadowAgent none` set by
+  hand), the service refuses to create the pipe rather than give a shared
+  account (LocalService, NetworkService, LocalSystem) ownership of it.
 - Recovery: restart after 5 s, 10 s, 60 s; reset the count after one day
   (T14.2, R7).
 

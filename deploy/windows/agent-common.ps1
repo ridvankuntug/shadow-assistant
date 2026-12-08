@@ -209,6 +209,21 @@ function Get-PublishClash([string] $ServiceDir, [string] $TrayDir) {
     return $null
 }
 
+# Ids of running ShadowTray processes whose image is under one of $Folders (the tray locks its
+# files, so such a folder cannot be deleted). A process whose path cannot be read (another user's,
+# without elevation) is counted too: better to stop than to delete half a release.
+function Get-TrayProcessesIn([string[]] $Folders) {
+    $prefixes = @($Folders | ForEach-Object { [IO.Path]::GetFullPath($_).TrimEnd('\') + '\' })
+    foreach ($p in @(Get-Process -Name 'ShadowTray' -ErrorAction SilentlyContinue)) {
+        $path = $null
+        try { $path = $p.Path } catch { $path = $null }
+        if (-not $path) { $p.Id; continue }
+        foreach ($prefix in $prefixes) {
+            if ($path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { $p.Id; break }
+        }
+    }
+}
+
 function Write-FileAtomic([string] $Path, [byte[]] $Bytes) {
     $tmp = "$Path.tmp-$([Guid]::NewGuid().ToString('N'))"
     try {

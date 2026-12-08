@@ -304,6 +304,8 @@ token) and checks hello -> welcome, ping -> pong, `agent_bye`, a wrong token
   file.
 - That the SCM, `sc sidtype restricted` and the image path behave as expected
   with the `current` junction (docs/13 6.4 "Not verified").
+- The service process's own DACL under LocalService: whether it grants
+  LocalService (shared with other services) any access (docs/13 8.2).
 - The pipe checks as the real service account: that LocalService with the
   service SID can query the console session's user name (it did in T14.8),
   look it up and read an

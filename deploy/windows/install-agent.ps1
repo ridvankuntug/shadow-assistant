@@ -165,9 +165,23 @@ if (-not $version -or $version -notmatch '^\d+\.\d+(\.\d+)?$') {
     throw "Cannot read a release version (X.Y or X.Y.Z) from $dll (got '$version')."
 }
 
+$releases = Join-Path $InstallRoot 'releases'
+$release = Join-Path $releases $version
+$current = Join-Path $InstallRoot 'current'
+$imagePath = Join-Path $current "$ServiceName.exe"
+$agentDir = Join-Path $DataRoot 'agent'
+$logDir = Join-Path $DataRoot 'logs'
+$settingsFile = Join-Path $agentDir 'agent.json'
+$tokenPath = Join-Path $agentDir 'agent.token'
+$serviceSid = Get-ServiceSid $ServiceName
+# Whether step 2 copies files: a new version, or -Force over an installed one.
+$releaseExists = Test-Path -LiteralPath $release
+$willCopy = $Force -or -not $releaseExists
+
 # The tray goes into the same release folder: the service accepts only a tray next to itself
 # (InstalledTrayImageCheck), i.e. under Program Files, which only administrators can write.
-if (-not $NoTray) {
+# Checked only when it is copied: a re-run that keeps the release (e.g. -SetToken) needs no publish.
+if (-not $NoTray -and $willCopy) {
     if (-not $TrayPublishDir) { $TrayPublishDir = Join-Path $PSScriptRoot 'tray\publish' }
     $TrayPublishDir = [IO.Path]::GetFullPath($TrayPublishDir)
     $trayExe = Join-Path $TrayPublishDir 'ShadowTray.exe'
@@ -184,33 +198,34 @@ if (-not $NoTray) {
     if ($clash) { throw "$clash Publish the service and the tray from the same commit." }
 }
 
-$releases = Join-Path $InstallRoot 'releases'
-$release = Join-Path $releases $version
-$current = Join-Path $InstallRoot 'current'
-$imagePath = Join-Path $current "$ServiceName.exe"
-$agentDir = Join-Path $DataRoot 'agent'
-$logDir = Join-Path $DataRoot 'logs'
-$settingsFile = Join-Path $agentDir 'agent.json'
-$tokenPath = Join-Path $agentDir 'agent.token'
-$serviceSid = Get-ServiceSid $ServiceName
+# Without elevation (only -WhatIf gets here so) the agent folder of an installed machine is not
+# listable (8.3 ACL): the dry run then plans as if the file were there (a re-run keeps it)
+# instead of stopping. A real run rethrows. (Test-Path writes False before the error, so its
+# output is not used on that path.)
+function Test-DataFile([string] $Path) {
+    $found = $false
+    try { $found = [bool](Test-Path -LiteralPath $Path -PathType Leaf) }
+    catch [UnauthorizedAccessException] {
+        if (-not $dryRun) { throw }
+        Write-Warning "$Path not readable without elevation; planned as present."
+        $found = $true
+    }
+    return $found
+}
 
-if (-not $PiAddress -and -not (Test-Path -LiteralPath $settingsFile -PathType Leaf)) {
+if (-not $PiAddress -and -not (Test-DataFile $settingsFile)) {
     throw "First install: -PiAddress and -PiPort are required ($settingsFile does not exist)."
 }
-if (-not $NoTray -and -not $Force -and (Test-Path -LiteralPath $release) -and
-    -not (Test-Path -LiteralPath (Join-Path $release 'ShadowTray.exe') -PathType Leaf)) {
+if (-not $NoTray -and -not $willCopy -and -not (Test-Path -LiteralPath (Join-Path $release 'ShadowTray.exe') -PathType Leaf)) {
     throw "Release $version is installed without the tray ($release has no ShadowTray.exe): add -Force to copy it again with the tray (exit a running tray first)."
 }
-# Without elevation (only -WhatIf gets here so) the agent folder of an installed machine is not
-# listable (8.3 ACL): the dry run then plans as if there were no token instead of stopping.
-# (Test-Path writes False before the error, so its output is not used on that path.)
-$tokenExists = $false
-try { $tokenExists = [bool](Test-Path -LiteralPath $tokenPath -PathType Leaf) }
-catch [UnauthorizedAccessException] {
-    if (-not $dryRun) { throw }
-    $tokenExists = $false
-    Write-Warning "$tokenPath not readable without elevation; planned as missing."
+# -Force deletes the release folder after the service is stopped: a tray running from it holds
+# its files, the delete would stop halfway and leave the service stopped on a broken release.
+if ($Force -and $releaseExists) {
+    $running = @(Get-TrayProcessesIn @($release, $current))
+    if ($running) { throw "A tray runs from the installed release (process $($running -join ', ')): exit it first (tray menu: Cikis), then run again." }
 }
+$tokenExists = Test-DataFile $tokenPath
 $wantToken = $SetToken -or $TokenFile -or $TokenFromStdin -or -not $tokenExists
 
 Write-Output "Version      : $version"

@@ -146,7 +146,10 @@ public sealed class PipeSecurityTests(ITestOutputHelper output) : IAsyncDisposab
         Assert.Equal(service, PipeServer.ChooseOwner(service, [users], service));
         // Started by hand or in tests: no service SID, the token user as before.
         Assert.Equal(Me, PipeServer.ChooseOwner(Me, [users], service));
-        Assert.Equal(localService, PipeServer.ChooseOwner(localService, null, service));
+        // A shared service account without the service SID (sidtype none): refused, never the owner.
+        foreach (var shared in new[] { WellKnownSidType.LocalServiceSid, WellKnownSidType.NetworkServiceSid, WellKnownSidType.LocalSystemSid })
+            Assert.Throws<InvalidOperationException>(() => PipeServer.ChooseOwner(new SecurityIdentifier(shared, null), [users], service));
+        Assert.Throws<InvalidOperationException>(() => PipeServer.ChooseOwner(localService, null, service));
     }
 
     [Fact]
