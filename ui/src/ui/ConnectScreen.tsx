@@ -2,7 +2,15 @@ import { useId, useState, type FormEvent } from "react";
 import type { HomeAddress } from "../platform/types.ts";
 import { normalizeCoreUrl } from "../protocol/client.ts";
 import { DEFAULT_CORE_URL } from "./coreAddress.ts";
-import { HOME_ADDRESS_CLEARTEXT, HOME_ADDRESS_HINT, HOME_ADDRESS_INVALID, HOME_ADDRESS_LABEL } from "./strings.ts";
+import {
+  AWAY_ADDRESS_HINT,
+  AWAY_ADDRESS_LABEL,
+  CORE_ADDRESS_LABEL,
+  HOME_ADDRESS_CLEARTEXT,
+  HOME_ADDRESS_HINT,
+  HOME_ADDRESS_INVALID,
+  HOME_ADDRESS_LABEL,
+} from "./strings.ts";
 
 type Props = {
   initialUrl: string;
@@ -68,7 +76,8 @@ export function ConnectScreen({ initialUrl, initialToken, defaultUrl = DEFAULT_C
             {formError ?? error}
           </p>
         )}
-        <label htmlFor={urlId}>Çekirdek adresi</label>
+        {/* With a home address field (Android) this one is the away address; on the web it is the only one. */}
+        <label htmlFor={urlId}>{homeAddress ? AWAY_ADDRESS_LABEL : CORE_ADDRESS_LABEL}</label>
         <input
           id={urlId}
           type="url"
@@ -80,6 +89,7 @@ export function ConnectScreen({ initialUrl, initialToken, defaultUrl = DEFAULT_C
           value={url}
           onChange={(e) => setUrl(e.target.value)}
         />
+        {homeAddress && <p className="hint">{AWAY_ADDRESS_HINT}</p>}
         <label htmlFor={tokenId}>Cihaz anahtarı</label>
         <div className="token-row">
           <input

@@ -573,10 +573,16 @@ export function pcPermissionsErrorText(code: string, message?: string | null): s
 
 // ------------------------------------------------ the Core's home address (Android shell, T65.2)
 
+/** The connect screen's main address field; on the web it is the only address, so no "home/away" wording. */
+export const CORE_ADDRESS_LABEL = "Çekirdek adresi";
+/** The same field where the shell also offers a home address (Android): the away address (T64.1). */
+export const AWAY_ADDRESS_LABEL = "Çekirdeğin dış adresi";
+export const AWAY_ADDRESS_HINT =
+  "Dışarıdayken (Tailscale) kullanılır; evde, ev adresi boşsa ya da yanıt vermezse de bu adres denenir.";
 /** The connect screen's optional field (only where the shell offers it; the Android app picks home or away). */
 export const HOME_ADDRESS_LABEL = "Çekirdeğin ev adresi (isteğe bağlı)";
 export const HOME_ADDRESS_HINT =
-  "Evde Wi-Fi'dayken önce bu adres denenir (ör. ws://192.168.1.20:8700/ws); yanıt vermezse yukarıdaki adres kullanılır. Şifresiz (ws://) yalnız ev ağındaki bir IPv4 adresine izinli.";
+  "Evde Wi-Fi'dayken önce bu adres denenir (ör. ws://192.168.1.20:8700/ws); yanıt vermezse dış adres kullanılır. Şifresiz (ws://) yalnız ev ağındaki bir IPv4 adresine izinli.";
 export const HOME_ADDRESS_INVALID = "Geçerli bir ev adresi gir: ws://adres:port/ws ya da wss://adres/ws.";
 export const HOME_ADDRESS_CLEARTEXT =
   "Şifresiz bağlantı yalnız ev ağındaki bir IPv4 adresine (10.x.x.x, 172.16–31.x.x, 192.168.x.x) izinli; başka bir adres için wss:// kullan.";

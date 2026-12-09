@@ -8,7 +8,13 @@ import { describe, expect, it } from "vitest";
 import type { HomeAddress } from "../platform/types.ts";
 import { ConnectScreen } from "./ConnectScreen.tsx";
 import { SettingsPanel } from "./Panels.tsx";
-import { HOME_ADDRESS_HINT, HOME_ADDRESS_LABEL } from "./strings.ts";
+import {
+  AWAY_ADDRESS_HINT,
+  AWAY_ADDRESS_LABEL,
+  CORE_ADDRESS_LABEL,
+  HOME_ADDRESS_HINT,
+  HOME_ADDRESS_LABEL,
+} from "./strings.ts";
 
 const noop = () => {};
 
@@ -29,6 +35,21 @@ describe("Core home address", () => {
     const web = connect(undefined);
     expect(web).not.toContain(HOME_ADDRESS_LABEL);
     expect(web).not.toContain(">Adresler</button>");
+  });
+
+  it("connect screen headings (T64.1): away address with its 'when' on Android, plain Core address on the web", () => {
+    const android = connect(home(""));
+    expect(android).toContain(`>${AWAY_ADDRESS_LABEL}</label>`);
+    expect(android).toContain(AWAY_ADDRESS_HINT);
+    expect(AWAY_ADDRESS_HINT).toContain("Tailscale");
+    expect(HOME_ADDRESS_HINT).toContain("Wi-Fi");
+    expect(android).not.toContain(`>${CORE_ADDRESS_LABEL}</label>`);
+    // The away hint sits under the away field, before the token.
+    expect(android.indexOf(AWAY_ADDRESS_HINT)).toBeLessThan(android.indexOf("Cihaz anahtarı"));
+    const web = connect(undefined);
+    expect(web).toContain(`>${CORE_ADDRESS_LABEL}</label>`);
+    expect(web).not.toContain(AWAY_ADDRESS_LABEL);
+    expect(web).not.toContain(AWAY_ADDRESS_HINT);
   });
 
   it("settings: no Adresler button any more, the connection settings stay", () => {
