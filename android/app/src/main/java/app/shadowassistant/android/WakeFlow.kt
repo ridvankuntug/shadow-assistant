@@ -228,6 +228,9 @@ class WakeFlow(
             if (next !is WakeState.Sending && next !is WakeState.Waking) {
                 target = null
                 pending = null
+                // A result is final: a late write of the same run (a poll that read the target
+                // before a PC report ended the wait) can no longer replace it.
+                generation++
             }
         }
         onState(next)

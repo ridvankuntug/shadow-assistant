@@ -349,7 +349,8 @@ class MainActivity : Activity() {
     }
 
     private fun loadUi() {
-        hideError()
+        // A wake started from the page keeps its panel: the new page reports the PC state again.
+        if (shownError != ErrorKind.WAKE) hideError()
         if (!uiBundlePresent()) {
             showError(ErrorKind.MISSING_UI)
             return
@@ -367,10 +368,13 @@ class MainActivity : Activity() {
     /**
      * Reloads the page if the Core address it uses or its policy is out of date
      * (another address was selected, or the addresses changed). Not while a wake
+     * that waits for `/health` runs (a wake from the page needs the page: T22.2)
      * is running: its Done state checks again and reloads then. True if reloaded.
      */
     private fun reloadIfStale(): Boolean {
-        if (wake.active) return false
+        // A wake from the page waits for the page's `pc` report, so the page must follow the
+        // address in use (it reloads under the panel); a wake for /health asks both addresses itself.
+        if (wake.active && !pcWakePanel) return false
         if (storage.get(BridgeStorage.CORE_URL_KEY) == loadedCoreUrl && currentPolicy() == loadedPolicy) return false
         loadUi()
         return true

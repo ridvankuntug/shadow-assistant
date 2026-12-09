@@ -322,7 +322,9 @@ export default function App({ adapter, controller }: Props) {
   const onOpenAddresses = openAddresses ? () => handOff(openAddresses) : undefined;
   // The shell's "Bilgisayarı uyandır" (T22.2): suggested by the PC band while the PC is off,
   // always in the menu (manual wake, also in development mode). Its panel covers the page.
-  const wakePc = adapter.app?.wakePc;
+  const wakePcShell = adapter.app?.wakePc;
+  // Like leaving for another app: its panel covers the page, so nothing keeps listening or speaking behind it.
+  const wakePc = wakePcShell ? () => handOff(wakePcShell) : undefined;
 
   const devCount = devBadgeCount(state);
   const unreadCount = notificationsBadgeCount(state);

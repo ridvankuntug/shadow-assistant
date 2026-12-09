@@ -377,6 +377,24 @@ class WakeFlowTest {
     }
 
     @Test
+    fun aLatePollCannotReplaceADoneFromAPcReport() {
+        // Review T22.2: a poll that read its target before the PC report ended the wait, and then
+        // passed the limit, must not turn the success into a time-out.
+        val both = WakeTarget(listOf("http://wake.test:8704/wake"), "t", listOf("http://core.test:8700/health"), waitForPc = true)
+        http.wakeAnswers += answer(202)
+        assertTrue(flow.start(both))
+        sched.advance(0)
+        http.healthTakesMs = WakeFlow.GIVE_UP_MS
+        http.health = {
+            flow.pcStateChanged(true)
+            throw IOException("no route")
+        }
+        sched.advance(WakeFlow.POLL_INTERVAL_MS)
+        assertEquals(WakeState.Done, flow.state)
+        assertEquals(WakeState.Done, states.last())
+    }
+
+    @Test
     fun aPcThatNeverComesUpTimesOut() {
         startFromPc()
         sched.advance(WakeFlow.GIVE_UP_MS + WakeFlow.POLL_INTERVAL_MS)
