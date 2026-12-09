@@ -47,8 +47,9 @@ class SharedPrefsStore(private val prefs: SharedPreferences) : KeyValueStore {
  * activity and the worker each open their own [BridgeStorage]).
  *
  * Home / away (T21.3.3): the address the UI writes ([CORE_URL_KEY]) is the
- * Core's away address; the optional home address is native-only
- * ([CORE_HOME_KEY] in [secret], set by the "Adresler" dialog), as is the flag
+ * Core's away address; the optional home address is not a page key
+ * ([CORE_HOME_KEY] in [secret]; the page sets it through its own bridge methods,
+ * validated by [CoreAddress.checkHome], T65.2), as is the flag
  * that the home address is in use ([USE_HOME_KEY], set by [CoreProbe]'s
  * selection). The page reads [CORE_URL_KEY] as the address in use
  * ([activeCoreUrl]): the home address while it is selected (or when there is
@@ -81,12 +82,16 @@ class BridgeStorage(
     /** The Core's home address (native-only), or null. */
     fun homeCoreUrl(): String? = synchronized(PAIR_LOCK) { secret.get(CORE_HOME_KEY)?.takeIf { it.isNotBlank() } }
 
-    /** Sets or (null) removes the home address; a changed one is used only once the next check picks it. Validated by the dialog. */
-    fun setHomeCoreUrl(url: String?) = synchronized(PAIR_LOCK) {
+    /**
+     * Sets or (null) removes the home address; a changed one is used only once the next check
+     * picks it. Validated by the caller ([CoreAddress.checkHome]). False if nothing changed.
+     */
+    fun setHomeCoreUrl(url: String?): Boolean = synchronized(PAIR_LOCK) {
         val next = url?.trim()?.takeIf { it.isNotEmpty() }
-        if (next == homeCoreUrl()) return@synchronized
+        if (next == homeCoreUrl()) return@synchronized false
         secret.remove(USE_HOME_KEY)
         if (next == null) secret.remove(CORE_HOME_KEY) else secret.put(CORE_HOME_KEY, next)
+        true
     }
 
     /** Records [CoreProbe]'s choice. */

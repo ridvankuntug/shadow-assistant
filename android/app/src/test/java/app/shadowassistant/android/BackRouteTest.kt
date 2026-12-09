@@ -35,15 +35,6 @@ class BackRouteTest {
     }
 
     @Test
-    fun `the native wake panel closes before the page's layers`() {
-        assertEquals(Target.WAKE_PANEL, target(panel = Panel.WAKE))
-        assertEquals(Target.WAKE_PANEL, target(panel = Panel.WAKE, pageLayers = true))
-        // Even before the page loaded (it reloads under a wake from the page).
-        assertEquals(Target.WAKE_PANEL, target(panel = Panel.WAKE, pageLoaded = false))
-        assertTrue(BackRoute.intercepts(Panel.WAKE, pageLoaded = false, trusted = false, pageLayers = false))
-    }
-
-    @Test
     fun `a Back report from an earlier load is dropped`() {
         assertTrue(BackRoute.currentReport(reportGeneration = 3, currentGeneration = 3))
         assertFalse(BackRoute.currentReport(reportGeneration = 2, currentGeneration = 3))

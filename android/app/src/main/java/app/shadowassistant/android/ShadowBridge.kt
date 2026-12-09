@@ -34,14 +34,11 @@ class ShadowBridge(
     private val geminiAvailable: () -> Boolean,
     private val launchGemini: () -> Unit,
     private val launchUpdates: () -> Unit,
-    private val showAddresses: () -> Unit,
-    // T22.2; named unlike the bridge methods (see postNotify above).
-    private val onPcState: (String?) -> Unit,
-    private val startWakePc: () -> Unit,
+    // T65.2, the Core's home address changed; named unlike the bridge methods (see postNotify above).
+    private val onHomeCoreUrlChanged: () -> Unit,
     // T64.6, the page's Core screen; named unlike the bridge methods (see postNotify above).
     private val retryCoreCheck: () -> Unit,
     private val showAppSettings: () -> Unit,
-    private val startWakeCore: () -> Unit,
     // T64.6, the page's update screen; named unlike the bridge methods (see postNotify above).
     private val checkUpdate: () -> Unit,
     private val installUpdate: () -> Unit,
@@ -141,40 +138,36 @@ class ShadowBridge(
     }
 
     /**
-     * "Adresler" from the UI's menu (optional for the page): opens the shell's own address
-     * dialog ([WakeDialog]), the same one as the "Çekirdeğe ulaşılamıyor" panel. The page
-     * passes nothing and gets nothing back; the addresses and the wake token stay native.
+     * The Core's home address (T65.2; optional for the page, the three methods together), on the
+     * page's connect screen next to the stored (away) address. "" when none is stored.
      */
     @JavascriptInterface
-    fun openAddresses() {
-        if (trusted()) main.post { showAddresses() }
+    fun getHomeCoreUrl(): String = if (trusted()) storage.homeCoreUrl().orEmpty() else ""
+
+    /** Checks a home address without storing it: "" = it would be stored ("" too: none), else [homeAnswer]'s problem. */
+    @JavascriptInterface
+    fun checkHomeCoreUrl(url: String?): String {
+        if (!trusted() || url == null) return INVALID
+        return homeAnswer(CoreAddress.checkHome(url))
     }
 
     /**
-     * The PC state from the Core's `pc` frame (T22.2, docs/13 §2.4; optional for the page):
-     * `off`, `no_session`, `full`, `dev`, or null/"" when not known (no connection, a Core
-     * without `pc_status`). A wake waiting for the PC ends when it reports `full` or `no_session`.
+     * Stores the home address ("" removes it) after the same check; a changed one makes the
+     * shell check the Core again ([onHomeCoreUrlChanged]), which picks home or away and reloads
+     * the page if its policy changed. Answers as [checkHomeCoreUrl]; nothing is stored on a problem.
      */
     @JavascriptInterface
-    fun setPcState(state: String?) {
-        if (!trusted()) return
-        val known = PcStatus.parse(state)
-        main.post { onPcState(known) }
-    }
-
-    /**
-     * "Bilgisayarı uyandır" from the page (T22.2; optional): the PC band's button while the
-     * PC is off, or the menu entry (manual, always offered). Starts the shell's own wake flow
-     * with the stored wake settings; the page passes nothing and gets nothing back.
-     */
-    @JavascriptInterface
-    fun wakePc() {
-        if (trusted()) main.post { startWakePc() }
+    fun setHomeCoreUrl(url: String?): String {
+        if (!trusted() || url == null) return INVALID
+        val check = CoreAddress.checkHome(url)
+        if (check !is CoreAddress.HomeCheck.Ok) return homeAnswer(check)
+        if (storage.setHomeCoreUrl(check.url)) main.post { onHomeCoreUrlChanged() }
+        return ""
     }
 
     /**
      * "Tekrar dene" on the page's Core screen (T64.6, event `coreStatus`; optional for the
-     * page). The shell decides what it means: ask for the local network permission again
+     * page, with [openAppSettings]). The shell decides what it means: ask for the local network permission again
      * while it is missing, else check the Core again. The page passes nothing; the answer
      * comes as the next `coreStatus` event.
      */
@@ -190,17 +183,6 @@ class ShadowBridge(
     @JavascriptInterface
     fun openAppSettings() {
         if (trusted()) main.post { showAppSettings() }
-    }
-
-    /**
-     * "Bilgisayarı uyandır" on the page's "Çekirdeğe ulaşılamıyor" screen (T64.6): the shell's
-     * wake flow that waits for the Core's `/health` (docs/12 D2), as the native panel's button
-     * did. Ignored unless the shell's last check found the Core unreachable. The page passes
-     * nothing and gets nothing back; the wake panel stays native.
-     */
-    @JavascriptInterface
-    fun wakeCore() {
-        if (trusted()) main.post { startWakeCore() }
     }
 
     /**
@@ -271,8 +253,16 @@ class ShadowBridge(
         main.post { action(requestId) }
     }
 
-    private companion object {
-        const val MAX_TITLE = 120
-        const val MAX_BODY = 1_000
+    companion object {
+        private const val MAX_TITLE = 120
+        private const val MAX_BODY = 1_000
+        private const val INVALID = "invalid"
+
+        /** The page's answer for a home address check: "" (fine), `invalid` or `cleartext` (docs/03 §4). */
+        fun homeAnswer(check: CoreAddress.HomeCheck): String = when (check) {
+            is CoreAddress.HomeCheck.Ok -> ""
+            CoreAddress.HomeCheck.Invalid -> INVALID
+            CoreAddress.HomeCheck.Cleartext -> "cleartext"
+        }
     }
 }

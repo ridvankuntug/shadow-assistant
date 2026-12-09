@@ -93,4 +93,11 @@ object AndroidKeystoreKey {
         )
         return generator.generateKey()
     }
+
+    /** Deletes the key [alias] if it exists (T65.2: the old wake token's key). Throws on a Keystore failure. */
+    @Synchronized
+    fun delete(alias: String) {
+        val store = KeyStore.getInstance(PROVIDER).apply { load(null) }
+        if (store.containsAlias(alias)) store.deleteEntry(alias)
+    }
 }

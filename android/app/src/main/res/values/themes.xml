@@ -15,8 +15,6 @@
     <color name="ui_accent">#FF00E5FF</color>           <!-- interface -->
     <color name="ui_primary">#FF00C3D9</color>          <!-- .btn-primary: accent 85% mixed with black -->
     <color name="ui_on_primary">#FF01141A</color>       <!-- .btn-primary text -->
-    <color name="ui_ghost">#0AFFFFFF</color>            <!-- .btn-ghost: rgba(255, 255, 255, 0.04) -->
-    <color name="ui_ripple">#3300E5FF</color>
     <color name="ui_ripple_on_primary">#3301141A</color>
 
     <style name="Theme.Shadow" parent="android:Theme.Material.NoActionBar">
@@ -57,11 +55,5 @@
         <item name="android:background">@drawable/bg_button_primary</item>
         <item name="android:textColor">@color/ui_on_primary</item>
         <item name="android:fontFamily">sans-serif-medium</item>
-    </style>
-
-    <!-- .btn .btn-ghost -->
-    <style name="Widget.Shadow.Button.Ghost">
-        <item name="android:background">@drawable/bg_button_ghost</item>
-        <item name="android:textColor">@color/ui_text</item>
     </style>
 </resources>

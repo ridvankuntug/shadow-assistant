@@ -40,17 +40,16 @@ val copyUiBundle = tasks.register<CopyUiBundle>("copyUiBundle") {
 }
 
 /**
- * docs/12 D2 / T21.3.3: the app reaches the Core and the wake endpoint over TLS,
- * or in plain text only to a private IPv4 address the user enters on the phone
- * (enforced in code, CoreAddress / WakeAddress; see src/main/nsc/). For local
- * development a build may add one more plain-text host per endpoint:
+ * T21.3.3: the app reaches the Core over TLS, or in plain text only to a private
+ * IPv4 address the user enters on the phone (enforced in code, CoreAddress; see
+ * src/main/nsc/). For local development a build may add one more plain-text host:
  *
  * - `shadowCoreHost` (Gradle property, `-P…` or `~/.gradle/gradle.properties`)
  *   or the environment variable SHADOW_CORE_HOST: the Core's host for `ws://`.
- * - `shadowWakeHost` / SHADOW_WAKE_HOST: wake-svc's host for `http://`.
  *
- * Both default to empty (no extra host); no address lives in this public
- * repository and CI sets neither. An IPv4 address or a plain DNS name only (it
+ * (Until T65.2 there was a second one for wake-svc, `shadowWakeHost`; the phone
+ * no longer talks to wake-svc.) Empty by default (no extra host); no address
+ * lives in this public repository and CI never sets it. An IPv4 address or a plain DNS name only (it
  * goes into XML and Kotlin source, so nothing else is let through).
  */
 fun cleartextHost(property: String, env: String): String = (
@@ -66,12 +65,11 @@ fun cleartextHost(property: String, env: String): String = (
 }
 
 val shadowCoreHost: String = cleartextHost("shadowCoreHost", "SHADOW_CORE_HOST")
-val shadowWakeHost: String = cleartextHost("shadowWakeHost", "SHADOW_WAKE_HOST")
 
 /**
  * Writes res/xml/network_security_config.xml from the template in
  * src/main/nsc/, replacing the `<!-- CLEARTEXT_HOSTS -->` marker with a
- * cleartext `<domain-config>` for the build's development hosts, or dropping
+ * cleartext `<domain-config>` for the build's development host, or dropping
  * it when there are none (a `<domain-config>` needs at least one `<domain>`).
  * The output is a generated resource folder of every variant; the unit tests
  * read it back.
@@ -84,9 +82,6 @@ abstract class GenerateNetworkSecurityConfig : DefaultTask() {
     @get:Input
     abstract val coreHost: Property<String>
 
-    @get:Input
-    abstract val wakeHost: Property<String>
-
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
 
@@ -95,7 +90,7 @@ abstract class GenerateNetworkSecurityConfig : DefaultTask() {
         val text = template.get().asFile.readText()
         val marker = "<!-- CLEARTEXT_HOSTS -->"
         if (text.split(marker).size != 2) throw GradleException("NSC template must contain $marker exactly once")
-        val hosts = listOf(coreHost.get(), wakeHost.get()).filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
+        val hosts = listOf(coreHost.get()).filter { it.isNotEmpty() }
         val entry = if (hosts.isEmpty()) {
             ""
         } else {
@@ -120,19 +115,17 @@ abstract class GenerateNetworkSecurityConfig : DefaultTask() {
 val generateNetworkSecurityConfigDebug = tasks.register<GenerateNetworkSecurityConfig>("generateNetworkSecurityConfigDebug") {
     template.set(layout.projectDirectory.file("src/main/nsc/network_security_config.xml"))
     coreHost.set(shadowCoreHost)
-    wakeHost.set(shadowWakeHost)
 }
 
 val generateNetworkSecurityConfigRelease = tasks.register<GenerateNetworkSecurityConfig>("generateNetworkSecurityConfigRelease") {
     template.set(layout.projectDirectory.file("src/main/nsc/network_security_config.xml"))
     coreHost.set("")
-    wakeHost.set("")
 }
 
 fun nscFor(buildType: String?) =
     if (buildType == "release") generateNetworkSecurityConfigRelease else generateNetworkSecurityConfigDebug
 
-/** Tells the unit tests where the generated NSC is (checked against CoreAddress/WakeAddress). */
+/** Tells the unit tests where the generated NSC is (checked against CoreAddress). */
 class GeneratedNscArgument(@get:Internal val dir: Provider<Directory>) : CommandLineArgumentProvider {
     override fun asArguments() = listOf("-Dshadow.generatedNscDir=${dir.get().asFile.absolutePath}")
 }
@@ -181,19 +174,17 @@ android {
         }
     }
 
-    // Development-only cleartext hosts (see cleartextHost above): CoreAddress.CLEARTEXT_HOST and
-    // WakeAddress.CLEARTEXT_HOST. Debug only, "" when not configured; release is always "" (and
-    // its NSC has no cleartext host, see nscFor).
+    // Development-only cleartext host (see cleartextHost above): CoreAddress.CLEARTEXT_HOST.
+    // Debug only, "" when not configured; release is always "" (and its NSC has no cleartext
+    // host, see nscFor).
     buildTypes {
         debug {
             buildConfigField("String", "CORE_CLEARTEXT_HOST", "\"$shadowCoreHost\"")
-            buildConfigField("String", "WAKE_CLEARTEXT_HOST", "\"$shadowWakeHost\"")
         }
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.findByName("release")
             buildConfigField("String", "CORE_CLEARTEXT_HOST", "\"\"")
-            buildConfigField("String", "WAKE_CLEARTEXT_HOST", "\"\"")
         }
     }
 

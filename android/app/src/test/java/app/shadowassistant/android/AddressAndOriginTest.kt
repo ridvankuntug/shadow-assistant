@@ -108,7 +108,7 @@ class AddressAndOriginTest {
 
     @Test
     fun networkSecurityConfigMatchesTheAllowlist() {
-        // The build generates the NSC from src/main/nsc/ (wake host from the build, docs/12 D2).
+        // The build generates the NSC from src/main/nsc/ (development host from the build).
         val dir = System.getProperty("shadow.generatedNscDir")
         assertTrue("run through Gradle (generateNetworkSecurityConfig<BuildType>)", !dir.isNullOrEmpty())
         val xml = File(dir, "xml/network_security_config.xml")
@@ -116,7 +116,7 @@ class AddressAndOriginTest {
         val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(xml)
         val base = doc.getElementsByTagName("base-config").item(0)
         // T21.3.3: LAN addresses are not known at build time and NSC has no ranges, so cleartext is
-        // open here and the gate is CoreAddress / WakeAddress / the page CSP (tested below).
+        // open here and the gate is CoreAddress / the page CSP (tested below).
         assertEquals("true", base.attributes.getNamedItem("cleartextTrafficPermitted").nodeValue)
         val configs = doc.getElementsByTagName("domain-config")
         for (i in 0 until configs.length) {
@@ -124,8 +124,7 @@ class AddressAndOriginTest {
         }
         val domains = doc.getElementsByTagName("domain")
         val hosts = (0 until domains.length).map { domains.item(it).textContent.trim() }
-        val expected = listOf(CoreAddress.CLEARTEXT_HOST, WakeAddress.CLEARTEXT_HOST)
-            .filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
+        val expected = listOf(CoreAddress.CLEARTEXT_HOST).filter { it.isNotEmpty() }
         assertEquals(expected, hosts)
         // No development host (every CI/release build): no cleartext domain-config at all.
         assertEquals(if (expected.isEmpty()) 0 else 1, configs.length)
@@ -191,6 +190,27 @@ class AddressAndOriginTest {
     }
 
     @Test
+    fun homeAddressCheck() {
+        // T65.2: the connect screen's home address field (before: the native "Adresler" dialog).
+        assertEquals(CoreAddress.HomeCheck.Ok(null), CoreAddress.checkHome("  ", ""))
+        assertEquals(CoreAddress.HomeCheck.Ok(null), CoreAddress.checkHome(null, ""))
+        assertEquals(CoreAddress.HomeCheck.Ok("ws://10.0.0.2:8700/ws"), CoreAddress.checkHome(" WS://10.0.0.2:8700 ", ""))
+        assertEquals(CoreAddress.HomeCheck.Ok("ws://10.0.0.2:8700/ws"), CoreAddress.checkHome("ws://10.0.0.2:8700/", ""))
+        assertEquals(CoreAddress.HomeCheck.Ok("wss://core.example.test/ws"), CoreAddress.checkHome("wss://core.example.test/ws", ""))
+        // The cleartext gate.
+        assertEquals(CoreAddress.HomeCheck.Cleartext, CoreAddress.checkHome("ws://core.example.test:8700/ws", ""))
+        assertEquals(CoreAddress.HomeCheck.Cleartext, CoreAddress.checkHome("ws://198.51.100.7:8700/ws", ""))
+        assertEquals(CoreAddress.HomeCheck.Cleartext, CoreAddress.checkHome("ws://user@10.0.0.2:8700/ws", ""))
+        // A development build's host passes.
+        assertEquals(CoreAddress.HomeCheck.Ok("ws://dev.example.test:8700/ws"), CoreAddress.checkHome("ws://dev.example.test:8700/ws", "dev.example.test"))
+        // Not a usable WebSocket URL.
+        assertEquals(CoreAddress.HomeCheck.Invalid, CoreAddress.checkHome("http://10.0.0.2:8700", ""))
+        for (bad in listOf("ws://10.0.0.2:8700/ws#x", "ws://10.0.0.2:8700/ws?x=1", "ws://10.0.0.2:99999/ws", "not a url")) {
+            assertEquals(bad, CoreAddress.HomeCheck.Invalid, CoreAddress.checkHome(bad, ""))
+        }
+    }
+
+    @Test
     fun theAddressesOfTheMoveToThePiPassAsEnteredInTheRelease() {
         // T22.1 / T23.2 step 5 (docs/05 section 7, "Phone addresses through the Pi"): the Core's
         // home address becomes the Pi's LAN address on the same port, the away address keeps its
@@ -199,11 +219,11 @@ class AddressAndOriginTest {
         val away = "wss://box.example.ts.net/ws"
         val testPort = "wss://box.example.ts.net:10443/ws"
 
-        assertEquals(WakeSettingsForm.Result.Ok(piHome, null, null, null), WakeSettingsForm.validate(piHome, null, null, null, false, "", ""))
+        assertEquals(CoreAddress.HomeCheck.Ok(piHome), CoreAddress.checkHome(piHome, ""))
         assertEquals(piHome, CoreAddress.normalizeHome("ws://10.0.0.3:8700"))
         for (url in listOf(piHome, away, testPort)) assertTrue(url, CoreAddress.usable(url, ""))
-        assertEquals("http://10.0.0.3:8700/health", WakeAddress.coreHealthUrl(piHome))
-        assertEquals("https://box.example.ts.net:10443/health", WakeAddress.coreHealthUrl(testPort))
+        assertEquals("http://10.0.0.3:8700/health", CoreHealth.healthUrl(piHome))
+        assertEquals("https://box.example.ts.net:10443/health", CoreHealth.healthUrl(testPort))
 
         val policy = UiOrigin.pagePolicy(listOf(piHome, testPort), "")
         assertTrue(policy.mixedContent)

@@ -154,20 +154,11 @@ export type AppInfo = {
   /** Opens the shell's update check (Android shells from T16.2 on); absent = not offered here. */
   openUpdates?: () => void;
   /**
-   * Opens the shell's native "Adresler" dialog (Android shells that offer it); absent = no
-   * "Adresler" button. The page passes nothing and gets nothing back.
+   * The Core's optional home address (T65.2, Android shells that offer it): the shell asks it
+   * first and falls back to the stored Core address (`shadow.coreUrl`). Edited on the connect
+   * screen; absent = no field (always in a browser).
    */
-  openAddresses?: () => void;
-  /**
-   * Starts the shell's own "Bilgisayarı uyandır" flow with its stored wake settings (T22.2;
-   * Android shells that offer it); absent = no wake button. Nothing passed, nothing returned.
-   */
-  wakePc?: () => void;
-  /**
-   * Tells the shell the PC state from the Core's `pc` frame (T22.2): `off`, `no_session`,
-   * `full`, `dev`, or null when not known. A wake the shell runs ends when the PC is up.
-   */
-  reportPcState?: (state: "off" | "no_session" | "full" | "dev" | null) => void;
+  homeAddress?: HomeAddress;
   /**
    * The shell's own Core check (T64.6, Android shells that offer it): the page draws the
    * "Çekirdeğe ulaşılamıyor", cleartext and local network screens from it. Absent = none
@@ -187,6 +178,19 @@ export type AppInfo = {
    */
   back?: ShellBack;
 };
+
+/** Why the shell refuses a home address: not a usable `ws(s)://` URL, or plain `ws://` to a host the gate refuses. */
+export type HomeAddressProblem = "invalid" | "cleartext";
+
+/** The shell's Core home address (T65.2). The shell validates and stores it; nothing here throws. */
+export interface HomeAddress {
+  /** The stored home address, "" when there is none. */
+  current(): string;
+  /** Checks an address without storing it: null = it would be stored ("" too: none). */
+  check(url: string): HomeAddressProblem | null;
+  /** Stores it ("" removes it); the shell then checks the Core again. Null = stored. */
+  set(url: string): HomeAddressProblem | null;
+}
 
 /** The shell side of the page's Back stack (T64.7, ui/backStack.ts). */
 export interface ShellBack {
@@ -267,8 +271,6 @@ export interface CoreCheck {
   retry(): void;
   /** "Ayarları aç": this app's system settings page. Never throws. */
   openAppSettings(): void;
-  /** "Bilgisayarı uyandır" for an unreachable Core (the shell's wake flow and panel). Never throws. */
-  wake(): void;
 }
 
 /** Storage keys used by the app (documented for the Android side). */

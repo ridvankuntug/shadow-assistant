@@ -30,20 +30,18 @@ data class CoreSelection(val useHome: Boolean?, val status: CoreStatus)
  *
  * Not a bare TCP connect: the away address is the always-on box's Tailscale
  * HTTPS proxy, which accepts the connection even when the Core behind it is down
- * (and answers e.g. 502). Only a real `/health` answer from the Core counts, the
- * same check the waking flow uses ([WakeFlow.coreAnswered]).
+ * (and answers e.g. 502). Only a real `/health` answer from the Core counts
+ * ([CoreHealth.coreAnswered]).
  *
- * T22.2: this check no longer stands for "the PC is off". Whether to suggest
- * waking the PC follows the Core's `pc` frame (the page's PC band, [PcStatus]),
- * because after the move to the Pi (T23.2) the Core answers while the PC is
- * off. "Çekirdeğe ulaşılamıyor" then means the Pi or the network is down; its
- * wake button stays as the manual path (before the move it is still the way to
- * wake the PC whose Core is unreachable).
+ * This check never stands for "the PC is off": the Core runs on the always-on
+ * Pi (T23.2) and wakes the PC itself (T65.2, `pc_wake` over the page's
+ * WebSocket). "Çekirdeğe ulaşılamıyor" means the Pi or the network is down, so
+ * that screen has no wake button.
  */
 class CoreProbe(
     private val main: Handler,
-    private val http: WakeHttp = UrlConnectionWakeHttp(),
-    private val homeHttp: WakeHttp = UrlConnectionWakeHttp(HOME_TIMEOUT_MS),
+    private val http: HealthHttp = UrlConnectionHealthHttp(),
+    private val homeHttp: HealthHttp = UrlConnectionHealthHttp(HOME_TIMEOUT_MS),
 ) {
     private val io: ExecutorService = Executors.newSingleThreadExecutor { r -> Thread(r, "shadow-probe") }
     private var generation = 0
@@ -75,21 +73,21 @@ class CoreProbe(
             // The UI's connect screen handles a missing/invalid address.
             val endpoint = CoreAddress.parse(url) ?: return Precheck.Done(CoreStatus.Fine)
             if (!CoreAddress.cleartextAllowed(endpoint, cleartextHost)) return Precheck.Done(CoreStatus.CleartextBlocked(endpoint))
-            val health = WakeAddress.coreHealthUrl(url) ?: return Precheck.Done(CoreStatus.Fine)
+            val health = CoreHealth.healthUrl(url) ?: return Precheck.Done(CoreStatus.Fine)
             return Precheck.Ask(endpoint, health)
         }
 
         /** Blocking: Fine only if the Core itself answers `/health` (a proxy error, a timeout etc. → Unreachable). */
-        fun statusOf(ask: Precheck.Ask, http: WakeHttp): CoreStatus {
+        fun statusOf(ask: Precheck.Ask, http: HealthHttp): CoreStatus {
             val up = try {
-                WakeFlow.coreAnswered(http.getHealth(ask.healthUrl))
+                CoreHealth.coreAnswered(http.getHealth(ask.healthUrl))
             } catch (_: Exception) {
                 false
             }
             return if (up) CoreStatus.Fine else CoreStatus.Unreachable(ask.endpoint)
         }
 
-        private fun statusOf(url: String?, http: WakeHttp, cleartextHost: String): CoreStatus =
+        private fun statusOf(url: String?, http: HealthHttp, cleartextHost: String): CoreStatus =
             when (val first = precheck(url, cleartextHost)) {
                 is Precheck.Done -> first.status
                 is Precheck.Ask -> statusOf(first, http)
@@ -102,8 +100,8 @@ class CoreProbe(
         fun select(
             home: String?,
             away: String?,
-            http: WakeHttp,
-            homeHttp: WakeHttp,
+            http: HealthHttp,
+            homeHttp: HealthHttp,
             cleartextHost: String = CoreAddress.CLEARTEXT_HOST,
         ): CoreSelection {
             val awayUrl = away?.takeIf { it.isNotBlank() }

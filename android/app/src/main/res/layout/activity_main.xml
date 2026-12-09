@@ -13,8 +13,8 @@
         android:layout_height="match_parent" />
 
     <!--
-      Native panel, only for what the page cannot draw (T64.6): a missing UI bundle, a load
-      failure, and the wake panels (removed with T65.2). The Core screens are the page's own.
+      Native panel, only for what the page cannot draw (T64.6): a missing UI bundle or a load
+      failure. The Core screens are the page's own; waking the PC is the Core's (T65.2).
       Styled like the web UI's connect screen (ui/src/index.css: .connect-card, .btn-primary,
       .btn-ghost); scrolls when the text and buttons do not fit (small phones, landscape).
     -->
@@ -75,20 +75,6 @@
                     style="@style/Widget.Shadow.Button.Primary"
                     android:layout_marginTop="20dp"
                     android:text="@string/error_retry" />
-
-                <Button
-                    android:id="@+id/error_secondary"
-                    style="@style/Widget.Shadow.Button.Ghost"
-                    android:layout_marginTop="8dp"
-                    android:text="@string/wake_close"
-                    android:visibility="gone" />
-
-                <Button
-                    android:id="@+id/error_wake_settings"
-                    style="@style/Widget.Shadow.Button.Ghost"
-                    android:layout_marginTop="8dp"
-                    android:text="@string/wake_settings_button"
-                    android:visibility="gone" />
             </LinearLayout>
         </FrameLayout>
     </ScrollView>

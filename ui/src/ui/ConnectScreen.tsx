@@ -1,7 +1,8 @@
 import { useId, useState, type FormEvent } from "react";
+import type { HomeAddress } from "../platform/types.ts";
 import { normalizeCoreUrl } from "../protocol/client.ts";
 import { DEFAULT_CORE_URL } from "./coreAddress.ts";
-import { ADDRESSES_HINT } from "./strings.ts";
+import { HOME_ADDRESS_CLEARTEXT, HOME_ADDRESS_HINT, HOME_ADDRESS_INVALID, HOME_ADDRESS_LABEL } from "./strings.ts";
 
 type Props = {
   initialUrl: string;
@@ -10,20 +11,26 @@ type Props = {
   defaultUrl?: string;
   /** Shown above the form, e.g. after the Core rejected the token. */
   error?: string;
-  onSubmit: (url: string, token: string) => void;
+  /**
+   * `home`: the Core's home address as typed (trimmed, "" = none), only with [homeAddress]; the
+   * shell already accepted it ([HomeAddress.check]). The caller stores it after the address and token.
+   */
+  onSubmit: (url: string, token: string, home?: string) => void;
   onCancel?: () => void;
-  /** Opens the host's native "Adresler" dialog (Android shells that offer it); absent = no button. */
-  onOpenAddresses?: () => void;
+  /** The shell's Core home address (Android shells that offer it, T65.2); absent = no field. */
+  homeAddress?: HomeAddress;
 };
 
-/** Core URL + device token entry. Values are persisted by the caller through the adapter. */
-export function ConnectScreen({ initialUrl, initialToken, defaultUrl = DEFAULT_CORE_URL, error, onSubmit, onCancel, onOpenAddresses }: Props) {
+/** Core URL + device token entry (and the shell's home address). Values are persisted by the caller through the adapter. */
+export function ConnectScreen({ initialUrl, initialToken, defaultUrl = DEFAULT_CORE_URL, error, onSubmit, onCancel, homeAddress }: Props) {
   const [url, setUrl] = useState(initialUrl || defaultUrl);
   const [token, setToken] = useState(initialToken);
+  const [home, setHome] = useState(() => homeAddress?.current() ?? "");
   const [showToken, setShowToken] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const urlId = useId();
   const tokenId = useId();
+  const homeId = useId();
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -34,6 +41,17 @@ export function ConnectScreen({ initialUrl, initialToken, defaultUrl = DEFAULT_C
     }
     if (!token.trim()) {
       setFormError("Cihaz anahtarı gerekli.");
+      return;
+    }
+    if (homeAddress) {
+      const homeUrl = home.trim();
+      const problem = homeAddress.check(homeUrl);
+      if (problem) {
+        setFormError(problem === "cleartext" ? HOME_ADDRESS_CLEARTEXT : HOME_ADDRESS_INVALID);
+        return;
+      }
+      setFormError(null);
+      onSubmit(normalized, token.trim(), homeUrl);
       return;
     }
     setFormError(null);
@@ -84,12 +102,20 @@ export function ConnectScreen({ initialUrl, initialToken, defaultUrl = DEFAULT_C
           </button>
         </div>
         <p className="hint">Anahtar yalnızca bu cihazda saklanır.</p>
-        {onOpenAddresses && (
+        {homeAddress && (
           <>
-            <p className="hint">{ADDRESSES_HINT}</p>
-            <button type="button" className="btn btn-ghost" onClick={onOpenAddresses}>
-              Adresler
-            </button>
+            <label htmlFor={homeId}>{HOME_ADDRESS_LABEL}</label>
+            <input
+              id={homeId}
+              type="url"
+              inputMode="url"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              value={home}
+              onChange={(e) => setHome(e.target.value)}
+            />
+            <p className="hint">{HOME_ADDRESS_HINT}</p>
           </>
         )}
         <div className="connect-actions">

@@ -250,13 +250,14 @@ class TokenStorageTest {
     fun changingTheHomeAddressResetsTheSelection() {
         val s = BridgeStorage(MapStore(), MapStore(), cipher) {}
         s.set(BridgeStorage.CORE_URL_KEY, away)
-        s.setHomeCoreUrl(home)
+        assertTrue(s.setHomeCoreUrl(home))
         s.selectHome(true)
-        s.setHomeCoreUrl(" $home ") // unchanged: selection kept
+        assertFalse(s.setHomeCoreUrl(" $home ")) // unchanged: selection kept, no new check (T65.2)
         assertEquals(home, s.get(BridgeStorage.CORE_URL_KEY))
-        s.setHomeCoreUrl("ws://10.0.0.3:8700/ws")
+        assertTrue(s.setHomeCoreUrl("ws://10.0.0.3:8700/ws"))
         assertEquals(away, s.get(BridgeStorage.CORE_URL_KEY))
-        s.setHomeCoreUrl(null)
+        assertTrue(s.setHomeCoreUrl(null))
+        assertFalse(s.setHomeCoreUrl(""))
         assertNull(s.homeCoreUrl())
         assertEquals(away, s.get(BridgeStorage.CORE_URL_KEY))
     }

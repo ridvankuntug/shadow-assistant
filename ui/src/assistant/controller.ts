@@ -37,6 +37,7 @@ import {
   notificationsSuppressAvailable,
   notificationsUrgencyFeedbackAvailable,
   pcPermissionsAvailable,
+  pcWakeOffered,
   urgencyFeedbackOffered,
   reducer,
   shouldPlaySpeech,
@@ -76,6 +77,12 @@ export const NOTIFICATIONS_TIMEOUT_MS = 8_000;
 export const PC_PERMISSIONS_TIMEOUT_MS = 8_000;
 /** Same for `names_list` / `names_delete` in the "Cihaz adları" panel. */
 export const NAMES_TIMEOUT_MS = 8_000;
+/**
+ * A `pc_wake` without an answer after this long says the result is not known (T65.2). The Core
+ * asks wake-svc with its own 5 s limit, so a working Core answers well within it; a late answer
+ * still replaces the text.
+ */
+export const PC_WAKE_TIMEOUT_MS = 15_000;
 /**
  * While the Core cannot read its notifications file ("!" badge), the inbox is
  * asked for again this often, so the badge recovers without a reconnect once
@@ -219,6 +226,7 @@ export class AssistantController {
   private devTimer: ReturnType<typeof setTimeout> | null = null;
   private pcPermissionsTimer: ReturnType<typeof setTimeout> | null = null;
   private namesTimer: ReturnType<typeof setTimeout> | null = null;
+  private pcWakeTimer: ReturnType<typeof setTimeout> | null = null;
   /** The İzinler page is open: a list that arrives with new rows is answered with `pc_permissions_seen`. */
   private pcPermissionsOpen = false;
   private notificationsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -362,6 +370,7 @@ export class AssistantController {
     this.clearDevTimer();
     this.clearPcPermissionsTimer();
     this.clearNamesTimer();
+    this.clearPcWakeTimer();
     this.clearNotificationsTimer();
     // The Core picked this socket to speak them; a new connection never speaks them again.
     this.clearAnnouncements();
@@ -387,6 +396,7 @@ export class AssistantController {
     this.clearDevTimer();
     this.clearPcPermissionsTimer();
     this.clearNamesTimer();
+    this.clearPcWakeTimer();
     this.clearNotificationsTimer();
     this.clearNotificationsRetryTimer();
     this.stopLocalAudio();
@@ -768,6 +778,37 @@ export class AssistantController {
   }
 
   /**
+   * "Bilgisayarı uyandır" (T65.2): asks the Core to wake the PC (`pc_wake`); the answer
+   * (`pc_wake_result`) is shown as a message. Only with the Core feature `pc_wake`, one request
+   * at a time. Not connected: nothing is sent, the message says why. Only ever sent for a user
+   * action. True if the frame went out.
+   */
+  wakePc(): boolean {
+    if (!pcWakeOffered(this.state) || this.state.pcWake.pending) return false;
+    if (!this.connected) {
+      this.dispatch({ type: "pc_wake_offline" });
+      return false;
+    }
+    const id = this.newId();
+    if (!this.client?.send({ type: "pc_wake", id })) {
+      this.dispatch({ type: "pc_wake_offline" });
+      return false;
+    }
+    this.dispatch({ type: "pc_wake_requested", id });
+    this.clearPcWakeTimer();
+    this.pcWakeTimer = setTimeout(() => {
+      this.pcWakeTimer = null;
+      this.dispatch({ type: "pc_wake_timeout", id });
+    }, PC_WAKE_TIMEOUT_MS);
+    return true;
+  }
+
+  /** The user closed the wake message (its button, a swipe or Back). A request in flight goes on. */
+  dismissPcWake(): void {
+    this.dispatch({ type: "pc_wake_dismissed" });
+  }
+
+  /**
    * Asks the Core for the inbox (`notifications_list`). Only with the
    * `notifications` feature, while connected and no inbox request is in
    * flight. Also sent after `welcome`, for the badge and the catch-up.
@@ -938,6 +979,11 @@ export class AssistantController {
     this.namesTimer = null;
   }
 
+  private clearPcWakeTimer(): void {
+    if (this.pcWakeTimer !== null) clearTimeout(this.pcWakeTimer);
+    this.pcWakeTimer = null;
+  }
+
   private clearNotificationsTimer(): void {
     if (this.notificationsTimer !== null) clearTimeout(this.notificationsTimer);
     this.notificationsTimer = null;
@@ -987,6 +1033,9 @@ export class AssistantController {
         break;
       case "names":
         if (msg.id === this.state.names.requestId) this.clearNamesTimer();
+        break;
+      case "pc_wake_result":
+        if (!this.state.pcWake.pending) this.clearPcWakeTimer();
         break;
       // Development frames are silent: no notify, vibration or sound (docs/08 §T7.w.4).
       case "dev":

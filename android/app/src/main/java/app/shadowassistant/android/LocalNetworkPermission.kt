@@ -6,11 +6,10 @@ package app.shadowassistant.android
  * permission `ACCESS_LOCAL_NETWORK`. Below API 37 the permission does not
  * exist and nothing is required.
  *
- * Needed since T21.3.3 for the home addresses: at home the app reaches the
- * Core (`ws://`) and the wake endpoint (`http://`) on private IPv4 addresses of
- * the user's LAN, which is exactly what the permission guards; a development
- * build may add a cleartext LAN host (CoreAddress / WakeAddress.CLEARTEXT_HOST).
- * The away addresses are Tailscale HTTPS names that resolve into the shared
+ * Needed since T21.3.3 for the home address: at home the app reaches the
+ * Core (`ws://`) on a private IPv4 address of the user's LAN, which is exactly
+ * what the permission guards; a development build may add a cleartext LAN host
+ * (CoreAddress.CLEARTEXT_HOST). The away address is Tailscale HTTPS names that resolve into the shared
  * 100.64.0.0/10 range; whether Android counts that range as local has not been
  * verified on a device (T46 changed only the user-facing reason, not when the
  * permission is asked).

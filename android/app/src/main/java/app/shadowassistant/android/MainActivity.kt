@@ -13,7 +13,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -76,8 +75,6 @@ class MainActivity : Activity() {
     private lateinit var errorTitle: TextView
     private lateinit var errorMessage: TextView
     private lateinit var retryButton: Button
-    private lateinit var secondaryButton: Button
-    private lateinit var wakeSettingsButton: Button
 
     private lateinit var storage: BridgeStorage
     private lateinit var focus: AudioFocus
@@ -88,29 +85,7 @@ class MainActivity : Activity() {
     private lateinit var notifier: Notifier
     private lateinit var probe: CoreProbe
     private lateinit var gemini: GeminiLauncher
-    private lateinit var wakeStore: WakeStore
-    private lateinit var wakeScheduler: ExecutorWakeScheduler
-    private lateinit var wake: WakeFlow
-    private lateinit var wakeDialog: WakeDialog
     private lateinit var update: UpdateController
-
-    /**
-     * The last "Core unreachable" result while the page shows its screen (event `coreStatus`,
-     * T64.6). Its wake button ([ShadowBridge.wakeCore]) is the manual path when the page cannot
-     * reach the Core at all (before the move to the Pi: the PC is off; after it: the Pi or the
-     * network is down).
-     */
-    private var unreachable: CoreStatus.Unreachable? = null
-
-    /**
-     * The PC state the page last reported from the Core's `pc` frame (T22.2, [PcStatus]);
-     * null = not known (no connection, a Core without `pc_status`).
-     */
-    private var pcState: String? = null
-
-    /** A wake started from the page (the PC band or the menu, T22.2) has its panel up ([ErrorKind.WAKE]). */
-    private var pcWakePanel = false
-    private val wakeTicker = Runnable { renderCorePanel() }
 
     @Volatile
     private var trustedPage = false
@@ -143,12 +118,10 @@ class MainActivity : Activity() {
     private var localNetworkExplained = false
 
     /**
-     * The native panel (T64.6: only what the page cannot draw, plus the wake panels that T65.2
-     * removes). MISSING_UI / LOAD_FAILED: there is no page. CORE: a wake started from the page's
-     * "Çekirdeğe ulaşılamıyor" screen, drawn over it. WAKE: a wake started from the page (T22.2),
-     * over a page that is connected.
+     * The native panel (T64.6): only what the page cannot draw, MISSING_UI / LOAD_FAILED (there is
+     * no page). The wake panels went with T65.2: the Core wakes the PC (`pc_wake`), the page shows it.
      */
-    private enum class ErrorKind { MISSING_UI, LOAD_FAILED, CORE, WAKE }
+    private enum class ErrorKind { MISSING_UI, LOAD_FAILED }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -159,14 +132,14 @@ class MainActivity : Activity() {
         errorTitle = findViewById(R.id.error_title)
         errorMessage = findViewById(R.id.error_message)
         retryButton = findViewById(R.id.error_retry)
-        secondaryButton = findViewById(R.id.error_secondary)
-        wakeSettingsButton = findViewById(R.id.error_wake_settings)
         applyInsets()
 
         storage = AppStorage.bridge(this) { Log.w(TAG, it) }
         val flags = AppStorage.flags(this)
         // No built-in Core address (T21.3.3); a plain ws:// one the gate refuses is dropped so the UI asks again.
         storage.forgetUnusableCoreUrl()
+        // T65.2: the phone's own wake settings (wake-svc addresses, wake token) are gone for good.
+        AppStorage.forgetLegacyWake(this) { Log.w(TAG, it) }
 
         focus = AudioFocus(getSystemService(AudioManager::class.java), main)
         recorder = AudioRecordRecorder(main, focus)
@@ -184,19 +157,6 @@ class MainActivity : Activity() {
         notifier = Notifier(this)
         probe = CoreProbe(main)
         gemini = GeminiLauncher(this)
-        wakeStore = AppStorage.wake(this) { Log.w(TAG, it) }
-        wakeStore.migrate()
-        wakeScheduler = ExecutorWakeScheduler()
-        // States arrive on the wake thread; the panel always renders the flow's current state.
-        wake = WakeFlow(UrlConnectionWakeHttp(), wakeScheduler, SystemClock::elapsedRealtime) {
-            main.post { if (!destroyed) onWakeState() }
-        }
-        // Changed addresses: a running wake waits for the old ones, so it stops (the first-press
-        // flow starts its wake only after this); then check and pick again.
-        wakeDialog = WakeDialog(this, wakeStore, storage) {
-            wake.cancel()
-            checkCore()
-        }
 
         // The update screen (T64.6): drawn by the page; its state waits until the page has loaded.
         update = UpdateController(this, main) { sendUpdateState() }
@@ -281,9 +241,9 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Back (T64.7, [BackRoute]): a native wake panel closes first, then the page's top layer (the
-     * event `back`), else Android's own Back. Where the platform still calls this (below API 33,
-     * or 33-35 without the manifest's predictive Back opt-in) through here; with predictive Back
+     * Back (T64.7, [BackRoute]): the page's top layer (the event `back`), else Android's own Back.
+     * Where the platform still calls this (below API 33, or 33-35 without the manifest's predictive
+     * Back opt-in) through here; with predictive Back
      * (targetSdk 36+ on API 36+, where this is never called) through an [OnBackInvokedCallback]
      * registered only while Back is the shell's ([syncBackCallback]), so on the main screen
      * Android's Back (and its animation) stays.
@@ -300,20 +260,12 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     private fun systemBack() = super.onBackPressed()
 
-    private fun backPanel(): BackRoute.Panel = when {
-        !errorPanel.isVisible -> BackRoute.Panel.NONE
-        shownError == ErrorKind.CORE || shownError == ErrorKind.WAKE -> BackRoute.Panel.WAKE
-        else -> BackRoute.Panel.FALLBACK
-    }
+    private fun backPanel(): BackRoute.Panel = if (errorPanel.isVisible) BackRoute.Panel.FALLBACK else BackRoute.Panel.NONE
 
     /** Acts on Back if it is the shell's; false = Android's own Back. */
     private fun handleBack(): Boolean {
         if (destroyed) return false
         return when (BackRoute.target(backPanel(), pageLoad.loaded, trustedPage, pageBackLayers)) {
-            BackRoute.Target.WAKE_PANEL -> {
-                closeWakePanel()
-                true
-            }
             BackRoute.Target.PAGE -> {
                 sendEvent(BridgeJs.BACK, JSONObject())
                 true
@@ -500,8 +452,6 @@ class MainActivity : Activity() {
                     val url = storage.get(BridgeStorage.CORE_URL_KEY)
                     // The page already uses the address it just saved: no reload just for that.
                     loadedCoreUrl = url
-                    // A waking flow waits for one Core; another address stops it (docs/12 D2).
-                    wake.coreAddressChanged(url)
                 }
                 if (key == BridgeStorage.CORE_URL_KEY || key == BridgeStorage.TOKEN_KEY) checkCore()
                 // Connecting: the UI writes the address first and the token last, so trigger on the
@@ -513,16 +463,11 @@ class MainActivity : Activity() {
             // Nothing started (T16.3): tell the page, which shows a short hint.
             launchGemini = { if (!destroyed && !gemini.open()) sendEvent(BridgeJs.GEMINI_FAILED, JSONObject()) },
             launchUpdates = { if (!destroyed) update.open() },
-            showAddresses = { if (!destroyed) wakeDialog.show() },
-            onPcState = { state ->
-                pcState = state
-                wake.pcStateChanged(PcStatus.up(state))
-            },
-            startWakePc = { if (!destroyed) onWakePc() },
+            // T65.2: a new home address: check and pick again (a changed policy reloads the page).
+            onHomeCoreUrlChanged = { if (!destroyed) checkCore() },
             retryCoreCheck = ::retryCore,
             // Settings → Permissions; onResume re-checks when the user comes back.
             showAppSettings = { if (!destroyed) openAppSettings() },
-            startWakeCore = ::onWakePressed,
             checkUpdate = { if (!destroyed) update.open() },
             installUpdate = { if (!destroyed) update.install() },
             openInstallAccess = { if (!destroyed) update.openInstallSettings() },
@@ -559,8 +504,7 @@ class MainActivity : Activity() {
     }
 
     private fun loadUi() {
-        // A wake started from the page keeps its panel: the new page reports the PC state again.
-        if (shownError != ErrorKind.WAKE) hideError()
+        hideError()
         pageLoad.reset()
         pageBackLayers = false
         syncBackCallback()
@@ -579,14 +523,9 @@ class MainActivity : Activity() {
 
     /**
      * Reloads the page if the Core address it uses or its policy is out of date
-     * (another address was selected, or the addresses changed). Not while a wake
-     * that waits for `/health` runs (a wake from the page needs the page: T22.2)
-     * is running: its Done state checks again and reloads then. True if reloaded.
+     * (another address was selected, or the addresses changed). True if reloaded.
      */
     private fun reloadIfStale(): Boolean {
-        // A wake from the page waits for the page's `pc` report, so the page must follow the
-        // address in use (it reloads under the panel); a wake for /health asks both addresses itself.
-        if (wake.active && !pcWakePanel) return false
         if (storage.get(BridgeStorage.CORE_URL_KEY) == loadedCoreUrl && currentPolicy() == loadedPolicy) return false
         loadUi()
         return true
@@ -606,8 +545,6 @@ class MainActivity : Activity() {
             return
         }
         if (!storage.hasToken()) {
-            if (shownError == ErrorKind.CORE) hideError()
-            unreachable = null
             sendEvent(BridgeJs.CORE_STATUS, BridgeJs.coreOk())
             return
         }
@@ -619,37 +556,15 @@ class MainActivity : Activity() {
             selection.useHome?.let(storage::selectHome)
             if (reloadIfStale()) return@check // onPageFinished checks again with the new page
             when (val status = selection.status) {
-                // While waking, only the flow's /health poll decides (docs/12 D2: an open TCP port is not
-                // a usable Core yet); the flow closes the panel itself once the Core answers.
-                CoreStatus.Fine -> if (!wake.active) {
-                    if (shownError == ErrorKind.CORE) hideError()
-                    unreachable = null
-                    sendEvent(BridgeJs.CORE_STATUS, BridgeJs.coreOk())
-                }
-                is CoreStatus.Unreachable -> {
-                    // A wake from the page waits for the `pc` frame, which cannot arrive now: it ends,
-                    // and the Core-unreachable screen (with its own wake button) takes over.
-                    if (pcWakePanel) {
-                        pcWakePanel = false
-                        wake.cancel()
-                    }
-                    // A finished wake result is replaced by the fresh check; a running one keeps its panel.
-                    if (wake.state is WakeState.Stopped) wake.cancel()
-                    unreachable = status
-                    sendEvent(BridgeJs.CORE_STATUS, BridgeJs.coreUnreachable(status.endpoint.toString()))
-                    renderCorePanel()
-                }
+                CoreStatus.Fine -> sendEvent(BridgeJs.CORE_STATUS, BridgeJs.coreOk())
+                is CoreStatus.Unreachable -> sendEvent(BridgeJs.CORE_STATUS, BridgeJs.coreUnreachable(status.endpoint.toString()))
                 is CoreStatus.CleartextBlocked -> showCoreScreen(BridgeJs.coreCleartext(status.endpoint.host))
             }
         }
     }
 
-    /**
-     * The page's Core screen for a state without a wake (cleartext, local network): it replaces
-     * the native wake panel, and a running wake flow ends with it.
-     */
+    /** The page's Core screen for a cleartext address or the missing local network permission. */
     private fun showCoreScreen(payload: JSONObject) {
-        hideError()
         sendEvent(BridgeJs.CORE_STATUS, payload)
     }
 
@@ -658,243 +573,22 @@ class MainActivity : Activity() {
         val (title, message) = when (kind) {
             ErrorKind.MISSING_UI -> R.string.error_ui_title to R.string.error_ui_message
             ErrorKind.LOAD_FAILED -> R.string.error_load_title to R.string.error_load_message
-            ErrorKind.CORE, ErrorKind.WAKE -> return
         }
-        // Another panel replaces a wake panel: a running wake flow ends with it.
-        unreachable = null
-        pcWakePanel = false
-        main.removeCallbacks(wakeTicker)
-        wake.cancel()
-        setPanel(kind, getString(title), getString(message), primary = getString(R.string.error_retry) to ::loadUi, secondary = null)
-    }
-
-    /** Fills the panel; [wakeSettings] shows the "Adresler" button (wake panels only). */
-    private fun setPanel(
-        kind: ErrorKind,
-        title: String,
-        message: String,
-        primary: Pair<String, () -> Unit>,
-        secondary: Pair<String, () -> Unit>?,
-        wakeSettings: Boolean = false,
-    ) {
         val wasShown = errorPanel.isVisible && shownError == kind
         shownError = kind
-        errorTitle.text = title
-        errorMessage.text = message
-        retryButton.text = primary.first
-        retryButton.setOnClickListener { primary.second() }
-        secondaryButton.visibility = if (secondary != null) View.VISIBLE else View.GONE
-        secondaryButton.text = secondary?.first.orEmpty()
-        secondaryButton.setOnClickListener { secondary?.second?.invoke() }
-        wakeSettingsButton.visibility = if (wakeSettings) View.VISIBLE else View.GONE
-        wakeSettingsButton.setOnClickListener { wakeDialog.show() }
+        errorTitle.text = getString(title)
+        errorMessage.text = getString(message)
+        retryButton.setOnClickListener { loadUi() }
         errorPanel.visibility = View.VISIBLE
         syncBackCallback()
-        // Not on every tick of the waking timer: focus only moves when a panel first appears.
+        // Focus only moves when a panel first appears.
         if (!wasShown) retryButton.requestFocus()
-    }
-
-    /** Hides the native panel only; the wake state and [unreachable] stay. */
-    private fun hidePanel() {
-        shownError = null
-        errorPanel.visibility = View.GONE
-        syncBackCallback()
     }
 
     private fun hideError() {
         shownError = null
-        unreachable = null
-        pcWakePanel = false
         errorPanel.visibility = View.GONE
         syncBackCallback()
-        main.removeCallbacks(wakeTicker)
-        // Closing the panel ends a running wake flow (docs/12 D2).
-        wake.cancel()
-    }
-
-    // --- waking the PC (docs/12 D2; T22.2) ---------------------------------------------
-
-    /**
-     * The wake panel in its current wake state, for one of two origins:
-     *
-     * - the "Çekirdeğe ulaşılamıyor" panel ([unreachable] set; [ErrorKind.CORE]): the page
-     *   cannot reach the Core, the wake button is the manual path (not for a blocked cleartext
-     *   address, not on the local network permission panel);
-     * - a wake started from the page ([pcWakePanel]; [ErrorKind.WAKE], T22.2): the PC band's
-     *   button while the Core reports the PC `off`, or the menu entry. Idle / Done close it.
-     */
-    private fun renderCorePanel() {
-        main.removeCallbacks(wakeTicker)
-        // Set only while a panel is meant to be up (cleared by showError / hideError).
-        val status = unreachable
-        if (destroyed || (status == null && !pcWakePanel)) return
-        val kind = if (status != null) ErrorKind.CORE else ErrorKind.WAKE
-        val title = getString(if (status != null) R.string.error_core_title else R.string.wake_button)
-        val backToCore: () -> Unit = ::closeWakePanel
-        val close = getString(R.string.wake_close) to backToCore
-        when (val state = wake.state) {
-            // From the page's "Çekirdeğe ulaşılamıyor" screen: only the native panel goes, the
-            // screen under it (and [unreachable], for its wake button) stays.
-            WakeState.Idle, WakeState.Done -> if (status == null) hideError() else hidePanel()
-            WakeState.Sending -> setPanel(
-                kind,
-                getString(R.string.wake_title),
-                getString(R.string.wake_sending),
-                primary = getString(R.string.wake_cancel) to backToCore,
-                secondary = null,
-            )
-            is WakeState.Waking -> {
-                setPanel(
-                    kind,
-                    getString(R.string.wake_title),
-                    getString(R.string.wake_waking, WakeTime.elapsed(SystemClock.elapsedRealtime() - state.sinceMs)),
-                    primary = getString(R.string.wake_cancel) to backToCore,
-                    secondary = null,
-                    wakeSettings = true,
-                )
-                main.postDelayed(wakeTicker, 1_000)
-            }
-            is WakeState.Stopped -> renderWakeStop(state.reason, kind, title, close)
-        }
-    }
-
-    /**
-     * The wake panel's cancel / close button, and Back over it (T64.7): the wake ends; a wake from
-     * the page closes its panel, one from the Core screen goes back to that screen.
-     */
-    private fun closeWakePanel() {
-        wake.cancel()
-        renderCorePanel()
-    }
-
-    private fun renderWakeStop(reason: WakeStop, kind: ErrorKind, title: String, close: Pair<String, () -> Unit>) {
-        val fromPage = kind == ErrorKind.WAKE
-        val wakeAgain: () -> Unit = { startWake(fromPage) }
-        when (reason) {
-            WakeStop.Unauthorized, is WakeStop.AuthLocked -> setPanel(
-                kind,
-                title,
-                getString(if (reason == WakeStop.Unauthorized) R.string.wake_unauthorized else R.string.wake_auth_locked),
-                primary = getString(R.string.wake_settings_button) to { wakeDialog.show() },
-                secondary = close,
-            )
-            // A new press would only be limited again: the primary button checks whether the Core is up
-            // (from the page: the page is connected and shows the PC state itself, so it just closes).
-            is WakeStop.RateLimited -> setPanel(
-                kind,
-                title,
-                reason.retryAfterS?.let { getString(R.string.wake_rate_limited_wait, waitText(it)) }
-                    ?: getString(R.string.wake_rate_limited),
-                primary = if (fromPage) close else getString(R.string.error_retry) to { checkCore() },
-                secondary = if (fromPage) null else close,
-                wakeSettings = true,
-            )
-            WakeStop.SendFailed, WakeStop.Unreachable, is WakeStop.Unexpected -> setPanel(
-                kind,
-                title,
-                when (reason) {
-                    WakeStop.SendFailed -> getString(R.string.wake_send_failed)
-                    is WakeStop.Unexpected -> getString(R.string.wake_unexpected, reason.status)
-                    else -> getString(R.string.wake_unreachable)
-                },
-                primary = getString(R.string.error_retry) to wakeAgain,
-                secondary = close,
-                wakeSettings = true,
-            )
-            WakeStop.TimedOut -> setPanel(
-                kind,
-                title,
-                // From the page the wait was for the PC's link to the Core, not for the Core itself.
-                getString(if (fromPage && pcState != null) R.string.wake_timed_out_pc else R.string.wake_timed_out),
-                primary = getString(R.string.wake_again) to wakeAgain,
-                secondary = close,
-                wakeSettings = true,
-            )
-        }
-    }
-
-    private fun waitText(seconds: Int): String {
-        val (value, minutes) = WakeTime.waitParts(seconds)
-        return getString(if (minutes) R.string.wake_wait_minutes else R.string.wake_wait_seconds, value)
-    }
-
-    /**
-     * The wake button of the page's Core-unreachable screen ([ShadowBridge.wakeCore]; the manual
-     * path while the page cannot connect). Ignored unless the last check found the Core
-     * unreachable, or while a native panel is up (it has its own buttons).
-     */
-    private fun onWakePressed() {
-        if (destroyed || unreachable == null || errorPanel.isVisible) return
-        startWake(fromPage = false)
-    }
-
-    /**
-     * "Bilgisayarı uyandır" from the page (T22.2): offered by the PC band while the Core reports
-     * `off` (not in `dev`), and always by the menu (manual). Ignored while any native panel is up:
-     * the page is hidden then, and that panel has its own buttons.
-     */
-    private fun onWakePc() {
-        if (destroyed || errorPanel.isVisible) return
-        pcWakePanel = true
-        startWake(fromPage = true)
-    }
-
-    /**
-     * Starts a wake with the stored settings; the first press without settings opens the
-     * dialog, which sends right after saving. [fromPage] with a known PC state waits for the
-     * `pc` frame (the Core on the Pi answers `/health` while the PC is off); otherwise for the
-     * Core's `/health` at either address, as before T22.2.
-     */
-    private fun startWake(fromPage: Boolean) {
-        if (destroyed) return
-        if (fromPage && !pcWakePanel) return // the panel was closed meanwhile (e.g. while the dialog was open)
-        if (!fromPage && unreachable == null) return
-        val config = wakeStore.config()
-        // Home first, then away; only addresses the gate allows.
-        val wakeUrls = config?.let { c ->
-            listOf(c.home, c.away).mapNotNull { (WakeAddress.check(it) as? WakeAddress.Check.Ok)?.endpoint?.wakeUrl }
-        }.orEmpty()
-        // No settings, an unreadable token, or no address this build allows: ask (again).
-        if (config == null || wakeUrls.isEmpty()) {
-            if (fromPage) {
-                // Nothing is sent: no panel over the page while the dialog is open (also when
-                // "Tekrar dene" found the settings deleted); saving starts again from the page's path.
-                hideError()
-                wakeDialog.show(onSaved = ::onWakePc)
-            } else {
-                wakeDialog.show(onSaved = ::onWakePressed)
-            }
-            return
-        }
-        val waitForPc = fromPage && pcState != null
-        // Wait for the Core at either address: the network may change while the PC boots.
-        val health = if (waitForPc) {
-            emptyList()
-        } else {
-            listOf(storage.homeCoreUrl(), storage.awayCoreUrl())
-                .filter { CoreAddress.usable(it) }
-                .mapNotNull { WakeAddress.coreHealthUrl(it) }
-                .distinct()
-        }
-        if (!waitForPc && health.isEmpty()) {
-            if (fromPage) hideError()
-            return
-        }
-        wake.start(WakeTarget(wakeUrls, config.token, health, waitForPc))
-        renderCorePanel()
-    }
-
-    private fun onWakeState() {
-        // A reload held back while the wake ran (reloadIfStale) happens as soon as it ends.
-        if (wake.state != WakeState.Done && !wake.active && reloadIfStale()) return
-        if (wake.state == WakeState.Done) {
-            // The Core answers /health: do what a return to the foreground does, so the UI reconnects now.
-            hideError()
-            sendEvent("visibility", BridgeJs.visibility(true))
-            checkCore()
-            return
-        }
-        renderCorePanel()
     }
 
     /** Answers a bridge request exactly as docs/03 §4.2 shows. */
@@ -978,10 +672,6 @@ class MainActivity : Activity() {
         speaker.shutdown()
         recorder.shutdown()
         probe.shutdown()
-        main.removeCallbacks(wakeTicker)
-        wake.cancel()
-        wakeScheduler.shutdown()
-        wakeDialog.dismiss()
         update.release()
         syncBackCallback()
         focus.releaseAll()

@@ -58,15 +58,16 @@ interface PlatformAdapter {
     versionName?: string;                    // e.g. "0.1.57"
     versionCode?: number;                    // e.g. 57
     openUpdates?: () => void;                // opens the update screen (T64.6: drawn by the page, `update`); absent = not offered
-    openAddresses?: () => void;              // the shell's native "Adresler" dialog; absent = no "Adresler" button
-    wakePc?: () => void;                     // T22.2: the shell's "Bilgisayarı uyandır"; absent = no wake button
-    reportPcState?: (state: "off" | "no_session" | "full" | "dev" | null) => void; // T22.2: PC state for the shell's wake
+    homeAddress?: {                          // T65.2: the Core's home address, a connect screen field; absent = no field
+      current(): string;                     // getHomeCoreUrl(); "" = none
+      check(url: string): "invalid" | "cleartext" | null; // checkHomeCoreUrl(url); null = would be stored
+      set(url: string): "invalid" | "cleartext" | null;   // setHomeCoreUrl(url); "" removes it
+    };
     coreCheck?: {                            // T64.6: the shell's Core check, drawn by the page; absent = no Core screen
       current(): ShellCoreStatus;            // the last `coreStatus` event; { state: "ok" } before the first
       onChange(listener: (s: ShellCoreStatus) => void): () => void; // every event, also a repeat
       retry(): void;                         // retryConnection()
       openAppSettings(): void;               // openAppSettings()
-      wake(): void;                          // wakeCore()
     };
     update?: {                               // T64.6: the shell's update flow, drawn by the page; absent = no update screen
       current(): ShellUpdateState;           // the last `updateState` event; { state: "idle" } before the first
@@ -236,17 +237,16 @@ never block the bridge thread for long.
 | `canOpenGemini(): Boolean` | bool | sync | Whether the shell can open Gemini on this device (T15): the Gemini app (`com.google.android.apps.bard`) or else `https://gemini.google.com/app` in a browser. Asked when the UI starts and again each time the app returns to the foreground (T16.3); `false` or missing = no Gemini button. Optional (with `openGemini`). |
 | `openGemini()` | void | sync | Opens that fixed target (never `ACTION_ASSIST`, which would reopen Shadow as the default assistant). Takes no argument, so the page cannot start an arbitrary intent. Before calling it the UI cancels a recording and stops speech; leaving the app then pauses it (§4.5). When no target starts, the shell sends the event `geminiFailed` (§4.3). Optional. |
 | `openUpdates()` | void | sync | Opens the update screen (T16.2; the same one as the launcher shortcut "Güncellemeleri denetle"), from the UI's "Güncelleme ve sürüm" page. T64.6: the page draws it from the `updateState` event; the shell starts a new check unless a step runs (then it only sends that step again). Takes no argument. Before calling it the UI cancels a recording and stops speech. Optional; missing = the page shows no button. |
-| `openAddresses()` | void | sync | Opens the shell's native **Adresler** dialog (Core home address, wake-svc addresses, wake token; the same dialog as on the "Çekirdeğe ulaşılamıyor" panel), from the UI's "Adresler" button (Ayarlar, next to "Bağlantı ayarları", and the connect screen). Takes no argument and returns nothing: the page never sees the dialog's values. Before calling it the UI cancels a recording and stops speech. Optional; missing = no button. |
-| `setPcState(state: String)` | void | sync | The PC state from the Core's `pc` frame (T22.2, docs/13 §2.4): `off`, `no_session`, `full`, `dev`, or `""` when not known (not connected, or a Core without `pc_status`). Sent whenever it changes. A wake the shell started from the page ends when the state becomes `full` or `no_session`; other values are ignored. Optional, only together with `wakePc`. |
-| `wakePc()` | void | sync | Starts the shell's own wake flow (docs/12 D2) with its stored wake settings (T22.2), from the PC band's **Bilgisayarı uyandır** button (only while the Core reports `off`; never in `dev`) and the "⋮" menu entry of the same name (manual, any state). The shell shows its wake panel over the page; without wake settings it opens **Adresler** first. Takes no argument and returns nothing. Optional, only together with `setPcState`; missing = no button. |
-| `retryConnection()` | void | sync | "Tekrar dene" on the page's Core screen (T64.6, event `coreStatus`). The shell decides what it means: while the local network permission is missing it asks for it again, else it checks the Core again; the answer is the next `coreStatus` event. No argument, nothing returned. Optional, only together with `openAppSettings` and `wakeCore`; missing = the page shows no Core screen. |
+| `getHomeCoreUrl()` | String | sync | The Core's home address (T65.2; before, the native **Adresler** dialog): the address the shell asks first, falling back to `shadow.coreUrl` (T21.3.3). `""` when none is stored. Optional, only together with `checkHomeCoreUrl` / `setHomeCoreUrl`; missing = no field. |
+| `checkHomeCoreUrl(url: String)` | String | sync | Checks a home address without storing it: `""` = it would be stored (`""` as the address too: none), `invalid` (not a `ws(s)://host[:port][/path]` URL without user info, query or fragment) or `cleartext` (plain `ws://` to anything but a private IPv4 literal or a development build's host). The connect screen asks before it saves the Core address and token. |
+| `setHomeCoreUrl(url: String)` | String | sync | Stores the home address after the same check (`""` removes it) and answers like `checkHomeCoreUrl`; nothing is stored on a problem. A changed address makes the shell check the Core again (home first), which may reload the page with the new CSP. The page calls it after writing `shadow.coreUrl`, so the shell can still tell a home address written back from a new away address. |
+| `retryConnection()` | void | sync | "Tekrar dene" on the page's Core screen (T64.6, event `coreStatus`). The shell decides what it means: while the local network permission is missing it asks for it again, else it checks the Core again; the answer is the next `coreStatus` event. No argument, nothing returned. Optional, only together with `openAppSettings`; missing = the page shows no Core screen. |
 | `openAppSettings()` | void | sync | "Ayarları aç" on the page's local network screen (T64.6): this app's own system settings page (a fixed target). No argument, nothing returned. Optional (see `retryConnection`). |
 | `updateCheck()` | void | sync | The update screen's "Tekrar dene" after a failed check (T64.6, event `updateState`): a new check, as `openUpdates()`. No argument, nothing returned; the answer is the next `updateState`. Optional, only together with `updateInstall`, `updateOpenInstallSettings` and `updateCancel`; missing = the page shows no update screen. |
 | `updateInstall()` | void | sync | "Güncelle", or "Tekrar dene" after a failed download/install (T64.6). The page passes nothing: the shell downloads the release **it** found, verifies size, SHA-256, package, versionCode and signer, and hands it to `PackageInstaller` (Android always asks to confirm). Ignored unless the screen offers that button. Optional (see `updateCheck`). |
 | `updateOpenInstallSettings()` | void | sync | "Ayarları aç" while the "install unknown apps" access is missing (T64.6): Android's page for this app (a fixed target). On the return with access granted the shell continues the download itself; if the page cannot be opened, the state becomes `needInstallAccessManual`. Optional (see `updateCheck`). |
 | `updateCancel()` | void | sync | "Vazgeç" / "Kapat" (T64.6), and Back on the update screen (T64.7): closes the update screen (state `idle`). While a step runs (checking, downloading, installing: no button then, only Back) it only hides the screen: the step goes on in the shell (also across a recreation of its activity, which takes the step over instead of checking again), its progress is not sent, and the screen comes back (a new `updateState`) once the step ends — its result, an error or Android's install confirmation — or with `openUpdates()`. Optional (see `updateCheck`). |
 | `setBackLayers(hasLayers: Boolean)` | void | sync | Whether the page has an open layer (T64.7, §4.6): sent on each change and once when the page starts. Only a boolean. While it is `true` Android's Back comes to the page as the event `back`; otherwise the shell keeps Android's own Back. Optional; missing = Android's Back as before. |
-| `wakeCore()` | void | sync | "Bilgisayarı uyandır" on the page's "Çekirdeğe ulaşılamıyor" screen (T64.6): the shell's wake flow that waits for the Core's `/health` (docs/12 D2), with its native wake panel over the page; without wake settings it opens **Adresler** first. Ignored unless the shell's last check found the Core unreachable, or while a native panel is up. No argument, nothing returned. Optional (see `retryConnection`). |
 | `getItem(key: String): String?` | string or null | sync | Persistent storage (see storage keys). Store `shadow.deviceToken` encrypted (e.g. Android Keystore-backed). |
 | `setItem(key: String, value: String)` | void | sync | |
 | `removeItem(key: String)` | void | sync | |
@@ -306,11 +306,11 @@ window.__shadowAndroidEvent(name, payload)   // payload: JSON string or object
 |---|---|---|
 | `visibility` | `{"visible":false}` / `{"visible":true}` | `onPause` / `onResume` of the activity hosting the WebView |
 | `geminiFailed` | `{}` | after `openGemini()` when no Gemini target could be started (T16.3); the UI shows a short hint and asks `canOpenGemini()` again |
-| `coreStatus` | `{"state":"ok"}`, `{"state":"unreachable","address":"host:port"}`, `{"state":"cleartext","address":"host"}`, `{"state":"localNetwork"}` | after each Core check of the shell (T64.6: page load, return to the foreground, a changed address or token, `retryConnection()`), and once the local network permission request was answered without it. The page draws its Core screen for anything but `ok` (the texts of the former native panel); a repeat brings a screen closed with "Adresi değiştir" back. The decision (probe, home/away choice, cleartext gate, permission) stays in the shell; no token or wake setting is ever in it. |
+| `coreStatus` | `{"state":"ok"}`, `{"state":"unreachable","address":"host:port"}`, `{"state":"cleartext","address":"host"}`, `{"state":"localNetwork"}` | after each Core check of the shell (T64.6: page load, return to the foreground, a changed address or token, `retryConnection()`), and once the local network permission request was answered without it. The page draws its Core screen for anything but `ok` (the texts of the former native panel); a repeat brings a screen closed with "Adresi değiştir" back. The decision (probe, home/away choice, cleartext gate, permission) stays in the shell; no token is ever in it. No wake button (T65.2): waking goes through the Core, which this screen cannot reach. |
 
 | `updateState` | `{"state":"idle"}` (no screen), `checking`, `{"state":"upToDate","installed":"0.1.57"}`, `{"state":"available","version":"0.1.58","installed":"0.1.57"}`, `needInstallAccess`, `needInstallAccessManual`, `{"state":"downloading","percent":42}`, `installing`, `waiting`, `done`, `aborted`, `busy`, `{"state":"failed","error":"<kind>","retry":"check"\|"install","status":-1}` | each change of the shell's update flow (T64.6), and again after a new page load while the screen is open (also a request that came before the page loaded: the launcher shortcut on a cold start, an install result after process death). `error`: `network`, `noRelease`, `badRelease`, `blocked`, `tooLarge`, `hash`, `package`, `notNewer`, `signer`, `generic`, `conflict`, `storage`, `install` (with the installer's `status`); `retry` only where "Tekrar dene" applies. The page draws the texts of the former native UpdateActivity. Only what the screen shows: never a URL, digest, file path or token. |
 
-| `back` | `{}` | Android's Back key/gesture while the page last reported `setBackLayers(true)` and no native wake panel is up (T64.7, §4.6). The page closes its top layer. Carries nothing. |
+| `back` | `{}` | Android's Back key/gesture while the page last reported `setBackLayers(true)` (T64.7, §4.6). The page closes its top layer. Carries nothing. |
 
 **Update entry (T64.6).** The launcher shortcut starts `UpdateShortcutActivity`: no view, its own
 task affinity (the launcher's CLEAR_TASK must not clear the conversation), it starts
@@ -403,11 +403,10 @@ screen (the conversation, nothing open).
   request id, no timeout, no answer. On Back the shell sends `back` only while the page reported a
   layer; a `back` that finds the stack already empty (its last layer closed a moment before and the
   report is on its way) does nothing.
-- **The shell's order** (`BackRoute`): a native wake panel (it covers the page) closes first, as
-  its cancel / close button; then the page's top layer (`back`, only for the trusted bundle once
-  it has loaded); else Android's own Back — also with the fallback panel (bundle missing, load
+- **The shell's order** (`BackRoute`): the page's top layer (`back`, only for the trusted bundle
+  once it has loaded); else Android's own Back — also with the fallback panel (bundle missing, load
   failed), where there is no page. A new page load forgets the old page's report until the new
-  page reports. The address dialog (`AlertDialog`) closes on Back by itself.
+  page reports. (The native wake panels that closed first and the address dialog went with T65.2.)
 - **API levels:** with predictive Back (targetSdk 36+ on API 36+, where `onBackPressed` is never
   called) an `OnBackInvokedCallback` is registered only while Back is the shell's, so on the main
   screen Android's predictive animation stays. Where the platform still calls `onBackPressed`

@@ -8,9 +8,10 @@ import java.net.URISyntaxException
  * - the **away** address is the one the user enters in the UI's connect screen
  *   (bridge key [BridgeStorage.CORE_URL_KEY]), normally `wss://` (e.g. the
  *   always-on box's Tailscale HTTPS name, docs/05 §5);
- * - the optional **home** address is entered in the native "Adresler" dialog
- *   ([WakeDialog]) and kept native-only ([BridgeStorage.homeCoreUrl]), e.g.
- *   `ws://<PC's LAN IPv4>:8700/ws`. The app uses it while it answers.
+ * - the optional **home** address is entered on the same connect screen (T65.2;
+ *   bridge `checkHomeCoreUrl` / `setHomeCoreUrl`, validated here by [checkHome])
+ *   and stored apart from the page's keys ([BridgeStorage.homeCoreUrl]), e.g.
+ *   `ws://<the box's LAN IPv4>:8700/ws`. The app uses it while it answers.
  *
  * Cleartext gate: plain `ws://` is allowed only to a private IPv4 literal
  * ([isPrivateIpv4Literal]); every hostname and every public address needs
@@ -81,6 +82,29 @@ object CoreAddress {
         val host = if (endpoint.host.contains(':')) "[${endpoint.host}]" else endpoint.host.lowercase()
         val port = if (uri.port == -1) "" else ":${uri.port}"
         return "${if (endpoint.secure) "wss" else "ws"}://$host$port$path"
+    }
+
+    /** The answer of [checkHome]: the address to store (null = none), or why it is refused. */
+    sealed interface HomeCheck {
+        data class Ok(val url: String?) : HomeCheck
+
+        /** Not a usable `ws(s)://` URL ([normalizeHome]). */
+        data object Invalid : HomeCheck
+
+        /** Plain `ws://` to a host the cleartext gate refuses. */
+        data object Cleartext : HomeCheck
+    }
+
+    /**
+     * The Core's home address as typed on the connect screen (T65.2; before, the native
+     * "Adresler" dialog): empty = none; else it must pass the cleartext gate and [normalizeHome].
+     */
+    fun checkHome(input: String?, cleartextHost: String = CLEARTEXT_HOST): HomeCheck {
+        val text = input?.trim().orEmpty()
+        if (text.isEmpty()) return HomeCheck.Ok(null)
+        val endpoint = parse(text) ?: return HomeCheck.Invalid
+        if (!cleartextAllowed(endpoint, cleartextHost)) return HomeCheck.Cleartext
+        return normalizeHome(text)?.let { HomeCheck.Ok(it) } ?: HomeCheck.Invalid
     }
 
     /** Same scheme, host, effective port, path and query (no user info): the page saving back an address it was shown. */

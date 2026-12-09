@@ -19,6 +19,7 @@ import type {
   NotificationInfo,
   PcPermissionRow,
   PcState,
+  PcWakeResult,
   ServerMessage,
   ServerState,
   ServiceHealth,
@@ -210,6 +211,27 @@ export type NamesView = {
   staleIds: string[];
 };
 
+/**
+ * "Bilgisayarı uyandır" (T65.2): the Core wakes the PC (`pc_wake` -> `pc_wake_result`, Core
+ * feature `pc_wake`). One request at a time (`pending`); [shown] is the message on screen until
+ * the user closes it: `sending` while waiting, the Core's answer, or what the app knows instead
+ * (`offline`: not connected, nothing sent; `no_answer`: no answer in time; `connection_lost`: the
+ * socket closed before the answer).
+ */
+export type PcWakeShown = {
+  kind: PcWakeResult | "sending" | "offline" | "no_answer" | "connection_lost";
+  /** The Core's own text (`pc_wake_result.message`); "" = the app's text for [kind]. */
+  message: string;
+  retryAfterS?: number;
+  waitS?: number;
+};
+export type PcWakeView = {
+  pending: boolean;
+  /** The last `pc_wake` sent on this socket: its answer is shown, also after the local timeout. */
+  requestId: string | null;
+  shown: PcWakeShown | null;
+};
+
 /** A "Dene" voice sample: a `speak` that belongs to no turn. */
 export type VoicePreview = { id: string; failed: boolean };
 
@@ -273,6 +295,7 @@ export type AssistantState = {
   notifications: NotificationsView;
   pcPermissions: PcPermissionsView;
   names: NamesView;
+  pcWake: PcWakeView;
 };
 
 export type Action =
@@ -306,7 +329,11 @@ export type Action =
   | { type: "pc_permissions_timeout"; id: string }
   | { type: "names_requested"; id: string; deleting?: string }
   | { type: "names_timeout"; id: string }
-  | { type: "names_closed" };
+  | { type: "names_closed" }
+  | { type: "pc_wake_requested"; id: string }
+  | { type: "pc_wake_offline" }
+  | { type: "pc_wake_timeout"; id: string }
+  | { type: "pc_wake_dismissed" };
 
 export const MAX_MESSAGES = 100;
 const MAX_CANCELLED = 20;
@@ -378,6 +405,7 @@ export const initialState: AssistantState = {
     staleIds: [],
   },
   names: { status: "idle", requestId: null, deleting: null, items: null, errorCode: null, errorMessage: null, staleIds: [] },
+  pcWake: { pending: false, requestId: null, shown: null },
 };
 
 // ---------------------------------------------------------------------------
@@ -579,13 +607,12 @@ export function pcBand(s: AssistantState): Exclude<PcState, "full"> | null {
 }
 
 /**
- * The PC state for the Android shell's wake flow (T22.2): the last `pc` frame while
- * connected to a Core with `pc_status`, else null (not known; the shell then waits
- * for the Core's `/health` as before).
+ * "Bilgisayarı uyandır" is offered (T65.2): the Core listed `pc_wake` in its last welcome. Kept
+ * while the connection is down (the entry then says why nothing is sent); the PC band shows it
+ * only while connected anyway.
  */
-export function pcStateForShell(s: AssistantState): PcState | null {
-  if (s.connection.status !== "connected" || !hasFeature(s, "pc_status")) return null;
-  return s.pcState;
+export function pcWakeOffered(s: AssistantState): boolean {
+  return hasFeature(s, "pc_wake");
 }
 
 /** The PC band offers "Bilgisayarı uyandır" only for `off` (docs/13 §2.2; never in `dev`, P2). */
@@ -766,6 +793,10 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
         notifications: s.notifications.status === "loading" ? notificationsFailed(s.notifications, "connection") : s.notifications,
         pcPermissions: s.pcPermissions.status === "loading" ? pcPermissionsFailed(s.pcPermissions, "connection") : s.pcPermissions,
         names: s.names.status === "loading" ? namesFailed(s.names, "connection") : s.names,
+        // A wake's answer can no longer arrive; whether wake-svc got it is not known.
+        pcWake: s.pcWake.pending
+          ? { pending: false, requestId: null, shown: { kind: "connection_lost", message: "" } }
+          : { ...s.pcWake, requestId: null },
         serverState: "idle",
         activeTurn: null,
         queuedTurn: null,
@@ -943,6 +974,21 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
         names: { ...s.names, status: "loading", requestId: a.id, deleting: a.deleting ?? null, errorCode: null, errorMessage: null, staleIds },
       };
     }
+
+    case "pc_wake_requested":
+      return { ...s, pcWake: { pending: true, requestId: a.id, shown: { kind: "sending", message: "" } } };
+
+    case "pc_wake_offline":
+      return { ...s, pcWake: { ...s.pcWake, shown: { kind: "offline", message: "" } } };
+
+    case "pc_wake_timeout":
+      // The id stays: a late answer still replaces this text.
+      return s.pcWake.pending && s.pcWake.requestId === a.id
+        ? { ...s, pcWake: { ...s.pcWake, pending: false, shown: { kind: "no_answer", message: "" } } }
+        : s;
+
+    case "pc_wake_dismissed":
+      return s.pcWake.shown === null ? s : { ...s, pcWake: { ...s.pcWake, shown: null } };
 
     case "names_timeout":
       return s.names.status === "loading" && s.names.requestId === a.id ? { ...s, names: namesFailed(s.names, "timeout") } : s;
@@ -1303,6 +1349,17 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
           staleIds: s.names.staleIds,
         },
       };
+
+    case "pc_wake_result": {
+      if (s.pcWake.requestId === null || msg.id !== s.pcWake.requestId) return s;
+      const shown: PcWakeShown = {
+        kind: msg.result,
+        message: msg.message.trim(),
+        ...(msg.retryAfterS !== undefined ? { retryAfterS: msg.retryAfterS } : {}),
+        ...(msg.waitS !== undefined ? { waitS: msg.waitS } : {}),
+      };
+      return { ...s, pcWake: { pending: false, requestId: null, shown } };
+    }
 
     case "pc_permissions_count":
       // Count only; the rows are refreshed when the page opens (or "Yenile").

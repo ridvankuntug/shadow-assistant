@@ -28,7 +28,7 @@ import {
   pcPermissionsBadgeCount,
   pcBand,
   pcBandOffersWake,
-  pcStateForShell,
+  pcWakeOffered,
   rehearsalBand,
   devCoreBand,
   devLinkDownBand,
@@ -81,6 +81,7 @@ import {
   PC_PERMISSIONS_TITLE,
   pcPermissionsUnseenText,
   PC_BAND_TEXT,
+  pcWakeText,
   WAKE_PC_LABEL,
   REHEARSAL_BAND,
   DEV_CORE_BAND,
@@ -109,6 +110,8 @@ const atPermissionsHash = () => atHash("permissions");
 
 /** The kit message key of the connection message box (T64.5). */
 const CONNECTION_MESSAGE = "connection";
+/** The kit message key of the "Bilgisayarı uyandır" answer (T65.2). */
+const PC_WAKE_MESSAGE = "pc-wake";
 
 export default function App({ adapter, controller }: Props) {
   const state = useSyncExternalStore(controller.subscribe, controller.getState);
@@ -160,13 +163,6 @@ export default function App({ adapter, controller }: Props) {
   useEffect(() => {
     controller.setVoiceReplies(voiceReplies);
   }, [controller, voiceReplies]);
-
-  // T22.2: the Android shell's wake flow follows the PC state (null = not known).
-  const reportPcState = adapter.app?.reportPcState;
-  const shellPcState = pcStateForShell(state);
-  useEffect(() => {
-    reportPcState?.(shellPcState);
-  }, [reportPcState, shellPcState]);
 
   useEffect(() => {
     controller.setVoice(voice);
@@ -300,9 +296,14 @@ export default function App({ adapter, controller }: Props) {
 
   const level = useCallback(() => Math.max(adapter.mic.level(), adapter.playback.level()), [adapter]);
 
-  const saveConnection = (url: string, newToken: string) => {
+  // The Core's home address (T65.2, Android shells): on the connect screen next to the address.
+  const homeAddress = adapter.app?.homeAddress;
+  const saveConnection = (url: string, newToken: string, home?: string) => {
     adapter.storage.set(STORAGE_KEYS.coreUrl, url);
     adapter.storage.set(STORAGE_KEYS.token, newToken);
+    // After the address: the shell keeps the stored address when the page saves back the home
+    // address it was shown, which it can tell only while the old home address is still stored.
+    if (homeAddress && home !== undefined && home !== homeAddress.current()) homeAddress.set(home);
     setCoreUrl(url);
     setToken(newToken);
     setPanel("none");
@@ -345,14 +346,10 @@ export default function App({ adapter, controller }: Props) {
     controller.leaveForOtherApp();
     open();
   };
-  // The shell's native "Adresler" dialog (Android shells that offer it): settings and the connect screen.
-  const openAddresses = adapter.app?.openAddresses;
-  const onOpenAddresses = openAddresses ? () => handOff(openAddresses) : undefined;
-  // The shell's "Bilgisayarı uyandır" (T22.2): suggested by the PC band while the PC is off,
-  // always in the menu (manual wake, also in development mode). Its panel covers the page.
-  const wakePcShell = adapter.app?.wakePc;
-  // Like leaving for another app: its panel covers the page, so nothing keeps listening or speaking behind it.
-  const wakePc = wakePcShell ? () => handOff(wakePcShell) : undefined;
+  // "Bilgisayarı uyandır" (T65.2): the Core wakes the PC (`pc_wake`), on every host whose Core offers
+  // it. Suggested by the PC band while the PC is off, always in the menu (manual wake, also in
+  // development mode); the answer is a message box. Not connected: the message says why.
+  const wakePc = pcWakeOffered(state) ? () => void controller.wakePc() : undefined;
 
   const devCount = devBadgeCount(state);
   const unreadCount = notificationsBadgeCount(state);
@@ -366,16 +363,16 @@ export default function App({ adapter, controller }: Props) {
   const [shellCore, setShellCore] = useState(() => coreCheck?.current() ?? null);
   // Subscribes, then reads again: a status sent before the subscription is not lost.
   useEffect(() => (coreCheck ? watchCoreCheck(coreCheck, setShellCore) : undefined), [coreCheck]);
-  const coreView = shellCore && coreScreenView(shellCore, { canOpenAddresses: onOpenAddresses !== undefined });
+  const coreView = shellCore && coreScreenView(shellCore);
   const onCoreAction = (id: CoreScreenAction) => {
     if (!coreCheck) return;
     if (id === "retry") coreCheck.retry();
     else if (id === "settings") coreCheck.openAppSettings();
-    // Its panel (native until T65.2) covers the page, like the menu's wake.
-    else if (id === "wake") handOff(coreCheck.wake);
-    else if (id === "addresses") onOpenAddresses?.();
-    // Back to the page, whose connection settings edit the address.
-    else setShellCore(null);
+    else {
+      // Back to the page, at its connection settings (both Core addresses, T65.2).
+      setShellCore(null);
+      setPanel("connect");
+    }
   };
 
   // The shell's update screen (T64.6, Android only): opened by the launcher shortcut, the version
@@ -408,7 +405,6 @@ export default function App({ adapter, controller }: Props) {
         connectedOnce: state.connectedOnce,
         coreUrl,
         attempt: state.connection.attempt,
-        canWake: wakePc !== undefined,
       })
     : undefined;
   const connMessageTitle = connMessage?.title;
@@ -426,6 +422,20 @@ export default function App({ adapter, controller }: Props) {
   }, [connMessageTitle, connMessageText]);
   useEffect(() => () => hideMessage(CONNECTION_MESSAGE), []);
 
+  // The wake's answer (T65.2): a message box until the user closes it; a new press replaces it.
+  const pcWakeShown = state.pcWake.shown;
+  const pcWakeMessage = pcWakeShown ? pcWakeText(pcWakeShown) : undefined;
+  useEffect(() => {
+    if (pcWakeMessage === undefined) {
+      hideMessage(PC_WAKE_MESSAGE);
+      return;
+    }
+    showMessage(PC_WAKE_MESSAGE, { title: WAKE_PC_LABEL, text: pcWakeMessage, closeLabel: MESSAGE_CLOSE_LABEL }, () =>
+      controller.dismissPcWake(),
+    );
+  }, [pcWakeMessage, controller]);
+  useEffect(() => () => hideMessage(PC_WAKE_MESSAGE), []);
+
   // What Back closes (T64.7), each as its own close button does. The side panel or the connection
   // settings on screen (their render conditions below), back to where it was opened from; the
   // connection screen shown for a missing or refused configuration is the main screen, not a layer.
@@ -436,6 +446,8 @@ export default function App({ adapter, controller }: Props) {
   useBackLayer(panelShown, panel === "memory" || panel === "connect" ? backToSettings : panel === "dev" ? closeDev : closePanel);
   // The connection message: as its close button (closed for the rest of this outage).
   useBackLayer(connMessage !== undefined, () => setOutage(dismissOutage));
+  // The wake message: as its close button.
+  useBackLayer(pcWakeMessage !== undefined, () => controller.dismissPcWake());
   // The Core screen: back to the page, as "Adresi değiştir" (the next check shows it again).
   useBackLayer(coreView !== null, () => setShellCore(null), BackLevel.coreScreen);
   // The update screen: closed; a running step goes on in the shell and shows its result.
@@ -461,7 +473,7 @@ export default function App({ adapter, controller }: Props) {
         error={unauthorized ? noticeText("unauthorized") : undefined}
         onSubmit={saveConnection}
         onCancel={coreUrl && token && !unauthorized ? () => setPanel("none") : undefined}
-        onOpenAddresses={onOpenAddresses}
+        homeAddress={homeAddress}
       />,
     );
   }
@@ -567,7 +579,7 @@ export default function App({ adapter, controller }: Props) {
                 },
               },
               { id: "settings", label: "Ayarlar", onSelect: openSettings },
-              // Manual wake (T22.2): with a shell that offers it, whatever the PC state.
+              // Manual wake (T22.2, through the Core since T65.2): with a Core that offers it, whatever the PC state.
               ...(wakePc ? [{ id: "wake", label: WAKE_PC_LABEL, onSelect: wakePc }] : []),
               // Development: only while something is open (also reachable from Ayarlar); its count joins the
               // "⋮" badge. A count only, never a notification or a sound.
@@ -702,7 +714,6 @@ export default function App({ adapter, controller }: Props) {
           onQuality={changeQuality}
           onVoiceReplies={changeVoiceReplies}
           onChangeConnection={() => setPanel("connect")}
-          onOpenAddresses={onOpenAddresses}
           onClose={closePanel}
         />
       )}

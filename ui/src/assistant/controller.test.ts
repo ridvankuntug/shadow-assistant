@@ -13,6 +13,7 @@ import {
   NOTIFICATIONS_RETRY_MS,
   NOTIFICATIONS_TIMEOUT_MS,
   PC_PERMISSIONS_TIMEOUT_MS,
+  PC_WAKE_TIMEOUT_MS,
   SPEECH_FINAL_TIMEOUT_MS,
   VOICES_TIMEOUT_MS,
   VOICE_SAMPLE_TEXT,
@@ -2456,6 +2457,82 @@ describe("confirm card “Evet, hep bu” (docs/14 Decision 7)", () => {
     plain.receive(request());
     plain.controller.respondConfirm(true, true);
     expect(plain.sent).toEqual([{ type: "confirm_response", requestId: "c1", approved: true }]);
+  });
+});
+
+describe("waking the PC through the Core (T65.2, feature pc_wake)", () => {
+  it("does nothing without the feature; nothing is sent on welcome", () => {
+    const t = setup(undefined, ["names"]);
+    expect(t.controller.wakePc()).toBe(false);
+    expect(t.sent).toEqual([]);
+    expect(t.controller.getState().pcWake.shown).toBeNull();
+    const w = setup(undefined, ["pc_wake"]);
+    expect(w.sent).toEqual([]);
+  });
+
+  it("sends pc_wake once at a time and shows the Core's answer", () => {
+    const t = setup(undefined, ["pc_wake"]);
+    expect(t.controller.wakePc()).toBe(true);
+    expect(t.sent).toEqual([{ type: "pc_wake", id: "t1" }]);
+    expect(t.controller.getState().pcWake).toMatchObject({ pending: true, shown: { kind: "sending" } });
+    // A second press while the first is in flight sends nothing.
+    expect(t.controller.wakePc()).toBe(false);
+    expect(t.sent).toHaveLength(1);
+    t.receive({ type: "pc_wake_result", id: "t1", result: "locked", message: "Kilitli.", retryAfterS: 600 });
+    expect(t.controller.getState().pcWake).toEqual({
+      pending: false,
+      requestId: null,
+      shown: { kind: "locked", message: "Kilitli.", retryAfterS: 600 },
+    });
+    // Not a chat notice.
+    expect(t.controller.getState().notice).toBeNull();
+    t.controller.dismissPcWake();
+    expect(t.controller.getState().pcWake.shown).toBeNull();
+    expect(t.controller.wakePc()).toBe(true);
+    expect(t.sent[1]).toEqual({ type: "pc_wake", id: "t2" });
+  });
+
+  it("not connected: nothing is sent, the message says why", () => {
+    const t = setup(undefined, ["pc_wake"]);
+    t.drop();
+    expect(t.controller.wakePc()).toBe(false);
+    expect(t.sent).toEqual([]);
+    expect(t.controller.getState().pcWake.shown).toEqual({ kind: "offline", message: "" });
+  });
+
+  it("a dropped connection while waiting: not known", () => {
+    const t = setup(undefined, ["pc_wake"]);
+    t.controller.wakePc();
+    t.drop();
+    expect(t.controller.getState().pcWake).toEqual({
+      pending: false,
+      requestId: null,
+      shown: { kind: "connection_lost", message: "" },
+    });
+  });
+
+  describe("with fake timers", () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it("no answer in time: not known; a press is possible again, a late answer still shows", () => {
+      const t = setup(undefined, ["pc_wake"]);
+      t.controller.wakePc();
+      vi.advanceTimersByTime(PC_WAKE_TIMEOUT_MS - 1);
+      expect(t.controller.getState().pcWake.pending).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(t.controller.getState().pcWake).toMatchObject({ pending: false, shown: { kind: "no_answer" } });
+      t.receive({ type: "pc_wake_result", id: "t1", result: "sent", message: "Gönderildi.", waitS: 240 });
+      expect(t.controller.getState().pcWake.shown).toEqual({ kind: "sent", message: "Gönderildi.", waitS: 240 });
+    });
+
+    it("an answer stops the timer", () => {
+      const t = setup(undefined, ["pc_wake"]);
+      t.controller.wakePc();
+      t.receive({ type: "pc_wake_result", id: "t1", result: "sent", message: "Gönderildi." });
+      vi.advanceTimersByTime(PC_WAKE_TIMEOUT_MS);
+      expect(t.controller.getState().pcWake.shown).toMatchObject({ kind: "sent" });
+    });
   });
 });
 

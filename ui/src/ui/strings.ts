@@ -54,8 +54,6 @@ export type ConnectionMessageInfo = {
   coreUrl: string;
   /** Failed attempts in a row (`StatusEvent.attempt`). */
   attempt: number;
-  /** The shell offers "Bilgisayarı uyandır" in the menu (T22.2). */
-  canWake: boolean;
 };
 
 /**
@@ -74,7 +72,6 @@ export function connectionMessage(info: ConnectionMessageInfo): { title: string;
       : "Kendiliğinden yeniden deneniyor.";
   const todo = [
     "Beklemeden denemek için sohbetteki “Şimdi dene”ye dokun.",
-    ...(info.canWake ? [`Bilgisayar uykudaysa menüden “${WAKE_PC_LABEL}”ı seç.`] : []),
     "Adres yanlışsa Ayarlar › Bağlantı ayarları'ndan düzelt.",
   ].join(" ");
   return {
@@ -574,8 +571,15 @@ export function pcPermissionsErrorText(code: string, message?: string | null): s
   }
 }
 
-/** Shown with the "Adresler" button (settings and the connect screen, Android shells only). */
-export const ADDRESSES_HINT = "Ev adresleri ve bilgisayarı uyandırma bu cihazın Adresler penceresinde.";
+// ------------------------------------------------ the Core's home address (Android shell, T65.2)
+
+/** The connect screen's optional field (only where the shell offers it; the Android app picks home or away). */
+export const HOME_ADDRESS_LABEL = "Çekirdeğin ev adresi (isteğe bağlı)";
+export const HOME_ADDRESS_HINT =
+  "Evde Wi-Fi'dayken önce bu adres denenir (ör. ws://192.168.1.20:8700/ws); yanıt vermezse yukarıdaki adres kullanılır. Şifresiz (ws://) yalnız ev ağındaki bir IPv4 adresine izinli.";
+export const HOME_ADDRESS_INVALID = "Geçerli bir ev adresi gir: ws://adres:port/ws ya da wss://adres/ws.";
+export const HOME_ADDRESS_CLEARTEXT =
+  "Şifresiz bağlantı yalnız ev ağındaki bir IPv4 adresine (10.x.x.x, 172.16–31.x.x, 192.168.x.x) izinli; başka bir adres için wss:// kullan.";
 
 // ------------------------------------------- confirm card "Evet, hep bu" (docs/14 Decision 7)
 
@@ -679,8 +683,61 @@ export const PC_BAND_TEXT: Record<"off" | "no_session" | "dev", string> = {
   dev: "Bilgisayar geliştirme kipinde",
 };
 
-/** The Android shell's wake button (T22.2): the PC band (`off`) and the "⋮" menu. */
+/** "Bilgisayarı uyandır" (T65.2, the Core wakes the PC): the PC band (`off`) and the "⋮" menu; also the message's title. */
 export const WAKE_PC_LABEL = "Bilgisayarı uyandır";
+
+/** "45 saniye" / "3 dakika" (whole minutes, rounded up, from 60 s on), as the Core writes it. */
+export function waitText(seconds: number): string {
+  if (seconds < 60) return `${Math.max(1, Math.ceil(seconds))} saniye`;
+  return `${Math.ceil(seconds / 60)} dakika`;
+}
+
+/**
+ * The wake message's text (T65.2, ui/kit message box). The Core's own text when it sent one
+ * (it already names the wait); else the app's text for the outcome, with `retryAfterS` / `waitS`.
+ */
+export function pcWakeText(shown: {
+  kind: string;
+  message: string;
+  retryAfterS?: number;
+  waitS?: number;
+}): string {
+  if (shown.message) return shown.message;
+  const retry = shown.retryAfterS;
+  switch (shown.kind) {
+    case "sending":
+      return "Uyandırma isteği çekirdeğe gönderildi; yanıt bekleniyor…";
+    case "offline":
+      return "Çekirdeğe bağlı değil. Bilgisayarı uyandırma çekirdek üzerinden yapılır; önce çekirdeğe bağlanılmalı.";
+    case "no_answer":
+      return "Çekirdek uyandırma isteğine zamanında yanıt vermedi; sonuç bilinmiyor. Biraz sonra tekrar dene.";
+    case "connection_lost":
+      return "Çekirdekle bağlantı kesildi; uyandırma isteğinin sonucu bilinmiyor.";
+    case "sent":
+      return `Uyandırma isteği gönderildi. Bilgisayarın açılması birkaç dakika sürebilir${
+        shown.waitS !== undefined ? ` (en fazla yaklaşık ${waitText(shown.waitS)})` : ""
+      }.`;
+    case "locked":
+      return (
+        "Uyandırma servisi çekirdeği yanlış anahtar denemeleri yüzünden geçici olarak kilitledi; istek gönderilmedi." +
+        (retry !== undefined ? ` Yaklaşık ${waitText(retry)} sonra tekrar denenebilir.` : "")
+      );
+    case "rate_limited":
+      return retry !== undefined
+        ? `Az önce bir uyandırma isteği gönderildi; bilgisayar açılıyor olabilir. Yeni bir istek yaklaşık ${waitText(retry)} sonra gönderilebilir.`
+        : "Az önce bir uyandırma isteği gönderildi; bilgisayar açılıyor olabilir, biraz bekle.";
+    case "unreachable":
+      return "Uyandırma servisine ulaşılamadı; bilgisayar uyandırılamadı.";
+    case "not_configured":
+      return "Bu çekirdekte bilgisayarı uyandırma ayarlı değil.";
+    case "rejected":
+      return "Uyandırma servisi çekirdeğin anahtarını kabul etmedi; çekirdeğin uyandırma ayarı kontrol edilmeli.";
+    case "read_only":
+      return "Çekirdek salt okunur kipte; uyandırma isteği gönderilmedi.";
+    default:
+      return "Uyandırma isteği gönderilemedi.";
+  }
+}
 
 // ------------------------------------------------ the shell's Core screens (T64.6)
 
@@ -693,15 +750,14 @@ export const CORE_SCREEN_BRAND = "SHADOW";
 export const CORE_RETRY_LABEL = "Tekrar dene";
 export const CORE_CHANGE_ADDRESS_LABEL = "Adresi değiştir";
 export const CORE_OPEN_SETTINGS_LABEL = "Ayarları aç";
-export const CORE_ADDRESSES_LABEL = "Adresler";
 export const CORE_UNREACHABLE_TITLE = "Çekirdeğe ulaşılamıyor";
 export const CORE_CLEARTEXT_TITLE = "Şifresiz bağlantıya izin yok";
 export const LOCAL_NETWORK_TITLE = "Yerel ağ izni gerekli";
 export const LOCAL_NETWORK_TEXT =
-  "Evdeyken çekirdeğe ve uyandırma cihazına ev ağındaki adresleri üzerinden bağlanılıyor; Android bunun için \"Yerel ağ\" izni istiyor. İzin verilmeden çekirdeğe bağlanılamaz. Tekrar dene ile izni yeniden iste ya da Ayarları aç → İzinler bölümünden \"Yerel ağ\" iznini aç.";
+  "Evdeyken çekirdeğe ev ağındaki adresi üzerinden bağlanılıyor; Android bunun için \"Yerel ağ\" izni istiyor. İzin verilmeden çekirdeğe bağlanılamaz. Tekrar dene ile izni yeniden iste ya da Ayarları aç → İzinler bölümünden \"Yerel ağ\" iznini aç.";
 
 export function coreUnreachableText(address: string): string {
-  return `${address} adresine bağlanılamadı. Evdeysen Adresler'de çekirdeğin ev adresinin girili olduğundan, dışarıdaysan telefonda Tailscale'in bağlı olduğundan; her zaman açık kutunun ve Shadow çekirdeğinin çalıştığından emin ol.`;
+  return `${address} adresine bağlanılamadı. Evdeysen Bağlantı ayarlarında çekirdeğin ev adresinin girili olduğundan, dışarıdaysan telefonda Tailscale'in bağlı olduğundan; her zaman açık kutunun ve Shadow çekirdeğinin çalıştığından emin ol.`;
 }
 
 export function coreCleartextText(host: string): string {

@@ -93,6 +93,11 @@ export type PcPermissionsSeenMessage = { type: "pc_permissions_seen"; id: string
 export type NamesListMessage = { type: "names_list"; id: string };
 /** Deletes confirmed device names (1-200 ids); answered by a fresh `names` frame. */
 export type NamesDeleteMessage = { type: "names_delete"; id: string; ids: string[] };
+/**
+ * Asks the Core to wake the PC (T65.1/T65.2, Core feature `pc_wake`): the Core asks wake-svc on its
+ * own box; this client never needs wake-svc's address or token. Answered by `pc_wake_result`.
+ */
+export type PcWakeMessage = { type: "pc_wake"; id: string };
 
 export type ClientMessage =
   | HelloMessage
@@ -115,7 +120,8 @@ export type ClientMessage =
   | PcPermissionSetMessage
   | PcPermissionsSeenMessage
   | NamesListMessage
-  | NamesDeleteMessage;
+  | NamesDeleteMessage
+  | PcWakeMessage;
 
 // ---------------------------------------------------------------------------
 // Core -> Client
@@ -136,7 +142,9 @@ export type CoreFeature =
   /** T21.1: the Core is the development Core (SHADOW_ROLE=dev): the UI shows the "GELİŞTİRME" band. */
   | "dev_core"
   /** T13.4: the Core sends the PC state as `pc` frames (docs/02 *PC state*). */
-  | "pc_status";
+  | "pc_status"
+  /** T65.1: the Core wakes the PC (`pc_wake` -> `pc_wake_result`); listed only while waking is configured on it. */
+  | "pc_wake";
 export type WelcomeMessage = {
   type: "welcome";
   protocol: number;
@@ -346,6 +354,21 @@ export type DeviceNameItem = {
 };
 /** Answer to `names_list` / `names_delete` (only to the requesting socket). */
 export type NamesMessage = { type: "names"; id: string; items: DeviceNameItem[] };
+/** The outcomes of a `pc_wake` this client knows (docs/02); any other value is kept as `failed`. */
+export type PcWakeResult = "sent" | "locked" | "rate_limited" | "unreachable" | "not_configured" | "rejected" | "failed" | "read_only";
+/**
+ * Answer to `pc_wake` (T65.1; only to the requesting socket). `message`: a Turkish text the Core
+ * wrote for the user (may be "" when malformed). `retryAfterS`: seconds until a new try can
+ * succeed (`locked` / `rate_limited`, when known); `waitS`: how long the PC usually needs (`sent`).
+ */
+export type PcWakeResultMessage = {
+  type: "pc_wake_result";
+  id: string;
+  result: PcWakeResult;
+  message: string;
+  retryAfterS?: number;
+  waitS?: number;
+};
 
 export type ServerMessage =
   | WelcomeMessage
@@ -373,6 +396,7 @@ export type ServerMessage =
   | PcMessage
   | DevLinkMessage
   | NamesMessage
+  | PcWakeResultMessage
   | PongMessage;
 
 // ---------------------------------------------------------------------------
@@ -395,6 +419,7 @@ const RESOLVED_BY = ["button", "voice", "timeout"] as const;
 const SERVICE_STATUSES = ["ok", "loading", "down", "disabled"] as const;
 const DEV_ITEM_TYPES = ["rule", "note"] as const;
 const PC_STATES = ["off", "no_session", "full", "dev"] as const;
+const PC_WAKE_RESULTS = ["sent", "locked", "rate_limited", "unreachable", "not_configured", "rejected", "failed", "read_only"] as const;
 
 function isHistoryItem(v: unknown): v is HistoryItem {
   return (
@@ -704,6 +729,26 @@ function toNames(o: Obj): NamesMessage | null {
   };
 }
 
+/** Seconds above 0 up to 24 h, rounded up to whole seconds; else undefined (the text then names no wait). */
+function seconds(v: unknown): number | undefined {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 && v <= 86_400 ? Math.ceil(v) : undefined;
+}
+
+/** `pc_wake_result`: needs an id; an unknown `result` counts as `failed` (docs/02), a bad wait is dropped. */
+function toPcWakeResult(o: Obj): PcWakeResultMessage | null {
+  if (!str(o, "id")) return null;
+  const retryAfterS = seconds(o.retryAfterS);
+  const waitS = seconds(o.waitS);
+  return {
+    type: "pc_wake_result",
+    id: o.id as string,
+    result: oneOf(o, "result", PC_WAKE_RESULTS) ? (o.result as PcWakeResult) : "failed",
+    message: str(o, "message") ? (o.message as string).slice(0, 500) : "",
+    ...(retryAfterS !== undefined ? { retryAfterS } : {}),
+    ...(waitS !== undefined ? { waitS } : {}),
+  };
+}
+
 /** `speak` is kept only when it is exactly `true`. */
 function toNotification(o: Obj): NotificationMessage | null {
   const item = toNotificationInfo(o.item);
@@ -807,6 +852,8 @@ export function parseServerMessage(raw: string): ServerMessage | null {
       return typeof o.connected === "boolean" ? { type: "dev_link", connected: o.connected } : null;
     case "names":
       return toNames(o);
+    case "pc_wake_result":
+      return toPcWakeResult(o);
     case "pong":
       return { type: "pong" };
     default:

@@ -13,6 +13,8 @@ import {
   type CoreCheck,
   type DeviceClass,
   type GeminiHandoff,
+  type HomeAddress,
+  type HomeAddressProblem,
   type PlatformAdapter,
   type PlatformErrorCode,
   type ShellCoreStatus,
@@ -50,18 +52,18 @@ export interface ShadowAndroidBridge {
   openGemini?(): void;
   /** Optional (shells from T16.2 on): opens the shell's update screen (a fixed target, no argument). */
   openUpdates?(): void;
-  /** Optional (newer shells): opens the shell's native "Adresler" dialog (no argument, no answer). */
-  openAddresses?(): void;
-  /** Optional (T22.2): starts the shell's wake flow (no argument, no answer). */
-  wakePc?(): void;
-  /** Optional (T22.2): the PC state from the Core's `pc` frame; "" = not known. */
-  setPcState?(state: string): void;
-  /** Optional (T64.6, with openAppSettings and wakeCore): "Tekrar dene" on the Core screen. */
+  /**
+   * Optional (T65.2, the three together): the Core's home address. `getHomeCoreUrl` answers ""
+   * when none is stored; `checkHomeCoreUrl` / `setHomeCoreUrl` answer "" when the address is (or
+   * would be) stored, else the problem (`invalid`, `cleartext`). "" as the address = none.
+   */
+  getHomeCoreUrl?(): string;
+  checkHomeCoreUrl?(url: string): string;
+  setHomeCoreUrl?(url: string): string;
+  /** Optional (T64.6, with openAppSettings): "Tekrar dene" on the Core screen. */
   retryConnection?(): void;
   /** Optional (T64.6): opens this app's system settings page (a fixed target). */
   openAppSettings?(): void;
-  /** Optional (T64.6): the wake button of the "Çekirdeğe ulaşılamıyor" screen. */
-  wakeCore?(): void;
   /**
    * Optional (T64.6, the four together): the update screen's buttons. The page passes nothing;
    * the shell answers with the next `updateState` event.
@@ -371,7 +373,7 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
         }
       : undefined;
 
-  // The installed app (T16.2); the update screen and the "Adresler" dialog only with a shell that offers them.
+  // The installed app (T16.2); the update screen and the home address only with a shell that offers them.
   const app: AppInfo = {
     ...(info.appVersion !== undefined ? { versionName: info.appVersion } : {}),
     ...(info.appVersionCode !== undefined ? { versionCode: info.appVersionCode } : {}),
@@ -386,35 +388,10 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
           },
         }
       : {}),
-    ...(typeof bridge.openAddresses === "function"
-      ? {
-          openAddresses() {
-            try {
-              bridge.openAddresses?.();
-            } catch {
-              // ignore
-            }
-          },
-        }
-      : {}),
-    // T22.2: the wake button and the PC state only with a shell that offers both.
-    ...(typeof bridge.wakePc === "function" && typeof bridge.setPcState === "function"
-      ? {
-          wakePc() {
-            try {
-              bridge.wakePc?.();
-            } catch {
-              // ignore
-            }
-          },
-          reportPcState(state: "off" | "no_session" | "full" | "dev" | null) {
-            try {
-              bridge.setPcState?.(state ?? "");
-            } catch {
-              // ignore
-            }
-          },
-        }
+    ...(typeof bridge.getHomeCoreUrl === "function" &&
+    typeof bridge.checkHomeCoreUrl === "function" &&
+    typeof bridge.setHomeCoreUrl === "function"
+      ? { homeAddress: homeAddress(bridge) }
       : {}),
   };
 
@@ -426,12 +403,8 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
     }
   };
 
-  // T64.6: the Core screen only with a shell that offers all three of its buttons.
-  if (
-    typeof bridge.retryConnection === "function" &&
-    typeof bridge.openAppSettings === "function" &&
-    typeof bridge.wakeCore === "function"
-  ) {
+  // T64.6: the Core screen only with a shell that offers its buttons (its wake button went with T65.2).
+  if (typeof bridge.retryConnection === "function" && typeof bridge.openAppSettings === "function") {
     const coreCheck: CoreCheck = {
       current: () => coreStatus,
       onChange(listener) {
@@ -440,7 +413,6 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
       },
       retry: call(() => bridge.retryConnection?.()),
       openAppSettings: call(() => bridge.openAppSettings?.()),
-      wake: call(() => bridge.wakeCore?.()),
     };
     app.coreCheck = coreCheck;
   }
@@ -607,5 +579,39 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
     },
     ...(gemini ? { gemini } : {}),
     app,
+  };
+}
+
+/** The shell's answer to a home address check or save: "" = fine, a known problem, anything else = invalid. */
+function homeProblem(answer: unknown): HomeAddressProblem | null {
+  if (answer === "") return null;
+  return answer === "cleartext" ? "cleartext" : "invalid";
+}
+
+/** T65.2: the Core's home address through the bridge; a throwing or odd bridge never stores anything silently. */
+function homeAddress(bridge: ShadowAndroidBridge): HomeAddress {
+  return {
+    current() {
+      try {
+        const url = bridge.getHomeCoreUrl?.();
+        return typeof url === "string" ? url : "";
+      } catch {
+        return "";
+      }
+    },
+    check(url) {
+      try {
+        return homeProblem(bridge.checkHomeCoreUrl?.(url));
+      } catch {
+        return "invalid";
+      }
+    },
+    set(url) {
+      try {
+        return homeProblem(bridge.setHomeCoreUrl?.(url));
+      } catch {
+        return "invalid";
+      }
+    },
   };
 }

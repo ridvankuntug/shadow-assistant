@@ -24,6 +24,8 @@ import {
   PHASE_LABEL,
   stageLabel,
   stageOffline,
+  pcWakeText,
+  waitText,
 } from "./strings.ts";
 
 describe("memory panel texts", () => {
@@ -174,7 +176,7 @@ describe("reconnect notice (T63)", () => {
 });
 
 describe("connection message box (T64.5)", () => {
-  const base = { connectedOnce: true, coreUrl: "ws://192.168.1.20:8700/ws", attempt: 3, canWake: false };
+  const base = { connectedOnce: true, coreUrl: "ws://192.168.1.20:8700/ws", attempt: 3 };
 
   it("titles with the top bar's short status", () => {
     expect(connectionMessage(base).title).toBe("Bağlantı koptu");
@@ -196,11 +198,57 @@ describe("connection message box (T64.5)", () => {
     expect(connectionMessage({ ...base, connectedOnce: false }).text.split("\n")[0]).toContain("adres yanlış");
   });
 
-  it("offers the wake only when the shell has it", () => {
-    expect(connectionMessage({ ...base, canWake: true }).text).toContain("“Bilgisayarı uyandır”ı seç");
+  it("never offers the wake: it goes through the Core, which cannot be reached now (T65.2)", () => {
+    expect(connectionMessage({ ...base, connectedOnce: false }).text).not.toContain("uyandır");
   });
 
   it("drops the count before any failed attempt", () => {
     expect(connectionMessage({ ...base, attempt: 0 }).text.split("\n")[2]).toBe("Kendiliğinden yeniden deneniyor.");
+  });
+});
+
+describe("Bilgisayarı uyandır message (T65.2)", () => {
+  it("shows the Core's own text as is", () => {
+    expect(pcWakeText({ kind: "rate_limited", message: "Çekirdeğin metni.", retryAfterS: 30 })).toBe("Çekirdeğin metni.");
+  });
+
+  it("waits in seconds below a minute, whole minutes (rounded up) from 60 s on", () => {
+    expect(waitText(0.2)).toBe("1 saniye");
+    expect(waitText(45)).toBe("45 saniye");
+    expect(waitText(60)).toBe("1 dakika");
+    expect(waitText(61)).toBe("2 dakika");
+    expect(waitText(240)).toBe("4 dakika");
+  });
+
+  it("without the Core's text: locked / rate_limited say the wait, sent says how long the PC needs", () => {
+    expect(pcWakeText({ kind: "locked", message: "", retryAfterS: 600 })).toBe(
+      "Uyandırma servisi çekirdeği yanlış anahtar denemeleri yüzünden geçici olarak kilitledi; istek gönderilmedi. Yaklaşık 10 dakika sonra tekrar denenebilir.",
+    );
+    expect(pcWakeText({ kind: "locked", message: "" })).not.toContain("Yaklaşık");
+    expect(pcWakeText({ kind: "rate_limited", message: "", retryAfterS: 45 })).toContain("yaklaşık 45 saniye sonra gönderilebilir");
+    expect(pcWakeText({ kind: "rate_limited", message: "" })).toContain("biraz bekle");
+    expect(pcWakeText({ kind: "sent", message: "", waitS: 240 })).toBe(
+      "Uyandırma isteği gönderildi. Bilgisayarın açılması birkaç dakika sürebilir (en fazla yaklaşık 4 dakika).",
+    );
+    expect(pcWakeText({ kind: "sent", message: "" })).toBe("Uyandırma isteği gönderildi. Bilgisayarın açılması birkaç dakika sürebilir.");
+  });
+
+  it("has a text for every outcome, and one for an unknown kind", () => {
+    for (const kind of [
+      "sending",
+      "offline",
+      "no_answer",
+      "connection_lost",
+      "unreachable",
+      "not_configured",
+      "rejected",
+      "failed",
+      "read_only",
+      "something_new",
+    ]) {
+      expect(pcWakeText({ kind, message: "" }).length).toBeGreaterThan(10);
+    }
+    expect(pcWakeText({ kind: "offline", message: "" })).toContain("Çekirdeğe bağlı değil");
+    expect(pcWakeText({ kind: "something_new", message: "" })).toBe(pcWakeText({ kind: "failed", message: "" }));
   });
 });

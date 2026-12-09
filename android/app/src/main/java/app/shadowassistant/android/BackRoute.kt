@@ -3,24 +3,23 @@ package app.shadowassistant.android
 /**
  * Where Android's Back goes (T64.7). Pure; MainActivity supplies the state and acts on the answer.
  *
- * - A native wake panel (over the page) closes first, as its close / cancel button.
- * - Else a page that reported an open layer (`setBackLayers(true)`) gets the event `back` and
+ * - A page that reported an open layer (`setBackLayers(true)`) gets the event `back` and
  *   closes its top layer (menu, panel, message, Core / update screen). Only the bundled page
  *   ([trusted]) that finished loading counts.
  * - Else Android's own Back: the task goes to the background (API 31+; finish on API 29/30). Also
- *   with the fallback panel (MISSING_UI / LOAD_FAILED), where there is no page.
+ *   with the fallback panel (MISSING_UI / LOAD_FAILED), where there is no page. (The native wake
+ *   panels that closed first went with T65.2: waking is the Core's now, shown by the page.)
  *
  * The page's report comes ahead of Back, so the shell decides at once: no question to the page,
  * no timeout. On API 36+ the shell registers its Back callback only while the answer is not
  * [Target.SYSTEM] ([intercepts]), so Android's predictive Back animation stays on the main screen.
  */
 object BackRoute {
-    enum class Panel { NONE, WAKE, FALLBACK }
+    enum class Panel { NONE, FALLBACK }
 
-    enum class Target { WAKE_PANEL, PAGE, SYSTEM }
+    enum class Target { PAGE, SYSTEM }
 
     fun target(panel: Panel, pageLoaded: Boolean, trusted: Boolean, pageLayers: Boolean): Target = when {
-        panel == Panel.WAKE -> Target.WAKE_PANEL
         panel == Panel.FALLBACK -> Target.SYSTEM
         pageLoaded && trusted && pageLayers -> Target.PAGE
         else -> Target.SYSTEM

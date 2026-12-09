@@ -4,8 +4,8 @@
 
     <!-- WebSocket to the Core (the UI) and the native reachability probe. -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Android 17+ (API 37) runtime permission for local network addresses: the home addresses
-         of the Core and the wake endpoint (private IPv4 on the user's LAN, T21.3.3), a development
+    <!-- Android 17+ (API 37) runtime permission for local network addresses: the Core's home
+         address (private IPv4 on the user's LAN, T21.3.3), a development
          build's cleartext LAN host, and possibly the away addresses' tailnet range (100.64.0.0/10,
          not verified on a device); see LocalNetworkPermission. Asked at startup;
          unknown and ignored below API 37, so no maxSdk/minSdk scoping is needed. -->

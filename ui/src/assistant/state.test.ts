@@ -15,7 +15,7 @@ import {
   namesAvailable,
   pcBand,
   pcBandOffersWake,
-  pcStateForShell,
+  pcWakeOffered,
   reducer,
   rehearsalBand,
   devCoreBand,
@@ -914,13 +914,68 @@ describe("PC band (T13.4)", () => {
     expect(pcBandOffersWake(null)).toBe(false);
   });
 
-  it("tells the shell every known state, full included, and null when not known (T22.2)", () => {
-    expect(pcStateForShell(run([srv(welcome())]))).toBeNull();
-    expect(pcStateForShell(run([srv(welcome()), srv(pc("full"))]))).toBe("full");
-    expect(pcStateForShell(run([srv(welcome()), srv(pc("dev"))]))).toBe("dev");
-    expect(pcStateForShell(run([srv(welcome(["names"])), srv(pc("off"))]))).toBeNull();
-    const off = run([srv(welcome()), srv(pc("off"))]);
-    expect(pcStateForShell(run([{ type: "status", ev: { status: "reconnecting", attempt: 1 } }], off))).toBeNull();
+});
+
+describe("waking the PC through the Core (T65.2)", () => {
+  const welcome = (features: string[] = ["pc_wake"]): ServerMessage => ({ type: "welcome", protocol: 1, sessionId: "s", device: "d", features });
+  const result = (id: string, extra: Partial<Extract<ServerMessage, { type: "pc_wake_result" }>> = {}): ServerMessage => ({
+    type: "pc_wake_result",
+    id,
+    result: "sent",
+    message: "Uyandırma isteği gönderildi.",
+    ...extra,
+  });
+  const lost: Action = { type: "status", ev: { status: "reconnecting", attempt: 1 } };
+
+  it("is offered only by a Core with the feature, also while the connection is down", () => {
+    expect(pcWakeOffered(run([srv(welcome([]))]))).toBe(false);
+    const on = run([srv(welcome())]);
+    expect(pcWakeOffered(on)).toBe(true);
+    expect(pcWakeOffered(run([lost], on))).toBe(true);
+  });
+
+  it("shows sending, then the Core's answer for the request in flight only", () => {
+    const sent = run([srv(welcome()), { type: "pc_wake_requested", id: "w1" }]);
+    expect(sent.pcWake).toEqual({ pending: true, requestId: "w1", shown: { kind: "sending", message: "" } });
+    // Another id (an older socket's, a stale one): ignored.
+    expect(run([srv(result("w0"))], sent).pcWake).toBe(sent.pcWake);
+    const done = run([srv(result("w1", { result: "rate_limited", message: "  Biraz bekle.  ", retryAfterS: 30 }))], sent);
+    expect(done.pcWake).toEqual({
+      pending: false,
+      requestId: null,
+      shown: { kind: "rate_limited", message: "Biraz bekle.", retryAfterS: 30 },
+    });
+  });
+
+  it("no answer in time: not known; a late answer still replaces it", () => {
+    const sent = run([srv(welcome()), { type: "pc_wake_requested", id: "w1" }]);
+    const late = run([{ type: "pc_wake_timeout", id: "w1" }], sent);
+    expect(late.pcWake).toEqual({ pending: false, requestId: "w1", shown: { kind: "no_answer", message: "" } });
+    // A timeout of an older request changes nothing.
+    expect(run([{ type: "pc_wake_timeout", id: "w0" }], sent)).toBe(sent);
+    expect(run([srv(result("w1", { waitS: 240 }))], late).pcWake.shown).toEqual({
+      kind: "sent",
+      message: "Uyandırma isteği gönderildi.",
+      waitS: 240,
+    });
+  });
+
+  it("a lost connection ends the request: the result is not known, and no later answer counts", () => {
+    const sent = run([srv(welcome()), { type: "pc_wake_requested", id: "w1" }]);
+    const down = run([lost], sent);
+    expect(down.pcWake).toEqual({ pending: false, requestId: null, shown: { kind: "connection_lost", message: "" } });
+    expect(run([srv(result("w1"))], down)).toBe(down);
+    // Nothing in flight: what is shown stays.
+    const answered = run([srv(result("w1"))], sent);
+    expect(run([lost], answered).pcWake.shown).toEqual(answered.pcWake.shown);
+  });
+
+  it("offline and dismissed", () => {
+    const offline = run([srv(welcome()), { type: "pc_wake_offline" }]);
+    expect(offline.pcWake.shown).toEqual({ kind: "offline", message: "" });
+    const closed = run([{ type: "pc_wake_dismissed" }], offline);
+    expect(closed.pcWake.shown).toBeNull();
+    expect(run([{ type: "pc_wake_dismissed" }], closed)).toBe(closed);
   });
 });
 

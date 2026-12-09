@@ -1,6 +1,5 @@
 import type { CoreCheck, ShellCoreStatus } from "../platform/types.ts";
 import {
-  CORE_ADDRESSES_LABEL,
   CORE_CHANGE_ADDRESS_LABEL,
   CORE_CLEARTEXT_TITLE,
   CORE_OPEN_SETTINGS_LABEL,
@@ -10,7 +9,6 @@ import {
   coreUnreachableText,
   LOCAL_NETWORK_TEXT,
   LOCAL_NETWORK_TITLE,
-  WAKE_PC_LABEL,
 } from "./strings.ts";
 
 /**
@@ -20,12 +18,12 @@ import {
  * picks the texts and the buttons, in the panel's order.
  *
  * - `retry`: the shell asks for the permission again or checks the Core again.
- * - `wake`: the shell's wake flow for an unreachable Core (its panel stays native).
- * - `changeAddress`: back to the page, whose connection settings edit the address.
- * - `addresses`: the shell's "Adresler" dialog (only where the shell offers it).
+ * - `changeAddress`: back to the page, at its connection settings (both Core addresses, T65.2).
  * - `settings`: this app's system settings (Permissions → "Yerel ağ").
+ *
+ * No wake button (T65.2): the PC is woken through the Core, which this screen cannot reach.
  */
-export type CoreScreenAction = "retry" | "wake" | "changeAddress" | "addresses" | "settings";
+export type CoreScreenAction = "retry" | "changeAddress" | "settings";
 
 export type CoreScreenView = {
   title: string;
@@ -36,16 +34,13 @@ export type CoreScreenView = {
 
 const LABEL: Record<CoreScreenAction, string> = {
   retry: CORE_RETRY_LABEL,
-  wake: WAKE_PC_LABEL,
   changeAddress: CORE_CHANGE_ADDRESS_LABEL,
-  addresses: CORE_ADDRESSES_LABEL,
   settings: CORE_OPEN_SETTINGS_LABEL,
 };
 
 /** The screen for a status; null for `ok` (no screen). */
-export function coreScreenView(status: ShellCoreStatus, opts: { canOpenAddresses: boolean }): CoreScreenView | null {
-  const actions = (ids: (CoreScreenAction | false)[]) =>
-    ids.filter((id): id is CoreScreenAction => id !== false).map((id) => ({ id, label: LABEL[id] }));
+export function coreScreenView(status: ShellCoreStatus): CoreScreenView | null {
+  const actions = (ids: CoreScreenAction[]) => ids.map((id) => ({ id, label: LABEL[id] }));
   switch (status.state) {
     case "ok":
       return null;
@@ -53,8 +48,7 @@ export function coreScreenView(status: ShellCoreStatus, opts: { canOpenAddresses
       return {
         title: CORE_UNREACHABLE_TITLE,
         text: coreUnreachableText(status.address),
-        // "Adresler": where the home address (and the wake settings) are entered.
-        actions: actions(["retry", "wake", "changeAddress", opts.canOpenAddresses && "addresses"]),
+        actions: actions(["retry", "changeAddress"]),
       };
     case "cleartext":
       return {

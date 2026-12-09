@@ -16,27 +16,21 @@ const ids = (v: ReturnType<typeof coreScreenView>) => v?.actions.map((a) => a.id
 
 describe("coreScreenView", () => {
   it("no screen while the shell finds the Core fine", () => {
-    expect(coreScreenView({ state: "ok" }, { canOpenAddresses: true })).toBeNull();
+    expect(coreScreenView({ state: "ok" })).toBeNull();
   });
 
-  it("unreachable: the panel's text with the address, and its four buttons", () => {
-    const v = coreScreenView({ state: "unreachable", address: "192.168.1.10:8700" }, { canOpenAddresses: true });
+  it("unreachable: the text with the address; retry and change address, no wake (T65.2: it needs the Core)", () => {
+    const v = coreScreenView({ state: "unreachable", address: "192.168.1.10:8700" });
     expect(v?.title).toBe("Çekirdeğe ulaşılamıyor");
     expect(v?.text).toBe(
-      "192.168.1.10:8700 adresine bağlanılamadı. Evdeysen Adresler'de çekirdeğin ev adresinin girili olduğundan, dışarıdaysan telefonda Tailscale'in bağlı olduğundan; her zaman açık kutunun ve Shadow çekirdeğinin çalıştığından emin ol.",
+      "192.168.1.10:8700 adresine bağlanılamadı. Evdeysen Bağlantı ayarlarında çekirdeğin ev adresinin girili olduğundan, dışarıdaysan telefonda Tailscale'in bağlı olduğundan; her zaman açık kutunun ve Shadow çekirdeğinin çalıştığından emin ol.",
     );
-    expect(ids(v)).toEqual(["retry", "wake", "changeAddress", "addresses"]);
-    expect(v?.actions.map((a) => a.label)).toEqual(["Tekrar dene", "Bilgisayarı uyandır", "Adresi değiştir", "Adresler"]);
-    // "Adresler" only where the shell offers its dialog.
-    expect(ids(coreScreenView({ state: "unreachable", address: "h:1" }, { canOpenAddresses: false }))).toEqual([
-      "retry",
-      "wake",
-      "changeAddress",
-    ]);
+    expect(ids(v)).toEqual(["retry", "changeAddress"]);
+    expect(v?.actions.map((a) => a.label)).toEqual(["Tekrar dene", "Adresi değiştir"]);
   });
 
   it("cleartext: the panel's text with the host; retry and change address", () => {
-    const v = coreScreenView({ state: "cleartext", address: "example.org" }, { canOpenAddresses: true });
+    const v = coreScreenView({ state: "cleartext", address: "example.org" });
     expect(v?.title).toBe("Şifresiz bağlantıya izin yok");
     expect(v?.text).toBe(
       "example.org adresine şifresiz (ws://) bağlanılamaz: şifresiz bağlantı yalnız ev ağındaki bir IPv4 adresine (10.x.x.x, 172.16–31.x.x, 192.168.x.x) izinli. Adresi değiştir ya da wss:// kullan.",
@@ -45,12 +39,13 @@ describe("coreScreenView", () => {
   });
 
   it("local network: the home addresses are the reason, not Tailscale (T46); retry and settings", () => {
-    const v = coreScreenView({ state: "localNetwork" }, { canOpenAddresses: true });
+    const v = coreScreenView({ state: "localNetwork" });
     expect(v?.title).toBe("Yerel ağ izni gerekli");
-    expect(v?.text).toContain("ev ağındaki adresleri");
+    expect(v?.text).toContain("ev ağındaki adresi");
+    expect(v?.text).not.toContain("uyandırma");
     expect(v?.text).not.toContain("Tailscale");
     expect(v?.text).toBe(
-      'Evdeyken çekirdeğe ve uyandırma cihazına ev ağındaki adresleri üzerinden bağlanılıyor; Android bunun için "Yerel ağ" izni istiyor. İzin verilmeden çekirdeğe bağlanılamaz. Tekrar dene ile izni yeniden iste ya da Ayarları aç → İzinler bölümünden "Yerel ağ" iznini aç.',
+      'Evdeyken çekirdeğe ev ağındaki adresi üzerinden bağlanılıyor; Android bunun için "Yerel ağ" izni istiyor. İzin verilmeden çekirdeğe bağlanılamaz. Tekrar dene ile izni yeniden iste ya da Ayarları aç → İzinler bölümünden "Yerel ağ" iznini aç.',
     );
     expect(v?.actions.map((a) => a.label)).toEqual(["Tekrar dene", "Ayarları aç"]);
   });
@@ -58,7 +53,7 @@ describe("coreScreenView", () => {
 
 describe("CoreScreen", () => {
   it("renders the title as the heading, the text, and the first button as primary with focus", () => {
-    const view = coreScreenView({ state: "cleartext", address: "example.org" }, { canOpenAddresses: false })!;
+    const view = coreScreenView({ state: "cleartext", address: "example.org" })!;
     const html = renderToStaticMarkup(createElement(CoreScreen, { view, onAction: () => {} }));
     expect(html).toContain("Şifresiz bağlantıya izin yok</h1>");
     expect(html).toContain("example.org adresine şifresiz");
@@ -108,18 +103,18 @@ describe("coreCheck: only in the Android shell that offers it", () => {
 
   it("absent with an older shell, or one that offers only some of the buttons", () => {
     expect(createAndroidAdapter({ ShadowAndroid: bridge() }).app?.coreCheck).toBeUndefined();
-    const half = bridge({ retryConnection: vi.fn(), openAppSettings: vi.fn() });
-    expect(createAndroidAdapter({ ShadowAndroid: half }).app?.coreCheck).toBeUndefined();
+    expect(createAndroidAdapter({ ShadowAndroid: bridge({ retryConnection: vi.fn() }) }).app?.coreCheck).toBeUndefined();
+    expect(createAndroidAdapter({ ShadowAndroid: bridge({ openAppSettings: vi.fn() }) }).app?.coreCheck).toBeUndefined();
   });
 
   it("follows the shell's coreStatus events, keeps the last one, and calls the bridge without arguments", () => {
     const retryConnection = vi.fn();
     const openAppSettings = vi.fn();
-    const wakeCore = vi.fn(() => {
+    const openAppSettings2 = vi.fn(() => {
       throw new Error("broken shell");
     });
     const win: Parameters<typeof createAndroidAdapter>[0] = {
-      ShadowAndroid: bridge({ retryConnection, openAppSettings, wakeCore }),
+      ShadowAndroid: bridge({ retryConnection, openAppSettings }),
     };
     const check = createAndroidAdapter(win).app?.coreCheck;
     expect(check?.current()).toEqual({ state: "ok" });
@@ -142,10 +137,13 @@ describe("coreCheck: only in the Android shell that offers it", () => {
 
     check?.retry();
     check?.openAppSettings();
-    expect(() => check?.wake()).not.toThrow();
     expect(retryConnection).toHaveBeenCalledWith();
     expect(openAppSettings).toHaveBeenCalledWith();
-    expect(wakeCore).toHaveBeenCalledWith();
+    // A throwing shell never reaches the page.
+    const broken = createAndroidAdapter({ ShadowAndroid: bridge({ retryConnection, openAppSettings: openAppSettings2 }) }).app?.coreCheck;
+    expect(() => broken?.openAppSettings()).not.toThrow();
+    expect(openAppSettings2).toHaveBeenCalledWith();
+    expect(broken && "wake" in broken).toBe(false);
   });
 });
 
@@ -178,7 +176,7 @@ describe("CoreScreenHost", () => {
     renderToStaticMarkup(
       createElement(
         CoreScreenHost,
-        { view: coreScreenView(status, { canOpenAddresses: false }), onAction: () => {} },
+        { view: coreScreenView(status), onAction: () => {} },
         createElement(ConnectScreen, { initialUrl: "", initialToken: "", onSubmit: () => {} }),
       ),
     );

@@ -213,35 +213,42 @@ describe("Android adapter", () => {
     expect(failed).toHaveBeenCalledTimes(1);
   });
 
-  it("app.openAddresses only with a shell that offers it; it calls the bridge without arguments and never throws", () => {
-    const openAddresses = vi.fn(() => {
-      throw new Error("ignored");
+  it("app.homeAddress only with a shell that offers all three methods; answers mapped, nothing throws (T65.2)", () => {
+    const stored = { url: "ws://192.168.1.20:8700/ws" };
+    const getHomeCoreUrl = vi.fn(() => stored.url);
+    const checkHomeCoreUrl = vi.fn((url: string) => (url.startsWith("ws://example") ? "cleartext" : url === "x" ? "invalid" : ""));
+    const setHomeCoreUrl = vi.fn((url: string) => {
+      stored.url = url;
+      return "";
     });
-    const app = createAndroidAdapter({ ShadowAndroid: fakeBridge({ openAddresses }) }).app;
-    expect(() => app?.openAddresses?.()).not.toThrow();
-    expect(openAddresses).toHaveBeenCalledWith();
-    // An older shell (no openAddresses) is still accepted, just without the entry.
-    const old = createAndroidAdapter({ ShadowAndroid: fakeBridge() });
-    expect(old.kind).toBe("android");
-    expect(old.app?.openAddresses).toBeUndefined();
-  });
+    const home = createAndroidAdapter({ ShadowAndroid: fakeBridge({ getHomeCoreUrl, checkHomeCoreUrl, setHomeCoreUrl }) }).app?.homeAddress;
+    expect(home?.current()).toBe("ws://192.168.1.20:8700/ws");
+    expect(home?.check("ws://example.org/ws")).toBe("cleartext");
+    expect(home?.check("x")).toBe("invalid");
+    expect(home?.check("")).toBeNull();
+    expect(home?.set("")).toBeNull();
+    expect(setHomeCoreUrl).toHaveBeenCalledWith("");
+    expect(home?.current()).toBe("");
 
-  it("app.wakePc / reportPcState only with a shell that offers both; null goes as \"\" and nothing throws (T22.2)", () => {
-    const wakePc = vi.fn(() => {
-      throw new Error("ignored");
-    });
-    const setPcState = vi.fn();
-    const app = createAndroidAdapter({ ShadowAndroid: fakeBridge({ wakePc, setPcState }) }).app;
-    expect(() => app?.wakePc?.()).not.toThrow();
-    expect(wakePc).toHaveBeenCalledWith();
-    app?.reportPcState?.("off");
-    app?.reportPcState?.(null);
-    expect(setPcState.mock.calls).toEqual([["off"], [""]]);
-    // An older shell, or one with only half of the pair: no wake button.
-    expect(createAndroidAdapter({ ShadowAndroid: fakeBridge() }).app?.wakePc).toBeUndefined();
-    const half = createAndroidAdapter({ ShadowAndroid: fakeBridge({ wakePc }) }).app;
-    expect(half?.wakePc).toBeUndefined();
-    expect(half?.reportPcState).toBeUndefined();
+    // A throwing or odd bridge: never "stored", never a throw.
+    const broken = createAndroidAdapter({
+      ShadowAndroid: fakeBridge({
+        getHomeCoreUrl: () => {
+          throw new Error("x");
+        },
+        checkHomeCoreUrl: () => "something new",
+        setHomeCoreUrl: () => {
+          throw new Error("x");
+        },
+      }),
+    }).app?.homeAddress;
+    expect(broken?.current()).toBe("");
+    expect(broken?.check("ws://10.0.0.2:8700/ws")).toBe("invalid");
+    expect(broken?.set("ws://10.0.0.2:8700/ws")).toBe("invalid");
+
+    // An older shell, or one with only part of it: no field.
+    expect(createAndroidAdapter({ ShadowAndroid: fakeBridge() }).app?.homeAddress).toBeUndefined();
+    expect(createAndroidAdapter({ ShadowAndroid: fakeBridge({ getHomeCoreUrl, setHomeCoreUrl }) }).app?.homeAddress).toBeUndefined();
   });
 
   it("app: version from getInfo; the update screen only with a shell that offers openUpdates", () => {
@@ -255,7 +262,7 @@ describe("Android adapter", () => {
     expect(() => app?.openUpdates?.()).not.toThrow();
     expect(openUpdates).toHaveBeenCalledWith();
 
-    expect(app?.openAddresses).toBeUndefined();
+    expect(app?.homeAddress).toBeUndefined();
 
     // A shell before T16.2: version name only, no versionCode, no update button.
     const old = createAndroidAdapter({ ShadowAndroid: fakeBridge() }).app;

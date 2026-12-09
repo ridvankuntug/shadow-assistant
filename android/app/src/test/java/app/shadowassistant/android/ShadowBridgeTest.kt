@@ -36,12 +36,13 @@ class ShadowBridgeTest {
             .filter { kotlin.Function::class.java.isAssignableFrom(it.type) }
             .map { it.name }
         assertTrue("postNotify" in callbacks && "postNotifyItem" in callbacks)
-        // T22.2: the page's wake and PC state reach the shell through their own names.
-        assertTrue("wakePc" in jsMethods && "setPcState" in jsMethods)
-        assertTrue("startWakePc" in callbacks && "onPcState" in callbacks)
+        // T65.2: the Core's home address; the shell's own wake flow and its methods are gone.
+        assertTrue("getHomeCoreUrl" in jsMethods && "checkHomeCoreUrl" in jsMethods && "setHomeCoreUrl" in jsMethods)
+        assertTrue("onHomeCoreUrlChanged" in callbacks)
+        for (gone in listOf("wakePc", "setPcState", "wakeCore", "openAddresses")) assertTrue(gone, gone !in jsMethods)
         // T64.6: the page's Core screen.
-        assertTrue("retryConnection" in jsMethods && "openAppSettings" in jsMethods && "wakeCore" in jsMethods)
-        assertTrue("retryCoreCheck" in callbacks && "showAppSettings" in callbacks && "startWakeCore" in callbacks)
+        assertTrue("retryConnection" in jsMethods && "openAppSettings" in jsMethods)
+        assertTrue("retryCoreCheck" in callbacks && "showAppSettings" in callbacks)
         // T64.6: the page's update screen.
         assertTrue(
             "updateCheck" in jsMethods && "updateInstall" in jsMethods &&
@@ -55,6 +56,14 @@ class ShadowBridgeTest {
         assertTrue("setBackLayers" in jsMethods && "onBackLayers" in callbacks)
         val names = methods.map { it.name }.toSet()
         assertEquals(emptySet<String>(), callbacks.filter { it in names && it !in allowed }.toSet())
+    }
+
+    @Test
+    fun `home address answers are the ones the page knows`() {
+        assertEquals("", ShadowBridge.homeAnswer(CoreAddress.HomeCheck.Ok("ws://10.0.0.2:8700/ws")))
+        assertEquals("", ShadowBridge.homeAnswer(CoreAddress.HomeCheck.Ok(null)))
+        assertEquals("invalid", ShadowBridge.homeAnswer(CoreAddress.HomeCheck.Invalid))
+        assertEquals("cleartext", ShadowBridge.homeAnswer(CoreAddress.HomeCheck.Cleartext))
     }
 
     @Test

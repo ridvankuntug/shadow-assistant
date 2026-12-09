@@ -729,6 +729,45 @@ describe("CoreClient", () => {
   });
 });
 
+describe("parseServerMessage: pc_wake_result (T65.1/T65.2, feature pc_wake)", () => {
+  const parse = (o: object) => parseServerMessage(JSON.stringify(o));
+
+  it("keeps id, result, message and the waits", () => {
+    expect(parse({ type: "pc_wake_result", id: "w1", result: "rate_limited", message: "Bekle.", retryAfterS: 42 })).toEqual({
+      type: "pc_wake_result",
+      id: "w1",
+      result: "rate_limited",
+      message: "Bekle.",
+      retryAfterS: 42,
+    });
+    expect(parse({ type: "pc_wake_result", id: "w1", result: "sent", message: "Tamam.", waitS: 240, extra: 1 })).toEqual({
+      type: "pc_wake_result",
+      id: "w1",
+      result: "sent",
+      message: "Tamam.",
+      waitS: 240,
+    });
+  });
+
+  it("an unknown result counts as failed, a missing message as empty, a bad wait is dropped; no id drops the frame", () => {
+    expect(parse({ type: "pc_wake_result", id: "w1", result: "exploded", retryAfterS: -1, waitS: "240" })).toEqual({
+      type: "pc_wake_result",
+      id: "w1",
+      result: "failed",
+      message: "",
+    });
+    // A fraction is rounded up to whole seconds; more than a day is not a wait.
+    expect(parse({ type: "pc_wake_result", id: "w1", result: "locked", message: "x", retryAfterS: 1.2 })).toMatchObject({ retryAfterS: 2 });
+    expect(parse({ type: "pc_wake_result", id: "w1", result: "locked", message: "x", retryAfterS: 90_000 })).not.toHaveProperty("retryAfterS");
+    expect(parse({ type: "pc_wake_result", result: "sent", message: "x" })).toBeNull();
+  });
+
+  it("welcome keeps the pc_wake feature", () => {
+    const msg = parse({ type: "welcome", protocol: 1, sessionId: "s", device: "browser", features: ["pc_wake"] });
+    expect(msg?.type === "welcome" && msg.features).toEqual(["pc_wake"]);
+  });
+});
+
 describe("parseServerMessage: confirmed device names (docs/14, feature names)", () => {
   const base = {
     type: "confirm_request",
