@@ -132,7 +132,9 @@ input:focus-visible {
   align-items: center;
   gap: 8px;
   padding: 4px 8px 0 16px;
-  z-index: 2;
+  /* Above .chat (z-index 2, later in the page): the open menu and service list reach over the
+     chat area, whose transparent box would otherwise take their taps (T64.8). */
+  z-index: 3;
 }
 .brand {
   font-weight: 600;
