@@ -10,7 +10,19 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { loadWakeConfig, tokenFromFile, WAKE_BOOT_WAIT_S, WakeClient, wakeMessage, wakeResultOf, waitText, type WakeConfig } from "../src/wake.js";
+import {
+  loadWakeConfig,
+  tokenFileModeInsecure,
+  tokenFromFile,
+  WAKE_BOOT_WAIT_S,
+  WakeClient,
+  wakeMessage,
+  wakeResultOf,
+  waitText,
+  type TokenFileRead,
+  type WakeAnswer,
+  type WakeConfig,
+} from "../src/wake.js";
 
 const base = mkdtempSync(join(tmpdir(), "shadow-wake-test-"));
 after(() => rmSync(base, { recursive: true, force: true }));
@@ -19,7 +31,8 @@ const TOKEN = "fake-wake-token-0123456789abcdefghijklmnop";
 let files = 0;
 function tokenFile(content: string = `${TOKEN}\n`): string {
   const p = join(base, `wake-token-${++files}`);
-  writeFileSync(p, content);
+  // 0600: outside Windows a file open to others is not used (wake.ts permission check).
+  writeFileSync(p, content, { mode: 0o600 });
   return p;
 }
 
@@ -231,6 +244,248 @@ test("an over-long answer is not wake-svc's: `unreachable`", async () => {
   try {
     const { c } = client(fake.port);
     assert.deepEqual(await c.wake("tool"), { result: "unreachable" });
+  } finally {
+    await close(fake.server);
+  }
+});
+
+// ------------------------------------------------------------------ token file mode (injected stat, no real chmod)
+
+test("token file mode: others' bits or group write = too open; owner/group read (the Pi's 0440 credential) is fine", () => {
+  for (const m of [0o400, 0o440, 0o600, 0o640, 0o100440, 0o100600]) assert.equal(tokenFileModeInsecure(m), false, m.toString(8));
+  for (const m of [0o644, 0o666, 0o604, 0o460, 0o620, 0o601, 0o602, 0o100644]) assert.equal(tokenFileModeInsecure(m), true, m.toString(8));
+});
+
+/** A WakeClient over an injected token file and an injected POST (no network, no real file). */
+function fakeClient(o: { platform: NodeJS.Platform; file: TokenFileRead; answer?: WakeAnswer }) {
+  const logs: string[] = [];
+  const posts: string[] = [];
+  const state = { file: o.file, answer: o.answer ?? { status: 202, body: '{"sent":true}' } };
+  const c = new WakeClient({
+    config: { wakeUrl: "http://127.0.0.1:1/wake", tokenFile: "/run/credentials/shadow-core.service/wake-token", timeoutMs: 100 },
+    platform: o.platform,
+    readTokenFile: async () => state.file,
+    post: async (_url, token) => {
+      posts.push(token);
+      return state.answer;
+    },
+    log: (level, m) => logs.push(`${level}: ${m}`),
+  });
+  return { c, logs, posts, state };
+}
+
+const file = (mode: number, token: string = TOKEN, mtimeMs = 1_000): TokenFileRead => {
+  const bytes = Buffer.from(`${token}\n`);
+  return { bytes, mode: 0o100000 | mode, size: bytes.length, mtimeMs };
+};
+
+test("too open token file outside Windows: `not_configured`, wake-svc not asked, one warning with path and mode, never the token", async () => {
+  for (const mode of [0o644, 0o666, 0o604, 0o460]) {
+    const { c, logs, posts } = fakeClient({ platform: "linux", file: file(mode) });
+    for (let i = 0; i < 3; i++) assert.deepEqual(await c.wake("tool"), { result: "not_configured" });
+    assert.equal(posts.length, 0);
+    const warnings = logs.filter((l) => l.includes("open to others or group-writable"));
+    assert.equal(warnings.length, 1, logs.join("\n"));
+    assert.ok(warnings[0]!.includes("/run/credentials/shadow-core.service/wake-token"));
+    assert.ok(warnings[0]!.includes(`mode ${mode.toString(8).padStart(4, "0")}`), warnings[0]);
+    assert.ok(logs.every((l) => !l.includes(TOKEN)), logs.join("\n"));
+  }
+});
+
+test("token file mode: fixed then broken again warns again; a different bad mode warns again", async () => {
+  const { c, logs, posts, state } = fakeClient({ platform: "linux", file: file(0o644) });
+  const warned = () => logs.filter((l) => l.includes("open to others")).length;
+  await c.wake("tool");
+  await c.wake("tool");
+  assert.equal(warned(), 1);
+  state.file = file(0o666);
+  await c.wake("tool");
+  assert.equal(warned(), 2);
+  state.file = file(0o440);
+  assert.deepEqual(await c.wake("tool"), { result: "sent", waitS: WAKE_BOOT_WAIT_S });
+  assert.equal(posts.length, 1);
+  state.file = file(0o666);
+  await c.wake("tool");
+  assert.equal(warned(), 3);
+});
+
+test("token file mode: 0400 / 0440 / 0600 / 0640 are used outside Windows; on Windows the mode is not checked", async () => {
+  for (const mode of [0o400, 0o440, 0o600, 0o640]) {
+    const { c, posts } = fakeClient({ platform: "linux", file: file(mode) });
+    assert.deepEqual(await c.wake("tool"), { result: "sent", waitS: WAKE_BOOT_WAIT_S }, mode.toString(8));
+    assert.deepEqual(posts, [TOKEN]);
+  }
+  const { c, logs, posts } = fakeClient({ platform: "win32", file: file(0o666) });
+  assert.deepEqual(await c.wake("tool"), { result: "sent", waitS: WAKE_BOOT_WAIT_S });
+  assert.equal(posts.length, 1);
+  assert.ok(!logs.some((l) => l.includes("open to others")));
+});
+
+// ------------------------------------------------------------------ 401 memory
+
+test("after a 401 the same token file is not sent again: `rejected` at once, one warning, never the token", async () => {
+  const { c, logs, posts } = fakeClient({ platform: "linux", file: file(0o440), answer: { status: 401, body: '{"error":"unauthorized"}' } });
+  for (let i = 0; i < 4; i++) assert.deepEqual(await c.wake("tool"), { result: "rejected" });
+  assert.equal(posts.length, 1, "only the first wake reaches wake-svc");
+  assert.equal(logs.filter((l) => l.includes("refused the Core's token")).length, 1, logs.join("\n"));
+  // Every wake keeps its result line, but only the first one is a warning.
+  assert.equal(logs.filter((l) => l.startsWith("warn:")).length, 2, logs.join("\n"));
+  assert.equal(logs.filter((l) => l === "info: [shadow-core] wake (tool): rejected").length, 3, logs.join("\n"));
+  assert.ok(logs.every((l) => !l.includes(TOKEN)), logs.join("\n"));
+});
+
+test("overlapping wakes with the same token file share one POST: a wrong token costs wake-svc one try, one warning", async () => {
+  let release!: (a: WakeAnswer) => void;
+  const posts: string[] = [];
+  const logs: string[] = [];
+  const c = new WakeClient({
+    config: { wakeUrl: "http://127.0.0.1:1/wake", tokenFile: "/run/credentials/shadow-core.service/wake-token", timeoutMs: 100 },
+    platform: "linux",
+    readTokenFile: async () => file(0o440),
+    post: (_url, token) => {
+      posts.push(token);
+      return new Promise<WakeAnswer>((r) => (release = r));
+    },
+    log: (level, m) => logs.push(`${level}: ${m}`),
+  });
+  const pending = [c.wake("tool"), c.wake("device phone"), c.wake("device tablet")];
+  await new Promise((r) => setImmediate(r));
+  assert.equal(posts.length, 1);
+  release({ status: 401, body: "" });
+  for (const r of await Promise.all(pending)) assert.deepEqual(r, { result: "rejected" });
+  assert.equal(posts.length, 1);
+  assert.equal(logs.filter((l) => l.startsWith("warn:")).length, 2, logs.join("\n"));
+  assert.deepEqual(await c.wake("tool"), { result: "rejected" });
+  assert.equal(posts.length, 1);
+});
+
+/** A WakeClient whose token file reads and POSTs each wait until the test releases them, to force any ordering. */
+function steppedClient() {
+  const reads: Array<(f: TokenFileRead) => void> = [];
+  const posts: Array<{ token: string; release: (a: WakeAnswer) => void }> = [];
+  const logs: string[] = [];
+  const c = new WakeClient({
+    config: { wakeUrl: "http://127.0.0.1:1/wake", tokenFile: "/run/credentials/shadow-core.service/wake-token", timeoutMs: 100 },
+    platform: "linux",
+    readTokenFile: () => new Promise<TokenFileRead>((r) => reads.push(r)),
+    post: (_url, token) => new Promise<WakeAnswer>((release) => posts.push({ token, release })),
+    log: (level, m) => logs.push(`${level}: ${m}`),
+  });
+  return { c, reads, posts, logs };
+}
+
+const tick = () => new Promise((r) => setImmediate(r));
+const TOKEN_B = TOKEN.replace(/^f/, "g");
+
+test("a slow read of an older token file does not hide a newer file's POST: a later wake joins it, no second try", async () => {
+  const { c, reads, posts } = steppedClient();
+  const w1 = c.wake("tool"); // reads version A, slowly
+  const w2 = c.wake("device phone"); // reads version B
+  await tick();
+  assert.equal(reads.length, 2);
+  reads[1]!(file(0o440, TOKEN_B, 2_000));
+  await tick();
+  reads[0]!(file(0o440, TOKEN, 1_000)); // the old read finishes after B's POST started
+  await tick();
+  assert.deepEqual(posts.map((p) => p.token), [TOKEN_B, TOKEN]);
+  const w3 = c.wake("device tablet"); // B again while POST(B) is still out
+  await tick();
+  reads[2]!(file(0o440, TOKEN_B, 2_000));
+  await tick();
+  assert.equal(posts.length, 2, "wake3 joins POST(B) instead of sending B a second time");
+  posts[0]!.release({ status: 401, body: "" });
+  posts[1]!.release({ status: 401, body: "" });
+  assert.deepEqual(await Promise.all([w1, w2, w3]), [{ result: "rejected" }, { result: "rejected" }, { result: "rejected" }]);
+  // Both refused versions are remembered, though A's answer came last.
+  for (const [token, mtimeMs] of [[TOKEN_B, 2_000], [TOKEN, 1_000]] as const) {
+    const w = c.wake("tool");
+    await tick();
+    reads[reads.length - 1]!(file(0o440, token, mtimeMs));
+    assert.deepEqual(await w, { result: "rejected" });
+  }
+  assert.equal(posts.length, 2);
+});
+
+test("401 memory under reverse completion: an older file's later success does not erase the newer file's refusal", async () => {
+  const { c, reads, posts } = steppedClient();
+  const wA = c.wake("tool");
+  const wB = c.wake("device phone");
+  await tick();
+  reads[0]!(file(0o440, TOKEN, 1_000));
+  reads[1]!(file(0o440, TOKEN_B, 2_000));
+  await tick();
+  assert.deepEqual(posts.map((p) => p.token), [TOKEN, TOKEN_B]);
+  posts[1]!.release({ status: 401, body: "" }); // B refused first...
+  assert.deepEqual(await wB, { result: "rejected" });
+  posts[0]!.release({ status: 202, body: '{"sent":true}' }); // ...then A, older, answers 202
+  assert.deepEqual(await wA, { result: "sent", waitS: WAKE_BOOT_WAIT_S });
+  const w = c.wake("tool");
+  await tick();
+  reads[2]!(file(0o440, TOKEN_B, 2_000));
+  assert.deepEqual(await w, { result: "rejected" });
+  assert.equal(posts.length, 2, "B is still refused: not sent again");
+});
+
+test("401 memory is bounded: only the newest refused file versions are remembered", async () => {
+  const { c, logs, posts, state } = fakeClient({ platform: "linux", file: file(0o440), answer: { status: 401, body: "" } });
+  for (let v = 0; v < 17; v++) {
+    state.file = file(0o440, TOKEN, 1_000 + v);
+    assert.deepEqual(await c.wake("tool"), { result: "rejected" });
+  }
+  assert.equal(posts.length, 17);
+  state.file = file(0o440, TOKEN, 1_016); // newest: still remembered
+  await c.wake("tool");
+  assert.equal(posts.length, 17);
+  state.file = file(0o440, TOKEN, 1_000); // oldest: forgotten, tried again
+  await c.wake("tool");
+  assert.equal(posts.length, 18);
+  assert.ok(logs.every((l) => !l.includes(TOKEN)), logs.join("\n"));
+});
+
+test("too open token file: the per-wake result line is a warning only the first time", async () => {
+  const { c, logs } = fakeClient({ platform: "linux", file: file(0o644) });
+  for (let i = 0; i < 3; i++) await c.wake("tool");
+  assert.equal(logs.filter((l) => l.startsWith("warn:")).length, 2, logs.join("\n"));
+  assert.equal(logs.filter((l) => l === "info: [shadow-core] wake (tool): not_configured").length, 2, logs.join("\n"));
+});
+
+test("401 memory: the result line of a repeat carries no token either", async () => {
+  const { c, logs } = fakeClient({ platform: "linux", file: file(0o440), answer: { status: 401, body: "" } });
+  await c.wake("tool");
+  await c.wake("tool");
+  assert.ok(logs.every((l) => !l.includes(TOKEN)), logs.join("\n"));
+});
+
+test("after a 401 a changed token file (content, or only its mtime) is tried again", async () => {
+  const { c, logs, posts, state } = fakeClient({ platform: "linux", file: file(0o440), answer: { status: 401, body: "" } });
+  assert.deepEqual(await c.wake("tool"), { result: "rejected" });
+  assert.deepEqual(await c.wake("tool"), { result: "rejected" });
+  assert.equal(posts.length, 1);
+  // New token, same length and mtime: only the digest differs, and it goes out.
+  const other = TOKEN.replace(/^f/, "g");
+  state.file = file(0o440, other);
+  state.answer = { status: 202, body: '{"sent":true}' };
+  assert.deepEqual(await c.wake("tool"), { result: "sent", waitS: WAKE_BOOT_WAIT_S });
+  assert.deepEqual(posts, [TOKEN, other]);
+  // Refused again, then only touched (wake-svc's side fixed): tried again.
+  state.answer = { status: 401, body: "" };
+  assert.deepEqual(await c.wake("tool"), { result: "rejected" });
+  assert.deepEqual(await c.wake("tool"), { result: "rejected" });
+  assert.equal(posts.length, 3);
+  state.file = file(0o440, other, 2_000);
+  state.answer = { status: 202, body: '{"sent":true}' };
+  assert.deepEqual(await c.wake("tool"), { result: "sent", waitS: WAKE_BOOT_WAIT_S });
+  assert.equal(posts.length, 4);
+  assert.equal(logs.filter((l) => l.includes("refused the Core's token")).length, 2, "one warning per refused file version");
+});
+
+test("after a 401 from the fake wake-svc the second wake does not reach it", async () => {
+  const fake = await fakeWakeSvc(json(401, { error: "unauthorized" }));
+  try {
+    const { c } = client(fake.port);
+    assert.deepEqual(await c.wake("tool"), { result: "rejected" });
+    assert.deepEqual(await c.wake("tool"), { result: "rejected" });
+    assert.equal(fake.requests.length, 1);
   } finally {
     await close(fake.server);
   }
