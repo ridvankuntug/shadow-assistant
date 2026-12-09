@@ -333,6 +333,72 @@ wait "$BPID"; RC=$?
 check '[[ $RC -ne 0 ]]' "non-zero after SIGTERM"
 check '[[ "$(status_field result)" == failed && "$(status_field stage)" == upload ]]' "failed, stage upload"
 
+# --- 18. more root-less scenarios
+scenario "instance form: unknown command and extra argument"
+runb --instance bogus
+check '[[ $RC -ne 0 ]] && has "unknown command '"'"'bogus'"'"'"' "--instance bogus refused"
+runb --instance "bogus:x"
+check '[[ $RC -ne 0 ]] && has "unknown command '"'"'bogus'"'"'"' "--instance bogus:<arg> refused"
+runb --instance run:extra
+check '[[ $RC -ne 0 ]] && has "run takes no archive"' "--instance run:<arg> refused"
+runb --instance list:extra
+check '[[ $RC -ne 0 ]] && has "list takes no archive"' "--instance list:<arg> refused"
+runb --instance run extra
+check '[[ $RC -ne 0 ]] && has "--instance takes one value"' "--instance with two values refused"
+check '[[ "$(remote_files)" == 0 ]]' "nothing uploaded by refused commands"
+
+scenario "REMOTE_DAYS=0 never prunes the remote"
+EXTRA=(SHADOW_BACKUP_REMOTE_DAYS=0)
+CE2=(RCLONE_CONFIG_SHADOWCRYPT_TYPE=crypt RCLONE_CONFIG_SHADOWCRYPT_REMOTE="gdrive:$REMOTE"
+    RCLONE_CONFIG_SHADOWCRYPT_FILENAME_ENCRYPTION=standard RCLONE_CONFIG_SHADOWCRYPT_DIRECTORY_NAME_ENCRYPTION=true
+    RCLONE_CONFIG_SHADOWCRYPT_PASSWORD="$(printf '%s' "$PW" | rclone obscure -)" RCLONE_CONFIG_SHADOWCRYPT_PASSWORD2="$(printf '%s' "$SALT" | rclone obscure -)")
+printf 'old\n' > "$W/old.tgz"
+env "${CE2[@]}" rclone --config "$CRED/shadow-backup.rclone.conf" copyto "$W/old.tgz" shadowcrypt:shadow-assistant-pi-20200101-000000.tar.gz >/dev/null 2>&1
+env "${CE2[@]}" rclone --config "$CRED/shadow-backup.rclone.conf" touch --timestamp 2020-01-01T00:00:00 shadowcrypt:shadow-assistant-pi-20200101-000000.tar.gz >/dev/null 2>&1
+runb run
+check '[[ $RC -eq 0 ]] && ! has "remote pruned"' "run ok, prune skipped"
+check 'has "remote keeps 0 days"' "log shows 0 days"
+runb list
+check 'has "shadow-assistant-pi-20200101-000000.tar.gz  (Pi)"' "old Pi archive still on the remote"
+EXTRA=(SHADOW_BACKUP_REMOTE_DAYS=abc)
+runb run
+check '[[ $RC -ne 0 ]] && has "SHADOW_BACKUP_REMOTE_DAYS must be a whole number"' "non-numeric REMOTE_DAYS refused"
+
+scenario "restore-test without a local copy"
+runb run
+NAME="$(newest_local)"
+rm -f "$STATE/archives/$NAME"
+runb restore-test
+check '[[ $RC -eq 0 ]] && has "no local copy kept any more" && has "RESTORE TEST: PASS"' "passes against the manifest only"
+check '! has "identical to the local copy"' "no local comparison claimed"
+
+scenario "no secret in output, status or any rclone argv"
+cat > "$W/spy-rclone" <<EOF
+#!/bin/bash
+echo "\$*" >> "$W/argv.log"
+if [[ " \$* " == *" copy "* ]]; then sleep 3; fi
+exec rclone "\$@"
+EOF
+chmod +x "$W/spy-rclone"; : > "$W/argv.log"; : > "$W/ps.log"
+EXTRA=(SHADOW_BACKUP_RCLONE="$W/spy-rclone")
+runb run &
+RPID=$!
+for _ in $(seq 1 60); do grep -q ' copy ' "$W/argv.log" && break; sleep 0.1; done
+for _ in 1 2 3; do ps -eo args >> "$W/ps.log"; sleep 0.3; done
+wait "$RPID"
+check '[[ -s "$W/argv.log" ]] && grep -q " copy " "$W/argv.log"' "spy saw the rclone calls"
+check '! grep -qF -- "$PW" "$W/argv.log" "$W/ps.log" && ! grep -qF -- "$SALT" "$W/argv.log" "$W/ps.log"' "no password in rclone argv or ps"
+check '! grep -qE "RCLONE_CONFIG_[A-Z]+_PASSWORD" "$W/argv.log" "$W/ps.log"' "no crypt setting on a command line"
+check '! grep -qF -- "$PW" "$W/out" "$D/backup/status.json" && ! grep -qF -- "$SALT" "$W/out"' "no password in output or status"
+check '! grep -rqF -- "$PW" "$STATE" 2>/dev/null' "no password in the state folder"
+
+scenario "leftover .partial is cleaned"
+mkdir -p "$STATE/archives"
+printf 'junk' > "$STATE/archives/shadow-assistant-pi-20200101-000000.tar.gz.partial"
+runb run
+check '[[ $RC -eq 0 ]] && ! find "$STATE/archives" -name "*.partial" | grep -q .' "stale .partial removed after a good run"
+check '[[ "$(find "$STATE/archives" -name "*.tar.gz" | wc -l)" == 1 ]]' "one real archive"
+
 # --- 17. usage
 scenario "usage"
 runb bogus
