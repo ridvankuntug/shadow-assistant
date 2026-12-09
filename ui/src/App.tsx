@@ -57,7 +57,7 @@ import { clearTrayHash, trayTarget, watchTrayHash } from "./ui/trayHash.ts";
 import { VoicePicker } from "./ui/VoicePicker.tsx";
 import { Stage } from "./ui/Stage.tsx";
 import {
-  CONNECTION_LABEL,
+  connectionLabel,
   devOpenText,
   NAMES_TITLE,
   noticeMessage,
@@ -370,7 +370,7 @@ export default function App({ adapter, controller }: Props) {
         </span>
         <span className={`conn conn-${status}`} role="status">
           <span className="conn-dot" aria-hidden="true" />
-          {CONNECTION_LABEL[status]}
+          {connectionLabel(status, state.connectedOnce)}
           {status === "reconnecting" && state.connection.retryInMs !== undefined && (
             <> · {Math.ceil(state.connection.retryInMs / 1000)} sn içinde yeniden denenecek</>
           )}

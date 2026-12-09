@@ -215,6 +215,12 @@ export type VoicePreview = { id: string; failed: boolean };
 
 export type AssistantState = {
   connection: StatusEvent;
+  /**
+   * A welcome arrived since the client started (T44): a failed attempt before
+   * the first one is "could not connect", after it "connection lost". Reset
+   * when the client stops (`closed`, e.g. another address or token).
+   */
+  connectedOnce: boolean;
   sessionId: string | null;
   /** `welcome.features` of the connected Core (empty for an older Core). */
   features: string[];
@@ -312,6 +318,7 @@ const MAX_STALE_NAMES = 8;
 
 export const initialState: AssistantState = {
   connection: { status: "closed", attempt: 0 },
+  connectedOnce: false,
   sessionId: null,
   features: [],
   coreVersion: null,
@@ -726,7 +733,8 @@ function startTurn(s: AssistantState, id: string, queued?: boolean): Pick<Assist
 export function reducer(s: AssistantState, a: Action): AssistantState {
   switch (a.type) {
     case "status": {
-      const next = { ...s, connection: a.ev };
+      const connectedOnce = a.ev.status === "connected" ? true : a.ev.status === "closed" ? false : s.connectedOnce;
+      const next = { ...s, connection: a.ev, connectedOnce };
       // 4400 arrives right after an id-less `error bad_request`; the
       // "incompatible" banner says it all, so that notice is dropped.
       if (a.ev.status === "incompatible" && s.notice && !s.notice.turnId) next.notice = null;

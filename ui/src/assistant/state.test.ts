@@ -158,6 +158,25 @@ describe("turn lifecycle", () => {
   });
 });
 
+describe("connectedOnce (T44)", () => {
+  const st = (status: "connecting" | "connected" | "reconnecting" | "closed"): Action => ({ type: "status", ev: { status, attempt: 1 } });
+
+  it("stays false while no attempt has reached a welcome", () => {
+    const s = run([st("connecting"), st("reconnecting"), st("connecting"), st("reconnecting")], initialState);
+    expect(s.connectedOnce).toBe(false);
+  });
+
+  it("is set by the first welcome and survives later drops", () => {
+    const s = run([st("connecting"), st("connected"), st("reconnecting"), st("connecting")], initialState);
+    expect(s.connectedOnce).toBe(true);
+  });
+
+  it("is reset when the client stops (another address or token)", () => {
+    const s = run([st("connected"), st("reconnecting"), st("closed"), st("connecting"), st("reconnecting")], initialState);
+    expect(s.connectedOnce).toBe(false);
+  });
+});
+
 describe("confirm flow", () => {
   const request = srv({
     type: "confirm_request",

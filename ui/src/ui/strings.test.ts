@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  CONNECTION_LABEL,
+  connectionLabel,
   DEV_ACTION_LABEL,
   devActionLabel,
   devConfirmText,
@@ -145,5 +147,19 @@ describe("dev note meta text", () => {
   it("shows status and count, and the last-seen part only when present", () => {
     expect(devNoteMetaText("open", 3, "")).toBe("açık · 3 kez");
     expect(devNoteMetaText("fixed", 1, "12:30")).toBe("düzeltildi · 1 kez · son: 12:30");
+  });
+});
+
+describe("connection label (T44)", () => {
+  it("a retry before the first welcome is not a lost connection", () => {
+    expect(connectionLabel("reconnecting", false)).toBe("Bağlanılamadı");
+    expect(connectionLabel("reconnecting", true)).toBe("Bağlantı koptu");
+  });
+
+  it("every other status keeps its label", () => {
+    for (const status of ["connecting", "authenticating", "connected", "unauthorized", "incompatible", "closed"] as const) {
+      expect(connectionLabel(status, false)).toBe(CONNECTION_LABEL[status]);
+      expect(connectionLabel(status, true)).toBe(CONNECTION_LABEL[status]);
+    }
   });
 });

@@ -23,6 +23,14 @@ export const CONNECTION_LABEL: Record<ConnectionStatus, string> = {
   closed: "Bağlı değil",
 };
 
+/**
+ * The top bar's connection status (T44): a retry before the first welcome
+ * says "Bağlanılamadı", not "Bağlantı koptu" (nothing was ever connected).
+ */
+export function connectionLabel(status: ConnectionStatus, connectedOnce: boolean): string {
+  return status === "reconnecting" && !connectedOnce ? "Bağlanılamadı" : CONNECTION_LABEL[status];
+}
+
 /** The stage label while the Core is not connected and nothing runs locally. */
 const OFFLINE_STAGE_LABEL: Record<Exclude<ConnectionStatus, "connected">, string> = {
   connecting: "Bağlanıyor…",
