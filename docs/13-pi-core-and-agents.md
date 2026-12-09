@@ -1283,6 +1283,37 @@ Service side (T14.6, `deploy/windows/agent/src/ShadowAgent/Mirror.cs`):
 - The PC's backup task is switched off only after the first good Pi backup with
   real data after T23 (T19.4).
 
+**Built (T19.1-T19.3, T19.5; 2026-12-09).** `deploy/linux/shadow-backup.sh`,
+`shadow-backup@.service` + `shadow-backup.timer`, installer `setup-backup.sh`;
+steps in docs/05 section 7 "Backups on the Pi". Choices:
+
+- *One unit, instances.* `shadow-backup@run` (the timer, daily 03:30 as the PC
+  task, `Persistent=`), `@list`, `@restore`, `@restore-test`: the manual
+  commands get the same sandbox and credentials as the nightly run. It runs as
+  the Core's account (owner of the data folder), reads data and vault only and
+  may write `<data>/backup/` (drop-in `ReadWritePaths=`), its own
+  `StateDirectory` (local archives) and `RuntimeDirectory`.
+- *Secrets.* `ImportCredential=shadow-backup.*` (systemd >= 254; the Pi runs
+  257) instead of `LoadCredential=`: a missing file is absent rather than a
+  failed start, so a half-configured setup reports `not_configured` in
+  `status.json`. The crypt remote is built from the two password credentials
+  through rclone's environment config (as on the PC); the rclone config is
+  copied to the runtime folder per run (rclone writes refreshed tokens back).
+- *Not configured = skipped.* `ConditionPathExists=` on the rclone config: the
+  timer stays enabled, and runs before the user's secret step leave no status
+  and raise nothing; the first night after the step takes the first backup.
+- *Archive.* `data/` + `daily/` + `manifest/*.json`, both folders copied
+  consistently with `data-manifest.mjs snapshot` (T17.2) first. Name prefix
+  `shadow-assistant-pi-` on the same crypt remote as the PC: each side prunes
+  and lists only its own archives (the Pi's `list` shows both).
+- *Restore test.* Against the manifest written at backup time (exact), plus
+  the local copy's sha256; the live folder only for information (it changes).
+- *Status.* The PC's shape plus the additive `"reason": "not_configured"`;
+  SIGTERM (the 2 h limit) ends a run as `failed` with its stage (the PC leaves
+  `running`, which the Core reports as stuck after 2 h 15 min).
+- Not covered by the Core updater (`deploy-files`), like `setup-vault.sh`:
+  a change of these files needs `setup-backup.sh install` again.
+
 ### 7.7 Development Core (K10a, M7)
 
 - Starts with `SHADOW_ROLE=dev`, on its own port; marked "dev" in UI, log and

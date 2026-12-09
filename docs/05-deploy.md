@@ -439,6 +439,9 @@ overwritten: stop the Core, copy the files you need, start the Core again.
 On a new PC: install rclone, create the Drive remote again (step 1) and set
 the same two secrets (step 3) before restoring.
 
+The Pi Core has its own backup with the same remote and passwords: section 7
+"Backups on the Pi" (T19).
+
 Without the scripts, the same remote can be defined in plain rclone:
 `rclone config create shadowcrypt crypt remote=gdrive:shadow-assistant-backup password=<first> password2=<second> filename_encryption=standard directory_name_encryption=true`
 (rclone obscures the values; this stores them in rclone.conf).
@@ -1686,6 +1689,162 @@ edit is overwritten on the next run. Check after enabling: the four files
 appear in the Pi clone under `<companion>/Assistant/`, the next cycle commits
 the three tracked ones, and `git -C <clone> status --short` never lists
 `daily/`.
+
+### Backups on the Pi (T19)
+
+Design: [docs/13](13-pi-core-and-agents.md) section 7.6 (K8). The Pi backs up
+its own data with the same rclone Drive remote and the same crypt passwords as
+the PC (section 4); the PC's backup task keeps running until T19.4 (after the
+move, T23).
+
+| Path on the Pi | What | Owner, mode |
+| --- | --- | --- |
+| `/usr/local/lib/shadow-assistant/shadow-backup` | The backup script (`deploy/linux/shadow-backup.sh`) | `root:root 0755` |
+| `/usr/local/lib/shadow-assistant/data-manifest.mjs` | File list + sha256 for the consistent copy and the restore test (`deploy/linux/data-manifest.mjs`) | `root:root 0644` |
+| `/usr/local/lib/shadow-assistant/setup-backup` | Copy of `deploy/linux/setup-backup.sh` (secrets, check, run, restore) | `root:root 0755` |
+| `/etc/systemd/system/shadow-backup@.service`, `shadow-backup.timer` | The unit (instances `run`, `list`, `restore`, `restore-test`) and the daily timer (03:30, like the PC task) | `root:root 0644` |
+| `/etc/systemd/system/shadow-backup@.service.d/local.conf` | `User=` the Core's account, `ReadWritePaths=-<SHADOW_DATA_DIR>/backup`; rewritten by every install | `root:root 0644` |
+| `/etc/credstore/shadow-backup.rclone.conf` | The rclone config with the Drive remote (OAuth token) | `root:root 0600` |
+| `/etc/credstore/shadow-backup.crypt-password`, `…crypt-salt` | The two crypt passwords (`SHADOW_BACKUP_CRYPT_PASSWORD` / `_SALT` of the PC) | `root:root 0600` |
+| `/var/lib/shadow-assistant-backup/` | `archives/` (newest 3), `restore/`, the lock | the Core's account, `0700` |
+
+What a run does (`journalctl -u 'shadow-backup@*'`):
+
+- Settings come from `/etc/shadow-assistant/core.env` (the Core's file, one
+  source for the folders): `SHADOW_DATA_DIR`, `SHADOW_VAULT_DIR`,
+  `SHADOW_ASSISTANT_DIR`, and optionally `SHADOW_BACKUP_DRIVE_REMOTE`,
+  `SHADOW_BACKUP_DRIVE_PATH`, `SHADOW_BACKUP_CRYPT_REMOTE`,
+  `SHADOW_BACKUP_REMOTE_DAYS`, `SHADOW_BACKUP_LOCAL_KEEP` (names and defaults
+  as on the PC; set them only if the PC's `.env` changes them). Secrets only
+  from the credstore (`ImportCredential=shadow-backup.*`, systemd 254 or
+  newer); a `SHADOW_BACKUP_CRYPT_*` line in `core.env` is ignored and
+  `setup-backup` warns about it.
+- The archive `shadow-assistant-pi-YYYYMMDD-HHMMSS.tar.gz` (UTC) holds
+  `data/` (the data folder without `backup/`, i.e. without `status.json`),
+  `daily/` (`<SHADOW_VAULT_DIR>/<SHADOW_ASSISTANT_DIR>/Assistant/daily/`, the
+  only copy of the daily summaries, T19.5; left out with a journal line when
+  `SHADOW_ASSISTANT_DIR` is unset or the folder does not exist yet, never
+  followed through a link) and `manifest/data.json`, `manifest/daily.json`
+  (every file's size and sha256 at backup time). Both folders are copied
+  consistently first (`data-manifest.mjs snapshot`, retried while the Core
+  writes). The vault itself is in git; the TLS CA key and the Claude login are
+  not in the backup.
+- It goes to the same crypt remote as the PC's archives; the different name
+  prefix keeps the two apart: the Pi prunes only `shadow-assistant-pi-*`
+  older than 60 days, the PC only its `shadow-assistant-data-*`, and the PC's
+  `restore-data.ps1 -List` does not show the Pi's archives.
+- Status: `<SHADOW_DATA_DIR>/backup/status.json`, the PC's format (section 4),
+  written atomically at the start and the end of a run, where the Core reads
+  it. A setup failure caused by missing or unusable secrets or remotes adds
+  `"reason": "not_configured"` (the Core shows it as a failed backup, stage
+  "hazırlık"). A run stopped by its 2 h limit or `systemctl stop` ends as
+  `failed` with its stage. While the Core runs with `CORE_REHEARSAL` on, it
+  raises no backup notification; the PC's development Core reads the same file
+  from the mirror (section 7.4 of docs/13) and may raise it there.
+- Until `/etc/credstore/shadow-backup.rclone.conf` exists, the timer's runs
+  are **skipped** (`ConditionPathExists=`): no status, no notification,
+  nothing in `systemctl --failed`. With the config but without both passwords
+  (and no crypt remote in the config) each run fails as `not_configured`.
+
+#### Install (T19.1, T19.2)
+
+1. rclone on the Pi, the same version as on the PC (`rclone version` on both).
+   The Debian package is older; the official arm64 package, checked against
+   the signed checksum list:
+
+   ```sh
+   v=1.75.1   # the PC's version
+   d=$(mktemp -d) && cd "$d"
+   curl -fsSLO https://downloads.rclone.org/v$v/rclone-v$v-linux-arm64.deb
+   curl -fsSLO https://downloads.rclone.org/v$v/SHA256SUMS
+   grep " rclone-v$v-linux-arm64.deb\$" SHA256SUMS | sha256sum -c -
+   sudo dpkg -i rclone-v$v-linux-arm64.deb && cd / && rm -rf "$d"
+   ```
+
+   (`SHA256SUMS` is PGP-signed by the rclone author; `gpg --verify SHA256SUMS`
+   after importing key `FBF737ECE9F8AB18604BD2AC93935E02FF3B54FA`.)
+
+2. From a copy of `deploy/linux/` on the Pi (as in "Install" step 3 above):
+
+   ```sh
+   sudo bash ~/core-install/linux/setup-backup.sh install
+   ```
+
+   It installs the files of the table, creates `<SHADOW_DATA_DIR>/backup` as
+   the Core's account, enables the timer and lists the missing secrets. Safe
+   to run again (after an update of these files: run it again; the Core
+   updater does not install them).
+
+3. **[USER ACTION]** The secrets, from the PC. Nothing is printed, nothing
+   goes on a command line. `<pi>` is the Pi's SSH address; `-t` lets `sudo`
+   ask for its password.
+
+   a. The rclone config. Its path on the PC: `rclone config file` (prints the
+      path only). Copy it to the private folder of step 2, move it into the
+      credstore and delete the copy:
+
+      ```powershell
+      scp "<path from rclone config file>" <pi>:core-install/rclone.conf
+      ssh -t <pi> "sudo /usr/local/lib/shadow-assistant/setup-backup set-secret rclone-conf < core-install/rclone.conf; shred -u core-install/rclone.conf"
+      ```
+
+      It must hold the Drive remote (`gdrive`, or `SHADOW_BACKUP_DRIVE_REMOTE`
+      in `core.env`). Both machines then use the same OAuth token; that is
+      fine for rclone. A refreshed token is written to a temporary copy only,
+      so the credstore file never changes.
+
+   b. The two crypt passwords, typed twice each from your password manager
+      (no echo):
+
+      ```powershell
+      ssh -t <pi> "sudo /usr/local/lib/shadow-assistant/setup-backup set-secret crypt-password"
+      ssh -t <pi> "sudo /usr/local/lib/shadow-assistant/setup-backup set-secret crypt-salt"
+      ```
+
+      If they are in your Windows user environment instead (and `sudo` on the
+      Pi needs no password), pipe them:
+      `[Environment]::GetEnvironmentVariable('SHADOW_BACKUP_CRYPT_PASSWORD','User') | ssh <pi> "sudo /usr/local/lib/shadow-assistant/setup-backup set-secret crypt-password"`
+      (the same for `SHADOW_BACKUP_CRYPT_SALT` / `crypt-salt`; a CR is removed).
+      They must be exactly the PC's: the Pi's restore test and `list` prove it
+      (the PC's archives decrypt).
+
+   c. Check, back up once, prove the restore, clean up:
+
+      ```sh
+      sudo /usr/local/lib/shadow-assistant/setup-backup check
+      sudo /usr/local/lib/shadow-assistant/setup-backup run
+      sudo /usr/local/lib/shadow-assistant/setup-backup list           # the Pi's and the PC's archives
+      sudo /usr/local/lib/shadow-assistant/setup-backup restore-test   # T19.3: must end "RESTORE TEST: PASS"
+      rm -r ~/core-install
+      ```
+
+   A secret is changed with `set-secret <name> --replace`.
+
+#### Restore and the restore test (T19.3)
+
+- `setup-backup restore-test [<archive>]` downloads an archive of the Pi
+  (default the newest) into a temporary folder, checks that it equals the
+  local copy (sha256, while one of the newest three is kept), unpacks it and
+  compares every file of `data/` and `daily/` with the manifest written at
+  backup time (file list, size, sha256, record counts: `RESULT: MATCH`), then
+  shows, for information, the restored data against the live data folder
+  (differences since the backup are expected). Exit 0 and `RESTORE TEST: PASS`
+  only when everything matches. The live data is only read; nothing is left
+  behind. T23.1 needs one PASS with a real backup.
+- `setup-backup restore [<archive>]` unpacks an archive (default the newest
+  of the Pi; a PC archive by name, see `list`) into
+  `/var/lib/shadow-assistant-backup/restore/<archive>/` (must not exist). To
+  bring data back: `sudo systemctl stop shadow-core`, copy the files you need
+  from `restore/<archive>/data/` into `SHADOW_DATA_DIR` (and `daily/` into
+  `<vault>/<companion>/Assistant/daily/`) as the Core's account, start the
+  Core. Delete the restore folder afterwards.
+- On a new Pi: install the Core (above), rclone (step 1), `setup-backup
+  install`, the three secrets (step 3), then `restore`.
+
+Remove: `sudo systemctl disable --now shadow-backup.timer`, delete the units,
+the drop-in folder, the three files in `/usr/local/lib/shadow-assistant/`,
+`/etc/credstore/shadow-backup.*` and `/var/lib/shadow-assistant-backup/`
+(local archives), `sudo systemctl daemon-reload`.
 
 ## 8. PC agent service (in progress)
 

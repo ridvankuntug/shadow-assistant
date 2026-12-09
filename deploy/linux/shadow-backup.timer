@@ -1,0 +1,19 @@
+# shadow-backup.timer: the daily backup of the Pi Core's data (docs/13 section
+# 7.6, T19.2), at 03:30 like the PC's backup task (install-backup-task.ps1).
+# Enabled by setup-backup.sh install. Its runs are skipped until the rclone
+# config is in the credstore (ConditionPathExists= of the service).
+# Check: systemctl list-timers shadow-backup.timer
+
+[Unit]
+Description=Daily Shadow Assistant backup
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+# A run missed while the Pi was off happens soon after the next boot (the PC
+# task's StartWhenAvailable).
+Persistent=true
+RandomizedDelaySec=10min
+Unit=shadow-backup@run.service
+
+[Install]
+WantedBy=timers.target
