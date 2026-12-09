@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   CONNECTION_LABEL,
   connectionLabel,
+  reconnectNoticeText,
   DEV_ACTION_LABEL,
   devActionLabel,
   devConfirmText,
@@ -161,5 +162,12 @@ describe("connection label (T44)", () => {
       expect(connectionLabel(status, false)).toBe(CONNECTION_LABEL[status]);
       expect(connectionLabel(status, true)).toBe(CONNECTION_LABEL[status]);
     }
+  });
+});
+
+describe("reconnect notice (T63)", () => {
+  it("carries the countdown that left the top bar", () => {
+    expect(reconnectNoticeText(2_400)).toBe("Çekirdeğe ulaşılamıyor; 3 sn içinde yeniden denenecek.");
+    expect(reconnectNoticeText(undefined)).toBe("Çekirdeğe ulaşılamıyor.");
   });
 });

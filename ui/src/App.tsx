@@ -58,6 +58,7 @@ import { VoicePicker } from "./ui/VoicePicker.tsx";
 import { Stage } from "./ui/Stage.tsx";
 import {
   connectionLabel,
+  reconnectNoticeText,
   devOpenText,
   NAMES_TITLE,
   noticeMessage,
@@ -370,10 +371,8 @@ export default function App({ adapter, controller }: Props) {
         </span>
         <span className={`conn conn-${status}`} role="status">
           <span className="conn-dot" aria-hidden="true" />
-          {connectionLabel(status, state.connectedOnce)}
-          {status === "reconnecting" && state.connection.retryInMs !== undefined && (
-            <> · {Math.ceil(state.connection.retryInMs / 1000)} sn içinde yeniden denenecek</>
-          )}
+          {/* Short on purpose (T63): the retry countdown is in the chat's notice, not in the bar. */}
+          <span className="conn-label">{connectionLabel(status, state.connectedOnce)}</span>
         </span>
         <nav ref={setTopbarActionsEl} className="topbar-actions">
           {/* Only while connected: after a disconnect the last list is stale. */}
@@ -499,7 +498,7 @@ export default function App({ adapter, controller }: Props) {
         )}
         {status === "reconnecting" && (
           <div className="notice notice-soft">
-            <p>Çekirdeğe ulaşılamıyor.</p>
+            <p>{reconnectNoticeText(state.connection.retryInMs)}</p>
             <button type="button" className="btn btn-ghost" onClick={() => controller.resume()}>
               Şimdi dene
             </button>

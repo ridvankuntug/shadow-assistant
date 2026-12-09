@@ -31,6 +31,16 @@ export function connectionLabel(status: ConnectionStatus, connectedOnce: boolean
   return status === "reconnecting" && !connectedOnce ? "Bağlanılamadı" : CONNECTION_LABEL[status];
 }
 
+/**
+ * The chat's notice while waiting to reconnect, with the countdown that used
+ * to sit in the top bar and widened it on a phone (T63).
+ */
+export function reconnectNoticeText(retryInMs?: number): string {
+  return retryInMs === undefined
+    ? "Çekirdeğe ulaşılamıyor."
+    : `Çekirdeğe ulaşılamıyor; ${Math.ceil(retryInMs / 1000)} sn içinde yeniden denenecek.`;
+}
+
 /** The stage label while the Core is not connected and nothing runs locally. */
 const OFFLINE_STAGE_LABEL: Record<Exclude<ConnectionStatus, "connected">, string> = {
   connecting: "Bağlanıyor…",
