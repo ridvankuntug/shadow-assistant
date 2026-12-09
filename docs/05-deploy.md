@@ -1802,7 +1802,10 @@ What a run does (`journalctl -u 'shadow-backup@*'`):
       ```
 
       If they are in your Windows user environment instead (and `sudo` on the
-      Pi needs no password), pipe them:
+      Pi needs no password), pipe them; first set UTF-8 for the pipe (Windows
+      PowerShell 5.1 sends ASCII, which turns non-ASCII characters into `?`
+      and so a different key):
+      `$OutputEncoding = New-Object Text.UTF8Encoding($false)`, then
       `[Environment]::GetEnvironmentVariable('SHADOW_BACKUP_CRYPT_PASSWORD','User') | ssh <pi> "sudo /usr/local/lib/shadow-assistant/setup-backup set-secret crypt-password"`
       (the same for `SHADOW_BACKUP_CRYPT_SALT` / `crypt-salt`; a CR is removed).
       They must be exactly the PC's: the Pi's restore test and `list` prove it

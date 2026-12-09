@@ -184,6 +184,29 @@ check '[[ $RC -ne 0 ]] && has "restore-test checks archives of this script only"
 runb restore-test "../etc"
 check '[[ $RC -ne 0 ]] && has "not an archive name"' "bad archive name refused"
 
+# a Pi archive without data/ (only daily/) never passes the drill
+scenario "restore test needs data/"
+mkdir -p "$W/fake/daily" "$W/fake/manifest" "$STATE/archives"
+printf '# d
+' > "$W/fake/daily/x.md"
+node "$HERE/data-manifest.mjs" scan "$W/fake/daily" --out "$W/fake/manifest/daily.json" >/dev/null
+FAKE=shadow-assistant-pi-20200102-000000.tar.gz
+tar -C "$W/fake" -czf "$W/$FAKE" daily manifest
+CE0=(RCLONE_CONFIG_SHADOWCRYPT_TYPE=crypt RCLONE_CONFIG_SHADOWCRYPT_REMOTE="gdrive:$REMOTE"
+    RCLONE_CONFIG_SHADOWCRYPT_FILENAME_ENCRYPTION=standard RCLONE_CONFIG_SHADOWCRYPT_DIRECTORY_NAME_ENCRYPTION=true
+    RCLONE_CONFIG_SHADOWCRYPT_PASSWORD="$(printf '%s' "$PW" | rclone obscure -)" RCLONE_CONFIG_SHADOWCRYPT_PASSWORD2="$(printf '%s' "$SALT" | rclone obscure -)")
+env "${CE0[@]}" rclone --config "$CRED/shadow-backup.rclone.conf" copy "$W/$FAKE" shadowcrypt: >/dev/null 2>&1
+runb restore-test "$FAKE"
+check '[[ $RC -ne 0 ]] && has "data/ or manifest/data.json is missing" && has "RESTORE TEST: FAIL"' "daily-only archive fails the drill"
+
+# a failed status write never replaces the last good file
+scenario "status write failure keeps the old file"
+seed_status
+mkdir "$D/backup/status.json.tmp"
+rm -f "$CRED"/*
+runb run
+check '[[ $RC -ne 0 && "$(status_field runId)" == seed ]]' "old status.json kept when the temp file cannot be written"
+
 # --- 9. daily summaries (T19.5): included when present, never through a link
 scenario "daily summaries included"
 mkdir -p "$V/$C/Assistant/daily"

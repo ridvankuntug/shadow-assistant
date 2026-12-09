@@ -56,10 +56,11 @@ IOSchedulingClass=idle
 # folders, the lock. Owned by User=, outside the data folder.
 StateDirectory=shadow-assistant-backup
 StateDirectoryMode=0700
-# A private copy of the rclone config (refreshed OAuth tokens are written
-# there and dropped) and rclone's cache; removed when the run ends.
-RuntimeDirectory=shadow-backup
-RuntimeDirectoryMode=0700
+# The private copy of the rclone config (refreshed OAuth tokens are written
+# there and dropped) and rclone's cache: a folder per run in the private /tmp
+# below (PrivateTmp=), removed by the script and with the namespace. Not a
+# RuntimeDirectory=: all instances would share it, and the first instance to
+# stop would remove it under a running one.
 
 # --- identity and privileges
 NoNewPrivileges=yes
@@ -67,7 +68,7 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 UMask=0077
 
-# --- file system: everything read-only except the two folders above and the
+# --- file system: everything read-only except the state folder, /tmp and the
 # drop-in's ReadWritePaths= (the status file's folder). The data folder and
 # the vault clone are only read.
 ProtectSystem=strict

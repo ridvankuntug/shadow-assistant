@@ -42,12 +42,14 @@
 # SHADOW_BACKUP_REMOTE_DAYS (60; 0 = never delete), SHADOW_BACKUP_LOCAL_KEEP (3):
 # the same names and defaults as the PC's backup-data.ps1.
 # From systemd: STATE_DIRECTORY (archives, work folders, the lock),
-# RUNTIME_DIRECTORY (the rclone config copy, rclone's cache), CREDENTIALS_DIRECTORY.
+# CREDENTIALS_DIRECTORY. Each process makes its own temporary folder (the rclone
+# config copy, rclone's cache) under the unit's private /tmp (PrivateTmp=;
+# RUNTIME_DIRECTORY instead when set, for the tests) and removes it at exit.
 #
 # Secrets (ImportCredential=shadow-backup.* of the unit, from
 # /etc/credstore/shadow-backup.<name>, root 0600; never in core.env):
 #   shadow-backup.rclone.conf       the rclone config with the Drive remote
-#                                   (OAuth token). Copied to RUNTIME_DIRECTORY
+#                                   (OAuth token). Copied to the temporary folder
 #                                   for each run, so a refreshed token can be
 #                                   written there (and is dropped afterwards).
 #   shadow-backup.crypt-password    the crypt passwords of the PC's .env
@@ -124,13 +126,16 @@ resolve_data_dir() {
 
 resolve_dirs() {
   STATE="${STATE_DIRECTORY:-}"
-  RUNTIME="${RUNTIME_DIRECTORY:-}"
-  # One StateDirectory= / RuntimeDirectory= in the unit; take the first if more.
+  # One StateDirectory= in the unit; take the first if more.
   STATE="${STATE%%:*}"
-  RUNTIME="${RUNTIME%%:*}"
   [[ "$STATE" == /* && -d "$STATE" ]] || die "STATE_DIRECTORY is not set (run through the unit: setup-backup.sh, docs/05 section 7 \"Backups on the Pi\")"
-  [[ "$RUNTIME" == /* && -d "$RUNTIME" ]] || die "RUNTIME_DIRECTORY is not set (run through the unit)"
   LOCAL_DIR="$STATE/archives"
+  # Per process, never shared between instances (a "list" during the nightly
+  # "run" must not replace its config copy).
+  local base="${RUNTIME_DIRECTORY:-${TMPDIR:-/tmp}}"
+  base="${base%%:*}"
+  RUNTIME="$(mktemp -d "$base/shadow-backup.XXXXXX")" || die "cannot create a temporary folder in $base"
+  trap cleanup_work EXIT
 }
 
 # Remote settings; a bad value is a setup failure.
@@ -229,15 +234,24 @@ write_status() {
     [[ -z "$REASON" ]] || text+=", \"reason\": \"$REASON\""
   fi
   text+=", \"lastSuccessAt\": $(json_str_or_null "$LAST_SUCCESS")}"
-  printf '%s\n' "$text" > "$STATUS_FILE.tmp"
-  mv -f -T -- "$STATUS_FILE.tmp" "$STATUS_FILE"
+  # Checked step by step: callers use "write_status || ...", where set -e is
+  # off, and a failed write must never replace the last good file.
+  if ! printf '%s\n' "$text" > "$STATUS_FILE.tmp"; then rm -f -- "$STATUS_FILE.tmp"; return 1; fi
+  mv -f -T -- "$STATUS_FILE.tmp" "$STATUS_FILE" || { rm -f -- "$STATUS_FILE.tmp"; return 1; }
 }
 
 # ---------------------------------------------------------------- rclone
 CONF=""
 CRYPT_ENV=()
 
-rcl() { env "${CRYPT_ENV[@]}" "$RCLONE" --config "$CONF" --cache-dir "$RUNTIME/rclone-cache" "$@"; }
+# The crypt variables are set with the builtin export in a subshell, so the
+# obscured passwords never appear in a command line (argv of env or rclone).
+rcl() {
+  (
+    if [[ ${#CRYPT_ENV[@]} -gt 0 ]]; then export "${CRYPT_ENV[@]}"; fi
+    exec "$RCLONE" --config "$CONF" --cache-dir "$RUNTIME/rclone-cache" "$@"
+  )
+}
 
 # Sets CONF and CRYPT_ENV. Returns 1 (REASON=not_configured) when a secret or
 # remote is missing or unusable; the reason goes to the journal only.
@@ -315,7 +329,10 @@ take_lock() {
 
 # ---------------------------------------------------------------- run
 WORK=""
-cleanup_work() { [[ -z "$WORK" ]] || rm -rf -- "$WORK"; }
+cleanup_work() {
+  [[ -z "$WORK" ]] || rm -rf -- "$WORK"
+  [[ -z "$RUNTIME" ]] || rm -rf -- "$RUNTIME"
+}
 
 finish() {
   local rc=$?
@@ -380,7 +397,7 @@ cmd_run() {
     || { rm -f -- "$archive.partial"; err "tar failed"; exit 1; }
   mv -f -T -- "$archive.partial" "$archive"
   log "archive written: $name ($(stat -c %s -- "$archive") bytes, sha256 $(sha256sum -- "$archive" | cut -c1-16)...)"
-  cleanup_work; WORK=""
+  rm -rf -- "$WORK"; WORK=""
 
   STAGE="upload"
   rcl copy "$archive" "$CRYPT_REMOTE:" || { err "rclone copy failed"; exit 1; }
@@ -454,8 +471,9 @@ download() {
 
 cmd_restore() {
   local want="${1:-}" name dest file tmp
-  setup_for_read
+  resolve_dirs
   take_lock
+  setup_for_read
   name="$(pick_archive "$want" 0)"
   dest="$STATE/restore/${name%"$SUFFIX"}"
   [[ ! -e "$dest" && ! -L "$dest" ]] || die "$dest exists; remove it first"
@@ -472,10 +490,11 @@ cmd_restore() {
 cmd_restore_test() {
   local want="${1:-}" name work file local_sum remote_sum result=PASS
   resolve_data_dir || die "SHADOW_DATA_DIR must be an absolute path (core.env)"
+  resolve_dirs
+  take_lock
   setup_for_read
   command -v "$NODE" >/dev/null 2>&1 || die "node not found"
   [[ -f "$MANIFEST" ]] || die "data-manifest.mjs not found ($MANIFEST)"
-  take_lock
   name="$(pick_archive "$want" 1)"
   work="$STATE/restore-test"
   rm -rf -- "$work"
@@ -493,10 +512,11 @@ cmd_restore_test() {
   fi
   mkdir -m 0700 -- "$work/x"
   tar -C "$work/x" --no-same-owner -xzf "$file" || die "tar could not unpack $name: restore test FAILED"
-  local part found=0
+  local part
+  # data/ is required (it is what the drill proves); daily/ is optional.
+  if [[ ! -f "$work/x/manifest/data.json" || ! -d "$work/x/data" ]]; then err "data/ or manifest/data.json is missing from $name"; result=FAIL; fi
   for part in data daily; do
     if [[ -f "$work/x/manifest/$part.json" ]]; then
-      found=1
       if [[ ! -d "$work/x/$part" ]]; then err "$part/ is missing from the archive"; result=FAIL; continue; fi
       "$NODE" "$MANIFEST" scan "$work/x/$part" --out "$work/$part.restored.json" >/dev/null || { err "cannot scan the restored $part/"; result=FAIL; continue; }
       log "--- $part: backup manifest vs restored files"
@@ -505,7 +525,6 @@ cmd_restore_test() {
       err "$part/ is in the archive without its manifest"; result=FAIL
     fi
   done
-  (( found )) || { err "no manifest in $name"; result=FAIL; }
   if [[ -d "$DATA_DIR" && -d "$work/x/data" ]]; then
     # For information only: the live folder has changed since the backup.
     if "$NODE" "$MANIFEST" scan "$DATA_DIR" --exclude backup --out "$work/live.json" >/dev/null 2>&1; then

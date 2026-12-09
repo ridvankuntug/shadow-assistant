@@ -1292,7 +1292,7 @@ steps in docs/05 section 7 "Backups on the Pi". Choices:
   commands get the same sandbox and credentials as the nightly run. It runs as
   the Core's account (owner of the data folder), reads data and vault only and
   may write `<data>/backup/` (drop-in `ReadWritePaths=`), its own
-  `StateDirectory` (local archives) and `RuntimeDirectory`.
+  `StateDirectory` (local archives) and a per-run folder in its private `/tmp`.
 - *Secrets.* `ImportCredential=shadow-backup.*` (systemd >= 254; the Pi runs
   257) instead of `LoadCredential=`: a missing file is absent rather than a
   failed start, so a half-configured setup reports `not_configured` in
