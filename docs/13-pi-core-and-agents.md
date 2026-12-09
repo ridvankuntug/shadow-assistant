@@ -697,6 +697,43 @@ change). Only the address moves from the PC to the Pi, and that stays a T23.2
 step (prepared and tested with a test address in T22). Using the TLS listener
 from the phone as well is a possible later change (Q10), not part of v0.2.
 
+**Prepared (T22.1).** The app needs no change: the Pi's home address
+`ws://<pi-lan-ip>:8700/ws` passes the private-IPv4 gate like the PC's, and the
+away address keeps its name and port because `serve` already runs on the Pi
+(only the target of port 443 moves to `127.0.0.1:8700`). A unit test pins
+these address shapes (`AddressAndOriginTest`). A separate `serve` test port
+to the Pi Core answered `/health` (200, Tailscale certificate verified) and
+the WebSocket upgrade (101) from the Pi itself; the PC is not on the tailnet.
+Steps: docs/05 section 7, "Phone addresses through the Pi". Found on the way:
+through `serve` every tailnet caller reaches the Core from `127.0.0.1`, so
+`/health` shows the loopback-only `inbox` counts to the tailnet (open, not
+changed in T22.1).
+
+**Investigated (T22.1): one address for the wake endpoint and the Core.**
+Today the phone keeps four addresses (Core home and away, wake home and away)
+and two secrets (device token, wake token). With both on the Pi they could be
+merged; not decided, a user decision:
+
+- *A. Keep them separate (status quo).* wake-svc stays independent of the
+  Core (it wakes the PC also while the Core is down or updating), with its own
+  lockout and token (docs/12 D1, D6). No work. Cost: two more addresses and a
+  second secret in the phone.
+- *B. Same name, path routing in `serve`* (e.g. `/wake` on port 443 to
+  wake-svc). Saves the 8443 entry only; the phone still needs the wake token,
+  `WakeAddress` accepts no path today, and the home address stays separate
+  (different port on the LAN). Little gain.
+- *C. Wake through the Core* (a client frame or `POST` on the Core,
+  authenticated by the device token; the Core asks wake-svc on loopback or
+  sends the magic packet itself). One address pair and one secret; fits T22.2
+  (the panel follows the `pc` frame from the Core anyway). Cost: Core,
+  protocol (new feature) and app changes, wake-svc's lockout/rate limits must
+  be kept, and waking then needs a running Core (with the Core on the Pi
+  always on, this mostly matters during a Core update or failure).
+
+Suggestion: A for v0.2 (T23.2 changes only what step 5 needs), and C as a
+later task after T23, once the `pc` frame drives the panel (T22.2); keep
+wake-svc's direct address as the fallback if C is chosen.
+
 **Plan tasks.** New subtask proposed for T11 (implementation map): TLS listener,
 local CA, renewal timer, UI files in the Core; T12.1 (package includes
 `ui/dist`); T16.1 ("Arayüzü aç" to the Pi); T23.2 (user imports the CA before

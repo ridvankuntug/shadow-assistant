@@ -191,6 +191,26 @@ class AddressAndOriginTest {
     }
 
     @Test
+    fun theAddressesOfTheMoveToThePiPassAsEnteredInTheRelease() {
+        // T22.1 / T23.2 step 5 (docs/05 section 7, "Phone addresses through the Pi"): the Core's
+        // home address becomes the Pi's LAN address on the same port, the away address keeps its
+        // name, and a separate serve test port is reachable through wss://. Release build: no dev host.
+        val piHome = "ws://10.0.0.3:8700/ws"
+        val away = "wss://box.example.ts.net/ws"
+        val testPort = "wss://box.example.ts.net:10443/ws"
+
+        assertEquals(WakeSettingsForm.Result.Ok(piHome, null, null, null), WakeSettingsForm.validate(piHome, null, null, null, false, "", ""))
+        assertEquals(piHome, CoreAddress.normalizeHome("ws://10.0.0.3:8700"))
+        for (url in listOf(piHome, away, testPort)) assertTrue(url, CoreAddress.usable(url, ""))
+        assertEquals("http://10.0.0.3:8700/health", WakeAddress.coreHealthUrl(piHome))
+        assertEquals("https://box.example.ts.net:10443/health", WakeAddress.coreHealthUrl(testPort))
+
+        val policy = UiOrigin.pagePolicy(listOf(piHome, testPort), "")
+        assertTrue(policy.mixedContent)
+        assertEquals(setOf("'self'", "ws://10.0.0.3:8700", "wss:"), cspDirectives(policy.csp)["connect-src"])
+    }
+
+    @Test
     fun onlyTheBundledOriginIsTrusted() {
         assertTrue(UiOrigin.isTrustedUrl(UiOrigin.START_URL))
         assertTrue(UiOrigin.isTrusted("https", "appassets.androidplatform.net"))

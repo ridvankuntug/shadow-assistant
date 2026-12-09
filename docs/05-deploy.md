@@ -1548,6 +1548,102 @@ snapshot is the final state, and the placed copy must match it before step 4
 5). Keep the `RESULT: MATCH` output with the move notes (T23.1 gate: counts
 and file digests equal).
 
+### Phone addresses through the Pi (T22.1, T23.2 step 5)
+
+Design: [docs/13](13-pi-core-and-agents.md) sections 4.2 and 4.4. The Pi is
+the always-on box of section 5: Tailscale `serve` and wake-svc already run
+there. Moving the phone to the Pi Core changes two things only:
+
+| | Before (PC Core) | After T23.2 step 5 (Pi Core) |
+| --- | --- | --- |
+| `serve` on port 443 | proxy to `http://<pc-lan-ip>:8700` | proxy to `http://127.0.0.1:8700` (the Pi Core's loopback listener, `CORE_EXTRA_HOSTS`) |
+| Core **home** address (phone, **Adresler**) | `ws://<pc-lan-ip>:8700/ws` | `ws://<pi-lan-ip>:8700/ws` |
+| Core **away** address (phone, connect screen) | `wss://<box>.<tailnet>.ts.net/ws` | unchanged (same name, same port) |
+| wake addresses and token | `http://<box-lan-ip>:8704`, `https://<box>.<tailnet>.ts.net:8443` | unchanged (wake-svc stays on the Pi) |
+| `serve` on port 8443 (wake-svc) | | unchanged |
+
+No app change is needed: both new addresses already pass the app's gates
+(plain `ws://` to a private IPv4 literal at home; `wss://` with Tailscale's
+publicly trusted certificate away; the app trusts system CAs only, so it does
+not use the Pi's own TLS listener `CORE_TLS_PORT`, docs/13 4.4). The Core
+port stays 8700. The home address keeps the plain-LAN caveat of "Home
+addresses" (section 5).
+
+**Test address (T22.1, before the move).** A separate `serve` port proxies to
+the Pi Core while port 443 still points to the PC Core. Placeholder port
+`<test-port>` (T22.1 used a free port above 10000):
+
+```sh
+tailscale serve status --json > ~/shadow-serve-backup/serve-status-before-<stamp>.json   # backup first
+sudo tailscale serve --bg --https=<test-port> http://127.0.0.1:8700
+tailscale serve status        # 443 and 8443 unchanged, one new entry
+curl -i https://<box>.<tailnet>.ts.net:<test-port>/health
+# 200 {"status":"ok","service":"core",...}
+```
+
+In the phone this can be tried as the away address
+`wss://<box>.<tailnet>.ts.net:<test-port>/ws` (connect screen; the app
+accepts any port with `wss://`). Put the production away address back
+afterwards. Remove the test entry with
+`sudo tailscale serve --https=<test-port> off` (at the latest in T23.2 step 5).
+
+Note: through `serve` on the Pi every tailnet request reaches the Core from
+`127.0.0.1`, so `/health` includes the loopback-only `inbox` counts (numbers
+only, no titles) for any tailnet device; on the PC the Core saw the box's LAN
+address instead (section 5). Device tokens, `/agent` and the dev role
+(both `CORE_AGENT_SOURCE`, the PC's address) do not trust loopback.
+
+**T23.2 step 5: switch the production addresses.** After steps 1 to 4 (PC
+Core stopped, data copied, Pi Core started without the rehearsal flag):
+
+1. **[USER ACTION]** On the Pi, check the Pi Core on loopback and keep a
+   copy of the current `serve` settings:
+
+   ```sh
+   curl -s http://127.0.0.1:8700/health     # 200, "service":"core"
+   tailscale serve status --json > ~/shadow-serve-backup/serve-status-before-T23.2.json
+   ```
+
+2. **[USER ACTION]** Point port 443 at the Pi Core (one command; it replaces
+   the PC target of that port only, 8443 stays):
+
+   ```sh
+   sudo tailscale serve --bg --https=443 http://127.0.0.1:8700
+   tailscale serve status
+   # https://<box>.<tailnet>.ts.net        |-- / proxy http://127.0.0.1:8700
+   # https://<box>.<tailnet>.ts.net:8443   |-- / proxy http://<box-lan-ip>:8704
+   ```
+
+   If `serve` refuses to replace the entry, turn it off first
+   (`sudo tailscale serve --https=443 off`) and run the command again.
+
+3. **[USER ACTION]** Remove the T22.1 test entry, if it is still there:
+   `sudo tailscale serve --https=<test-port> off`.
+
+4. **[USER ACTION]** From a tailnet device:
+   `curl -i https://<box>.<tailnet>.ts.net/health` gives `200` with
+   `"service":"core"` and the Pi Core's version, also while the PC is off
+   (before the move a PC that was off gave `502`).
+
+5. **[USER ACTION]** In the phone, **Adresler**: Core home address
+   `ws://<pi-lan-ip>:8700/ws` (was `<pc-lan-ip>`). Leave the wake addresses,
+   the wake token and the Core away address (connect screen) as they are.
+   The token stored in the phone stays: the Pi's
+   `/etc/credstore/shadow-core.DEVICE_TOKEN_<NAME>` must hold the same value
+   as the PC's `.env` (section 7, "Secrets"; check it before step 1 of T23.2,
+   without printing it).
+
+6. **[USER ACTION]** Check on the phone: on the home Wi-Fi without
+   Tailscale the app connects (home address), with mobile data and
+   Tailscale it connects (away address); the "prova" band is gone.
+
+7. **[USER ACTION]** On the PC, the firewall rule that let the box and the
+   phone reach TCP 8700 (section 5, step 2 and "Home addresses" step 2) is no
+   longer needed for the phone once the PC Core is removed (T23.2).
+
+Back (only before the PC Core is removed, R8): `sudo tailscale serve --bg
+--https=443 http://<pc-lan-ip>:8700` and the old home address in the phone.
+
 ### Vault clone (T18.1)
 
 Design: [docs/13](13-pi-core-and-agents.md) section 7.3 (K7, R6).

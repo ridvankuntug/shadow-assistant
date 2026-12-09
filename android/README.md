@@ -123,6 +123,10 @@ address (T21.3.3). Away: the tailnet-only HTTPS addresses that Tailscale
 [docs/05 section 5](../docs/05-deploy.md#5-wake-endpoint-on-the-always-on-linux-box)).
 Home: plain LAN addresses, so the phone needs no Tailscale at home
 (`ws://<pc-lan-ip>:8700/ws`, `http://<box-lan-ip>:8704`).
+When the Core moves to the Pi (T23.2 step 5), only the `serve` target and the
+Core's home address change (`ws://<pi-lan-ip>:8700/ws`); the app itself does
+not ([docs/05 section 7](../docs/05-deploy.md#phone-addresses-through-the-pi-t221-t232-step-5),
+"Phone addresses through the Pi").
 
 - **Where they are entered.** The Core's away address is the UI's connect
   screen (`shadow.coreUrl`). The Core's home address and both wake addresses
