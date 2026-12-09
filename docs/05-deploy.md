@@ -2089,3 +2089,96 @@ source, and keeps the files, the settings, the token and the logs.
 `-RemoveFiles` also removes the installed tray: exit it first and remove or
 re-point its sign-in task (`uninstall-core-task.ps1`, or
 `install-core-task.ps1 -Force -TrayPath <exe>`).
+
+### Release packages (T12.4)
+
+The workflow `.github/workflows/pc.yml` builds the service and the tray on a
+Windows runner from the same commit with one version `<X.Y>.<n>` (`X.Y` from
+`VERSION`, `<n>` the workflow's run number; `-p:ShadowVersion=<X.Y>.<n>` for
+both), runs both test suites (the service's Core integration test included:
+the job installs `core/node_modules`; these tests are not in `ci.yml`) and
+packs the two `dotnet publish` outputs (`.github/scripts/pc-package.ps1`). A
+push to `main` that changes `deploy/windows/` (Markdown files excepted; the
+shared pipe library `Shadow.Pipe` is under `deploy/windows/agent/src/`),
+`VERSION`, the package script or the workflow, or a manual run on `main`
+(Actions → PC → Run workflow), publishes the GitHub Release `pc-v<X.Y>.<n>`
+(the Core's tags are `core-v…`, Android's `v…`). A PC release is never marked
+"latest" (the Android app reads the latest release). Assets:
+
+| File | What |
+| --- | --- |
+| `shadow-pc-<X.Y>.<n>.zip` | The release in one top-level folder `shadow-pc-<X.Y>.<n>\` (below) |
+| `SHA256SUMS` | SHA-256 of the zip (`sha256sum` format) |
+| `SHA256SUMS.sig` | ECDSA P-256 signature of `SHA256SUMS` (SHA-256, DER) |
+
+| In `shadow-pc-<X.Y>.<n>\` | What |
+| --- | --- |
+| `VERSION` | `<X.Y>.<n>`, one line |
+| `service\` | `dotnet publish` of `agent\src\ShadowAgent` (`ShadowAgent.exe`, `ShadowAgent.dll`, `Shadow.Pipe.dll`, ...); its `ProductVersion` is `<X.Y>.<n>` |
+| `tray\` | `dotnet publish` of `tray\src\ShadowTray` (`ShadowTray.exe`, `ShadowTray.dll`, ...); same version |
+| `scripts\` | `agent-common.ps1`, `install-agent.ps1`, `uninstall-agent.ps1`, `install-core-task.ps1`, `uninstall-core-task.ps1`. Not the public key: the PC must never take its trust root from the package it checks |
+
+`service\` and `tray\` are what `install-agent.ps1` takes as `-PublishDir` and
+`-TrayPublishDir`; the workflow checks the package with the installer's own
+checks (both versions, no differing shared file). Install from an unpacked,
+verified package (step 4 of "Install"; give absolute paths, the script
+resolves relative ones against the process folder, not the PowerShell
+location):
+
+```powershell
+cd <folder>\shadow-pc-<X.Y>.<n>
+.\scripts\install-agent.ps1 -PublishDir "$PWD\service" -TrayPublishDir "$PWD\tray" -WhatIf
+```
+
+`install-core-task.ps1` and `uninstall-core-task.ps1` look for the repository
+two folders above themselves; run from the package they need `-RepoRoot <repo>`
+(the tray still runs the development Core from the repository).
+
+The workflow never publishes unsigned, and never with a key the PC cannot
+check: without the secret `PC_RELEASE_SIGNING_KEY` or the committed public key
+`deploy/windows/pc-release.pub`, a release run still builds, tests and keeps
+the package as the run artifact `pc-package` (7 days), then fails; no tag, no
+release. Until the steps below are done, every release run on `main` ends
+red that way.
+
+**[USER ACTION] Signing key, once.** A key of its own, not the Core's. On the
+PC, in a folder outside the repository (Git for Windows ships `openssl`):
+
+```sh
+openssl ecparam -name prime256v1 -genkey -noout -out ec.pem
+openssl pkey -in ec.pem -out pc-release.key
+openssl pkey -in pc-release.key -pubout -out pc-release.pub
+rm ec.pem
+```
+
+Then, from the repository folder:
+
+```sh
+gh secret set PC_RELEASE_SIGNING_KEY < ../<folder>/pc-release.key
+cp ../<folder>/pc-release.pub deploy/windows/pc-release.pub
+git add deploy/windows/pc-release.pub
+git commit -m "chore(deploy): PC release public key"
+git push
+```
+
+The push of `deploy/windows/pc-release.pub` starts the first release run by
+itself; otherwise start it by hand: `gh workflow run pc.yml --ref main` (or
+Actions → PC → Run workflow on `main`).
+
+Keep `pc-release.key` offline (a password manager or an encrypted backup),
+never in the repository. The workflow's Sign job (a separate Linux runner that
+runs no build code) checks that the committed file is a PEM public key (a
+private key there stops the run), that the secret is an unencrypted P-256 PEM
+key, and that the two match; the PC updater (T12.5) verifies with that file.
+A new key: repeat both steps; older releases then verify only with the old
+public key.
+
+**Verify a release by hand**, in a folder holding the three assets and
+`pc-release.pub` (Git Bash):
+
+```sh
+openssl dgst -sha256 -verify pc-release.pub -signature SHA256SUMS.sig SHA256SUMS
+sha256sum -c SHA256SUMS
+```
+
+Both must answer `Verified OK` and `shadow-pc-<X.Y>.<n>.zip: OK`.

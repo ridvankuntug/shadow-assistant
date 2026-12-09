@@ -1,0 +1,367 @@
+name: PC
+
+# Builds the PC release package (docs/13 §6.1, §6.4, T12.4): the agent service
+# (deploy/windows/agent, ShadowAgent) and the tray (deploy/windows/tray, ShadowTray) from
+# the same commit with one version X.Y.<run>, their tests, and shadow-pc-X.Y.<run>.zip
+# (service\, tray\, scripts\, VERSION; .github/scripts/pc-package.ps1) with SHA256SUMS
+# signed with ECDSA P-256 (SHA256SUMS.sig). A push to main of deploy/windows/ (which holds
+# the shared pipe library Shadow.Pipe), VERSION or this workflow, or a manual run on main,
+# publishes a GitHub Release `pc-vX.Y.<run>`; Core's tags are `core-v…`, Android's `v…`.
+# PC releases are never marked "latest": the Android app reads releases/latest.
+# The private signing key is the secret PC_RELEASE_SIGNING_KEY (not the Core's key); the
+# public key must be committed as deploy/windows/pc-release.pub. Without either, a release
+# run builds, tests and keeps the package as a run artifact, then fails: never an unsigned
+# release, never one signed with a key the PC updater (T12.5) would not trust.
+# See docs/05 §8 "Release packages (T12.4)".
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "deploy/windows/**"
+      - "!deploy/windows/**/*.md"
+      - "VERSION"
+      - ".github/scripts/pc-package.ps1"
+      - ".github/workflows/pc.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pc-${{ github.ref }}-${{ github.event_name }}
+  # Never cancelled half-way: a run may be publishing a release.
+  cancel-in-progress: false
+
+jobs:
+  # Runs the PC tests. Installs npm modules (the service's Core integration test) and test
+  # NuGet packages, so it builds nothing that is released: the package job starts again on
+  # a fresh runner without Node or npm code.
+  test:
+    name: Tests
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      # The service's integration test (CoreIntegrationTests) starts the real Core agent
+      # channel from core/src with tsx; without Node and core/node_modules it is skipped.
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: core/package-lock.json
+
+      - name: Core modules for the integration test
+        working-directory: core
+        run: npm ci --no-audit --no-fund
+
+      # Not in ci.yml (Linux only): these are the only CI runs of the PC tests.
+      - name: Service tests
+        working-directory: deploy/windows/agent
+        run: dotnet test ShadowAgent.slnx -c Release
+
+      - name: Tray tests
+        working-directory: deploy/windows/tray
+        run: dotnet test ShadowTray.slnx -c Release
+
+  # Builds and packs what is released, after the tests passed, on a fresh runner: only the
+  # service's and tray's own NuGet restore runs here (no npm, no test packages). It never
+  # sees the signing key and has no write access.
+  package:
+    name: Package
+    needs: test
+    runs-on: windows-2025
+    timeout-minutes: 30
+    outputs:
+      release: ${{ steps.version.outputs.release }}
+      version: ${{ steps.version.outputs.version }}
+    env:
+      # Secrets cannot be used in `if:` directly; this is only "set or not".
+      HAS_SIGNING_KEY: ${{ secrets.PC_RELEASE_SIGNING_KEY != '' }}
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      # Full version X.Y.<run>: X.Y from the first line of VERSION, <run> = this workflow's
+      # run number. Release only on main of this repository; any other run (a manual run on
+      # another branch, a fork) builds and tests only.
+      - name: Version and release decision
+        id: version
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+          IS_RELEASE: ${{ github.ref == 'refs/heads/main' && github.repository == 'ridvankuntug/shadow-assistant' }}
+        run: |
+          base="$(head -n1 VERSION | tr -d '[:space:]')"
+          if ! [[ "$base" =~ ^[0-9]{1,6}\.[0-9]{1,6}$ ]]; then
+            echo "::error::VERSION must start with X.Y (got '$base')"
+            exit 1
+          fi
+          version="$base.$RUN_NUMBER"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release=$IS_RELEASE" >> "$GITHUB_OUTPUT"
+          echo "PC $version (release: $IS_RELEASE)"
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      # One version for both (-p:ShadowVersion, read back by AgentVersion / TrayVersion and
+      # by install-agent.ps1 from ProductVersion). Into the runner's temp folder, never into
+      # the repository's publish\ folders.
+      - name: Publish service and tray
+        env:
+          VERSION_FULL: ${{ steps.version.outputs.version }}
+        run: |
+          pub="$RUNNER_TEMP/publish"
+          dotnet publish deploy/windows/agent/src/ShadowAgent/ShadowAgent.csproj -c Release -o "$pub/service" "-p:ShadowVersion=$VERSION_FULL"
+          dotnet publish deploy/windows/tray/src/ShadowTray/ShadowTray.csproj -c Release -o "$pub/tray" "-p:ShadowVersion=$VERSION_FULL"
+
+      - name: Assemble, check and pack
+        shell: pwsh
+        env:
+          VERSION_FULL: ${{ steps.version.outputs.version }}
+        run: |
+          & ./.github/scripts/pc-package.ps1 -Version $env:VERSION_FULL `
+            -ServiceDir "$env:RUNNER_TEMP/publish/service" -TrayDir "$env:RUNNER_TEMP/publish/tray" `
+            -ScriptsDir deploy/windows -StageDir "$env:RUNNER_TEMP/pkg" -OutDir "$env:RUNNER_TEMP/release-files"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: pc-package
+          path: ${{ runner.temp }}/release-files/
+          if-no-files-found: error
+          retention-days: 7
+
+      # After the upload: without the key or the committed public key the package stays a
+      # run artifact (for a manual install) and the run fails here, before Sign. The Sign job
+      # checks both again; this only stops early with a clear message.
+      - name: Release prerequisites
+        if: steps.version.outputs.release == 'true'
+        run: |
+          if [ "$HAS_SIGNING_KEY" != "true" ]; then
+            echo "::error::A release needs the PC_RELEASE_SIGNING_KEY secret (docs/05 §8 \"Release packages\"); the package is only kept as the run artifact pc-package"
+            exit 1
+          fi
+          if [ ! -f deploy/windows/pc-release.pub ]; then
+            echo "::error::A release needs the committed public key deploy/windows/pc-release.pub (docs/05 §8 \"Release packages\"); the package is only kept as the run artifact pc-package"
+            exit 1
+          fi
+
+  # Signs SHA256SUMS on a fresh Linux runner that runs no NuGet or npm code. The only job
+  # with the key; read-only. Checks out only the committed public key, to compare.
+  sign:
+    name: Sign
+    needs: package
+    if: needs.package.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: deploy/windows/pc-release.pub
+          sparse-checkout-cone-mode: false
+          path: repo
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: pc-package
+          path: release-files
+
+      # The key is written with mode 0600 and removed in the last step whatever happens.
+      # Nothing about the private key is printed: only the derived public key is inspected.
+      # Unlike the Core (whose Pi copy of the key is installed separately), a missing,
+      # unreadable or different committed public key is an error: the PC updater (T12.5)
+      # verifies with exactly that file.
+      - name: Sign SHA256SUMS (ECDSA P-256)
+        env:
+          PC_RELEASE_SIGNING_KEY: ${{ secrets.PC_RELEASE_SIGNING_KEY }}
+        run: |
+          if [ -z "$PC_RELEASE_SIGNING_KEY" ]; then
+            echo "::error::The PC_RELEASE_SIGNING_KEY secret is missing; not publishing unsigned"
+            exit 1
+          fi
+          committed=repo/deploy/windows/pc-release.pub
+          if [ ! -f "$committed" ]; then
+            echo "::error::deploy/windows/pc-release.pub is not committed; not publishing a release the PC updater cannot verify"
+            exit 1
+          fi
+          # openssl -pubin also reads a private key: a committed private key must stop here.
+          if grep -q 'PRIVATE' "$committed" || [ "$(head -n1 "$committed" | tr -d '\r')" != "-----BEGIN PUBLIC KEY-----" ]; then
+            echo "::error::deploy/windows/pc-release.pub is not a PEM public key (BEGIN PUBLIC KEY); never commit the private key"
+            exit 1
+          fi
+          if ! openssl pkey -pubin -in "$committed" -noout -text 2>/dev/null | grep -q 'prime256v1'; then
+            echo "::error::deploy/windows/pc-release.pub is not an EC P-256 (prime256v1) PEM public key"
+            exit 1
+          fi
+          key="$RUNNER_TEMP/pc-release.key"
+          (umask 077 && printf '%s\n' "$PC_RELEASE_SIGNING_KEY" | tr -d '\r' > "$key")
+          # -passin pass: an encrypted key fails at once instead of waiting for a passphrase.
+          if ! openssl pkey -in "$key" -passin pass: -pubout -out "$RUNNER_TEMP/derived.pub" 2>/dev/null </dev/null; then
+            echo "::error::PC_RELEASE_SIGNING_KEY is not a readable unencrypted PEM private key"
+            exit 1
+          fi
+          if ! openssl pkey -pubin -in "$RUNNER_TEMP/derived.pub" -noout -text | grep -q 'prime256v1'; then
+            echo "::error::PC_RELEASE_SIGNING_KEY is not an EC P-256 (prime256v1) key"
+            exit 1
+          fi
+          if ! cmp -s <(openssl pkey -pubin -in "$committed" -outform DER) <(openssl pkey -pubin -in "$RUNNER_TEMP/derived.pub" -outform DER); then
+            echo "::error::PC_RELEASE_SIGNING_KEY does not match deploy/windows/pc-release.pub"
+            exit 1
+          fi
+          cd release-files
+          sha256sum -c SHA256SUMS
+          openssl dgst -sha256 -sign "$key" -out SHA256SUMS.sig SHA256SUMS
+          openssl dgst -sha256 -verify "../$committed" -signature SHA256SUMS.sig SHA256SUMS
+          openssl pkey -pubin -in "$RUNNER_TEMP/derived.pub" -outform DER | sha256sum | cut -d' ' -f1 > key-fingerprint.txt
+
+      - name: Remove the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/pc-release.key"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: pc-signed
+          path: release-files/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Publishes the GitHub Release pc-vX.Y.<run> and creates its tag at the built commit.
+  # The only job with write access; it never sees the signing key and runs no repository code.
+  release:
+    name: GitHub Release
+    needs: [package, sign]
+    if: needs.package.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: pc-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: pc-signed
+          path: release-files
+
+      # A re-run reuses the run number (= tag): never replace a published release, never
+      # attach a release to a tag that already exists, never reuse a leftover draft (the
+      # action would keep its old assets). Only a confirmed 404 counts as "absent".
+      - name: Check existing releases and write the notes
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION_FULL: ${{ needs.package.outputs.version }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          api() {
+            curl -sS -o "$2" -w '%{http_code}' \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "https://api.github.com/repos/$GH_REPO/$1"
+          }
+          if ! [[ "$VERSION_FULL" =~ ^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ ]]; then
+            echo "::error::Unexpected version '$VERSION_FULL'"
+            exit 1
+          fi
+          TAG="pc-v$VERSION_FULL"
+          pkg="shadow-pc-$VERSION_FULL.zip"
+          for f in "$pkg" SHA256SUMS SHA256SUMS.sig key-fingerprint.txt; do
+            [ -f "release-files/$f" ] || { echo "::error::release-files/$f missing"; exit 1; }
+          done
+          code="$(api "releases/tags/$TAG" tag.json)"
+          if [ "$code" = "200" ]; then
+            echo "::error::Release $TAG already exists; not replacing it"
+            exit 1
+          elif [ "$code" != "404" ]; then
+            echo "::error::Could not check for an existing release (HTTP $code)"
+            exit 1
+          fi
+          code="$(api "git/ref/tags/$TAG" ref.json)"
+          if [ "$code" = "200" ]; then
+            echo "::error::Tag $TAG already exists; not attaching a release to it"
+            exit 1
+          elif [ "$code" != "404" ]; then
+            echo "::error::Could not check for an existing tag (HTTP $code)"
+            exit 1
+          fi
+          # Drafts are invisible to releases/tags: scan every page of the release list.
+          page=1
+          while :; do
+            code="$(api "releases?per_page=100&page=$page" releases.json)"
+            if [ "$code" != "200" ]; then
+              echo "::error::Could not list releases (HTTP $code)"
+              exit 1
+            fi
+            if jq -e --arg t "$TAG" 'any(.[]; .tag_name == $t)' releases.json > /dev/null; then
+              echo "::error::A draft release for $TAG already exists; delete it, then re-run"
+              exit 1
+            fi
+            [ "$(jq 'length' releases.json)" -lt 100 ] && break
+            page=$((page + 1))
+            if [ "$page" -gt 100 ]; then
+              echo "::error::Too many releases to scan for drafts"
+              exit 1
+            fi
+          done
+          fingerprint="$(cat release-files/key-fingerprint.txt)"
+          {
+            echo "Shadow Assistant PC agent service and tray $VERSION_FULL (Windows x64, framework-dependent: needs the .NET 10 Desktop and ASP.NET Core runtimes)."
+            echo
+            echo "- Version: \`$VERSION_FULL\` (reported by the service in \`agent_hello\` and by both in the pipe handshake)"
+            echo "- Commit: \`$COMMIT\`"
+            echo "- Package: \`$pkg\`: \`service\\\`, \`tray\\\`, \`scripts\\\`, \`VERSION\` (docs/05 §8 \"Release packages\")"
+            echo "- Signing key: ECDSA P-256, SHA-256 of the DER public key \`$fingerprint\`"
+            echo
+            echo "Verify (needs the public key \`deploy/windows/pc-release.pub\` from the repository; Git for Windows ships \`openssl\` and \`sha256sum\`):"
+            echo
+            echo '```sh'
+            echo "openssl dgst -sha256 -verify pc-release.pub -signature SHA256SUMS.sig SHA256SUMS"
+            echo "sha256sum -c SHA256SUMS"
+            echo '```'
+          } > notes.md
+          cat notes.md
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "pkg=$pkg" >> "$GITHUB_OUTPUT"
+
+      # softprops v2: with overwrite_files false an existing asset is skipped, never
+      # deleted (the checks above already refuse that case). make_latest false: the
+      # Android updater reads releases/latest and must keep seeing its own releases.
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.existing.outputs.tag }}
+          name: PC ${{ needs.package.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          body_path: notes.md
+          files: |
+            release-files/${{ steps.existing.outputs.pkg }}
+            release-files/SHA256SUMS
+            release-files/SHA256SUMS.sig
+          fail_on_unmatched_files: true
+          overwrite_files: false
+          make_latest: "false"

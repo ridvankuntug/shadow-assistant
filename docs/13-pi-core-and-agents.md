@@ -868,7 +868,7 @@ adapter), T15.3 (off / dev behaviour), T15.4 and T25.1 (latency).
 |---|---|---|
 | Android | `v<X.Y>.<n>` (exists) | `android/`, `ui/`, `VERSION` |
 | Core (Pi, arm64; includes `ui/dist`) | `core-v<X.Y>.<n>` | `core/`, `ui/`, `VERSION` |
-| PC service + tray | `pc-v<X.Y>.<n>` (proposed) | `deploy/windows/`, the shared pipe library, `VERSION` |
+| PC service + tray | `pc-v<X.Y>.<n>` (T12.4) | `deploy/windows/`, the shared pipe library, `VERSION` |
 
   `<n>` is each workflow's run number.
 - The build writes the version into the package and the program reports it:
@@ -1020,6 +1020,31 @@ product they update.
 - **First install:** an elevated script (`deploy/windows/install-agent.ps1`)
   creates the folders, ACLs, the service, its privileges (8.2), the updater task
   and the agent token file.
+
+**Built (T12.4, 2026-12-09; not yet run on GitHub).** `.github/workflows/pc.yml`
+and `.github/scripts/pc-package.ps1`; user steps, assets and package layout in
+docs/05 section 8 "Release packages (T12.4)". Where it differs from or adds to
+the CI item above:
+
+- Package `shadow-pc-<X.Y>.<n>.zip`, one top-level folder
+  `shadow-pc-<X.Y>.<n>\` with `VERSION` (`<X.Y>.<n>`), `service\` and `tray\`
+  (the two `dotnet publish` outputs, what `install-agent.ps1` takes as
+  `-PublishDir` / `-TrayPublishDir`) and `scripts\` (the install scripts; not
+  the public key, the PC never takes its trust root from a package). The
+  updater (T12.5) and the install script (T12.6) build on this layout.
+- Key: secret `PC_RELEASE_SIGNING_KEY`, public key committed as
+  `deploy/windows/pc-release.pub` (a trust root separate from the Core's).
+  Signing runs in its own job on a fresh Linux runner, as for the Core.
+  Unlike the Core, a missing, non-public or non-matching committed key stops
+  the release: the PC updater verifies with exactly that file. No key file is
+  committed yet (no placeholder), so nothing can be signed or verified with a
+  wrong key.
+- Without the secret or the public key a release run keeps the package as a
+  run artifact and fails before signing; no tag, no release.
+- No `Data-Format-Change` marker in the notes: 6.4 gives the PC updater no
+  data-format rule (the Core's marker is for the Pi updater, 6.2).
+- Release trigger as 6.1, plus the package script and the workflow; Markdown
+  files under `deploy/windows/` do not trigger it.
 
 **Plan tasks.** T12.1, T12.2, T12.3, T14.9, T16.6; new tasks for the PC release
 and updater (implementation map).
