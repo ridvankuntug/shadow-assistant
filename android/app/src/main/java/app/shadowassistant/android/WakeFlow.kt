@@ -63,13 +63,22 @@ sealed interface WakeState {
 
 /**
  * What one press needs: where to send (home first, then away: the next URL is
- * tried only when there is no answer at all), the token, and the Core's
- * `/health` URLs to wait for (any of them answering counts).
+ * tried only when there is no answer at all), the token, and what ends the
+ * wait: the Core's `/health` URLs (any of them answering counts) and/or, with
+ * [waitForPc], the Core's `pc` frame saying the PC is up (T22.2,
+ * [WakeFlow.pcStateChanged]). With the Core on the Pi its `/health` answers
+ * while the PC is off, so a wake offered from the `pc` state waits for the
+ * frame and asks no `/health`.
  */
-data class WakeTarget(val wakeUrls: List<String>, val token: String, val coreHealthUrls: List<String>) {
+data class WakeTarget(
+    val wakeUrls: List<String>,
+    val token: String,
+    val coreHealthUrls: List<String>,
+    val waitForPc: Boolean = false,
+) {
     constructor(wakeUrl: String, token: String, coreHealthUrl: String) : this(listOf(wakeUrl), token, listOf(coreHealthUrl))
 
-    override fun toString() = "WakeTarget(wakeUrls=$wakeUrls, token=<redacted>, coreHealthUrls=$coreHealthUrls)"
+    override fun toString() = "WakeTarget(wakeUrls=$wakeUrls, token=<redacted>, coreHealthUrls=$coreHealthUrls, waitForPc=$waitForPc)"
 }
 
 /**
@@ -77,7 +86,7 @@ data class WakeTarget(val wakeUrls: List<String>, val token: String, val coreHea
  * can be tested with a fake clock, scheduler and HTTP:
  *
  * ```
- * Idle ─start─▶ Sending ─202─▶ Waking ─/health 200 "core"─▶ Done
+ * Idle ─start─▶ Sending ─202─▶ Waking ─/health 200 "core" (or the PC up, T22.2)─▶ Done
  *                  │             └─ GIVE_UP_MS without it ─▶ Stopped(TimedOut)
  *                  └─ 401 / 429 / 503 / other / no answer ─▶ Stopped(reason)
  * ```
@@ -104,6 +113,9 @@ class WakeFlow(
     private var target: WakeTarget? = null
     private var pending: (() -> Unit)? = null
     private var current: WakeState = WakeState.Idle
+
+    /** The last `pc` report (T22.2): full or no_session. */
+    private var pcUp = false
 
     val state: WakeState get() = synchronized(lock) { current }
 
@@ -142,6 +154,20 @@ class WakeFlow(
         if (WakeAddress.coreHealthUrl(newCoreUrl) !in waitingFor) cancel()
     }
 
+    /**
+     * The Core reported the PC state (T22.2; [up]: `full` or `no_session`). A wake
+     * that waits for the PC ([WakeTarget.waitForPc]) ends as soon as it is up; one
+     * started while it already was ends at its first poll.
+     */
+    fun pcStateChanged(up: Boolean) {
+        val gen = synchronized(lock) {
+            pcUp = up
+            if (!up || current !is WakeState.Waking || target?.waitForPc != true) return
+            generation
+        }
+        set(gen, WakeState.Done)
+    }
+
     private fun send(gen: Int) {
         val t = targetFor(gen) ?: return
         // The first address that answers decides; IOException (no answer / timeout / refused) or
@@ -178,7 +204,7 @@ class WakeFlow(
             set(gen, WakeState.Stopped(WakeStop.TimedOut))
             return
         }
-        val up = t.coreHealthUrls.any { url ->
+        val up = (t.waitForPc && synchronized(lock) { pcUp }) || t.coreHealthUrls.any { url ->
             try {
                 coreAnswered(http.getHealth(url))
             } catch (_: Exception) {

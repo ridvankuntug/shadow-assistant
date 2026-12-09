@@ -59,6 +59,8 @@ interface PlatformAdapter {
     versionCode?: number;                    // e.g. 57
     openUpdates?: () => void;                // the shell's update screen; absent = not offered
     openAddresses?: () => void;              // the shell's native "Adresler" dialog; absent = no "Adresler" button
+    wakePc?: () => void;                     // T22.2: the shell's "Bilgisayarı uyandır"; absent = no wake button
+    reportPcState?: (state: "off" | "no_session" | "full" | "dev" | null) => void; // T22.2: PC state for the shell's wake
   };
 }
 
@@ -216,6 +218,8 @@ never block the bridge thread for long.
 | `openGemini()` | void | sync | Opens that fixed target (never `ACTION_ASSIST`, which would reopen Shadow as the default assistant). Takes no argument, so the page cannot start an arbitrary intent. Before calling it the UI cancels a recording and stops speech; leaving the app then pauses it (§4.5). When no target starts, the shell sends the event `geminiFailed` (§4.3). Optional. |
 | `openUpdates()` | void | sync | Opens the shell's own update screen (T16.2; the same one as the launcher shortcut "Güncellemeleri denetle"), from the UI's "Güncelleme ve sürüm" page. Takes no argument and has one fixed target, so the page cannot start anything else. Before calling it the UI cancels a recording and stops speech. Optional; missing = the page shows no button. |
 | `openAddresses()` | void | sync | Opens the shell's native **Adresler** dialog (Core home address, wake-svc addresses, wake token; the same dialog as on the "Çekirdeğe ulaşılamıyor" panel), from the UI's "Adresler" button (Ayarlar, next to "Bağlantı ayarları", and the connect screen). Takes no argument and returns nothing: the page never sees the dialog's values. Before calling it the UI cancels a recording and stops speech. Optional; missing = no button. |
+| `setPcState(state: String)` | void | sync | The PC state from the Core's `pc` frame (T22.2, docs/13 §2.4): `off`, `no_session`, `full`, `dev`, or `""` when not known (not connected, or a Core without `pc_status`). Sent whenever it changes. A wake the shell started from the page ends when the state becomes `full` or `no_session`; other values are ignored. Optional, only together with `wakePc`. |
+| `wakePc()` | void | sync | Starts the shell's own wake flow (docs/12 D2) with its stored wake settings (T22.2), from the PC band's **Bilgisayarı uyandır** button (only while the Core reports `off`; never in `dev`) and the "⋮" menu entry of the same name (manual, any state). The shell shows its wake panel over the page; without wake settings it opens **Adresler** first. Takes no argument and returns nothing. Optional, only together with `setPcState`; missing = no button. |
 | `getItem(key: String): String?` | string or null | sync | Persistent storage (see storage keys). Store `shadow.deviceToken` encrypted (e.g. Android Keystore-backed). |
 | `setItem(key: String, value: String)` | void | sync | |
 | `removeItem(key: String)` | void | sync | |

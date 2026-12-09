@@ -637,6 +637,9 @@ export const PC_BAND_TEXT: Record<"off" | "no_session" | "dev", string> = {
   dev: "Bilgisayar geliştirme kipinde",
 };
 
+/** The Android shell's wake button (T22.2): the PC band (`off`) and the "⋮" menu. */
+export const WAKE_PC_LABEL = "Bilgisayarı uyandır";
+
 // ------------------------------------------------ version band (T12.3, docs/13 §6.1 M3 `version_base`)
 
 /** `X.Y` of `X.Y` / `X.Y.Z`; anything else is shown as "?" (only the bases differ, patches are never compared). */

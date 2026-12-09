@@ -36,6 +36,9 @@ class ShadowBridgeTest {
             .filter { kotlin.Function::class.java.isAssignableFrom(it.type) }
             .map { it.name }
         assertTrue("postNotify" in callbacks && "postNotifyItem" in callbacks)
+        // T22.2: the page's wake and PC state reach the shell through their own names.
+        assertTrue("wakePc" in jsMethods && "setPcState" in jsMethods)
+        assertTrue("startWakePc" in callbacks && "onPcState" in callbacks)
         val names = methods.map { it.name }.toSet()
         assertEquals(emptySet<String>(), callbacks.filter { it in names && it !in allowed }.toSet())
     }

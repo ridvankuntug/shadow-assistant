@@ -16,7 +16,8 @@
 //               MOCK_DEV=0 (no `dev` feature; dev_list/dev_action get bad_request),
 //               MOCK_DEV_MANAGE=0 (canManage false: "Kuralı ekle" hidden, add_rule gets not_allowed),
 //               MOCK_NOTIFICATIONS=0 (no `notifications` feature; notifications_list/notification_action get bad_request),
-//               MOCK_NAMES=0 (no `names` feature; names_list/names_delete get bad_request).
+//               MOCK_NAMES=0 (no `names` feature; names_list/names_delete get bad_request),
+//               MOCK_PC=off|no_session|full|dev (feature `pc_status` and that `pc` frame after welcome; T22.2).
 // Confirm cards: a message with "kilit"/"kilid" asks for the lock (Evet / Hayır only); one with
 // "pompa" asks with a "Evet, hep bu" offer (`confirm_request.remember`). Answering that card with
 // `confirm_response {approved: true, remember: true}` stores the name (shown by names_list).
@@ -41,6 +42,7 @@ const DEV = process.env.MOCK_DEV !== "0";
 const DEV_MANAGE = process.env.MOCK_DEV_MANAGE !== "0";
 const NOTIFICATIONS = process.env.MOCK_NOTIFICATIONS !== "0";
 const NAMES = process.env.MOCK_NAMES !== "0";
+const PC = ["off", "no_session", "full", "dev"].includes(process.env.MOCK_PC ?? "") ? process.env.MOCK_PC : null;
 // Like the real Core: service tool names without the Agent SDK's mcp__<service>__ prefix.
 const LOCK_TOOL = "intent__HassTurnOff";
 const PUMP_TOOL = "intent__HassTurnOn";
@@ -733,11 +735,12 @@ function onMessage(ctx, raw) {
     ctx.authed = true;
     clearTimeout(ctx.authTimer);
     const welcome = { type: "welcome", protocol: 1, sessionId: randomUUID(), device: "browser" };
-    const features = [...(SPEECH_STREAM ? ["speech_stream", "usage_limit"] : []), ...(MEMORY ? ["memory"] : []), ...(DEV ? ["dev"] : []), ...(NOTIFICATIONS ? ["notifications"] : []), ...(NAMES ? ["names"] : [])];
+    const features = [...(SPEECH_STREAM ? ["speech_stream", "usage_limit"] : []), ...(MEMORY ? ["memory"] : []), ...(DEV ? ["dev"] : []), ...(NOTIFICATIONS ? ["notifications"] : []), ...(NAMES ? ["names"] : []), ...(PC ? ["pc_status"] : [])];
     if (features.length > 0) welcome.features = features;
     send(ctx.ws, welcome);
     send(ctx.ws, { type: "state", state: "idle" });
     send(ctx.ws, { type: "services", items: serviceItems() });
+    if (PC) send(ctx.ws, { type: "pc", state: PC, since: Date.now() });
     authedSockets.add(ctx.ws);
     return;
   }

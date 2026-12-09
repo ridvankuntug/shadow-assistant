@@ -28,12 +28,17 @@ data class CoreSelection(val useHome: Boolean?, val status: CoreStatus)
  * port as the WebSocket, ws→http, wss→https; no token, no other data; the app
  * still talks to nothing but the Core). The WebSocket itself is made by the UI.
  *
- * Not a bare TCP connect: through the recommended path (docs/05 §5) the away
- * address belongs to the always-on box's Tailscale HTTPS proxy, which accepts
- * the connection even while the PC (the Core) is off and answers 502. Only a real
- * `/health` answer from the Core counts, the same check the waking flow uses
- * ([WakeFlow.coreAnswered]), so the "Çekirdeğe ulaşılamıyor" panel with its wake
- * button still appears when the PC sleeps.
+ * Not a bare TCP connect: the away address is the always-on box's Tailscale
+ * HTTPS proxy, which accepts the connection even when the Core behind it is down
+ * (and answers e.g. 502). Only a real `/health` answer from the Core counts, the
+ * same check the waking flow uses ([WakeFlow.coreAnswered]).
+ *
+ * T22.2: this check no longer stands for "the PC is off". Whether to suggest
+ * waking the PC follows the Core's `pc` frame (the page's PC band, [PcStatus]),
+ * because after the move to the Pi (T23.2) the Core answers while the PC is
+ * off. "Çekirdeğe ulaşılamıyor" then means the Pi or the network is down; its
+ * wake button stays as the manual path (before the move it is still the way to
+ * wake the PC whose Core is unreachable).
  */
 class CoreProbe(
     private val main: Handler,
@@ -74,7 +79,7 @@ class CoreProbe(
             return Precheck.Ask(endpoint, health)
         }
 
-        /** Blocking: Fine only if the Core itself answers `/health` (a proxy's 502, a timeout etc. → Unreachable). */
+        /** Blocking: Fine only if the Core itself answers `/health` (a proxy error, a timeout etc. → Unreachable). */
         fun statusOf(ask: Precheck.Ask, http: WakeHttp): CoreStatus {
             val up = try {
                 WakeFlow.coreAnswered(http.getHealth(ask.healthUrl))

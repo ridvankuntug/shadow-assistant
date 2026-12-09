@@ -578,6 +578,21 @@ export function pcBand(s: AssistantState): Exclude<PcState, "full"> | null {
   return s.pcState === null || s.pcState === "full" ? null : s.pcState;
 }
 
+/**
+ * The PC state for the Android shell's wake flow (T22.2): the last `pc` frame while
+ * connected to a Core with `pc_status`, else null (not known; the shell then waits
+ * for the Core's `/health` as before).
+ */
+export function pcStateForShell(s: AssistantState): PcState | null {
+  if (s.connection.status !== "connected" || !hasFeature(s, "pc_status")) return null;
+  return s.pcState;
+}
+
+/** The PC band offers "Bilgisayarı uyandır" only for `off` (docs/13 §2.2; never in `dev`, P2). */
+export function pcBandOffersWake(band: ReturnType<typeof pcBand>): boolean {
+  return band === "off";
+}
+
 /** The İzinler page and its count may be offered: connected to a Core with the `pc_permissions` feature. */
 export function pcPermissionsAvailable(s: AssistantState): boolean {
   return s.connection.status === "connected" && hasFeature(s, "pc_permissions");

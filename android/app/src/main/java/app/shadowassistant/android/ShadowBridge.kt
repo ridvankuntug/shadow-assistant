@@ -35,6 +35,9 @@ class ShadowBridge(
     private val launchGemini: () -> Unit,
     private val launchUpdates: () -> Unit,
     private val showAddresses: () -> Unit,
+    // T22.2; named unlike the bridge methods (see postNotify above).
+    private val onPcState: (String?) -> Unit,
+    private val startWakePc: () -> Unit,
 ) {
     @JavascriptInterface
     fun getInfo(): String = if (trusted()) info else "{}"
@@ -132,6 +135,28 @@ class ShadowBridge(
     @JavascriptInterface
     fun openAddresses() {
         if (trusted()) main.post { showAddresses() }
+    }
+
+    /**
+     * The PC state from the Core's `pc` frame (T22.2, docs/13 §2.4; optional for the page):
+     * `off`, `no_session`, `full`, `dev`, or null/"" when not known (no connection, a Core
+     * without `pc_status`). A wake waiting for the PC ends when it reports `full` or `no_session`.
+     */
+    @JavascriptInterface
+    fun setPcState(state: String?) {
+        if (!trusted()) return
+        val known = PcStatus.parse(state)
+        main.post { onPcState(known) }
+    }
+
+    /**
+     * "Bilgisayarı uyandır" from the page (T22.2; optional): the PC band's button while the
+     * PC is off, or the menu entry (manual, always offered). Starts the shell's own wake flow
+     * with the stored wake settings; the page passes nothing and gets nothing back.
+     */
+    @JavascriptInterface
+    fun wakePc() {
+        if (trusted()) main.post { startWakePc() }
     }
 
     @JavascriptInterface

@@ -158,6 +158,16 @@ export type AppInfo = {
    * "Adresler" button. The page passes nothing and gets nothing back.
    */
   openAddresses?: () => void;
+  /**
+   * Starts the shell's own "Bilgisayarı uyandır" flow with its stored wake settings (T22.2;
+   * Android shells that offer it); absent = no wake button. Nothing passed, nothing returned.
+   */
+  wakePc?: () => void;
+  /**
+   * Tells the shell the PC state from the Core's `pc` frame (T22.2): `off`, `no_session`,
+   * `full`, `dev`, or null when not known. A wake the shell runs ends when the PC is up.
+   */
+  reportPcState?: (state: "off" | "no_session" | "full" | "dev" | null) => void;
 };
 
 /** Storage keys used by the app (documented for the Android side). */

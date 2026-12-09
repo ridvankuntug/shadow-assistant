@@ -46,6 +46,10 @@ export interface ShadowAndroidBridge {
   openUpdates?(): void;
   /** Optional (newer shells): opens the shell's native "Adresler" dialog (no argument, no answer). */
   openAddresses?(): void;
+  /** Optional (T22.2): starts the shell's wake flow (no argument, no answer). */
+  wakePc?(): void;
+  /** Optional (T22.2): the PC state from the Core's `pc` frame; "" = not known. */
+  setPcState?(state: string): void;
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
@@ -260,6 +264,25 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
           openAddresses() {
             try {
               bridge.openAddresses?.();
+            } catch {
+              // ignore
+            }
+          },
+        }
+      : {}),
+    // T22.2: the wake button and the PC state only with a shell that offers both.
+    ...(typeof bridge.wakePc === "function" && typeof bridge.setPcState === "function"
+      ? {
+          wakePc() {
+            try {
+              bridge.wakePc?.();
+            } catch {
+              // ignore
+            }
+          },
+          reportPcState(state: "off" | "no_session" | "full" | "dev" | null) {
+            try {
+              bridge.setPcState?.(state ?? "");
             } catch {
               // ignore
             }

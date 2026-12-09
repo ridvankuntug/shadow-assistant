@@ -341,6 +341,65 @@ class WakeFlowTest {
         assertEquals(listOf(UrlConnectionWakeHttp.WAKE_TIMEOUT_MS), http.connectTimeouts)
     }
 
+    // --- T22.2: a wake offered from the Core's `pc` frame waits for the PC, not for /health ---
+
+    private val fromPc = WakeTarget(listOf("http://wake.test:8704/wake"), "t", emptyList(), waitForPc = true)
+
+    private fun startFromPc() {
+        http.wakeAnswers += answer(202)
+        assertTrue(flow.start(fromPc))
+        sched.advance(0)
+        assertTrue(flow.state is WakeState.Waking)
+    }
+
+    @Test
+    fun aPcReportOfUpEndsTheWaitAtOnceWithoutAskingHealth() {
+        flow.pcStateChanged(false)
+        startFromPc()
+        // The Core on the Pi would answer /health while the PC is off: it is never asked.
+        http.health = { coreUp }
+        sched.advance(WakeFlow.POLL_INTERVAL_MS * 3)
+        assertTrue(flow.state is WakeState.Waking)
+        assertEquals(0, http.healthCalls)
+        flow.pcStateChanged(false) // still off (or dev): keeps waiting
+        assertTrue(flow.state is WakeState.Waking)
+        flow.pcStateChanged(true)
+        assertEquals(WakeState.Done, flow.state)
+        assertEquals(0, http.healthCalls)
+    }
+
+    @Test
+    fun aPcAlreadyUpEndsTheWaitAtTheFirstPoll() {
+        flow.pcStateChanged(true)
+        startFromPc()
+        sched.advance(WakeFlow.POLL_INTERVAL_MS)
+        assertEquals(WakeState.Done, flow.state)
+    }
+
+    @Test
+    fun aPcThatNeverComesUpTimesOut() {
+        startFromPc()
+        sched.advance(WakeFlow.GIVE_UP_MS + WakeFlow.POLL_INTERVAL_MS)
+        assertEquals(WakeState.Stopped(WakeStop.TimedOut), flow.state)
+    }
+
+    @Test
+    fun aPcReportDoesNotEndAWaitForHealthNorAnIdleOrCancelledFlow() {
+        flow.pcStateChanged(true)
+        assertEquals(WakeState.Idle, flow.state)
+        pressWith(202) // target waits for /health only
+        flow.pcStateChanged(true)
+        assertTrue(flow.state is WakeState.Waking)
+        flow.cancel()
+        flow.pcStateChanged(true)
+        assertEquals(WakeState.Idle, flow.state)
+        // While sending (no 202 yet) a report changes nothing either.
+        http.wakeAnswers += answer(202)
+        assertTrue(flow.start(fromPc))
+        flow.pcStateChanged(true)
+        assertEquals(WakeState.Sending, flow.state)
+    }
+
     @Test
     fun anAnswerFromHomeIsFinal() {
         val both = WakeTarget(listOf("http://10.0.0.5:8704/wake", "https://wake.example.test:8443/wake"), "t", listOf("http://10.0.0.2:8700/health"))

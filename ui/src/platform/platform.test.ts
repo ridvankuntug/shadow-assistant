@@ -226,6 +226,24 @@ describe("Android adapter", () => {
     expect(old.app?.openAddresses).toBeUndefined();
   });
 
+  it("app.wakePc / reportPcState only with a shell that offers both; null goes as \"\" and nothing throws (T22.2)", () => {
+    const wakePc = vi.fn(() => {
+      throw new Error("ignored");
+    });
+    const setPcState = vi.fn();
+    const app = createAndroidAdapter({ ShadowAndroid: fakeBridge({ wakePc, setPcState }) }).app;
+    expect(() => app?.wakePc?.()).not.toThrow();
+    expect(wakePc).toHaveBeenCalledWith();
+    app?.reportPcState?.("off");
+    app?.reportPcState?.(null);
+    expect(setPcState.mock.calls).toEqual([["off"], [""]]);
+    // An older shell, or one with only half of the pair: no wake button.
+    expect(createAndroidAdapter({ ShadowAndroid: fakeBridge() }).app?.wakePc).toBeUndefined();
+    const half = createAndroidAdapter({ ShadowAndroid: fakeBridge({ wakePc }) }).app;
+    expect(half?.wakePc).toBeUndefined();
+    expect(half?.reportPcState).toBeUndefined();
+  });
+
   it("app: version from getInfo; the update screen only with a shell that offers openUpdates", () => {
     const info = () => JSON.stringify({ bridgeVersion: 1, appVersion: "0.1.57", appVersionCode: 57 });
     const openUpdates = vi.fn(() => {

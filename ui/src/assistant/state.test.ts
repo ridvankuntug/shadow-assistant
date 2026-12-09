@@ -14,6 +14,8 @@ import {
   memoryAvailable,
   namesAvailable,
   pcBand,
+  pcBandOffersWake,
+  pcStateForShell,
   reducer,
   rehearsalBand,
   devCoreBand,
@@ -903,6 +905,22 @@ describe("PC band (T13.4)", () => {
   it("the same state again keeps the state object", () => {
     const off = run([srv(welcome()), srv(pc("off"))]);
     expect(run([srv(pc("off", 9))], off)).toBe(off);
+  });
+
+  it("offers the wake button only for off, never in development mode (T22.2)", () => {
+    expect(pcBandOffersWake("off")).toBe(true);
+    expect(pcBandOffersWake("dev")).toBe(false);
+    expect(pcBandOffersWake("no_session")).toBe(false);
+    expect(pcBandOffersWake(null)).toBe(false);
+  });
+
+  it("tells the shell every known state, full included, and null when not known (T22.2)", () => {
+    expect(pcStateForShell(run([srv(welcome())]))).toBeNull();
+    expect(pcStateForShell(run([srv(welcome()), srv(pc("full"))]))).toBe("full");
+    expect(pcStateForShell(run([srv(welcome()), srv(pc("dev"))]))).toBe("dev");
+    expect(pcStateForShell(run([srv(welcome(["names"])), srv(pc("off"))]))).toBeNull();
+    const off = run([srv(welcome()), srv(pc("off"))]);
+    expect(pcStateForShell(run([{ type: "status", ev: { status: "reconnecting", attempt: 1 } }], off))).toBeNull();
   });
 });
 

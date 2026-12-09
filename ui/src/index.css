@@ -533,6 +533,12 @@ input:focus-visible {
   font-size: 13px;
   text-align: center;
 }
+.band-action {
+  margin-left: 8px;
+  min-height: 32px;
+  padding: 4px 12px;
+  font-size: 13px;
+}
 .band-info {
   background: var(--panel);
   border: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent);

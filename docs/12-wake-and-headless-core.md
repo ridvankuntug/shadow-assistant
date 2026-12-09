@@ -669,3 +669,9 @@ diagnosis in T23, updating this document to the current state in T24.
   address in use through `shadow.coreUrl` and is reloaded when it changes.
   Migration: a stored `wss://` Core address stays the away address; an old
   `http://` wake address moves to the home slot if private, else is dropped.
+- 2026-12-09: T45, the home wake address gets a 1.5 s connect timeout when
+  an away address follows (was the full 5 s, which held up the away address
+  when not at home); the read timeout and a single or last address keep 5 s.
+  T22.2: a wake started from the page (PC band for `off`, or the menu) waits
+  for the Core's `pc` frame instead of `/health` (docs/13 §2.4); the
+  "Çekirdeğe ulaşılamıyor" panel keeps its wake button.

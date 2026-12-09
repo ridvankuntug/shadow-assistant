@@ -26,6 +26,8 @@ import {
   pcPermissionsAvailable,
   pcPermissionsBadgeCount,
   pcBand,
+  pcBandOffersWake,
+  pcStateForShell,
   rehearsalBand,
   devCoreBand,
   devLinkDownBand,
@@ -67,6 +69,7 @@ import {
   PC_PERMISSIONS_TITLE,
   pcPermissionsUnseenText,
   PC_BAND_TEXT,
+  WAKE_PC_LABEL,
   REHEARSAL_BAND,
   DEV_CORE_BAND,
   DEV_LINK_DOWN_BAND,
@@ -134,6 +137,13 @@ export default function App({ adapter, controller }: Props) {
   useEffect(() => {
     controller.setVoiceReplies(voiceReplies);
   }, [controller, voiceReplies]);
+
+  // T22.2: the Android shell's wake flow follows the PC state (null = not known).
+  const reportPcState = adapter.app?.reportPcState;
+  const shellPcState = pcStateForShell(state);
+  useEffect(() => {
+    reportPcState?.(shellPcState);
+  }, [reportPcState, shellPcState]);
 
   useEffect(() => {
     controller.setVoice(voice);
@@ -310,6 +320,9 @@ export default function App({ adapter, controller }: Props) {
   // The shell's native "Adresler" dialog (Android shells that offer it): settings and the connect screen.
   const openAddresses = adapter.app?.openAddresses;
   const onOpenAddresses = openAddresses ? () => handOff(openAddresses) : undefined;
+  // The shell's "Bilgisayarı uyandır" (T22.2): suggested by the PC band while the PC is off,
+  // always in the menu (manual wake, also in development mode). Its panel covers the page.
+  const wakePc = adapter.app?.wakePc;
 
   const devCount = devBadgeCount(state);
   const unreadCount = notificationsBadgeCount(state);
@@ -435,6 +448,8 @@ export default function App({ adapter, controller }: Props) {
                 },
               },
               { id: "settings", label: "Ayarlar", onSelect: openSettings },
+              // Manual wake (T22.2): with a shell that offers it, whatever the PC state.
+              ...(wakePc ? [{ id: "wake", label: WAKE_PC_LABEL, onSelect: wakePc }] : []),
               // Development: only while something is open (also reachable from Ayarlar); its count joins the
               // "⋮" badge. A count only, never a notification or a sound.
               ...(devCount > 0
@@ -480,7 +495,16 @@ export default function App({ adapter, controller }: Props) {
         {/* Another X.Y than the Core (T12.3): informs only, the connection stays; a welcome without `version_base` removes it. */}
         {versionBaseBand(state) && <Band>{versionBaseBandText(controller.clientVersion, state.coreVersion)}</Band>}
         {/* The PC state (T13.4): off / no session / development mode; nothing in `full` or before the first `pc` frame. */}
-        {pcBandState && <Band>{PC_BAND_TEXT[pcBandState]}</Band>}
+        {pcBandState && (
+          <Band>
+            {PC_BAND_TEXT[pcBandState]}
+            {wakePc && pcBandOffersWake(pcBandState) && (
+              <button type="button" className="btn btn-ghost band-action" onClick={wakePc}>
+                {WAKE_PC_LABEL}
+              </button>
+            )}
+          </Band>
+        )}
         <Conversation messages={state.messages} />
 
         {notice && (

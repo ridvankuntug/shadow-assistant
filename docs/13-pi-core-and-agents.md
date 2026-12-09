@@ -468,6 +468,27 @@ socket on change. Android binds the wake panel to it (T22.2): the panel no
 longer depends on the Core being unreachable, because the Core on the Pi is
 always reachable. Clients ignore unknown `state` values (treated as `off`).
 
+**Built (T22.2, 2026-12-09).** The page tells the Android shell the state
+(bridge `setPcState`, docs/03; `""` when not known) and offers the wake:
+the PC band's **Bilgisayarı uyandır** button for `off` only, and a "⋮" menu
+entry of the same name in every state (manual wake; in `dev` only this one,
+P2). The shell runs its existing wake flow (docs/12 D2); a wake started from
+the page with a known state waits for `full` / `no_session` (`dev` is not
+"up": the Pi cannot tell whether the PC is on) and asks no `/health`,
+because the Core on the Pi answers it while the PC is off. Without a known
+state (a Core without `pc_status`, e.g. the PC Core before T23.2) it waits
+for the Core's `/health` as before. The native "Çekirdeğe ulaşılamıyor"
+panel keeps its wake button as the manual path:
+
+- *Before the move (T23.2), phone on the PC Core:* PC off -> the page cannot
+  connect -> "Çekirdeğe ulaşılamıyor" with **Bilgisayarı uyandır**, exactly
+  as before (the probe still counts only a real Core `/health`; a proxy's
+  502 is "unreachable"). No `pc` frame, so no band button.
+- *After the move, phone on the Pi Core:* the page stays connected; the band
+  says "Bilgisayar kapalı" with the button, the wake panel covers the page
+  until the PC's service is back on the Pi. "Çekirdeğe ulaşılamıyor" now
+  means the Pi or the network is down; its wake button stays (manual).
+
 **docs/12 Q5, new form.** Q5 asked whether the phone should tell "PC on but Core
 down" from "PC off" (default: no, one timeout message). With the Core on the Pi
 the question changes: the Core is up, and the phone learns the PC state from the
@@ -2076,3 +2097,9 @@ that uses it.
   tray answers `unsupported` get no tool (Group F). A replacing agent (4409)
   already interrupted open requests (T13.1/T14). Not run against the real PC
   yet (T62.2).
+- 2026-12-09: T22.2 built (2.4 "Built (T22.2)"): bridge `wakePc` /
+  `setPcState` (docs/03), band button for `off`, menu entry always; the
+  shell's wake ends on the `pc` frame. T22.3: no network security config
+  change for the move (the Pi's home address passes the same private-IPv4
+  gate; the away name stays TLS with system CAs); the "Yerel ağ izni" text
+  now gives the home addresses as the reason, not Tailscale (T46).
