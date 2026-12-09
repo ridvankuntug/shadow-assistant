@@ -214,7 +214,9 @@ token) and checks hello -> welcome, ping -> pong, `agent_bye`, a wrong token
   wrote). Never a delete under `dev/` or for a root whose listing failed (an
   `error` such as `mirror_root_unavailable`, an unreadable listing, one naming
   another root or with an entry whose `path` cannot be read skips the root,
-  logged once per new code). A chunk with another `sha256`/size than the listing (the file changed)
+  logged once per new code; a tray `mirror_scan` the schema refuses, as sent
+  for a root that is off on the tray, skips the root too and warns once per
+  reason, then at debug level, with a reminder warning hourly). A chunk with another `sha256`/size than the listing (the file changed)
   drops the file for this round; `ok:false` from the tray leaves it for the
   next round. 30 s per Core answer, 60 s per tray answer (the pipe write
   included); a timeout, a drop of the channel, the development switch going on

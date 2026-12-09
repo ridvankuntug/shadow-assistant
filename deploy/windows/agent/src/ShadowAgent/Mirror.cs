@@ -50,10 +50,11 @@ public interface IMirrorCore
 /// <summary>
 /// One answer of the tray: <see cref="Reply"/> is <see cref="PipeMirrorScan"/> or
 /// <see cref="PipeMirrorAck"/> (null for a non-final put, which has no answer);
-/// <see cref="Invalid"/>: the tray answered with a message that failed the schema;
+/// <see cref="Invalid"/>: the tray answered with a message that failed the schema
+/// (<see cref="InvalidReason"/> says why, as the pipe schema check put it);
 /// <see cref="Lost"/>: the tray left or did not answer in time (the round is abandoned).
 /// </summary>
-public readonly record struct MirrorTrayResult(PipeMessage? Reply, string? Lost, bool Invalid = false)
+public readonly record struct MirrorTrayResult(PipeMessage? Reply, string? Lost, bool Invalid = false, string? InvalidReason = null)
 {
     public static MirrorTrayResult Gone(string why) => new(null, why);
 }
@@ -178,6 +179,15 @@ public sealed class MirrorSync
     // Last error code per root, so an unavailable root (daily without SHADOW_ASSISTANT_DIR) is
     // logged once as a warning, not every minute. Only touched by the round.
     private readonly Dictionary<MirrorRoot, string> _rootProblem = [];
+    // Per root: why the tray's last mirror_scan was unreadable, and when (monotonic timestamp)
+    // that was last warned about. A root that is off on the tray is answered with a scan the
+    // schema refuses, every round (docs/13 §3.2, T16.3): one warning, then debug until the
+    // reason changes or the scan is readable again, plus a reminder every UnreadableScanReminder.
+    // Only touched by the round.
+    private readonly Dictionary<MirrorRoot, (string Reason, long WarnedAt)> _unreadableScan = [];
+
+    /// <summary>How often an unchanged unreadable <c>mirror_scan</c> of a root is warned about again.</summary>
+    internal static readonly TimeSpan UnreadableScanReminder = TimeSpan.FromHours(1);
 
     public MirrorSync(MirrorOptions opts, Func<IMirrorCore?> core, Func<IMirrorTray?> tray, TimeProvider time, ILogger log)
     {
@@ -309,10 +319,11 @@ public sealed class MirrorSync
         if (Lost(scanResult.Lost, stats)) return Outcome.Abandon;
         if (scanResult.Reply is not PipeMirrorScan scan)
         {
-            _log.LogWarning("mirror {Root}: the tray's mirror_scan was unreadable; root skipped this round", wire);
+            UnreadableScan(root, wire, scanResult.InvalidReason ?? "no readable answer");
             stats.SkippedRoots.Add(wire);
             return Outcome.Skipped;
         }
+        if (_unreadableScan.Remove(root)) _log.LogInformation("mirror {Root}: the tray's mirror_scan is readable again", wire);
         // 2. The Pi's listing. Anything but a readable list of this very root skips the root: no
         // fetch, no delete (another root's list would make every file of this one look gone).
         if (!Live(core, tray, ct)) return Outcome.Abandon;
@@ -347,6 +358,24 @@ public sealed class MirrorSync
         if (lost is null) return false;
         stats.Lost ??= lost;
         return true;
+    }
+
+    /// <summary>
+    /// The tray's scan of a root was unreadable: a warning when the reason is new or
+    /// <see cref="UnreadableScanReminder"/> has passed since the last warning, debug otherwise.
+    /// </summary>
+    private void UnreadableScan(MirrorRoot root, string wire, string reason)
+    {
+        var now = _time.GetTimestamp();
+        var known = _unreadableScan.TryGetValue(root, out var last) && last.Reason == reason;
+        if (known && _time.GetElapsedTime(last.WarnedAt, now) < UnreadableScanReminder)
+        {
+            _log.LogDebug("mirror {Root}: the tray's mirror_scan was unreadable ({Reason}); root skipped this round", wire, reason);
+            return;
+        }
+        _unreadableScan[root] = (reason, now);
+        _log.LogWarning("mirror {Root}: the tray's mirror_scan was unreadable ({Reason}){Still}; root skipped until it is readable, warned again on a new reason or after {Minutes:0} min",
+            wire, reason, known ? ", still" : "", UnreadableScanReminder.TotalMinutes);
     }
 
     /// <summary>A root's listing failed: a warning when the reason is new, quiet while it stays the same.</summary>

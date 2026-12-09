@@ -287,9 +287,16 @@ public sealed class TrayHub
                     _log.LogWarning("tray message of unknown type {Type} dropped", parsed.Type);
                     continue;
                 case PipeParseKind.Invalid:
-                    _log.LogWarning("invalid tray message dropped ({Type}: {Reason})", parsed.Type ?? "-", parsed.Reason);
                     // An unreadable answer to the awaited mirror request ends that request at once.
-                    if (parsed.Type is PipeMirrorScan.TypeName or PipeMirrorAck.TypeName) FailMirrorInvalid(peer, parsed.Type);
+                    if (parsed.Type == PipeMirrorScan.TypeName && FailMirrorInvalid(peer, parsed.Type, parsed.Reason))
+                    {
+                        // The mirror round reports it (MirrorSync: one warning per root and reason,
+                        // not every round; a root that is off on the tray answers so, docs/13 §3.2).
+                        _log.LogDebug("invalid tray message dropped ({Type}: {Reason})", parsed.Type, parsed.Reason);
+                        continue;
+                    }
+                    _log.LogWarning("invalid tray message dropped ({Type}: {Reason})", parsed.Type ?? "-", parsed.Reason);
+                    if (parsed.Type is PipeMirrorAck.TypeName) FailMirrorInvalid(peer, parsed.Type, parsed.Reason);
                     continue;
             }
             switch (parsed.Message)
@@ -530,21 +537,28 @@ public sealed class TrayHub
         else _log.LogWarning("tray message {Type} answers no open mirror request; dropped", message.Type);
     }
 
-    private void FailMirrorInvalid(Peer peer, string type)
+    /// <summary>
+    /// Ends the awaited mirror request of <paramref name="type"/>'s kind with an unreadable answer.
+    /// True when the message was accounted for (it ended the awaited request, or it was the late
+    /// answer of an abandoned one); false when no request of its kind was due.
+    /// </summary>
+    private bool FailMirrorInvalid(Peer peer, string type, string? reason)
     {
         MirrorExpect? expect;
+        bool stale;
         lock (peer)
         {
             // Which root or path the unreadable answer named is unknown. A stale answer of its kind
             // still due is taken to be this one; else it ends the awaited request of its kind.
-            var stale = peer.MirrorStale is { } old && OfKind(old, type);
+            stale = peer.MirrorStale is { } old && OfKind(old, type);
             peer.MirrorStale = null;
             expect = !stale && peer.Mirror is { } m && OfKind(m, type) ? m : null;
             if (expect is not null) peer.Mirror = null;
         }
 
         static bool OfKind(MirrorExpect m, string type) => (m.Path is null) == (type == PipeMirrorScan.TypeName);
-        expect?.Result.TrySetResult(new MirrorTrayResult(null, null, Invalid: true));
+        expect?.Result.TrySetResult(new MirrorTrayResult(null, null, Invalid: true, InvalidReason: reason));
+        return stale || expect is not null;
     }
 
     /// <summary>
