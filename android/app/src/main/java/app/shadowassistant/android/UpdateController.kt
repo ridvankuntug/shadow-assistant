@@ -37,6 +37,9 @@ class UpdateController(
     /** What the page shows: [view], or no screen while it is hidden. */
     val screen: UpdateView get() = if (hidden) UpdateView.Idle else view
 
+    /** What MainActivity saves across recreation ([UpdateFlow.saved]). */
+    val saved: UpdateFlow.Saved get() = UpdateFlow.saved(view, hidden)
+
     private var available: Updater.Check.Available? = null
     private var waitingForInstallAccess = false
     private var released = false
@@ -60,6 +63,16 @@ class UpdateController(
             show(view)
             return
         }
+        startCheck()
+    }
+
+    /**
+     * After recreation with the screen hidden over a running step ([UpdateFlow.Saved.HIDDEN]):
+     * a new check, hidden like the old step; its result (or a failure) opens the screen.
+     */
+    fun reopenHidden() {
+        if (view.running) return
+        hidden = true
         startCheck()
     }
 

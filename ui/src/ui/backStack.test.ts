@@ -124,7 +124,16 @@ describe("host Back", () => {
     stack.push(close);
     press();
     expect(close).not.toHaveBeenCalled();
-    expect(reports).toEqual([false]);
+    expect(reports).toEqual([false, false]);
+  });
+
+  it("reports no layers on disconnect, so the host does not keep a stale true", () => {
+    const stack = createBackStack();
+    const { host, reports } = fakeHost();
+    stack.push(() => {});
+    const disconnect = connectHostBack(stack, host);
+    disconnect();
+    expect(reports).toEqual([true, false]);
   });
 });
 

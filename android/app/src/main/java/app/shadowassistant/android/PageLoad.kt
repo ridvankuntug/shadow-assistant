@@ -23,6 +23,8 @@ class PageLoad {
      * Counts the shell's loads ([reset]): a Core check started for an earlier load compares it
      * and drops its result (the page it was for is gone).
      */
+    // Volatile: the bridge reads it on its own thread to tag the page's Back report (T64.7).
+    @Volatile
     var generation = 0
         private set
 

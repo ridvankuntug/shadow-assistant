@@ -102,6 +102,27 @@ object UpdateFlow {
      */
     fun showsAgain(next: UpdateView): Boolean = !next.running
 
+    /** What MainActivity saves about the screen across recreation (no install result to save). */
+    enum class Saved {
+        NONE,
+
+        /** Shown: the new instance opens it again ([UpdateIntents.Launch.REOPEN]). */
+        OPEN,
+
+        /**
+         * Hidden while its step runs ([Close.HIDE]): the new instance runs the step again hidden
+         * ([UpdateIntents.Launch.REOPEN_HIDDEN]), so its result or failure still opens the screen
+         * (the old instance's step reports to a released controller and is dropped).
+         */
+        HIDDEN,
+    }
+
+    fun saved(view: UpdateView, hidden: Boolean): Saved = when {
+        view == UpdateView.Idle -> Saved.NONE
+        hidden && view.running -> Saved.HIDDEN
+        else -> Saved.OPEN
+    }
+
     /** A terminal install result (anything but PENDING_USER_ACTION). */
     fun installResult(status: Int): UpdateView = when (status) {
         PackageInstaller.STATUS_SUCCESS -> UpdateView.Done
@@ -186,6 +207,9 @@ object UpdateIntents {
         /** Recreated while the screen was open without a result: open it again (a new check, as the old screen did). */
         REOPEN,
 
+        /** Recreated while the screen was hidden over a running step: run it again, still hidden. */
+        REOPEN_HIDDEN,
+
         /** Handle the launch intent's install result. */
         STATUS,
 
@@ -203,9 +227,17 @@ object UpdateIntents {
      * task without saved state (API 29/30 Back, package update, reboot) delivers it again, already
      * handled: no new check, and no confirmation of a finished session.
      */
-    fun launch(restored: Boolean, savedStatus: Boolean, savedOpen: Boolean, fromHistory: Boolean, route: Route): Launch = when {
+    fun launch(
+        restored: Boolean,
+        savedStatus: Boolean,
+        savedOpen: Boolean,
+        fromHistory: Boolean,
+        route: Route,
+        savedHidden: Boolean = false,
+    ): Launch = when {
         savedStatus -> Launch.REDRAW_STATUS
         savedOpen -> Launch.REOPEN
+        savedHidden -> Launch.REOPEN_HIDDEN
         restored -> Launch.NONE
         fromHistory -> Launch.NONE
         route == Route.STATUS -> Launch.STATUS

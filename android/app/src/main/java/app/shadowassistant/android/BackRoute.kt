@@ -26,6 +26,14 @@ object BackRoute {
         else -> Target.SYSTEM
     }
 
+    /**
+     * Whether a page's `setBackLayers` report, tagged with the shell's load ([PageLoad.generation])
+     * when the page sent it, still belongs to the current load. A report from the previous page
+     * that reaches the main thread after `loadUi` reset the state is dropped: it would otherwise
+     * leave a stale `true` and send Back to a page that has no layer.
+     */
+    fun currentReport(reportGeneration: Int, currentGeneration: Int): Boolean = reportGeneration == currentGeneration
+
     fun intercepts(panel: Panel, pageLoaded: Boolean, trusted: Boolean, pageLayers: Boolean): Boolean =
         target(panel, pageLoaded, trusted, pageLayers) != Target.SYSTEM
 }

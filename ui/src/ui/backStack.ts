@@ -90,7 +90,8 @@ export type HostBack = {
 /**
  * Connects the stack to the host: reports the current state and each change, and closes the
  * top layer on the host's Back. A Back that finds nothing open (the page closed its last layer
- * and the report is still on its way) does nothing. Returns the disconnect function.
+ * and the report is still on its way) does nothing. Returns the disconnect function, which also
+ * reports "no layers" to the host.
  */
 export function connectHostBack(stack: BackStack, host: HostBack): () => void {
   host.report(stack.has());
@@ -101,6 +102,9 @@ export function connectHostBack(stack: BackStack, host: HostBack): () => void {
   return () => {
     offState();
     offBack();
+    // The page is going away (or the host changes): the host must not keep a stale "has layers"
+    // and swallow its Back for a page that no longer answers.
+    host.report(false);
   };
 }
 

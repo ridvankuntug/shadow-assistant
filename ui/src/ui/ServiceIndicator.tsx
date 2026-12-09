@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useBackLayer } from "./backLayer.ts";
 import type { ServiceHealth } from "../protocol/types.ts";
 import { formatTime } from "./strings.ts";
 import { issuesSummary, serviceIssues, serviceLabel, serviceReason } from "./serviceHealth.ts";
@@ -10,6 +11,8 @@ import { issuesSummary, serviceIssues, serviceLabel, serviceReason } from "./ser
 export function ServiceIndicator({ services }: { services: readonly ServiceHealth[] }) {
   const issues = serviceIssues(services);
   const [open, setOpen] = useState(false);
+  // Back / Escape (T64.7) closes the open list like a second tap on the button.
+  useBackLayer(open, () => setOpen(false));
 
   if (!issues) {
     // Everything recovered: close the list so it does not pop up again with

@@ -47,8 +47,10 @@ class ShadowBridge(
     private val installUpdate: () -> Unit,
     private val openInstallAccess: () -> Unit,
     private val closeUpdate: () -> Unit,
-    // T64.7, Back; named unlike the bridge methods (see postNotify above).
-    private val onBackLayers: (Boolean) -> Unit,
+    // T64.7, Back; named unlike the bridge methods (see postNotify above). [pageGeneration] is read
+    // on the calling (JavaBridge) thread, [onBackLayers] gets it back on the main thread.
+    private val pageGeneration: () -> Int,
+    private val onBackLayers: (Boolean, Int) -> Unit,
 ) {
     @JavascriptInterface
     fun getInfo(): String = if (trusted()) info else "{}"
@@ -235,10 +237,16 @@ class ShadowBridge(
      * while it is true the shell's Back goes to the page as the event `back` ([BridgeJs.BACK]),
      * otherwise Android's own Back stays (with its predictive animation). Sent on each change, and
      * once when the page starts (so a value left from an earlier page is replaced).
+     *
+     * Tagged with the shell's load ([PageLoad.generation]) at the call: a report from the previous
+     * page that is still in the main queue when `loadUi` reset the state is dropped there
+     * ([BackRoute.currentReport]), not applied to the new page.
      */
     @JavascriptInterface
     fun setBackLayers(hasLayers: Boolean) {
-        if (trusted()) main.post { onBackLayers(hasLayers) }
+        if (!trusted()) return
+        val generation = pageGeneration()
+        main.post { onBackLayers(hasLayers, generation) }
     }
 
     @JavascriptInterface

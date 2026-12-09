@@ -44,6 +44,12 @@ class BackRouteTest {
     }
 
     @Test
+    fun `a Back report from an earlier load is dropped`() {
+        assertTrue(BackRoute.currentReport(reportGeneration = 3, currentGeneration = 3))
+        assertFalse(BackRoute.currentReport(reportGeneration = 2, currentGeneration = 3))
+    }
+
+    @Test
     fun `the fallback panel without a page keeps Android's Back`() {
         assertEquals(Target.SYSTEM, target(panel = Panel.FALLBACK))
         assertEquals(Target.SYSTEM, target(panel = Panel.FALLBACK, pageLayers = true))

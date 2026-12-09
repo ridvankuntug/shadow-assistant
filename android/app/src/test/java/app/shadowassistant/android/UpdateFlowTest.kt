@@ -238,4 +238,22 @@ class UpdateFlowTest {
         assertFalse(install.has("retry"))
         assertEquals("BridgeJs.UPDATE_STATE", "updateState", BridgeJs.UPDATE_STATE)
     }
+
+    @Test
+    fun `a screen hidden over a running step is saved as hidden and reopened hidden`() {
+        assertEquals(UpdateFlow.Saved.NONE, UpdateFlow.saved(UpdateView.Idle, hidden = false))
+        assertEquals(UpdateFlow.Saved.OPEN, UpdateFlow.saved(UpdateView.Checking, hidden = false))
+        assertEquals(UpdateFlow.Saved.OPEN, UpdateFlow.saved(UpdateView.Done, hidden = false))
+        assertEquals(UpdateFlow.Saved.HIDDEN, UpdateFlow.saved(UpdateView.Checking, hidden = true))
+        assertEquals(UpdateFlow.Saved.HIDDEN, UpdateFlow.saved(UpdateView.Downloading(40), hidden = true))
+        assertEquals(
+            UpdateIntents.Launch.REOPEN_HIDDEN,
+            UpdateIntents.launch(true, false, false, false, UpdateIntents.Route.NONE, savedHidden = true),
+        )
+        // A saved install result still wins.
+        assertEquals(
+            UpdateIntents.Launch.REDRAW_STATUS,
+            UpdateIntents.launch(true, true, false, false, UpdateIntents.Route.NONE, savedHidden = true),
+        )
+    }
 }

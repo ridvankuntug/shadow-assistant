@@ -234,10 +234,12 @@ class MainActivity : Activity() {
             savedOpen = saved?.getBoolean(KEY_UPDATE_OPEN) == true,
             fromHistory = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0,
             route = UpdateIntents.route(intent?.action, intent?.component?.className),
+            savedHidden = saved?.getBoolean(KEY_UPDATE_HIDDEN) == true,
         )
         when (launch) {
             UpdateIntents.Launch.REDRAW_STATUS -> savedStatus?.let { update.handleStatus(it, redraw = true) }
             UpdateIntents.Launch.REOPEN, UpdateIntents.Launch.SHOW -> update.open()
+            UpdateIntents.Launch.REOPEN_HIDDEN -> update.reopenHidden()
             UpdateIntents.Launch.STATUS -> update.handleStatus(intent)
             UpdateIntents.Launch.NONE -> Unit
         }
@@ -266,9 +268,14 @@ class MainActivity : Activity() {
         val status = update.lastStatus
         if (status != null) {
             outState.putParcelable(KEY_UPDATE_STATUS, status)
-        } else if (update.screen != UpdateView.Idle) {
-            // A screen hidden while its step runs (T64.7) is not opened again by the new instance.
-            outState.putBoolean(KEY_UPDATE_OPEN, true)
+        } else {
+            when (update.saved) {
+                UpdateFlow.Saved.OPEN -> outState.putBoolean(KEY_UPDATE_OPEN, true)
+                // Hidden over a running step (T64.7): the new instance runs it again, still hidden,
+                // so its result or failure opens the screen there.
+                UpdateFlow.Saved.HIDDEN -> outState.putBoolean(KEY_UPDATE_HIDDEN, true)
+                UpdateFlow.Saved.NONE -> Unit
+            }
         }
     }
 
@@ -519,9 +526,12 @@ class MainActivity : Activity() {
             installUpdate = { if (!destroyed) update.install() },
             openInstallAccess = { if (!destroyed) update.openInstallSettings() },
             closeUpdate = { if (!destroyed) update.cancel() },
-            onBackLayers = { hasLayers ->
-                pageBackLayers = hasLayers
-                syncBackCallback()
+            pageGeneration = { pageLoad.generation },
+            onBackLayers = { hasLayers, generation ->
+                if (BackRoute.currentReport(generation, pageLoad.generation)) {
+                    pageBackLayers = hasLayers
+                    syncBackCallback()
+                }
             },
         )
         // Injected before the first load so selectAdapter() finds it (docs/03 §2).
@@ -988,5 +998,6 @@ class MainActivity : Activity() {
         const val FLAG_CASE_BATTERY_ASKED = "caseBatteryPermissionAsked"
         const val KEY_UPDATE_STATUS = "updateStatus"
         const val KEY_UPDATE_OPEN = "updateOpen"
+        const val KEY_UPDATE_HIDDEN = "updateHidden"
     }
 }
