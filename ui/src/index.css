@@ -509,16 +509,18 @@ input:focus-visible {
   color: var(--danger);
 }
 
+/* Error boxes (.notice, .form-error) share the kit message's look (kit.css .kit-message, T64.4). */
 .notice {
-  margin: 6px 12px;
-  padding: 8px 8px 8px 14px;
+  margin: var(--space-sm) var(--space-md);
+  padding: var(--space-sm) var(--space-sm) var(--space-sm) var(--space-md);
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-sm);
   border-radius: var(--radius);
   background: color-mix(in srgb, var(--danger) 14%, var(--panel-solid));
   border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
-  font-size: 14px;
+  font-size: var(--font-md);
+  line-height: 1.4;
 }
 /* An address or a long word in the text wraps; the button keeps its size (T64.3). */
 .notice p {
@@ -926,11 +928,13 @@ input {
 }
 .form-error {
   margin: 0;
-  padding: 8px 12px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--danger) 14%, var(--panel-solid));
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
   color: var(--text);
-  font-size: 14px;
+  font-size: var(--font-md);
+  line-height: 1.4;
   overflow-wrap: anywhere;
 }
 
