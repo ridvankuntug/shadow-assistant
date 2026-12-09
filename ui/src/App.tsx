@@ -45,6 +45,8 @@ import { Composer } from "./ui/Composer.tsx";
 import { ConnectScreen } from "./ui/ConnectScreen.tsx";
 import { CoreScreenHost } from "./ui/CoreScreen.tsx";
 import { coreScreenView, watchCoreCheck, type CoreScreenAction } from "./ui/coreScreen.ts";
+import { UpdateScreenHost } from "./ui/UpdateScreen.tsx";
+import { runUpdateAction, updateScreenView, watchUpdate, type UpdateAction } from "./ui/updateScreen.ts";
 import { defaultCoreUrl, trayCoreUrl } from "./ui/coreAddress.ts";
 import { Conversation } from "./ui/Conversation.tsx";
 import { DevPanel } from "./ui/DevPanel.tsx";
@@ -360,6 +362,21 @@ export default function App({ adapter, controller }: Props) {
     else setShellCore(null);
   };
 
+  // The shell's update screen (T64.6, Android only): opened by the launcher shortcut, the version
+  // panel or an install result; the shell runs the flow and sends each state.
+  const updateFlow = adapter.app?.update;
+  const [shellUpdate, setShellUpdate] = useState(() => updateFlow?.current() ?? null);
+  useEffect(() => (updateFlow ? watchUpdate(updateFlow, setShellUpdate) : undefined), [updateFlow]);
+  const updateView = shellUpdate && updateScreenView(shellUpdate);
+  const updateOpen = updateView !== null;
+  // Like leaving for the old update screen: nothing keeps listening or speaking behind it.
+  useEffect(() => {
+    if (updateOpen) controller.leaveForOtherApp();
+  }, [updateOpen, controller]);
+  const onUpdateAction = (id: UpdateAction) => {
+    if (updateFlow && shellUpdate) runUpdateAction(updateFlow, shellUpdate, id);
+  };
+
   const status = state.connection.status;
   const unauthorized = status === "unauthorized";
   const connectScreen = !coreUrl || !token || unauthorized || panel === "connect";
@@ -370,7 +387,7 @@ export default function App({ adapter, controller }: Props) {
   const [outage, setOutage] = useState(NO_OUTAGE);
   const outageNow = nextOutage(outage, status);
   if (outageNow !== outage) setOutage(outageNow);
-  const connMessage = outageMessageVisible(outageNow, connectScreen || coreView !== null)
+  const connMessage = outageMessageVisible(outageNow, connectScreen || coreView !== null || updateOpen)
     ? connectionMessage({
         connectedOnce: state.connectedOnce,
         coreUrl,
@@ -395,10 +412,13 @@ export default function App({ adapter, controller }: Props) {
 
   // Over everything, the connection screen too, as the native panel covered the whole page; the
   // page stays mounted underneath (CoreScreenHost), so the connection form keeps what was typed.
+  // The update screen goes over that too (an update may be what fixes the connection).
   const withCoreScreen = (page: ReactNode) => (
-    <CoreScreenHost view={coreView} onAction={onCoreAction}>
-      {page}
-    </CoreScreenHost>
+    <UpdateScreenHost view={updateView} screenKey={shellUpdate?.state ?? "idle"} onAction={onUpdateAction}>
+      <CoreScreenHost view={coreView} onAction={onCoreAction}>
+        {page}
+      </CoreScreenHost>
+    </UpdateScreenHost>
   );
 
   if (connectScreen) {

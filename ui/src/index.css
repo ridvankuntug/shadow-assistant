@@ -850,6 +850,17 @@ input {
   gap: var(--space-sm);
   margin-top: var(--space-lg);
 }
+/* The update screen (T64.6) over the Core screen, too: an update can be needed while the Core is down. */
+.update-screen-overlay {
+  z-index: 80;
+}
+.update-progress {
+  display: block;
+  width: 100%;
+  height: var(--space-sm);
+  margin-top: var(--space-lg);
+  accent-color: var(--interface);
+}
 .connect-lead {
   margin: 0 0 8px;
   color: var(--muted);

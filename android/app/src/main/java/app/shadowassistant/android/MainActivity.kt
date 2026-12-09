@@ -89,6 +89,7 @@ class MainActivity : Activity() {
     private lateinit var wakeScheduler: ExecutorWakeScheduler
     private lateinit var wake: WakeFlow
     private lateinit var wakeDialog: WakeDialog
+    private lateinit var update: UpdateController
 
     /**
      * The last "Core unreachable" result while the page shows its screen (event `coreStatus`,
@@ -188,6 +189,9 @@ class MainActivity : Activity() {
             checkCore()
         }
 
+        // The update screen (T64.6): drawn by the page; its state waits until the page has loaded.
+        update = UpdateController(this, main) { sendUpdateState() }
+
         configureWebView()
 
         val askNotify = flags.get(FLAG_NOTIFY_ASKED) == null
@@ -206,6 +210,60 @@ class MainActivity : Activity() {
         uiDeferred = localNetworkMissing()
         if (startup.isNotEmpty()) requestPermissions(startup.toTypedArray(), REQ_STARTUP)
         loadUi()
+        startUpdateScreen(savedInstanceState)
+    }
+
+    /**
+     * The update screen at start (T64.6): the shortcut's request or an install result that came
+     * with the launch (also after process death), or, after recreation, the screen as it was.
+     */
+    private fun startUpdateScreen(saved: Bundle?) {
+        val savedStatus = saved?.let(::savedUpdateStatus)
+        val launch = UpdateIntents.launch(
+            restored = saved != null,
+            savedStatus = savedStatus != null,
+            savedOpen = saved?.getBoolean(KEY_UPDATE_OPEN) == true,
+            route = UpdateIntents.route(intent?.action, intent?.component?.className),
+        )
+        when (launch) {
+            UpdateIntents.Launch.REDRAW_STATUS -> savedStatus?.let { update.handleStatus(it, redraw = true) }
+            UpdateIntents.Launch.REOPEN, UpdateIntents.Launch.SHOW -> update.open()
+            UpdateIntents.Launch.STATUS -> update.handleStatus(intent)
+            UpdateIntents.Launch.NONE -> Unit
+        }
+    }
+
+    private fun savedUpdateStatus(state: Bundle): Intent? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            state.getParcelable(KEY_UPDATE_STATUS, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            state.getParcelable(KEY_UPDATE_STATUS)
+        }
+
+    /** The shortcut (through [UpdateShortcutActivity]) or an install result while this runs (T64.6). */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        when (UpdateIntents.route(intent.action, intent.component?.className)) {
+            UpdateIntents.Route.SHOW -> update.open()
+            UpdateIntents.Route.STATUS -> update.handleStatus(intent)
+            UpdateIntents.Route.NONE -> Unit
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val status = update.lastStatus
+        if (status != null) {
+            outState.putParcelable(KEY_UPDATE_STATUS, status)
+        } else if (update.view != UpdateView.Idle) {
+            outState.putBoolean(KEY_UPDATE_OPEN, true)
+        }
+    }
+
+    /** The update screen's state to the page, once it can draw (again on each new page). */
+    private fun sendUpdateState() {
+        if (pageLoad.loaded) sendEvent(BridgeJs.UPDATE_STATE, BridgeJs.updateState(update.view))
     }
 
     private fun localNetworkGranted(): Boolean =
@@ -298,7 +356,12 @@ class MainActivity : Activity() {
                 // After a main frame error the native panel stays (no page to draw the Core screens),
                 // whatever order the WebView reported the error in ([PageLoad]).
                 val usable = pageLoad.finished(UiOrigin.isTrustedUrl(url))
-                if (usable && shownError != ErrorKind.MISSING_UI && shownError != ErrorKind.LOAD_FAILED) checkCore()
+                if (usable && shownError != ErrorKind.MISSING_UI && shownError != ErrorKind.LOAD_FAILED) {
+                    // A new page knows no update screen: an open one (also a request that came
+                    // before the page loaded, e.g. the shortcut on a cold start) is sent again.
+                    if (update.view != UpdateView.Idle) sendUpdateState()
+                    checkCore()
+                }
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceErrorCompat) {
@@ -357,7 +420,7 @@ class MainActivity : Activity() {
             // Leaving pauses this activity: onPause stops playback/speech and cuts a running recording.
             // Nothing started (T16.3): tell the page, which shows a short hint.
             launchGemini = { if (!destroyed && !gemini.open()) sendEvent(BridgeJs.GEMINI_FAILED, JSONObject()) },
-            launchUpdates = { if (!destroyed) openUpdateScreen() },
+            launchUpdates = { if (!destroyed) update.open() },
             showAddresses = { if (!destroyed) wakeDialog.show() },
             onPcState = { state ->
                 pcState = state
@@ -368,6 +431,10 @@ class MainActivity : Activity() {
             // Settings → Permissions; onResume re-checks when the user comes back.
             showAppSettings = { if (!destroyed) openAppSettings() },
             startWakeCore = ::onWakePressed,
+            checkUpdate = { if (!destroyed) update.open() },
+            installUpdate = { if (!destroyed) update.install() },
+            openInstallAccess = { if (!destroyed) update.openInstallSettings() },
+            closeUpdate = { if (!destroyed) update.cancel() },
         )
         // Injected before the first load so selectAdapter() finds it (docs/03 §2).
         webView.addJavascriptInterface(bridge, "ShadowAndroid")
@@ -727,22 +794,6 @@ class MainActivity : Activity() {
         main.post { if (!destroyed) webView.evaluateJavascript(js, null) }
     }
 
-    /**
-     * The update screen (T16.2), started like the launcher shortcut starts it: in its own task
-     * (UpdateActivity's affinity, where the install-status PendingIntent also lands) and fresh,
-     * so it always begins with a new check.
-     */
-    private fun openUpdateScreen() {
-        try {
-            startActivity(
-                Intent(this, UpdateActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
-            )
-        } catch (e: ActivityNotFoundException) {
-            Log.w(TAG, "Update screen did not start", e)
-        }
-    }
-
     private fun sendEvent(name: String, payload: JSONObject) {
         if (destroyed) return
         webView.evaluateJavascript(BridgeJs.eventScript(name, payload), null)
@@ -792,6 +843,8 @@ class MainActivity : Activity() {
         // otherwise, so the resume after the permission dialog cannot ask again in a loop.
         resumeDeferredUi(explain = false)
         checkCore()
+        // Back from "install unknown apps" with access granted: the update continues.
+        update.onResume()
         // Opening the app (also a return from Settings or a permission dialog): send the provider's
         // current value, catching up on a missed broadcast. No-op without the permission; REPLACE keeps one job.
         CaseBatterySync.syncIfAllowed(this)
@@ -819,6 +872,7 @@ class MainActivity : Activity() {
         wake.cancel()
         wakeScheduler.shutdown()
         wakeDialog.dismiss()
+        update.release()
         focus.releaseAll()
         webView.removeJavascriptInterface("ShadowAndroid")
         webView.destroy()
@@ -832,5 +886,7 @@ class MainActivity : Activity() {
         const val REQ_LOCAL_NETWORK = 3
         const val FLAG_NOTIFY_ASKED = "notifyPermissionAsked"
         const val FLAG_CASE_BATTERY_ASKED = "caseBatteryPermissionAsked"
+        const val KEY_UPDATE_STATUS = "updateStatus"
+        const val KEY_UPDATE_OPEN = "updateOpen"
     }
 }

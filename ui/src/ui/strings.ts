@@ -2,6 +2,7 @@
 import type { Notice, Phase } from "../assistant/state.ts";
 import type { ConnectionStatus } from "../protocol/client.ts";
 import type { DevAction, DevRuleInfo, DeviceNameItem, MemoryWarning, NotificationAction } from "../protocol/types.ts";
+import type { ShellUpdateError } from "../platform/types.ts";
 import type { Quality } from "../scene/quality.ts";
 import type { SttStatus } from "./serviceHealth.ts";
 
@@ -717,4 +718,56 @@ function shownBase(version: string | null): string {
 
 export function versionBaseBandText(uiVersion: string, coreVersion: string | null): string {
   return `Sürüm uyuşmuyor: arayüz ${shownBase(uiVersion)}, çekirdek ${shownBase(coreVersion)} — güncelleyin`;
+}
+
+// ------------------------------------------------ update screen (T64.6; word for word from the Android app's former UpdateActivity strings)
+
+export const UPDATE_TITLE = "Shadow güncellemesi";
+export const UPDATE_CHECKING = "Güncelleme denetleniyor…";
+export const UPDATE_NEED_INSTALL_ACCESS =
+  'Güncellemeyi kurmak için Shadow\'a bir kez "Bilinmeyen uygulamaları yükle" izni vermen gerekiyor. Ayarları aç, izni ver ve geri dön.';
+export const UPDATE_NEED_INSTALL_ACCESS_MANUAL =
+  'Ayarlar ekranı açılamadı. Ayarlar → Uygulamalar → Shadow → "Bilinmeyen uygulamaları yükle" iznini verip tekrar dene.';
+export const UPDATE_INSTALLING = "Doğrulandı, kurulum hazırlanıyor…";
+export const UPDATE_WAITING_CONFIRM = "Android'in kurulum onayını bekliyor…";
+export const UPDATE_DONE = "Güncelleme kuruldu.";
+export const UPDATE_ABORTED = "Kurulum iptal edildi.";
+export const UPDATE_BUSY = "Bir güncelleme işlemi zaten sürüyor.";
+export const UPDATE_BUTTON_INSTALL = "Güncelle";
+export const UPDATE_BUTTON_CANCEL = "Vazgeç";
+export const UPDATE_BUTTON_CLOSE = "Kapat";
+export const UPDATE_BUTTON_RETRY = "Tekrar dene";
+export const UPDATE_BUTTON_SETTINGS = "Ayarları aç";
+
+/** The failure messages by the shell's error kind; `install` carries the installer's code (`updateFailedInstallText`). */
+export const UPDATE_FAILED: Record<Exclude<ShellUpdateError, "install">, string> = {
+  network: "GitHub'a ulaşılamadı. İnternet bağlantını kontrol edip tekrar dene.",
+  noRelease: "Henüz yayımlanmış bir sürüm yok.",
+  badRelease: "Son sürüm beklenen biçimde değil (update.json ya da APK eksik veya hatalı); kurulmadı.",
+  blocked: "İzin verilmeyen bir adrese yönlendirildi; güncelleme durduruldu.",
+  tooLarge: "Güncelleme dosyası izin verilen boyutu aşıyor; kurulmadı.",
+  hash: "İndirilen dosyanın SHA-256 özeti update.json ile uyuşmuyor; kurulmadı.",
+  package: "İndirilen APK bu uygulamaya ya da duyurulan sürüme ait değil; kurulmadı.",
+  notNewer: "İndirilen sürüm yüklü sürümden yeni değil; kurulmadı.",
+  signer:
+    "İmza uyuşmuyor: güncelleme yüklü uygulamayla aynı anahtarla imzalanmamış (telefonda debug derlemesi olabilir). Hiçbir şey değişmedi; çözüm için android/README.md.",
+  conflict: "Android güncellemeyi reddetti (imza ya da sürüm uyuşmuyor). Uygulama ve verileri olduğu gibi duruyor.",
+  storage: "Kurulum için yeterli depolama alanı yok.",
+  generic: "Güncelleme kurulamadı. Tekrar dene.",
+};
+
+export function updateUpToDateText(installed: string): string {
+  return `Shadow güncel (${installed}).`;
+}
+
+export function updateAvailableText(version: string, installed: string): string {
+  return `${version} sürümü mevcut (yüklü: ${installed}). Güncellensin mi? Ayarlar ve izinler korunur.`;
+}
+
+export function updateDownloadingText(percent: number): string {
+  return `İndiriliyor… %${percent}`;
+}
+
+export function updateFailedInstallText(status: number): string {
+  return `Kurulum tamamlanamadı (durum ${status}).`;
 }

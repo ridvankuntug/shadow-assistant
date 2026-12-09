@@ -42,6 +42,11 @@ class ShadowBridge(
     private val retryCoreCheck: () -> Unit,
     private val showAppSettings: () -> Unit,
     private val startWakeCore: () -> Unit,
+    // T64.6, the page's update screen; named unlike the bridge methods (see postNotify above).
+    private val checkUpdate: () -> Unit,
+    private val installUpdate: () -> Unit,
+    private val openInstallAccess: () -> Unit,
+    private val closeUpdate: () -> Unit,
 ) {
     @JavascriptInterface
     fun getInfo(): String = if (trusted()) info else "{}"
@@ -123,8 +128,8 @@ class ShadowBridge(
 
     /**
      * "Güncellemeleri denetle" from the UI's version page (T16.2; optional for the page).
-     * Opens only [UpdateActivity], the same screen as the launcher shortcut; the page
-     * passes nothing, so it cannot pick another target.
+     * Opens the update screen, the same one as the launcher shortcut (T64.6: drawn by the page
+     * from the `updateState` event; a new check unless one runs). The page passes nothing.
      */
     @JavascriptInterface
     fun openUpdates() {
@@ -192,6 +197,35 @@ class ShadowBridge(
     @JavascriptInterface
     fun wakeCore() {
         if (trusted()) main.post { startWakeCore() }
+    }
+
+    /**
+     * The update screen's buttons (T64.6, event `updateState`; optional for the page, offered
+     * together). The page passes nothing: the shell keeps the release it found, verifies and
+     * installs it itself ([UpdateController]), and ignores a button its current state does not
+     * have. `updateCheck`: "Tekrar dene" after a failed check (a new check).
+     */
+    @JavascriptInterface
+    fun updateCheck() {
+        if (trusted()) main.post { checkUpdate() }
+    }
+
+    /** "Güncelle", or "Tekrar dene" after a failed download/install. */
+    @JavascriptInterface
+    fun updateInstall() {
+        if (trusted()) main.post { installUpdate() }
+    }
+
+    /** "Ayarları aç": Android's "install unknown apps" page for this app (a fixed target). */
+    @JavascriptInterface
+    fun updateOpenInstallSettings() {
+        if (trusted()) main.post { openInstallAccess() }
+    }
+
+    /** "Vazgeç" / "Kapat": closes the update screen (not while a step runs). */
+    @JavascriptInterface
+    fun updateCancel() {
+        if (trusted()) main.post { closeUpdate() }
     }
 
     @JavascriptInterface

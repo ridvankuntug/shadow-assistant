@@ -16,6 +16,9 @@ import {
   type PlatformAdapter,
   type PlatformErrorCode,
   type ShellCoreStatus,
+  type ShellUpdateError,
+  type ShellUpdateState,
+  type UpdateFlow,
   type Utterance,
 } from "./types.ts";
 
@@ -58,6 +61,14 @@ export interface ShadowAndroidBridge {
   openAppSettings?(): void;
   /** Optional (T64.6): the wake button of the "Çekirdeğe ulaşılamıyor" screen. */
   wakeCore?(): void;
+  /**
+   * Optional (T64.6, the four together): the update screen's buttons. The page passes nothing;
+   * the shell answers with the next `updateState` event.
+   */
+  updateCheck?(): void;
+  updateInstall?(): void;
+  updateOpenInstallSettings?(): void;
+  updateCancel?(): void;
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
@@ -127,6 +138,65 @@ export function parseCoreStatus(data: Record<string, unknown>): ShellCoreStatus 
       return typeof data.address === "string" && data.address !== ""
         ? { state: data.state, address: data.address }
         : null;
+    default:
+      return null;
+  }
+}
+
+const UPDATE_ERRORS: ShellUpdateError[] = [
+  "network",
+  "noRelease",
+  "badRelease",
+  "blocked",
+  "tooLarge",
+  "hash",
+  "package",
+  "notNewer",
+  "signer",
+  "generic",
+  "conflict",
+  "storage",
+  "install",
+];
+
+const nonEmpty = (v: unknown): v is string => typeof v === "string" && v !== "";
+
+/**
+ * The payload of the shell's `updateState` event (T64.6); null for anything else, so a
+ * malformed event changes nothing on screen. Only the fields the screen shows are kept.
+ */
+export function parseUpdateState(data: Record<string, unknown>): ShellUpdateState | null {
+  switch (data.state) {
+    case "idle":
+    case "checking":
+    case "needInstallAccess":
+    case "needInstallAccessManual":
+    case "installing":
+    case "waiting":
+    case "done":
+    case "aborted":
+    case "busy":
+      return { state: data.state };
+    case "upToDate":
+      return nonEmpty(data.installed) ? { state: "upToDate", installed: data.installed } : null;
+    case "available":
+      return nonEmpty(data.version) && nonEmpty(data.installed)
+        ? { state: "available", version: data.version, installed: data.installed }
+        : null;
+    case "downloading":
+      return typeof data.percent === "number" && Number.isFinite(data.percent)
+        ? { state: "downloading", percent: Math.round(Math.max(0, Math.min(100, data.percent))) }
+        : null;
+    case "failed": {
+      const error = data.error as ShellUpdateError;
+      if (!UPDATE_ERRORS.includes(error)) return null;
+      return {
+        state: "failed",
+        error,
+        ...(data.retry === "check" || data.retry === "install" ? { retry: data.retry } : {}),
+        ...(typeof data.status === "number" && Number.isSafeInteger(data.status) ? { status: data.status } : {}),
+      };
+    }
     default:
       return null;
   }
@@ -225,6 +295,9 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
   // The shell's Core check (T64.6): kept, so a screen that subscribes late still gets it.
   let coreStatus: ShellCoreStatus = { state: "ok" };
   const coreStatusListeners = new Set<(status: ShellCoreStatus) => void>();
+  // The shell's update screen (T64.6): kept like the Core status.
+  let updateState: ShellUpdateState = { state: "idle" };
+  const updateListeners = new Set<(state: ShellUpdateState) => void>();
 
   win.__shadowAndroidEvent = (name, payload) => {
     let data: Record<string, unknown>;
@@ -244,6 +317,13 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
       if (status) {
         coreStatus = status;
         for (const l of coreStatusListeners) l(status);
+      }
+    }
+    if (name === "updateState") {
+      const next = parseUpdateState(data);
+      if (next) {
+        updateState = next;
+        for (const l of updateListeners) l(next);
       }
     }
   };
@@ -354,6 +434,27 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
       wake: call(() => bridge.wakeCore?.()),
     };
     app.coreCheck = coreCheck;
+  }
+
+  // T64.6: the update screen only with a shell that offers all four of its buttons.
+  if (
+    typeof bridge.updateCheck === "function" &&
+    typeof bridge.updateInstall === "function" &&
+    typeof bridge.updateOpenInstallSettings === "function" &&
+    typeof bridge.updateCancel === "function"
+  ) {
+    const update: UpdateFlow = {
+      current: () => updateState,
+      onChange(listener) {
+        updateListeners.add(listener);
+        return () => updateListeners.delete(listener);
+      },
+      check: call(() => bridge.updateCheck?.()),
+      install: call(() => bridge.updateInstall?.()),
+      openInstallSettings: call(() => bridge.updateOpenInstallSettings?.()),
+      cancel: call(() => bridge.updateCancel?.()),
+    };
+    app.update = update;
   }
 
   const safeNumber = (fn: () => number): number => {

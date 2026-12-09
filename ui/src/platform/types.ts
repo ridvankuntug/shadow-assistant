@@ -174,7 +174,64 @@ export type AppInfo = {
    * (always in a browser).
    */
   coreCheck?: CoreCheck;
+  /**
+   * The shell's update flow (T64.6, Android shells that offer it): the page draws the update
+   * screen from its state; checking, verifying and installing stay in the shell. Absent = no
+   * update screen (always in a browser).
+   */
+  update?: UpdateFlow;
 };
+
+/** Why an update step failed (bridge event `updateState`, `failed`). */
+export type ShellUpdateError =
+  | "network"
+  | "noRelease"
+  | "badRelease"
+  | "blocked"
+  | "tooLarge"
+  | "hash"
+  | "package"
+  | "notNewer"
+  | "signer"
+  | "generic"
+  | "conflict"
+  | "storage"
+  | "install";
+
+/**
+ * The shell's update screen state (bridge event `updateState`, docs/03 §4.3). `idle`: no screen.
+ * `retry`: which step "Tekrar dene" repeats (absent: no retry); `status`: the installer's code.
+ */
+export type ShellUpdateState =
+  | { state: "idle" }
+  | { state: "checking" }
+  | { state: "upToDate"; installed: string }
+  | { state: "available"; version: string; installed: string }
+  | { state: "needInstallAccess" }
+  | { state: "needInstallAccessManual" }
+  | { state: "downloading"; percent: number }
+  | { state: "installing" }
+  | { state: "waiting" }
+  | { state: "done" }
+  | { state: "aborted" }
+  | { state: "busy" }
+  | { state: "failed"; error: ShellUpdateError; retry?: "check" | "install"; status?: number };
+
+/** The shell side of the page's update screen. The decisions stay in the shell; nothing returns a value. */
+export interface UpdateFlow {
+  /** The last state the shell sent; `idle` until it sends one. */
+  current(): ShellUpdateState;
+  /** Every state the shell sends. Returns an unsubscribe function. */
+  onChange(listener: (state: ShellUpdateState) => void): () => void;
+  /** A new check ("Tekrar dene" after a failed check). Never throws. */
+  check(): void;
+  /** "Güncelle", or "Tekrar dene" after a failed download/install. Never throws. */
+  install(): void;
+  /** "Ayarları aç": Android's "install unknown apps" page for this app. Never throws. */
+  openInstallSettings(): void;
+  /** "Vazgeç" / "Kapat": closes the screen. Never throws. */
+  cancel(): void;
+}
 
 /**
  * What the shell's Core check found (bridge event `coreStatus`). `address`: what the shell

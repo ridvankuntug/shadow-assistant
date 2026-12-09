@@ -44,7 +44,7 @@ role (opens from the assist gesture / power key).
 | `WakeAddress.kt`, `WakeStore.kt`, `WakeFlow.kt`, `WakeNet.kt`, `WakeDialog.kt` | "Bilgisayarı uyandır" (docs/12 D2): wake address checks, encrypted wake token store, waking state machine, HTTP + scheduler, settings dialog |
 | `CaseBattery.kt`, `CaseBatterySync.kt` | Buds case battery: validation, Core request, receiver + WorkManager job |
 | `AppStorage.kt` | Opens the stores (shared by the activity and the background job) |
-| `Updater.kt`, `UpdateActivity.kt` | In-app update from GitHub Releases: checks (`UpdateRules`), download, `PackageInstaller`; shortcut dialog |
+| `Updater.kt`, `UpdateController.kt`, `UpdateFlow.kt`, `UpdateShortcutActivity.kt` | In-app update from GitHub Releases: checks (`UpdateRules`), download, `PackageInstaller`; the flow without a view (the page draws the screen, event `updateState`, T64.6) and the launcher shortcut's trampoline |
 | `assist/AssistServices.kt` | `VoiceInteractionService` + session + recognition stub |
 | `src/main/nsc/network_security_config.xml` | Template of the network security config: cleartext permitted in base-config (no ranges in NSC); the gate is in code |
 

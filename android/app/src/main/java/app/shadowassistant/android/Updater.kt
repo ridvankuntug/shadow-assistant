@@ -205,7 +205,7 @@ object UpdateRules {
 
 /**
  * Network and platform side of [UpdateRules]: runs only on user action from
- * [UpdateActivity], on a background thread. One flow per process ([inFlight]).
+ * [UpdateController], on a background thread. One flow per process ([inFlight]).
  * The APK lives in `cacheDir/update/` (app-private) and is deleted once it was
  * copied into the install session, or on any failure.
  */
@@ -297,14 +297,15 @@ class Updater(context: Context) {
 
     /**
      * Hands the verified APK to a [PackageInstaller] session. The system always shows its
-     * confirmation (USER_ACTION_REQUIRED); the result arrives as an intent to [UpdateActivity].
+     * confirmation (USER_ACTION_REQUIRED); the result arrives as an intent to MainActivity
+     * ([UpdateIntents.ENTRY]).
      * The file is deleted afterwards in every case.
      *
      * The lock ([inFlight]) ends when the session is committed, not when the user answers the
      * system dialog: if that answer never reaches us (app in the background, process death),
      * a lock held until then would block every later attempt. So a new flow started from the
      * shortcut replaces a still-pending one (its session is abandoned here), and
-     * [sessions] lets [UpdateActivity] ignore late results of replaced sessions.
+     * [sessions] lets [UpdateController] ignore late results of replaced sessions.
      * Returns the committed session id.
      */
     fun install(apk: File): Int {
@@ -351,13 +352,14 @@ class Updater(context: Context) {
     }
 
     /**
-     * Explicit intent to the non-exported [UpdateActivity]. MUTABLE because the installer
-     * adds the status extras; explicit component, so nothing else can receive it.
+     * Explicit intent to MainActivity's non-exported update entry ([UpdateIntents.ENTRY], T64.6).
+     * MUTABLE because the installer adds the status extras; explicit component, so nothing else
+     * can receive it, and no other app can send MainActivity a result through that entry.
      */
     private fun statusIntent(sessionId: Int): PendingIntent {
-        val intent = Intent(app, UpdateActivity::class.java)
-            .setAction(UpdateActivity.ACTION_INSTALL_STATUS)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val intent = Intent(UpdateIntents.ACTION_INSTALL_STATUS)
+            .setClassName(app, UpdateIntents.ENTRY)
+            .addFlags(UpdateIntents.STATUS_FLAGS)
         return PendingIntent.getActivity(app, sessionId, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
     }
 
