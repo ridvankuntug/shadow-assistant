@@ -47,6 +47,8 @@ class ShadowBridge(
     private val installUpdate: () -> Unit,
     private val openInstallAccess: () -> Unit,
     private val closeUpdate: () -> Unit,
+    // T64.7, Back; named unlike the bridge methods (see postNotify above).
+    private val onBackLayers: (Boolean) -> Unit,
 ) {
     @JavascriptInterface
     fun getInfo(): String = if (trusted()) info else "{}"
@@ -226,6 +228,17 @@ class ShadowBridge(
     @JavascriptInterface
     fun updateCancel() {
         if (trusted()) main.post { closeUpdate() }
+    }
+
+    /**
+     * Whether the page has an open layer (menu, panel, message, screen; T64.7). Only a boolean:
+     * while it is true the shell's Back goes to the page as the event `back` ([BridgeJs.BACK]),
+     * otherwise Android's own Back stays (with its predictive animation). Sent on each change, and
+     * once when the page starts (so a value left from an earlier page is replaced).
+     */
+    @JavascriptInterface
+    fun setBackLayers(hasLayers: Boolean) {
+        if (trusted()) main.post { onBackLayers(hasLayers) }
     }
 
     @JavascriptInterface

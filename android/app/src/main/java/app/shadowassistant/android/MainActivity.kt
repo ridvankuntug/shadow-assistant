@@ -114,6 +114,12 @@ class MainActivity : Activity() {
 
     @Volatile
     private var trustedPage = false
+
+    /**
+     * The page reported an open layer (T64.7, [ShadowBridge.setBackLayers]): Back goes to it
+     * ([BackRoute]). A new page starts without one and reports its own state when it starts.
+     */
+    private var pageBackLayers = false
     private var destroyed = false
     /** The current load's page can draw (no main frame error, [PageLoad]). */
     private val pageLoad = PageLoad()
@@ -193,10 +199,7 @@ class MainActivity : Activity() {
         }
 
         // The update screen (T64.6): drawn by the page; its state waits until the page has loaded.
-        update = UpdateController(this, main) {
-            sendUpdateState()
-            syncBackCallback()
-        }
+        update = UpdateController(this, main) { sendUpdateState() }
 
         configureWebView()
 
@@ -263,44 +266,72 @@ class MainActivity : Activity() {
         val status = update.lastStatus
         if (status != null) {
             outState.putParcelable(KEY_UPDATE_STATUS, status)
-        } else if (update.view != UpdateView.Idle) {
+        } else if (update.screen != UpdateView.Idle) {
+            // A screen hidden while its step runs (T64.7) is not opened again by the new instance.
             outState.putBoolean(KEY_UPDATE_OPEN, true)
         }
     }
 
     /**
-     * Back closes the update screen while it can be closed ([UpdateFlow.backCloses]), as it closed
-     * the earlier UpdateActivity; otherwise Back keeps the default. Where the platform still calls
-     * this (below API 33, or 33+ without predictive Back) through here; with predictive Back
-     * (targetSdk 36+ on API 36+) through an [OnBackInvokedCallback] registered only while needed
-     * ([syncBackCallback]), so the default Back (and its animation) stays when the screen is closed.
+     * Back (T64.7, [BackRoute]): a native wake panel closes first, then the page's top layer (the
+     * event `back`), else Android's own Back. Where the platform still calls this (below API 33,
+     * or 33-35 without the manifest's predictive Back opt-in) through here; with predictive Back
+     * (targetSdk 36+ on API 36+, where this is never called) through an [OnBackInvokedCallback]
+     * registered only while Back is the shell's ([syncBackCallback]), so on the main screen
+     * Android's Back (and its animation) stays.
      */
     // Lint: the gesture on API 36+ is handled by syncBackCallback's OnBackInvokedCallback; this
     // covers only where the platform still calls it (no androidx.activity in this shell).
     @SuppressLint("GestureBackNavigation")
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (UpdateFlow.backCloses(update.view)) {
-            update.cancel()
-        } else {
-            @Suppress("DEPRECATION")
-            super.onBackPressed()
+        if (!handleBack()) systemBack()
+    }
+
+    /** Android's own Back (the task to the background on API 31+, finish on API 29/30). */
+    @Suppress("DEPRECATION")
+    private fun systemBack() = super.onBackPressed()
+
+    private fun backPanel(): BackRoute.Panel = when {
+        !errorPanel.isVisible -> BackRoute.Panel.NONE
+        shownError == ErrorKind.CORE || shownError == ErrorKind.WAKE -> BackRoute.Panel.WAKE
+        else -> BackRoute.Panel.FALLBACK
+    }
+
+    /** Acts on Back if it is the shell's; false = Android's own Back. */
+    private fun handleBack(): Boolean {
+        if (destroyed) return false
+        return when (BackRoute.target(backPanel(), pageLoad.loaded, trustedPage, pageBackLayers)) {
+            BackRoute.Target.WAKE_PANEL -> {
+                closeWakePanel()
+                true
+            }
+            BackRoute.Target.PAGE -> {
+                sendEvent(BridgeJs.BACK, JSONObject())
+                true
+            }
+            BackRoute.Target.SYSTEM -> false
         }
     }
 
     /** The registered [OnBackInvokedCallback] (API 33+), or null; `Any?` so older APIs never load the class. */
     private var backCallback: Any? = null
 
+    /** Called on every change [BackRoute] reads: the page's layers and load, the native panel. */
     private fun syncBackCallback() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) syncBackCallback33()
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private fun syncBackCallback33() {
-        val want = !destroyed && UpdateFlow.backCloses(update.view)
+        val want = !destroyed && BackRoute.intercepts(backPanel(), pageLoad.loaded, trustedPage, pageBackLayers)
         val registered = backCallback as OnBackInvokedCallback?
         if (want && registered == null) {
-            val callback = OnBackInvokedCallback { if (UpdateFlow.backCloses(update.view)) update.cancel() }
+            val callback = OnBackInvokedCallback {
+                // Still registered while the state just changed (e.g. the page's last layer closed
+                // and its report is on the way): Android's Back all the same.
+                if (!handleBack()) systemBack()
+            }
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
             backCallback = callback
         } else if (!want && registered != null) {
@@ -311,7 +342,7 @@ class MainActivity : Activity() {
 
     /** The update screen's state to the page, once it can draw (again on each new page). */
     private fun sendUpdateState() {
-        if (pageLoad.loaded) sendEvent(BridgeJs.UPDATE_STATE, BridgeJs.updateState(update.view))
+        if (pageLoad.loaded) sendEvent(BridgeJs.UPDATE_STATE, BridgeJs.updateState(update.screen))
     }
 
     private fun localNetworkGranted(): Boolean =
@@ -394,20 +425,25 @@ class MainActivity : Activity() {
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 trustedPage = UiOrigin.isTrustedUrl(url)
                 pageLoad.started()
+                // A new page has no layer yet (it reports its own when it starts).
+                pageBackLayers = false
+                syncBackCallback()
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                 trustedPage = UiOrigin.isTrustedUrl(url)
+                syncBackCallback()
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
                 // After a main frame error the native panel stays (no page to draw the Core screens),
                 // whatever order the WebView reported the error in ([PageLoad]).
                 val usable = pageLoad.finished(UiOrigin.isTrustedUrl(url))
+                syncBackCallback()
                 if (usable && shownError != ErrorKind.MISSING_UI && shownError != ErrorKind.LOAD_FAILED) {
                     // A new page knows no update screen: an open one (also a request that came
                     // before the page loaded, e.g. the shortcut on a cold start) is sent again.
-                    if (update.view != UpdateView.Idle) sendUpdateState()
+                    if (update.screen != UpdateView.Idle) sendUpdateState()
                     checkCore()
                 }
             }
@@ -483,6 +519,10 @@ class MainActivity : Activity() {
             installUpdate = { if (!destroyed) update.install() },
             openInstallAccess = { if (!destroyed) update.openInstallSettings() },
             closeUpdate = { if (!destroyed) update.cancel() },
+            onBackLayers = { hasLayers ->
+                pageBackLayers = hasLayers
+                syncBackCallback()
+            },
         )
         // Injected before the first load so selectAdapter() finds it (docs/03 §2).
         webView.addJavascriptInterface(bridge, "ShadowAndroid")
@@ -511,6 +551,8 @@ class MainActivity : Activity() {
         // A wake started from the page keeps its panel: the new page reports the PC state again.
         if (shownError != ErrorKind.WAKE) hideError()
         pageLoad.reset()
+        pageBackLayers = false
+        syncBackCallback()
         if (!uiBundlePresent()) {
             showError(ErrorKind.MISSING_UI)
             return
@@ -636,6 +678,7 @@ class MainActivity : Activity() {
         wakeSettingsButton.visibility = if (wakeSettings) View.VISIBLE else View.GONE
         wakeSettingsButton.setOnClickListener { wakeDialog.show() }
         errorPanel.visibility = View.VISIBLE
+        syncBackCallback()
         // Not on every tick of the waking timer: focus only moves when a panel first appears.
         if (!wasShown) retryButton.requestFocus()
     }
@@ -644,6 +687,7 @@ class MainActivity : Activity() {
     private fun hidePanel() {
         shownError = null
         errorPanel.visibility = View.GONE
+        syncBackCallback()
     }
 
     private fun hideError() {
@@ -651,6 +695,7 @@ class MainActivity : Activity() {
         unreachable = null
         pcWakePanel = false
         errorPanel.visibility = View.GONE
+        syncBackCallback()
         main.removeCallbacks(wakeTicker)
         // Closing the panel ends a running wake flow (docs/12 D2).
         wake.cancel()
@@ -674,10 +719,7 @@ class MainActivity : Activity() {
         if (destroyed || (status == null && !pcWakePanel)) return
         val kind = if (status != null) ErrorKind.CORE else ErrorKind.WAKE
         val title = getString(if (status != null) R.string.error_core_title else R.string.wake_button)
-        val backToCore: () -> Unit = {
-            wake.cancel()
-            renderCorePanel()
-        }
+        val backToCore: () -> Unit = ::closeWakePanel
         val close = getString(R.string.wake_close) to backToCore
         when (val state = wake.state) {
             // From the page's "Çekirdeğe ulaşılamıyor" screen: only the native panel goes, the
@@ -703,6 +745,15 @@ class MainActivity : Activity() {
             }
             is WakeState.Stopped -> renderWakeStop(state.reason, kind, title, close)
         }
+    }
+
+    /**
+     * The wake panel's cancel / close button, and Back over it (T64.7): the wake ends; a wake from
+     * the page closes its panel, one from the Core screen goes back to that screen.
+     */
+    private fun closeWakePanel() {
+        wake.cancel()
+        renderCorePanel()
     }
 
     private fun renderWakeStop(reason: WakeStop, kind: ErrorKind, title: String, close: Pair<String, () -> Unit>) {

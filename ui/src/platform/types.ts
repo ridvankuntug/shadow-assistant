@@ -180,7 +180,21 @@ export type AppInfo = {
    * update screen (always in a browser).
    */
   update?: UpdateFlow;
+  /**
+   * The shell's Back key/gesture (T64.7, Android shells that offer it): the page tells the shell
+   * whether it has an open layer, and the shell's Back then comes to the page. Absent = the
+   * host's own Back (always in a browser).
+   */
+  back?: ShellBack;
 };
+
+/** The shell side of the page's Back stack (T64.7, ui/backStack.ts). */
+export interface ShellBack {
+  /** Whether the page has an open layer (menu, panel, message, screen). Never throws. */
+  report(hasLayers: boolean): void;
+  /** The shell's Back while the page has an open layer. Returns an unsubscribe function. */
+  onBack(listener: () => void): () => void;
+}
 
 /** Why an update step failed (bridge event `updateState`, `failed`). */
 export type ShellUpdateError =

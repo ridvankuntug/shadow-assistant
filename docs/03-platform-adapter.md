@@ -76,6 +76,10 @@ interface PlatformAdapter {
       openInstallSettings(): void;           // updateOpenInstallSettings()
       cancel(): void;                        // updateCancel()
     };
+    back?: {                                 // T64.7: Android's Back (§4.6); absent = the host's own Back
+      report(hasLayers: boolean): void;      // setBackLayers()
+      onBack(listener: () => void): () => void; // the `back` event
+    };
   };
 }
 
@@ -240,7 +244,8 @@ never block the bridge thread for long.
 | `updateCheck()` | void | sync | The update screen's "Tekrar dene" after a failed check (T64.6, event `updateState`): a new check, as `openUpdates()`. No argument, nothing returned; the answer is the next `updateState`. Optional, only together with `updateInstall`, `updateOpenInstallSettings` and `updateCancel`; missing = the page shows no update screen. |
 | `updateInstall()` | void | sync | "Güncelle", or "Tekrar dene" after a failed download/install (T64.6). The page passes nothing: the shell downloads the release **it** found, verifies size, SHA-256, package, versionCode and signer, and hands it to `PackageInstaller` (Android always asks to confirm). Ignored unless the screen offers that button. Optional (see `updateCheck`). |
 | `updateOpenInstallSettings()` | void | sync | "Ayarları aç" while the "install unknown apps" access is missing (T64.6): Android's page for this app (a fixed target). On the return with access granted the shell continues the download itself; if the page cannot be opened, the state becomes `needInstallAccessManual`. Optional (see `updateCheck`). |
-| `updateCancel()` | void | sync | "Vazgeç" / "Kapat" (T64.6): closes the update screen (state `idle`). Ignored while a step runs (checking, downloading, installing: the page shows no button then). Optional (see `updateCheck`). |
+| `updateCancel()` | void | sync | "Vazgeç" / "Kapat" (T64.6), and Back on the update screen (T64.7): closes the update screen (state `idle`). While a step runs (checking, downloading, installing: no button then, only Back) it only hides the screen: the step goes on in the shell, its progress is not sent, and the screen comes back (a new `updateState`) once the step ends — its result, an error or Android's install confirmation — or with `openUpdates()`. Optional (see `updateCheck`). |
+| `setBackLayers(hasLayers: Boolean)` | void | sync | Whether the page has an open layer (T64.7, §4.6): sent on each change and once when the page starts. Only a boolean. While it is `true` Android's Back comes to the page as the event `back`; otherwise the shell keeps Android's own Back. Optional; missing = Android's Back as before. |
 | `wakeCore()` | void | sync | "Bilgisayarı uyandır" on the page's "Çekirdeğe ulaşılamıyor" screen (T64.6): the shell's wake flow that waits for the Core's `/health` (docs/12 D2), with its native wake panel over the page; without wake settings it opens **Adresler** first. Ignored unless the shell's last check found the Core unreachable, or while a native panel is up. No argument, nothing returned. Optional (see `retryConnection`). |
 | `getItem(key: String): String?` | string or null | sync | Persistent storage (see storage keys). Store `shadow.deviceToken` encrypted (e.g. Android Keystore-backed). |
 | `setItem(key: String, value: String)` | void | sync | |
@@ -304,6 +309,8 @@ window.__shadowAndroidEvent(name, payload)   // payload: JSON string or object
 | `coreStatus` | `{"state":"ok"}`, `{"state":"unreachable","address":"host:port"}`, `{"state":"cleartext","address":"host"}`, `{"state":"localNetwork"}` | after each Core check of the shell (T64.6: page load, return to the foreground, a changed address or token, `retryConnection()`), and once the local network permission request was answered without it. The page draws its Core screen for anything but `ok` (the texts of the former native panel); a repeat brings a screen closed with "Adresi değiştir" back. The decision (probe, home/away choice, cleartext gate, permission) stays in the shell; no token or wake setting is ever in it. |
 
 | `updateState` | `{"state":"idle"}` (no screen), `checking`, `{"state":"upToDate","installed":"0.1.57"}`, `{"state":"available","version":"0.1.58","installed":"0.1.57"}`, `needInstallAccess`, `needInstallAccessManual`, `{"state":"downloading","percent":42}`, `installing`, `waiting`, `done`, `aborted`, `busy`, `{"state":"failed","error":"<kind>","retry":"check"\|"install","status":-1}` | each change of the shell's update flow (T64.6), and again after a new page load while the screen is open (also a request that came before the page loaded: the launcher shortcut on a cold start, an install result after process death). `error`: `network`, `noRelease`, `badRelease`, `blocked`, `tooLarge`, `hash`, `package`, `notNewer`, `signer`, `generic`, `conflict`, `storage`, `install` (with the installer's `status`); `retry` only where "Tekrar dene" applies. The page draws the texts of the former native UpdateActivity. Only what the screen shows: never a URL, digest, file path or token. |
+
+| `back` | `{}` | Android's Back key/gesture while the page last reported `setBackLayers(true)` and no native wake panel is up (T64.7, §4.6). The page closes its top layer. Carries nothing. |
 
 **Update entry (T64.6).** The launcher shortcut starts `UpdateShortcutActivity`: no view, its own
 task affinity (the launcher's CLEAR_TASK must not clear the conversation), it starts
@@ -377,6 +384,37 @@ The WebSocket connection to the Core is made by the UI itself (same
 `hello`/token flow as the browser, `client: "android"`); the shell does not
 proxy it. The Core URL and token are entered in the UI and stored through
 `setItem`.
+
+### 4.6 Back (T64.7)
+
+Android's Back closes what is on top first; the app goes to the background only from the main
+screen (the conversation, nothing open).
+
+- **The page's stack** (`ui/src/ui/backStack.ts`, `useBackLayer(open, onBack, level)`): every
+  layer registers while it is open — the "⋮" menu, the side panels (Hafıza and the connection
+  settings go back to Ayarlar, Geliştirme to where it opened from, the rest to the conversation),
+  the connection message box, the Core screen (back to the page, as "Adresi değiştir"), the update
+  screen (`updateCancel()`). Back closes the top one: the highest level first (update screen over
+  Core screen over the page's own layers), then the latest opened. A layer leaves the stack when
+  it closes. The connection screen shown for a missing or refused configuration is the main
+  screen, not a layer.
+- **Report, not a question:** the page calls `setBackLayers(true/false)` whenever the stack
+  becomes non-empty / empty, so the shell knows before Back is pressed and decides at once. No
+  request id, no timeout, no answer. On Back the shell sends `back` only while the page reported a
+  layer; a `back` that finds the stack already empty (its last layer closed a moment before and the
+  report is on its way) does nothing.
+- **The shell's order** (`BackRoute`): a native wake panel (it covers the page) closes first, as
+  its cancel / close button; then the page's top layer (`back`, only for the trusted bundle once
+  it has loaded); else Android's own Back — also with the fallback panel (bundle missing, load
+  failed), where there is no page. A new page load forgets the old page's report until the new
+  page reports. The address dialog (`AlertDialog`) closes on Back by itself.
+- **API levels:** with predictive Back (targetSdk 36+ on API 36+, where `onBackPressed` is never
+  called) an `OnBackInvokedCallback` is registered only while Back is the shell's, so on the main
+  screen Android's predictive animation stays. Where the platform still calls `onBackPressed`
+  (API 29–32, and 33–35 without the manifest opt-in) the same decision runs there. No
+  androidx.activity.
+- **Web:** the browser's Back is unchanged; Escape closes the top layer (also with a keyboard on
+  Android).
 
 ## 5. Changing the contract
 

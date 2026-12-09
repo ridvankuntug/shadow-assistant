@@ -29,7 +29,7 @@ sealed interface UpdateView {
     /** [retry]: which step "Tekrar dene" repeats; null = no retry. [status]: the installer's code ([UpdateError.INSTALL]). */
     data class Failed(val error: UpdateError, val retry: UpdateRetry? = null, val status: Int? = null) : UpdateView
 
-    /** A background step runs: no button on the page, and the screen cannot be closed. */
+    /** A background step runs: no button on the page; closing the screen only hides it ([UpdateFlow.close]). */
     val running: Boolean get() = this == Checking || this is Downloading || this == Installing
 }
 
@@ -74,12 +74,33 @@ object UpdateFlow {
         return UpdateView.Failed(error, if (canRetry) step else null)
     }
 
+    /** What closing the screen (`updateCancel`: its buttons, or Back on the page, T64.7) does. */
+    enum class Close {
+        /** No screen. */
+        IGNORE,
+
+        /**
+         * A step runs: the screen goes, the step goes on (as Back left the earlier UpdateActivity's
+         * thread running) and shows the screen again once it ends ([showsAgain]).
+         */
+        HIDE,
+
+        /** The screen closes; the flow forgets the release it found. */
+        CLOSE,
+    }
+
+    fun close(view: UpdateView): Close = when {
+        view == UpdateView.Idle -> Close.IGNORE
+        view.running -> Close.HIDE
+        else -> Close.CLOSE
+    }
+
     /**
-     * Back closes the update screen (as it closed the earlier UpdateActivity) exactly when
-     * [UpdateController.cancel] would: the screen is open and no step runs. Otherwise Back
-     * keeps its default behaviour.
+     * Whether a hidden screen ([Close.HIDE]) comes back with [next]: once the step no longer runs
+     * (its result, an error, Android's install confirmation). Progress of the running step stays
+     * hidden. So the confirmation the install asks for, and a failure, are never left unseen.
      */
-    fun backCloses(view: UpdateView): Boolean = view != UpdateView.Idle && !view.running
+    fun showsAgain(next: UpdateView): Boolean = !next.running
 
     /** A terminal install result (anything but PENDING_USER_ACTION). */
     fun installResult(status: Int): UpdateView = when (status) {

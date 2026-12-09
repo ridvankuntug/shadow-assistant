@@ -51,6 +51,8 @@ class ShadowBridgeTest {
             "checkUpdate" in callbacks && "installUpdate" in callbacks &&
                 "openInstallAccess" in callbacks && "closeUpdate" in callbacks,
         )
+        // T64.7: Back.
+        assertTrue("setBackLayers" in jsMethods && "onBackLayers" in callbacks)
         val names = methods.map { it.name }.toSet()
         assertEquals(emptySet<String>(), callbacks.filter { it in names && it !in allowed }.toSet())
     }

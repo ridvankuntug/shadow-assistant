@@ -31,6 +31,12 @@ class UpdateController(
     var view: UpdateView = UpdateView.Idle
         private set
 
+    /** Closed while a step runs (T64.7, [UpdateFlow.Close.HIDE]): the page shows no screen. */
+    private var hidden = false
+
+    /** What the page shows: [view], or no screen while it is hidden. */
+    val screen: UpdateView get() = if (hidden) UpdateView.Idle else view
+
     private var available: Updater.Check.Available? = null
     private var waitingForInstallAccess = false
     private var released = false
@@ -49,6 +55,7 @@ class UpdateController(
      * otherwise a new check (as the old screen always began with one).
      */
     fun open() {
+        hidden = false
         if (view.running) {
             show(view)
             return
@@ -76,13 +83,24 @@ class UpdateController(
         }
     }
 
-    /** "Vazgeç" / "Kapat": closes the screen. Not while a step runs (the page offers no button then). */
+    /**
+     * "Vazgeç" / "Kapat", or Back on the page (T64.7): closes the screen. While a step runs (no
+     * button then, only Back) it only hides it: the step goes on and its result opens it again.
+     */
     fun cancel() {
-        if (view.running || view == UpdateView.Idle) return
-        available = null
-        waitingForInstallAccess = false
-        lastStatus = null
-        show(UpdateView.Idle)
+        when (UpdateFlow.close(view)) {
+            UpdateFlow.Close.IGNORE -> Unit
+            UpdateFlow.Close.HIDE -> if (!hidden) {
+                hidden = true
+                onChange(screen)
+            }
+            UpdateFlow.Close.CLOSE -> {
+                available = null
+                waitingForInstallAccess = false
+                lastStatus = null
+                show(UpdateView.Idle)
+            }
+        }
     }
 
     /** Back from the "install unknown apps" screen: continue if access was granted. */
@@ -99,6 +117,8 @@ class UpdateController(
 
     private fun show(next: UpdateView) {
         view = next
+        if (hidden && !UpdateFlow.showsAgain(next)) return
+        hidden = false
         onChange(next)
     }
 

@@ -77,6 +77,12 @@ object BridgeJs {
      */
     const val UPDATE_STATE = "updateState"
 
+    /**
+     * Event `back` (T64.7), payload `{}`: Android's Back while the page reported an open layer
+     * (`setBackLayers(true)`); the page closes its top layer. Carries nothing.
+     */
+    const val BACK = "back"
+
     fun updateState(view: UpdateView): JSONObject {
         val o = JSONObject()
         when (view) {

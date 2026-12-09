@@ -72,11 +72,22 @@ class UpdateFlowTest {
     }
 
     @Test
-    fun `back closes the screen only when it can be closed`() {
-        assertFalse(UpdateFlow.backCloses(UpdateView.Idle))
-        assertFalse(UpdateFlow.backCloses(UpdateView.Checking))
-        assertFalse(UpdateFlow.backCloses(UpdateView.Downloading(40)))
-        assertFalse(UpdateFlow.backCloses(UpdateView.Installing))
+    fun `closing hides a running step and closes anything else (T64_7)`() {
+        assertEquals(UpdateFlow.Close.IGNORE, UpdateFlow.close(UpdateView.Idle))
+        listOf(UpdateView.Checking, UpdateView.Downloading(40), UpdateView.Installing)
+            .forEach { assertEquals(it.toString(), UpdateFlow.Close.HIDE, UpdateFlow.close(it)) }
+        closable.forEach { assertEquals(it.toString(), UpdateFlow.Close.CLOSE, UpdateFlow.close(it)) }
+    }
+
+    @Test
+    fun `a hidden screen comes back once the step ends, not for its progress`() {
+        listOf(UpdateView.Checking, UpdateView.Downloading(41), UpdateView.Installing)
+            .forEach { assertFalse(it.toString(), UpdateFlow.showsAgain(it)) }
+        // Android's install confirmation (waiting), results and errors are never left unseen.
+        closable.forEach { assertTrue(it.toString(), UpdateFlow.showsAgain(it)) }
+    }
+
+    private val closable =
         listOf(
             UpdateView.UpToDate("1.0"),
             UpdateView.Available("1.1", "1.0"),
@@ -87,8 +98,7 @@ class UpdateFlowTest {
             UpdateView.Aborted,
             UpdateView.Busy,
             UpdateView.Failed(UpdateError.NETWORK, UpdateRetry.CHECK),
-        ).forEach { assertTrue(it.toString(), UpdateFlow.backCloses(it)) }
-    }
+        )
 
     // --- install results --------------------------------------------------------------------
 

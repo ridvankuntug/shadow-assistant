@@ -17,6 +17,7 @@ import {
   type PlatformErrorCode,
   type ShellCoreStatus,
   type ShellUpdateError,
+  type ShellBack,
   type ShellUpdateState,
   type UpdateFlow,
   type Utterance,
@@ -69,6 +70,11 @@ export interface ShadowAndroidBridge {
   updateInstall?(): void;
   updateOpenInstallSettings?(): void;
   updateCancel?(): void;
+  /**
+   * Optional (T64.7): whether the page has an open layer. The shell's Back then comes to the page
+   * as the event `back`; without one the shell keeps Android's own Back.
+   */
+  setBackLayers?(hasLayers: boolean): void;
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
@@ -298,6 +304,8 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
   // The shell's update screen (T64.6): kept like the Core status.
   let updateState: ShellUpdateState = { state: "idle" };
   const updateListeners = new Set<(state: ShellUpdateState) => void>();
+  // The shell's Back (T64.7): sent only while the page said it has an open layer.
+  const backListeners = new Set<() => void>();
 
   win.__shadowAndroidEvent = (name, payload) => {
     let data: Record<string, unknown>;
@@ -312,6 +320,7 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
       emitVisibility();
     }
     if (name === "geminiFailed") for (const l of geminiFailedListeners) l();
+    if (name === "back") for (const l of backListeners) l();
     if (name === "coreStatus") {
       const status = parseCoreStatus(data);
       if (status) {
@@ -455,6 +464,24 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
       cancel: call(() => bridge.updateCancel?.()),
     };
     app.update = update;
+  }
+
+  // T64.7: Back comes to the page only with a shell that can be told about its layers.
+  if (typeof bridge.setBackLayers === "function") {
+    const back: ShellBack = {
+      report(hasLayers) {
+        try {
+          bridge.setBackLayers?.(hasLayers === true);
+        } catch {
+          // ignore
+        }
+      },
+      onBack(listener) {
+        backListeners.add(listener);
+        return () => backListeners.delete(listener);
+      },
+    };
+    app.back = back;
   }
 
   const safeNumber = (fn: () => number): number => {
