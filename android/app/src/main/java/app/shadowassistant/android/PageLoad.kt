@@ -6,8 +6,11 @@ package app.shadowassistant.android
  * draw the Core screens then: the native panel must stay, so the shell must not check the Core
  * (its result would close that panel and leave an empty WebView).
  *
- * WebView order per load: `onPageStarted` → (`onReceivedError` / `onReceivedHttpError`) →
- * `onPageFinished`. Pure state; MainActivity forwards the callbacks.
+ * Independent of the WebView callback order: Chromium may report a main frame error
+ * (`onReceivedError`, or `onReceivedHttpError` for the asset loader's 404) before
+ * `onPageStarted`. So only the shell's own load ([reset], from `loadUi`) clears an error;
+ * `onPageStarted` ([started]) only marks the page as not usable yet. Pure state;
+ * MainActivity forwards the callbacks.
  */
 class PageLoad {
     private var failed = false
@@ -16,13 +19,26 @@ class PageLoad {
     var loaded = false
         private set
 
-    /** A new load begins (loadUrl or onPageStarted): nothing is usable until it finishes. */
-    fun started() {
+    /**
+     * Counts the shell's loads ([reset]): a Core check started for an earlier load compares it
+     * and drops its result (the page it was for is gone).
+     */
+    var generation = 0
+        private set
+
+    /** The shell starts a new load (`loadUi`): the previous error and page are gone. */
+    fun reset() {
         failed = false
+        loaded = false
+        generation++
+    }
+
+    /** `onPageStarted`: nothing is usable until the load finishes; an error already reported stays. */
+    fun started() {
         loaded = false
     }
 
-    /** The main frame of the current load failed. */
+    /** The main frame of the current load failed (before or after `onPageStarted`). */
     fun mainFrameFailed() {
         failed = true
         loaded = false

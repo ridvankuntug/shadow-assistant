@@ -295,8 +295,10 @@ class MainActivity : Activity() {
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
-                // After a main frame error the native panel stays (no page to draw the Core screens).
-                if (pageLoad.finished(UiOrigin.isTrustedUrl(url))) checkCore()
+                // After a main frame error the native panel stays (no page to draw the Core screens),
+                // whatever order the WebView reported the error in ([PageLoad]).
+                val usable = pageLoad.finished(UiOrigin.isTrustedUrl(url))
+                if (usable && shownError != ErrorKind.MISSING_UI && shownError != ErrorKind.LOAD_FAILED) checkCore()
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceErrorCompat) {
@@ -393,7 +395,7 @@ class MainActivity : Activity() {
     private fun loadUi() {
         // A wake started from the page keeps its panel: the new page reports the PC state again.
         if (shownError != ErrorKind.WAKE) hideError()
-        pageLoad.started()
+        pageLoad.reset()
         if (!uiBundlePresent()) {
             showError(ErrorKind.MISSING_UI)
             return
@@ -441,8 +443,11 @@ class MainActivity : Activity() {
             sendEvent(BridgeJs.CORE_STATUS, BridgeJs.coreOk())
             return
         }
+        val generation = pageLoad.generation
         probe.check(storage.homeCoreUrl(), storage.awayCoreUrl()) { selection ->
-            if (destroyed) return@check
+            // A load started meanwhile (or failed): the result is for a page that is gone, and
+            // would close the native LOAD_FAILED / MISSING_UI panel ([PageLoad.generation]).
+            if (destroyed || !pageLoad.loaded || generation != pageLoad.generation) return@check
             selection.useHome?.let(storage::selectHome)
             if (reloadIfStale()) return@check // onPageFinished checks again with the new page
             when (val status = selection.status) {
