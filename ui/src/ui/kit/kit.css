@@ -82,7 +82,7 @@
 .kit-sheet-overlay {
   position: fixed;
   inset: 0;
-  background: color-mix(in srgb, var(--bg) 60%, transparent);
+  background: var(--scrim);
 }
 .kit-sheet {
   position: fixed;

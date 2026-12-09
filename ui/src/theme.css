@@ -24,12 +24,20 @@
   --danger: #ff6b6b;
   /* Text on an accent-filled (primary) button (index.css .btn-primary). */
   --on-accent: #01141a;
+  /* State colours (T64.4): the same values as the speaking / thinking phase (scene/phaseStyle.ts). */
+  --ok: #3ef2a8;
+  --warn: #f0a93c;
+  /* A faint fill for ghost buttons and inputs, and the dim layer behind a dialog. */
+  --fill: rgba(255, 255, 255, 0.05);
+  --scrim: color-mix(in srgb, var(--bg) 60%, transparent);
 
   /* Spacing. */
+  --space-2xs: 2px;
   --space-xs: 4px;
   --space-sm: 8px;
   --space-md: 12px;
   --space-lg: 16px;
+  --space-xl: 24px;
 
   /* Type. */
   --font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -38,6 +46,8 @@
   --font-md: 14px;
   --font-base: 15px;
   --font-lg: 16px;
+  --font-xl: 17px;
+  --font-2xl: 22px;
 
   /* Corners. */
   --radius-sm: 8px;

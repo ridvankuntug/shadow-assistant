@@ -47,7 +47,7 @@ body::after {
   z-index: 50;
   background:
     radial-gradient(ellipse at center, transparent 35%, rgba(0, 0, 0, 0.5) 100%),
-    repeating-linear-gradient(0deg, rgba(0, 229, 255, 0.025) 0px, rgba(0, 229, 255, 0.025) 1px, transparent 1px, transparent 3px);
+    repeating-linear-gradient(0deg, color-mix(in srgb, var(--interface) 2.5%, transparent) 0px, color-mix(in srgb, var(--interface) 2.5%, transparent) 1px, transparent 1px, transparent 3px);
 }
 
 svg {
@@ -94,7 +94,7 @@ input:focus-visible {
 .btn-primary {
   background: color-mix(in srgb, var(--accent) 85%, black);
   border-color: transparent;
-  color: #01141a;
+  color: var(--on-accent);
   font-weight: 600;
 }
 .btn-danger {
@@ -102,7 +102,7 @@ input:focus-visible {
   color: var(--danger);
 }
 .btn-ghost {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--fill);
 }
 .btn-icon {
   display: inline-grid;
@@ -169,12 +169,12 @@ input:focus-visible {
   background: var(--muted);
 }
 .conn-connected .conn-dot {
-  background: #3ef2a8;
+  background: var(--ok);
 }
 .conn-reconnecting .conn-dot,
 .conn-connecting .conn-dot,
 .conn-authenticating .conn-dot {
-  background: #f0a93c;
+  background: var(--warn);
   animation: pulse 1.2s ease-in-out infinite;
 }
 .conn-unauthorized .conn-dot {
@@ -291,7 +291,7 @@ input:focus-visible {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #f0a93c;
+  background: var(--warn);
 }
 .svc-down .svc-dot {
   background: var(--danger);
@@ -499,10 +499,10 @@ input:focus-visible {
   color: var(--muted);
 }
 .tool-started {
-  color: #f0a93c;
+  color: var(--warn);
 }
 .tool-done {
-  color: #3ef2a8;
+  color: var(--ok);
 }
 .tool-denied,
 .tool-error {
@@ -652,7 +652,7 @@ input {
   padding: 0 14px;
   border-radius: 12px;
   border: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--fill);
   color: var(--text);
   font: inherit;
   font-size: 16px; /* >= 16px stops iOS from zooming on focus */
@@ -697,7 +697,7 @@ input {
 .talk-active {
   transform: scale(1.08);
   background: var(--accent);
-  color: #01141a;
+  color: var(--on-accent);
   box-shadow: 0 0 0 8px color-mix(in srgb, var(--accent) 25%, transparent);
 }
 .talk-label {
@@ -714,7 +714,7 @@ input {
   position: fixed;
   inset: 0;
   z-index: 60;
-  background: rgba(0, 0, 0, 0.55);
+  background: var(--scrim);
   display: flex;
   justify-content: flex-end;
 }
@@ -929,7 +929,7 @@ input {
   padding: 8px 12px;
   border-radius: 10px;
   background: color-mix(in srgb, var(--danger) 16%, transparent);
-  color: #ffc9c9;
+  color: var(--text);
   font-size: 14px;
   overflow-wrap: anywhere;
 }
@@ -957,7 +957,7 @@ input {
     grid-row: 2;
     grid-column: 2;
     border-left: 1px solid var(--line);
-    background: rgba(1, 6, 12, 0.55);
+    background: color-mix(in srgb, var(--bg) 55%, transparent);
   }
   .msg {
     max-width: 92%;
