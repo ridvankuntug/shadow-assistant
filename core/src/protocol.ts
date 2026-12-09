@@ -217,6 +217,16 @@ export interface NamesDeleteFrame {
   ids: string[];
 }
 
+/**
+ * Asks the Core to wake the PC (T65.1, feature `pc_wake`, docs/13 §4.4 option C): the Core asks
+ * wake-svc on its own box; the client never needs wake-svc's address or token. Authenticated by the
+ * socket's device token like every frame after `hello`. Answered by `pc_wake_result` (never `error`).
+ */
+export interface PcWakeFrame {
+  type: "pc_wake";
+  id: string;
+}
+
 export type ClientFrame =
   | HelloFrame
   | UserTextFrame
@@ -238,7 +248,8 @@ export type ClientFrame =
   | PcPermissionSetFrame
   | PcPermissionsSeenFrame
   | NamesListFrame
-  | NamesDeleteFrame;
+  | NamesDeleteFrame
+  | PcWakeFrame;
 
 // ------------------------------------------------- role dev session (T21.3)
 
@@ -340,7 +351,9 @@ export type ProtocolFeature =
    */
   | "dev_role"
   /** T13.4 (docs/13 §2.4): the Core sends the PC state as `pc` frames; listed only while the agent channel is configured. */
-  | "pc_status";
+  | "pc_status"
+  /** T65.1 (docs/13 §4.4 option C): the Core wakes the PC (`pc_wake` -> `pc_wake_result`); listed only while waking is configured. */
+  | "pc_wake";
 
 export interface HistoryItem {
   id: string;
@@ -632,6 +645,26 @@ export interface DevLinkFrame {
   connected: boolean;
 }
 
+/**
+ * Outcome of a `pc_wake` (T65.1), to the requesting socket only. The same result set as the
+ * assistant's wake tool (core/src/wake.ts `WakeResultCode`):
+ * `sent` wake-svc took it (not proof the PC woke; `waitS` = how long the PC usually needs),
+ * `locked` wake-svc locked the Core after wrong tokens, `rate_limited` a wake went out moments ago,
+ * `unreachable` wake-svc did not answer, `not_configured` waking is not set up on this Core,
+ * `rejected` wake-svc refused the Core's token, `failed` wake-svc could not send,
+ * `read_only` the Core runs with CORE_READ_ONLY on (wake-svc is not asked; the tool is denied by the gate).
+ * `retryAfterS` (seconds, on `locked` / `rate_limited` when known). `message`: a Turkish text the
+ * client can show as is. Clients treat an unknown `result` like `failed` and ignore unknown fields.
+ */
+export interface PcWakeResultFrame {
+  type: "pc_wake_result";
+  id: string;
+  result: "sent" | "locked" | "rate_limited" | "unreachable" | "not_configured" | "rejected" | "failed" | "read_only";
+  message: string;
+  retryAfterS?: number;
+  waitS?: number;
+}
+
 /** The PC permission badge count changed; to every authenticated socket (feature `pc_permissions`). */
 export interface PcPermissionsCountFrame {
   type: "pc_permissions_count";
@@ -682,6 +715,7 @@ export type ServerFrame =
   | PcPermissionsFrame
   | PcPermissionsCountFrame
   | PcFrame
+  | PcWakeResultFrame
   | DevLinkFrame
   | NamesFrame
   | DevWriteResultFrame
@@ -870,6 +904,9 @@ export function parseClientFrame(raw: string): ParseResult {
       }
       return { ok: true, frame: { type: "names_delete", id: data.id, ids: [...new Set(ids as string[])] } };
     }
+    case "pc_wake":
+      if (!isId(data.id)) return bad("pc_wake.id must be a non-empty string");
+      return { ok: true, frame: { type: "pc_wake", id: data.id } };
     default:
       return bad(`unknown frame type`);
   }

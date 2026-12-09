@@ -104,3 +104,34 @@ export function pcToolAvailability(tracker: PcStateTracker): ToolAvailability {
     },
   };
 }
+
+/**
+ * Several availability hooks as the one the gateway takes (T65.1: the PC tools and the wake
+ * tool, `pc/wake-tool.ts`). `unavailable`: the first refusal; `subscribe`: all of them;
+ * `interruptions`: the first hook that has one for the service. Each hook answers only for its
+ * own service, so the order only matters if two claimed the same one.
+ */
+export function combineAvailability(...hooks: readonly ToolAvailability[]): ToolAvailability {
+  return {
+    unavailable(service, tool) {
+      for (const h of hooks) {
+        const r = h.unavailable(service, tool);
+        if (r !== null) return r;
+      }
+      return null;
+    },
+    subscribe(listener) {
+      const offs = hooks.map((h) => h.subscribe(listener));
+      return () => {
+        for (const off of offs) off();
+      };
+    },
+    interruptions(service) {
+      for (const h of hooks) {
+        const r = h.interruptions(service);
+        if (r) return r;
+      }
+      return undefined;
+    },
+  };
+}

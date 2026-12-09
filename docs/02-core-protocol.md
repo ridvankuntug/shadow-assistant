@@ -126,6 +126,7 @@ the client protocol above.
 | `{"type":"pc_permissions_seen","id":"p3"}` | Mark every PC permission row seen (feature `pc_permissions`). See *PC permissions*. |
 | `{"type":"names_list","id":"n1"}` | Ask for the confirmed device names (feature `names`). See *Device names*. |
 | `{"type":"names_delete","id":"n2","ids":["n-3f9a1c"]}` | Delete confirmed device names (feature `names`). See *Device names*. |
+| `{"type":"pc_wake","id":"w1"}` | Wake the PC through the Core (feature `pc_wake`); answered by `pc_wake_result`. See *Waking the PC*. |
 
 ## Core → Client
 
@@ -150,6 +151,7 @@ the client protocol above.
 | `{"type":"pc_permissions","id":"p1","rows":[…],"unseen":1,"canManage":true,"available":true}` | Reply to `pc_permissions_list` / `pc_permission_set` / `pc_permissions_seen`. See *PC permissions*. |
 | `{"type":"pc_permissions_count","unseen":1}` | The PC permission badge count changed (every authenticated socket; feature `pc_permissions`). See *PC permissions*. |
 | `{"type":"pc","state":"off"\|"no_session"\|"full"\|"dev","since":<epoch ms>}` | The PC state (feature `pc_status`): after `welcome` + `state` (+ `services`) and to every authenticated socket on change. See *PC state*. |
+| `{"type":"pc_wake_result","id":"w1","result":"sent"\|"locked"\|"rate_limited"\|"unreachable"\|"not_configured"\|"rejected"\|"failed"\|"read_only","message":"…","retryAfterS"?:30,"waitS"?:240}` | Reply to `pc_wake`, to the requesting socket only. See *Waking the PC*. |
 | `{"type":"dev_link","connected":false}` | Only from the development Core (feature `dev_core`): whether its link to the Pi is up; after `welcome` + `state` (+ `services`, `pc`) and to every authenticated socket on change. `false`: the UI shows "[dev] Pi'ye ulaşılamıyor, yazmalar yerelde kaydediliyor". See *Development Core link*. |
 | `{"type":"names","id":"n1","items":[…]}` | Reply to `names_list` / `names_delete`. See *Device names*. |
 | `{"type":"voices","id":"v1","default":"tr_TR-dfki-medium","voices":[{"id":"tr_TR-dfki-medium","label":"DFKI (orta kalite)","quality":"medium"}]}` | Reply to a `voices` request. Added in protocol 1 without a version bump. |
@@ -183,6 +185,7 @@ The protocol number stays 1.
 | `dev_core` | The Core is the development Core (T21.1, docs/13 §7.7, `SHADOW_ROLE=dev`): its log lines and its own notification titles carry `[dev] ` and urgent notifications are not spoken. Clients show a "dev" band while it is listed. It also sends `dev_link` (T21.4, see *Development Core link*). Not the same as `dev` (the Development tab). Old clients ignore it. |
 | `dev_role` | This Core takes the development Core's write link (`hello.role:"dev"`, T21.3, docs/13 §7.7): listed only in role prod while `CORE_DEV_ROLE_DEVICES` and `CORE_AGENT_SOURCE` are set and valid. See *Development Core link*. Normal clients ignore it. |
 | `pc_status` | The Core sends the PC state as `pc` frames (T13.4, docs/13 §2.4). Listed only while the agent channel `/agent` is configured (CORE_AGENT_TOKEN + CORE_AGENT_SOURCE); without it the Core cannot know the PC state and sends no `pc` frame. See *PC state*. |
+| `pc_wake` | The Core wakes the PC (T65.1, docs/13 §4.4 option C): `pc_wake` is answered with `pc_wake_result`. Listed only while CORE_WAKE_URL and CORE_WAKE_TOKEN_FILE are set and valid; without it a client keeps its own wake path (an older Core answers `pc_wake` with `bad_request`, a Core without the settings with `result:"not_configured"`). See *Waking the PC*. |
 
 Old clients ignore `features`. A Core sends `speech_chunk` only after the
 client's first `speech_prefs`, so clients that never send it see no change.
@@ -861,6 +864,41 @@ The wake offer next to "Bilgisayar kapalı" (T22.2): the Android app shows a
 **Bilgisayarı uyandır** button in the band for `off` only (not for `dev`) and
 runs its own wake flow, which ends when the state becomes `full` or
 `no_session` (docs/13 §2.4, docs/03 `wakePc` / `setPcState`).
+
+## Waking the PC
+
+With feature `pc_wake` (T65.1, docs/13 §4.4 option C) a client asks the Core to
+wake the PC instead of calling wake-svc itself: `{"type":"pc_wake","id":"w1"}`
+on the authenticated socket (the device token of `hello` is the only
+credential; a frame before `hello` closes the socket with 4401 like any other).
+The Core asks wake-svc on its own box (`POST /wake`, docs/12 D1) with the wake
+token it reads from its own file; the client never sees wake-svc's address or
+token, and the Core sends no magic packet itself. wake-svc's lockout and wake
+limits are unchanged and are the only ones (the Core adds none).
+
+The answer goes to the requesting socket only, never as an `error`:
+
+| `result` | Meaning | Extra fields |
+|---|---|---|
+| `sent` | wake-svc took the request (its `202`): the packets left; **not** proof that the PC woke. | `waitS`: how long the PC usually needs (240 s, docs/12 D2) |
+| `locked` | wake-svc locked the Core after wrong tokens (`429 auth_locked`); nothing was sent. | `retryAfterS` when known |
+| `rate_limited` | A wake went out moments ago (`429 rate_limited`, or another `429`); the PC may already be starting. | `retryAfterS` when known |
+| `unreachable` | wake-svc did not answer (refused, timeout after 5 s, broken answer). | – |
+| `not_configured` | Waking is not set up on this Core, or its token file is missing or unusable. | – |
+| `rejected` | wake-svc refused the Core's token (`401`): the Core's token file does not match wake-svc's. | – |
+| `failed` | wake-svc could not send (`503 send_failed`) or answered something else. | – |
+| `read_only` | The Core runs with CORE_READ_ONLY on; wake-svc was not asked. | – |
+
+`message` is a Turkish text the client can show as is (the same text the
+assistant's `pc_wake` tool gets). Clients treat an unknown `result` like
+`failed` and ignore unknown fields. The PC state (`pc` frame) still tells when
+the PC is up; `pc_wake_result` only says whether the request left.
+
+The assistant has the same action as the tool `pc_wake` (service
+`shadow-wake`, level `write`, only with the agent channel): offered while the
+PC state is `off`; in `dev` it is listed with a description telling the model
+not to offer it but to run it on an explicit request; hidden while the PC is on
+(`no_session`, `full`).
 
 ## Turn lifecycle
 

@@ -12,15 +12,16 @@ export const PERMISSION_LEVELS: readonly PermissionLevel[] = ["read", "write", "
 
 /**
  * `device` and `pc` are Core-internal (the built-in `shadow-device` service, device-state.ts, and
- * `shadow-pc`, pc/tools.ts); services.yaml cannot declare either kind.
+ * `shadow-pc`, pc/tools.ts, and `shadow-wake`, pc/wake-tool.ts); services.yaml cannot declare either kind.
  */
 export type ServiceKind = "mcp" | "http" | "vault" | "memory" | "device" | "pc";
 
 /**
- * Names services.yaml may not use: the PC tools' levels are fixed in code (docs/11 D2), so a
- * file entry must not be able to lower them. Unlike `shadow-device`, this is a start error.
+ * Names services.yaml may not use: the PC tools' levels are fixed in code (docs/11 D2; the wake
+ * tool's too, T65.1), so a file entry must not be able to change them. Unlike `shadow-device`,
+ * this is a start error.
  */
-export const RESERVED_SERVICE_NAMES: readonly string[] = ["shadow-pc"];
+export const RESERVED_SERVICE_NAMES: readonly string[] = ["shadow-pc", "shadow-wake"];
 export type McpTransport = "sse" | "http";
 
 export interface ToolRule {

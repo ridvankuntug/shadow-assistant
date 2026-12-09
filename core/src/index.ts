@@ -45,8 +45,10 @@ import { buildOneShotOptions } from "./one-shot.js";
 import { PermissionPolicy } from "./permissions.js";
 import { PC_DIR, PcPermissionStore, pcPermissionView } from "./pc/permissions.js";
 import { PcStateTracker } from "./pc-state.js";
-import { pcToolAvailability } from "./pc/tool-availability.js";
+import { combineAvailability, pcToolAvailability } from "./pc/tool-availability.js";
 import { pcService } from "./pc/tools.js";
+import { wakeService, wakeToolAvailability } from "./pc/wake-tool.js";
+import { loadWakeConfig, WakeClient } from "./wake.js";
 import { checkRouterServices } from "./router-config.js";
 import { rehearsalFeatures, startNotificationProducers } from "./rehearsal.js";
 import { prefixLines, roleFeatures, roleLogPrefix, roleNotificationTitlePrefix, urgentSpeechEnabled } from "./role.js";
@@ -264,8 +266,25 @@ export async function main(): Promise<void> {
         log: (level, m) => (level === "warn" ? logger.warn(m) : logger.info(m)),
       })
     : undefined;
+  // Waking the PC through wake-svc on this box (T65.1, docs/13 §4.4 option C). The token file is read per wake,
+  // never logged. Without CORE_WAKE_URL / CORE_WAKE_TOKEN_FILE every wake answers `not_configured`.
+  const wakeConfig = loadWakeConfig(env);
+  for (const w of wakeConfig.warnings) logger.warn(`[shadow-core] ${w}`);
+  const wakeClient = new WakeClient({
+    ...(wakeConfig.config ? { config: wakeConfig.config } : {}),
+    log: (level, m) => (level === "warn" ? logger.warn(m) : logger.info(m)),
+  });
+  // The PC state (docs/13 §2.1): the single source for its consumers (T13.2-T13.4); `off` until an agent says hello.
+  const pcState = new PcStateTracker();
+  // The `pc_wake` tool follows the PC state, so it exists only with /agent (without it the state is always `off`).
+  const wakeToolService = agentConfig.config ? wakeService({ wake: wakeClient, state: () => pcState.state }) : undefined;
   const policy = new PermissionPolicy(
-    [...cfg.services.services, ...(deviceService ? [deviceService.def] : []), ...(pcToolService ? [pcToolService.def] : [])],
+    [
+      ...cfg.services.services,
+      ...(deviceService ? [deviceService.def] : []),
+      ...(pcToolService ? [pcToolService.def] : []),
+      ...(wakeToolService ? [wakeToolService.def] : []),
+    ],
     { readOnly: cfg.readOnly },
   );
   // One hold-off for a rejected HA_CORE_TOKEN (T20.1), shared by every user of that token: the MCP client,
@@ -287,15 +306,15 @@ export async function main(): Promise<void> {
   const recordTurnNote: Pick<TurnNotes, "record"> = {
     record: (input) => turnNotes.record(input).finally(() => devTab?.changed()),
   };
-  // The PC state (docs/13 §2.1): the single source for its consumers (T13.2-T13.4); `off` until an agent says hello.
-  const pcState = new PcStateTracker();
   const gateway = new McpGateway({
     // PC tools follow the PC state: hidden and refused when it cannot run them, cut off on a drop (T13.2).
-    availability: pcToolAvailability(pcState),
+    // The wake tool too, the other way round: shown only while the PC is `off` / `dev` (T65.1).
+    availability: combineAvailability(pcToolAvailability(pcState), wakeToolAvailability(pcState)),
     sources: [
       ...buildGatewaySources(cfg, mcpClient, memory, env, devWrites, vaultSync),
       ...(deviceService ? [deviceService.source] : []),
       ...(pcToolService ? [pcToolService.source] : []),
+      ...(wakeToolService ? [wakeToolService.source] : []),
     ],
     classifier: policy,
     devNotes: {
@@ -643,6 +662,7 @@ export async function main(): Promise<void> {
           names: confirmedNames,
           gateWords,
           modelLogin: claudeLogin,
+          wake: wakeClient,
         },
         info,
         send,
@@ -670,6 +690,8 @@ export async function main(): Promise<void> {
       ...roleFeatures(cfg.role),
       // Without the agent channel the PC state is never known (always `off`): no feature, no `pc` frame (T13.4).
       ...(agentConfig.config ? (["pc_status"] as ProtocolFeature[]) : []),
+      // T65.1: `pc_wake` reaches wake-svc only while waking is configured (otherwise it answers `not_configured`).
+      ...(wakeClient.configured ? (["pc_wake"] as ProtocolFeature[]) : []),
       // T21.3: only while the write link can be accepted.
       ...(devRole?.enabled ? (["dev_role"] as ProtocolFeature[]) : []),
     ],

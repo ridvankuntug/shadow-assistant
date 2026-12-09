@@ -22,6 +22,7 @@ import {
 } from "./dev-notes.js";
 import type { DeviceRegistry } from "./device-registry.js";
 import type { PcPermissionStore } from "./pc/permissions.js";
+import { wakeMessage, type WakeResult } from "./wake.js";
 import { runDirectPlan, type DenyReason, type DirectOutcome, type GatedCall, type TargetProvenanceHint } from "./direct.js";
 import { checkTurn, extractPattern, type LearnPolicy, type ObservedCall } from "./learn/extract.js";
 import type { LearnedRuleRecord, LearnedRuleStore } from "./learn/store.js";
@@ -289,6 +290,11 @@ export interface SessionDeps {
    * that failed on the login and every one that succeeded. Absent = not told.
    */
   modelLogin?: ModelLoginWatch;
+  /**
+   * Waking the PC (T65.1, `pc_wake` -> `pc_wake_result`; wake.ts `WakeClient`). Absent, or
+   * present but not configured: every `pc_wake` is answered `not_configured`.
+   */
+  wake?: { wake(caller: string): Promise<WakeResult> };
 }
 
 /** router.yaml words the write gate uses (index.ts passes `CompiledRouterConfig.learning`). */
@@ -570,7 +576,41 @@ export class Session {
       case "names_delete":
         await this.handleNames(frame.id, frame.ids);
         return;
+      case "pc_wake":
+        await this.handlePcWake(frame.id);
+        return;
     }
+  }
+
+  // ------------------------------------------------------------ waking the PC (T65.1)
+
+  /**
+   * `pc_wake`: one wake through wake-svc (wake.ts), answered with `pc_wake_result` to this
+   * socket only, never with `error`. The device is the one from the token; it only names the
+   * caller in the Core log. wake-svc's own limits decide; the Core adds none. Read-only mode
+   * (CORE_READ_ONLY) refuses it like the gate refuses the `write`-level `pc_wake` tool.
+   */
+  private async handlePcWake(id: string): Promise<void> {
+    let r: WakeResult;
+    try {
+      r = this.deps.policy.options.readOnly
+        ? { result: "read_only" }
+        : this.deps.wake
+          ? await this.deps.wake.wake(`device ${this.info.device}`)
+          : { result: "not_configured" };
+    } catch (err) {
+      // WakeClient.wake never throws; a fake or a future change might.
+      this.deps.logger.warn(`[shadow-core] pc_wake failed: ${(err as Error)?.name ?? "error"}`);
+      r = { result: "failed" };
+    }
+    this.emit({
+      type: "pc_wake_result",
+      id,
+      result: r.result,
+      message: wakeMessage(r),
+      ...(r.retryAfterS !== undefined ? { retryAfterS: r.retryAfterS } : {}),
+      ...(r.waitS !== undefined ? { waitS: r.waitS } : {}),
+    });
   }
 
   // ------------------------------------------------------------ confirmed device names (docs/14 Decision 8)
