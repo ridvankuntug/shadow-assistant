@@ -4,8 +4,9 @@
  * here from index.css unchanged; the spacing, type and smaller radius steps
  * are the values index.css already uses most (4/8/12/16 px gaps and paddings,
  * 12-16 px text, 8/12 px corners), named so new components (ui/kit/) use
- * nothing else. Existing index.css rules keep their literal values for now;
- * the other screens move to these names with T64.4.
+ * nothing else. T64.4 moved index.css onto these names (plus --ok, --warn,
+ * --fill, --scrim, --space-2xs/xl, --font-xl/2xl); what is still literal there
+ * is shape (circles, pills), layout sizes and decoration.
  *
  * Bundled with the app: no web fonts, no remote URLs (the Android WebView
  * runs offline).
