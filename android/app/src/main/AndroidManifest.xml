@@ -68,23 +68,32 @@
                 <action android:name="android.intent.action.ASSIST" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
-            <!-- Launcher shortcut "Güncellemeleri denetle" → UpdateActivity (docs/10 D5). -->
+            <!-- Launcher shortcut "Güncellemeleri denetle" → UpdateShortcutActivity (docs/10 D5). -->
             <meta-data
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
         </activity>
 
-        <!-- In-app update (docs/10). Not exported: started by the static shortcut and by the
-             install-status PendingIntent only. Own task affinity, because the launcher starts
-             shortcuts with CLEAR_TASK, which must not clear MainActivity's task. -->
-        <activity
+        <!-- In-app update (docs/10, T64.6: the page draws the screen). MainActivity's update entry,
+             not exported: only this app (the shortcut trampoline below and the install-status
+             PendingIntent) can send it the "show" request or an install result, which MainActivity
+             honours only through this alias. Keeps the name of the earlier UpdateActivity, so a
+             status PendingIntent of the version before still finds a target. -->
+        <activity-alias
             android:name=".UpdateActivity"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density"
+            android:exported="false"
+            android:targetActivity=".MainActivity" />
+
+        <!-- The launcher shortcut's trampoline: no view, finishes at once. Own task affinity,
+             because the launcher starts shortcuts with CLEAR_TASK, which must not clear
+             MainActivity's task (the open conversation). -->
+        <activity
+            android:name=".UpdateShortcutActivity"
             android:excludeFromRecents="true"
             android:exported="false"
-            android:launchMode="singleTop"
+            android:noHistory="true"
             android:taskAffinity="app.shadowassistant.android.update"
-            android:theme="@style/Theme.Shadow.Update" />
+            android:theme="@android:style/Theme.NoDisplay" />
 
         <!-- Default digital assistant role (T6.3). -->
         <service

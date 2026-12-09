@@ -168,7 +168,108 @@ export type AppInfo = {
    * `full`, `dev`, or null when not known. A wake the shell runs ends when the PC is up.
    */
   reportPcState?: (state: "off" | "no_session" | "full" | "dev" | null) => void;
+  /**
+   * The shell's own Core check (T64.6, Android shells that offer it): the page draws the
+   * "Çekirdeğe ulaşılamıyor", cleartext and local network screens from it. Absent = none
+   * (always in a browser).
+   */
+  coreCheck?: CoreCheck;
+  /**
+   * The shell's update flow (T64.6, Android shells that offer it): the page draws the update
+   * screen from its state; checking, verifying and installing stay in the shell. Absent = no
+   * update screen (always in a browser).
+   */
+  update?: UpdateFlow;
+  /**
+   * The shell's Back key/gesture (T64.7, Android shells that offer it): the page tells the shell
+   * whether it has an open layer, and the shell's Back then comes to the page. Absent = the
+   * host's own Back (always in a browser).
+   */
+  back?: ShellBack;
 };
+
+/** The shell side of the page's Back stack (T64.7, ui/backStack.ts). */
+export interface ShellBack {
+  /** Whether the page has an open layer (menu, panel, message, screen). Never throws. */
+  report(hasLayers: boolean): void;
+  /** The shell's Back while the page has an open layer. Returns an unsubscribe function. */
+  onBack(listener: () => void): () => void;
+}
+
+/** Why an update step failed (bridge event `updateState`, `failed`). */
+export type ShellUpdateError =
+  | "network"
+  | "noRelease"
+  | "badRelease"
+  | "blocked"
+  | "tooLarge"
+  | "hash"
+  | "package"
+  | "notNewer"
+  | "signer"
+  | "generic"
+  | "conflict"
+  | "storage"
+  | "install";
+
+/**
+ * The shell's update screen state (bridge event `updateState`, docs/03 §4.3). `idle`: no screen.
+ * `retry`: which step "Tekrar dene" repeats (absent: no retry); `status`: the installer's code.
+ */
+export type ShellUpdateState =
+  | { state: "idle" }
+  | { state: "checking" }
+  | { state: "upToDate"; installed: string }
+  | { state: "available"; version: string; installed: string }
+  | { state: "needInstallAccess" }
+  | { state: "needInstallAccessManual" }
+  | { state: "downloading"; percent: number }
+  | { state: "installing" }
+  | { state: "waiting" }
+  | { state: "done" }
+  | { state: "aborted" }
+  | { state: "busy" }
+  | { state: "failed"; error: ShellUpdateError; retry?: "check" | "install"; status?: number };
+
+/** The shell side of the page's update screen. The decisions stay in the shell; nothing returns a value. */
+export interface UpdateFlow {
+  /** The last state the shell sent; `idle` until it sends one. */
+  current(): ShellUpdateState;
+  /** Every state the shell sends. Returns an unsubscribe function. */
+  onChange(listener: (state: ShellUpdateState) => void): () => void;
+  /** A new check ("Tekrar dene" after a failed check). Never throws. */
+  check(): void;
+  /** "Güncelle", or "Tekrar dene" after a failed download/install. Never throws. */
+  install(): void;
+  /** "Ayarları aç": Android's "install unknown apps" page for this app. Never throws. */
+  openInstallSettings(): void;
+  /** "Vazgeç" / "Kapat": closes the screen. Never throws. */
+  cancel(): void;
+}
+
+/**
+ * What the shell's Core check found (bridge event `coreStatus`). `address`: what the shell
+ * tried (`host:port` when unreachable, the host for a refused cleartext address).
+ */
+export type ShellCoreStatus =
+  | { state: "ok" }
+  | { state: "unreachable"; address: string }
+  | { state: "cleartext"; address: string }
+  | { state: "localNetwork" };
+
+/** The shell side of the page's Core screen. The decisions stay in the shell; nothing returns a value. */
+export interface CoreCheck {
+  /** The last status the shell sent; `ok` until it sends one. */
+  current(): ShellCoreStatus;
+  /** Every status the shell sends, also a repeat of the same one. Returns an unsubscribe function. */
+  onChange(listener: (status: ShellCoreStatus) => void): () => void;
+  /** "Tekrar dene": asks for the missing permission again, else checks the Core again. Never throws. */
+  retry(): void;
+  /** "Ayarları aç": this app's system settings page. Never throws. */
+  openAppSettings(): void;
+  /** "Bilgisayarı uyandır" for an unreachable Core (the shell's wake flow and panel). Never throws. */
+  wake(): void;
+}
 
 /** Storage keys used by the app (documented for the Android side). */
 export const STORAGE_KEYS = {

@@ -1,7 +1,7 @@
 package app.shadowassistant.android
 
 /**
- * Which `PackageInstaller` session results [UpdateActivity] may act on. Pure (no Android
+ * Which `PackageInstaller` session results [UpdateController] may act on. Pure (no Android
  * types) and thread-safe: the background flow registers sessions, the main thread reads
  * results. One instance per process ([Updater.sessions]).
  *

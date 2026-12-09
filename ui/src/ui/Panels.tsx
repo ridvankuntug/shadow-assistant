@@ -20,14 +20,10 @@ export function Drawer({ title, onClose, children }: { title: string; onClose: (
       returnFocus(openerRef.current, document.activeElement as HTMLElement | null, document.body);
     };
   }, []);
+  // Escape and Back close it through the page's Back stack (T64.7, App.tsx registers the panel).
   useEffect(() => {
     closeRef.current?.focus();
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, []);
 
   return (
     <div className="drawer-backdrop" onClick={onClose}>

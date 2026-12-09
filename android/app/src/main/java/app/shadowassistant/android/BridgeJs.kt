@@ -51,6 +51,63 @@ object BridgeJs {
     const val GEMINI_FAILED = "geminiFailed"
 
     /**
+     * Event `coreStatus` (T64.6): the shell's Core check, drawn by the page's own screen
+     * (it replaced the native error panel). `state` is `ok` (no screen), `unreachable` or
+     * `cleartext` (with the `address` the shell tried: `host:port` / the host), or
+     * `localNetwork` (Android's local network permission is missing). Only what the page
+     * needs to show; the decision (probe, cleartext gate, permission) stays in the shell.
+     */
+    const val CORE_STATUS = "coreStatus"
+
+    fun coreOk(): JSONObject = JSONObject().put("state", "ok")
+
+    fun coreUnreachable(address: String): JSONObject = JSONObject().put("state", "unreachable").put("address", address)
+
+    fun coreCleartext(host: String): JSONObject = JSONObject().put("state", "cleartext").put("address", host)
+
+    fun coreLocalNetwork(): JSONObject = JSONObject().put("state", "localNetwork")
+
+    /**
+     * Event `updateState` (T64.6): the update screen the page draws (it replaced UpdateActivity).
+     * `state` is `idle` (no screen), `checking`, `upToDate` (`installed`), `available`
+     * (`version`, `installed`), `needInstallAccess`, `needInstallAccessManual`, `downloading`
+     * (`percent`), `installing`, `waiting`, `done`, `aborted`, `busy` or `failed` (`error`, and
+     * `retry` = `check` / `install` when "Tekrar dene" applies, `status` for the installer's
+     * code). Only what the screen shows: never a URL, digest or file path.
+     */
+    const val UPDATE_STATE = "updateState"
+
+    /**
+     * Event `back` (T64.7), payload `{}`: Android's Back while the page reported an open layer
+     * (`setBackLayers(true)`); the page closes its top layer. Carries nothing.
+     */
+    const val BACK = "back"
+
+    fun updateState(view: UpdateView): JSONObject {
+        val o = JSONObject()
+        when (view) {
+            UpdateView.Idle -> o.put("state", "idle")
+            UpdateView.Checking -> o.put("state", "checking")
+            is UpdateView.UpToDate -> o.put("state", "upToDate").put("installed", view.installed)
+            is UpdateView.Available -> o.put("state", "available").put("version", view.version).put("installed", view.installed)
+            UpdateView.NeedInstallAccess -> o.put("state", "needInstallAccess")
+            UpdateView.NeedInstallAccessManual -> o.put("state", "needInstallAccessManual")
+            is UpdateView.Downloading -> o.put("state", "downloading").put("percent", view.percent)
+            UpdateView.Installing -> o.put("state", "installing")
+            UpdateView.Waiting -> o.put("state", "waiting")
+            UpdateView.Done -> o.put("state", "done")
+            UpdateView.Aborted -> o.put("state", "aborted")
+            UpdateView.Busy -> o.put("state", "busy")
+            is UpdateView.Failed -> {
+                o.put("state", "failed").put("error", view.error.wire)
+                view.retry?.let { o.put("retry", it.wire) }
+                view.status?.let { o.put("status", it) }
+            }
+        }
+        return o
+    }
+
+    /**
      * `getInfo()` result; `reducedMotion` is omitted when unknown (the UI then asks the WebView).
      * `appVersionCode` (T16.2) is the installed versionCode, shown on the UI's version page.
      */

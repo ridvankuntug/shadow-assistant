@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useBackLayer } from "./backLayer.ts";
 import { badgeText, menuBadgeCount, menuKey } from "./menu.ts";
 
 /**
@@ -13,7 +14,8 @@ export type AppMenuItem = { id: string; label: string; onSelect: () => void; cou
  * with the first entry focused; Escape (or Tab, or a tap outside) closes it,
  * Escape returning the focus to the button; arrow keys / Home / End move
  * between entries. Choosing an entry closes the menu first and puts the focus
- * on the button.
+ * on the button. Escape and Back (T64.7, ui/backStack.ts) go through the page's one Back stack,
+ * so both close the same (top) layer.
  */
 export function AppMenu({ items }: { items: readonly AppMenuItem[] }) {
   const [open, setOpen] = useState(false);
@@ -24,6 +26,11 @@ export function AppMenu({ items }: { items: readonly AppMenuItem[] }) {
   const total = menuBadgeCount(items);
   const counted = items.filter((i) => (i.count ?? 0) > 0 && i.countLabel).map((i) => i.countLabel);
   const buttonLabel = total > 0 && counted.length > 0 ? `Menü: ${counted.join(", ")}` : "Menü";
+
+  useBackLayer(open, () => {
+    setOpen(false);
+    buttonRef.current?.focus();
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -36,17 +43,15 @@ export function AppMenu({ items }: { items: readonly AppMenuItem[] }) {
   }, [open]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLUListElement>) => {
+    // Escape is left to the page's Back stack (ui/backLayer.ts, a window listener): it closes the
+    // top layer, the same one Back would, and this menu's close puts the focus back on the button.
+    if (e.key === "Escape") return;
     const index = itemRefs.current.findIndex((el) => el === document.activeElement);
     const result = menuKey(e.key, index < 0 ? 0 : index, items.length);
     if (result === null) return;
     if (result === "close") {
+      // Tab: the focus moves on by itself.
       setOpen(false);
-      // Tab moves on by itself; Escape goes back to the button.
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        buttonRef.current?.focus();
-      }
       return;
     }
     e.preventDefault();

@@ -816,6 +816,51 @@ input {
   font-size: 22px;
   text-align: center;
 }
+/* The shell's Core screen (T64.6, ui/CoreScreen.tsx): theme.css values only. */
+/* The page under it stays mounted (App.tsx) without a box of its own. */
+.core-screen-under {
+  display: contents;
+}
+/* Over the page and its drawers (z-index 60), like the native panel over the WebView. */
+.core-screen-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: var(--bg);
+}
+.core-screen {
+  text-align: center;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.core-screen-title {
+  margin: var(--space-lg) 0 0;
+  font-size: var(--font-lg);
+  font-weight: 600;
+}
+.core-screen-text {
+  margin: var(--space-sm) 0 0;
+  color: var(--muted);
+  font-size: var(--font-base);
+  line-height: 1.4;
+}
+.core-screen-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin-top: var(--space-lg);
+}
+/* The update screen (T64.6) over the Core screen, too: an update can be needed while the Core is down. */
+.update-screen-overlay {
+  z-index: 80;
+}
+.update-progress {
+  display: block;
+  width: 100%;
+  height: var(--space-sm);
+  margin-top: var(--space-lg);
+  accent-color: var(--interface);
+}
 .connect-lead {
   margin: 0 0 8px;
   color: var(--muted);

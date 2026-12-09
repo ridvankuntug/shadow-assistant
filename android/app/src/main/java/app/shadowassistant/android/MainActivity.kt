@@ -20,6 +20,8 @@ import android.os.VibratorManager
 import android.provider.Settings
 import android.util.Log
 import android.view.View
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -27,6 +29,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.widget.Button
 import android.widget.TextView
+import androidx.annotation.RequiresApi
 import androidx.core.view.ViewCompat
 import androidx.core.view.isVisible
 import androidx.core.view.WindowInsetsCompat
@@ -74,7 +77,6 @@ class MainActivity : Activity() {
     private lateinit var errorMessage: TextView
     private lateinit var retryButton: Button
     private lateinit var secondaryButton: Button
-    private lateinit var wakeButton: Button
     private lateinit var wakeSettingsButton: Button
 
     private lateinit var storage: BridgeStorage
@@ -90,11 +92,13 @@ class MainActivity : Activity() {
     private lateinit var wakeScheduler: ExecutorWakeScheduler
     private lateinit var wake: WakeFlow
     private lateinit var wakeDialog: WakeDialog
+    private lateinit var update: UpdateController
 
     /**
-     * The last "Core unreachable" result while its panel is shown. Its wake button is the
-     * manual path when the page cannot reach the Core at all (before the move to the Pi: the
-     * PC is off; after it: the Pi or the network is down).
+     * The last "Core unreachable" result while the page shows its screen (event `coreStatus`,
+     * T64.6). Its wake button ([ShadowBridge.wakeCore]) is the manual path when the page cannot
+     * reach the Core at all (before the move to the Pi: the PC is off; after it: the Pi or the
+     * network is down).
      */
     private var unreachable: CoreStatus.Unreachable? = null
 
@@ -110,8 +114,15 @@ class MainActivity : Activity() {
 
     @Volatile
     private var trustedPage = false
+
+    /**
+     * The page reported an open layer (T64.7, [ShadowBridge.setBackLayers]): Back goes to it
+     * ([BackRoute]). A new page starts without one and reports its own state when it starts.
+     */
+    private var pageBackLayers = false
     private var destroyed = false
-    private var pageLoaded = false
+    /** The current load's page can draw (no main frame error, [PageLoad]). */
+    private val pageLoad = PageLoad()
     private var shownError: ErrorKind? = null
 
     /** What the current page load was given: the Core address it reads and its policy. */
@@ -122,11 +133,22 @@ class MainActivity : Activity() {
     @Volatile
     private var pageCsp: String = UiOrigin.CONTENT_SECURITY_POLICY
 
-    /** The UI was not loaded because the local network permission is missing (API 37+). */
+    /**
+     * The page was loaded without the local network permission (API 37+): its connections to
+     * home addresses fail, so it is reloaded once the permission is granted.
+     */
     private var uiDeferred = false
 
-    /** WAKE: the wake panel of a wake started from the page (T22.2), over a page that is connected. */
-    private enum class ErrorKind { MISSING_UI, LOAD_FAILED, CORE, LOCAL_NETWORK, WAKE }
+    /** The permission request was answered without it: the page shows its local network screen. */
+    private var localNetworkExplained = false
+
+    /**
+     * The native panel (T64.6: only what the page cannot draw, plus the wake panels that T65.2
+     * removes). MISSING_UI / LOAD_FAILED: there is no page. CORE: a wake started from the page's
+     * "Çekirdeğe ulaşılamıyor" screen, drawn over it. WAKE: a wake started from the page (T22.2),
+     * over a page that is connected.
+     */
+    private enum class ErrorKind { MISSING_UI, LOAD_FAILED, CORE, WAKE }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -138,7 +160,6 @@ class MainActivity : Activity() {
         errorMessage = findViewById(R.id.error_message)
         retryButton = findViewById(R.id.error_retry)
         secondaryButton = findViewById(R.id.error_secondary)
-        wakeButton = findViewById(R.id.error_wake)
         wakeSettingsButton = findViewById(R.id.error_wake_settings)
         applyInsets()
 
@@ -177,6 +198,9 @@ class MainActivity : Activity() {
             checkCore()
         }
 
+        // The update screen (T64.6): drawn by the page; its state waits until the page has loaded.
+        update = UpdateController(this, main) { sendUpdateState() }
+
         configureWebView()
 
         val askNotify = flags.get(FLAG_NOTIFY_ASKED) == null
@@ -189,11 +213,144 @@ class MainActivity : Activity() {
         )
         if (askCase) flags.put(FLAG_CASE_BATTERY_ASKED, "1")
         val startup = LocalNetworkPermission.startupRequest(Build.VERSION.SDK_INT, localNetworkGranted(), askNotify, askCase)
-        // Without the local network permission the UI's first WebSocket would fail; load it
-        // once the request is answered (onRequestPermissionsResult) instead.
+        // Without the local network permission the page's connections to home addresses fail:
+        // it still loads (it draws the explanation, T64.6) and is reloaded once the permission is
+        // granted; until the request is answered the shell does not check the Core.
         uiDeferred = localNetworkMissing()
         if (startup.isNotEmpty()) requestPermissions(startup.toTypedArray(), REQ_STARTUP)
-        if (!uiDeferred) loadUi()
+        loadUi()
+        startUpdateScreen(savedInstanceState)
+    }
+
+    /**
+     * The update screen at start (T64.6): the shortcut's request or an install result that came
+     * with the launch (also after process death), or, after recreation, the screen as it was.
+     */
+    private fun startUpdateScreen(saved: Bundle?) {
+        val savedStatus = saved?.let(::savedUpdateStatus)
+        val launch = UpdateIntents.launch(
+            restored = saved != null,
+            savedStatus = savedStatus != null,
+            savedOpen = saved?.getBoolean(KEY_UPDATE_OPEN) == true,
+            fromHistory = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0,
+            route = UpdateIntents.route(intent?.action, intent?.component?.className),
+            savedHidden = saved?.getBoolean(KEY_UPDATE_HIDDEN) == true,
+        )
+        when (launch) {
+            UpdateIntents.Launch.REDRAW_STATUS -> savedStatus?.let { update.handleStatus(it, redraw = true) }
+            UpdateIntents.Launch.SHOW -> update.open()
+            UpdateIntents.Launch.REOPEN -> update.reopen(hidden = false)
+            UpdateIntents.Launch.REOPEN_HIDDEN -> update.reopen(hidden = true)
+            UpdateIntents.Launch.STATUS -> update.handleStatus(intent)
+            UpdateIntents.Launch.NONE -> Unit
+        }
+    }
+
+    private fun savedUpdateStatus(state: Bundle): Intent? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            state.getParcelable(KEY_UPDATE_STATUS, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            state.getParcelable(KEY_UPDATE_STATUS)
+        }
+
+    /** The shortcut (through [UpdateShortcutActivity]) or an install result while this runs (T64.6). */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        when (UpdateIntents.route(intent.action, intent.component?.className)) {
+            UpdateIntents.Route.SHOW -> update.open()
+            UpdateIntents.Route.STATUS -> update.handleStatus(intent)
+            UpdateIntents.Route.NONE -> Unit
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val status = update.lastStatus
+        if (status != null) {
+            outState.putParcelable(KEY_UPDATE_STATUS, status)
+        } else {
+            when (update.saved) {
+                UpdateFlow.Saved.OPEN -> outState.putBoolean(KEY_UPDATE_OPEN, true)
+                // Hidden over a running step (T64.7): the new instance takes the step over (or,
+                // after process death, checks again), still hidden; its result opens the screen.
+                UpdateFlow.Saved.HIDDEN -> outState.putBoolean(KEY_UPDATE_HIDDEN, true)
+                UpdateFlow.Saved.NONE -> Unit
+            }
+        }
+    }
+
+    /**
+     * Back (T64.7, [BackRoute]): a native wake panel closes first, then the page's top layer (the
+     * event `back`), else Android's own Back. Where the platform still calls this (below API 33,
+     * or 33-35 without the manifest's predictive Back opt-in) through here; with predictive Back
+     * (targetSdk 36+ on API 36+, where this is never called) through an [OnBackInvokedCallback]
+     * registered only while Back is the shell's ([syncBackCallback]), so on the main screen
+     * Android's Back (and its animation) stays.
+     */
+    // Lint: the gesture on API 36+ is handled by syncBackCallback's OnBackInvokedCallback; this
+    // covers only where the platform still calls it (no androidx.activity in this shell).
+    @SuppressLint("GestureBackNavigation")
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (!handleBack()) systemBack()
+    }
+
+    /** Android's own Back (the task to the background on API 31+, finish on API 29/30). */
+    @Suppress("DEPRECATION")
+    private fun systemBack() = super.onBackPressed()
+
+    private fun backPanel(): BackRoute.Panel = when {
+        !errorPanel.isVisible -> BackRoute.Panel.NONE
+        shownError == ErrorKind.CORE || shownError == ErrorKind.WAKE -> BackRoute.Panel.WAKE
+        else -> BackRoute.Panel.FALLBACK
+    }
+
+    /** Acts on Back if it is the shell's; false = Android's own Back. */
+    private fun handleBack(): Boolean {
+        if (destroyed) return false
+        return when (BackRoute.target(backPanel(), pageLoad.loaded, trustedPage, pageBackLayers)) {
+            BackRoute.Target.WAKE_PANEL -> {
+                closeWakePanel()
+                true
+            }
+            BackRoute.Target.PAGE -> {
+                sendEvent(BridgeJs.BACK, JSONObject())
+                true
+            }
+            BackRoute.Target.SYSTEM -> false
+        }
+    }
+
+    /** The registered [OnBackInvokedCallback] (API 33+), or null; `Any?` so older APIs never load the class. */
+    private var backCallback: Any? = null
+
+    /** Called on every change [BackRoute] reads: the page's layers and load, the native panel. */
+    private fun syncBackCallback() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) syncBackCallback33()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun syncBackCallback33() {
+        val want = !destroyed && BackRoute.intercepts(backPanel(), pageLoad.loaded, trustedPage, pageBackLayers)
+        val registered = backCallback as OnBackInvokedCallback?
+        if (want && registered == null) {
+            val callback = OnBackInvokedCallback {
+                // Still registered while the state just changed (e.g. the page's last layer closed
+                // and its report is on the way): Android's Back all the same.
+                if (!handleBack()) systemBack()
+            }
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
+            backCallback = callback
+        } else if (!want && registered != null) {
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(registered)
+            backCallback = null
+        }
+    }
+
+    /** The update screen's state to the page, once it can draw (again on each new page). */
+    private fun sendUpdateState() {
+        if (pageLoad.loaded) sendEvent(BridgeJs.UPDATE_STATE, BridgeJs.updateState(update.screen))
     }
 
     private fun localNetworkGranted(): Boolean =
@@ -202,14 +359,34 @@ class MainActivity : Activity() {
     private fun localNetworkMissing(): Boolean =
         LocalNetworkPermission.missing(Build.VERSION.SDK_INT, localNetworkGranted())
 
-    /** After a request or a return from Settings: load the deferred UI, or explain why it cannot be. */
+    /**
+     * After a request or a return from Settings: reload the page once the permission is there,
+     * or let the page explain why it cannot connect ([checkCore] sends `localNetwork`).
+     */
     private fun resumeDeferredUi(explain: Boolean) {
         if (!uiDeferred || destroyed) return
         if (!localNetworkMissing()) {
             uiDeferred = false
+            localNetworkExplained = false
             loadUi()
         } else if (explain) {
-            showError(ErrorKind.LOCAL_NETWORK)
+            localNetworkExplained = true
+            checkCore()
+        }
+    }
+
+    /**
+     * "Tekrar dene" on the page's Core screen ([ShadowBridge.retryConnection]): ask for the
+     * local network permission again while it is missing (once permanently denied Android
+     * answers at once without a dialog), else check the Core again.
+     */
+    private fun retryCore() {
+        if (destroyed) return
+        when {
+            uiDeferred && localNetworkMissing() ->
+                requestPermissions(arrayOf(LocalNetworkPermission.PERMISSION), REQ_LOCAL_NETWORK)
+            uiDeferred -> resumeDeferredUi(explain = true)
+            else -> checkCore()
         }
     }
 
@@ -255,24 +432,42 @@ class MainActivity : Activity() {
 
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 trustedPage = UiOrigin.isTrustedUrl(url)
+                pageLoad.started()
+                // A new page has no layer yet (it reports its own when it starts).
+                pageBackLayers = false
+                syncBackCallback()
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                 trustedPage = UiOrigin.isTrustedUrl(url)
+                syncBackCallback()
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
-                if (!UiOrigin.isTrustedUrl(url)) return
-                pageLoaded = true
-                checkCore()
+                // After a main frame error the native panel stays (no page to draw the Core screens),
+                // whatever order the WebView reported the error in ([PageLoad]).
+                val usable = pageLoad.finished(UiOrigin.isTrustedUrl(url))
+                syncBackCallback()
+                if (usable && shownError != ErrorKind.MISSING_UI && shownError != ErrorKind.LOAD_FAILED) {
+                    // A new page knows no update screen: an open one (also a request that came
+                    // before the page loaded, e.g. the shortcut on a cold start) is sent again.
+                    if (update.screen != UpdateView.Idle) sendUpdateState()
+                    checkCore()
+                }
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceErrorCompat) {
-                if (request.isForMainFrame) showError(ErrorKind.LOAD_FAILED)
+                if (request.isForMainFrame) {
+                    pageLoad.mainFrameFailed()
+                    showError(ErrorKind.LOAD_FAILED)
+                }
             }
 
             override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
-                if (request.isForMainFrame) showError(ErrorKind.MISSING_UI)
+                if (request.isForMainFrame) {
+                    pageLoad.mainFrameFailed()
+                    showError(ErrorKind.MISSING_UI)
+                }
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -317,13 +512,28 @@ class MainActivity : Activity() {
             // Leaving pauses this activity: onPause stops playback/speech and cuts a running recording.
             // Nothing started (T16.3): tell the page, which shows a short hint.
             launchGemini = { if (!destroyed && !gemini.open()) sendEvent(BridgeJs.GEMINI_FAILED, JSONObject()) },
-            launchUpdates = { if (!destroyed) openUpdateScreen() },
+            launchUpdates = { if (!destroyed) update.open() },
             showAddresses = { if (!destroyed) wakeDialog.show() },
             onPcState = { state ->
                 pcState = state
                 wake.pcStateChanged(PcStatus.up(state))
             },
             startWakePc = { if (!destroyed) onWakePc() },
+            retryCoreCheck = ::retryCore,
+            // Settings → Permissions; onResume re-checks when the user comes back.
+            showAppSettings = { if (!destroyed) openAppSettings() },
+            startWakeCore = ::onWakePressed,
+            checkUpdate = { if (!destroyed) update.open() },
+            installUpdate = { if (!destroyed) update.install() },
+            openInstallAccess = { if (!destroyed) update.openInstallSettings() },
+            closeUpdate = { if (!destroyed) update.cancel() },
+            pageGeneration = { pageLoad.generation },
+            onBackLayers = { hasLayers, generation ->
+                if (BackRoute.currentReport(generation, pageLoad.generation)) {
+                    pageBackLayers = hasLayers
+                    syncBackCallback()
+                }
+            },
         )
         // Injected before the first load so selectAdapter() finds it (docs/03 §2).
         webView.addJavascriptInterface(bridge, "ShadowAndroid")
@@ -351,11 +561,13 @@ class MainActivity : Activity() {
     private fun loadUi() {
         // A wake started from the page keeps its panel: the new page reports the PC state again.
         if (shownError != ErrorKind.WAKE) hideError()
+        pageLoad.reset()
+        pageBackLayers = false
+        syncBackCallback()
         if (!uiBundlePresent()) {
             showError(ErrorKind.MISSING_UI)
             return
         }
-        pageLoaded = false
         val policy = currentPolicy()
         loadedPolicy = policy
         loadedCoreUrl = storage.get(BridgeStorage.CORE_URL_KEY)
@@ -380,24 +592,43 @@ class MainActivity : Activity() {
         return true
     }
 
-    /** Shows a native error when the configured Core cannot be reached (only once a token is set). */
+    /**
+     * Checks the configured Core (only once a token is set) and tells the page, which draws the
+     * "Çekirdeğe ulaşılamıyor" / cleartext / local network screen itself (event `coreStatus`,
+     * T64.6). The decision stays here: [CoreProbe], the cleartext gate and the permission.
+     */
     private fun checkCore() {
-        if (!pageLoaded || destroyed) return
-        if (!storage.hasToken()) {
-            if (shownError == ErrorKind.CORE) hideError()
+        if (!pageLoad.loaded || destroyed) return
+        if (uiDeferred) {
+            // No probe without the permission (a home address would fail anyway); the page
+            // explains the permission once the request was answered, and says nothing before.
+            if (localNetworkExplained) showCoreScreen(BridgeJs.coreLocalNetwork())
             return
         }
+        if (!storage.hasToken()) {
+            if (shownError == ErrorKind.CORE) hideError()
+            unreachable = null
+            sendEvent(BridgeJs.CORE_STATUS, BridgeJs.coreOk())
+            return
+        }
+        val generation = pageLoad.generation
         probe.check(storage.homeCoreUrl(), storage.awayCoreUrl()) { selection ->
-            if (destroyed) return@check
+            // A load started meanwhile (or failed): the result is for a page that is gone, and
+            // would close the native LOAD_FAILED / MISSING_UI panel ([PageLoad.generation]).
+            if (destroyed || !pageLoad.loaded || generation != pageLoad.generation) return@check
             selection.useHome?.let(storage::selectHome)
             if (reloadIfStale()) return@check // onPageFinished checks again with the new page
             when (val status = selection.status) {
                 // While waking, only the flow's /health poll decides (docs/12 D2: an open TCP port is not
                 // a usable Core yet); the flow closes the panel itself once the Core answers.
-                CoreStatus.Fine -> if (shownError == ErrorKind.CORE && !wake.active) hideError()
+                CoreStatus.Fine -> if (!wake.active) {
+                    if (shownError == ErrorKind.CORE) hideError()
+                    unreachable = null
+                    sendEvent(BridgeJs.CORE_STATUS, BridgeJs.coreOk())
+                }
                 is CoreStatus.Unreachable -> {
                     // A wake from the page waits for the `pc` frame, which cannot arrive now: it ends,
-                    // and the Core-unreachable panel (with its own wake button) takes over.
+                    // and the Core-unreachable screen (with its own wake button) takes over.
                     if (pcWakePanel) {
                         pcWakePanel = false
                         wake.cancel()
@@ -405,67 +636,45 @@ class MainActivity : Activity() {
                     // A finished wake result is replaced by the fresh check; a running one keeps its panel.
                     if (wake.state is WakeState.Stopped) wake.cancel()
                     unreachable = status
+                    sendEvent(BridgeJs.CORE_STATUS, BridgeJs.coreUnreachable(status.endpoint.toString()))
                     renderCorePanel()
                 }
-                is CoreStatus.CleartextBlocked -> showCoreError(
-                    getString(R.string.error_cleartext_title),
-                    getString(R.string.error_cleartext_message, status.endpoint.host),
-                )
+                is CoreStatus.CleartextBlocked -> showCoreScreen(BridgeJs.coreCleartext(status.endpoint.host))
             }
         }
     }
 
-    private fun showError(kind: ErrorKind) {
-        when (kind) {
-            ErrorKind.MISSING_UI -> showPanel(kind, getString(R.string.error_ui_title), getString(R.string.error_ui_message), null)
-            ErrorKind.LOAD_FAILED -> showPanel(kind, getString(R.string.error_load_title), getString(R.string.error_load_message), null)
-            // Not the Core's fault: Android blocks LAN connections until the user allows "Yerel ağ".
-            ErrorKind.LOCAL_NETWORK -> showPanel(
-                kind,
-                getString(R.string.error_local_network_title),
-                getString(R.string.error_local_network_message),
-                getString(R.string.error_open_settings),
-            )
-            ErrorKind.CORE, ErrorKind.WAKE -> Unit
-        }
+    /**
+     * The page's Core screen for a state without a wake (cleartext, local network): it replaces
+     * the native wake panel, and a running wake flow ends with it.
+     */
+    private fun showCoreScreen(payload: JSONObject) {
+        hideError()
+        sendEvent(BridgeJs.CORE_STATUS, payload)
     }
 
-    // "Adresi değiştir": back to the UI, whose settings/connect screen edits the address.
-    private fun showCoreError(title: String, message: String) =
-        showPanel(ErrorKind.CORE, title, message, getString(R.string.error_change_address))
-
-    /** [secondary] is the label of the second button (null: hidden); its action depends on [kind]. */
-    private fun showPanel(kind: ErrorKind, title: String, message: String, secondary: String?) {
-        // Another panel replaces the Core-unreachable / wake one: a running wake flow ends with it.
+    /** The native panel for a page that is not there (T64.6: the page draws every other screen). */
+    private fun showError(kind: ErrorKind) {
+        val (title, message) = when (kind) {
+            ErrorKind.MISSING_UI -> R.string.error_ui_title to R.string.error_ui_message
+            ErrorKind.LOAD_FAILED -> R.string.error_load_title to R.string.error_load_message
+            ErrorKind.CORE, ErrorKind.WAKE -> return
+        }
+        // Another panel replaces a wake panel: a running wake flow ends with it.
         unreachable = null
         pcWakePanel = false
         main.removeCallbacks(wakeTicker)
         wake.cancel()
-        setPanel(
-            kind,
-            title,
-            message,
-            primary = getString(R.string.error_retry) to {
-                when (kind) {
-                    ErrorKind.CORE -> checkCore()
-                    // Asks again; once permanently denied Android answers at once without a dialog.
-                    ErrorKind.LOCAL_NETWORK -> requestPermissions(arrayOf(LocalNetworkPermission.PERMISSION), REQ_LOCAL_NETWORK)
-                    else -> loadUi()
-                }
-            },
-            // Settings → Permissions; onResume re-checks when the user comes back.
-            secondary = secondary?.let { label -> label to { if (kind == ErrorKind.LOCAL_NETWORK) openAppSettings() else hideError() } },
-        )
+        setPanel(kind, getString(title), getString(message), primary = getString(R.string.error_retry) to ::loadUi, secondary = null)
     }
 
-    /** Fills the panel; [wake] / [wakeSettings] show the wake buttons (Core-unreachable panel only). */
+    /** Fills the panel; [wakeSettings] shows the "Adresler" button (wake panels only). */
     private fun setPanel(
         kind: ErrorKind,
         title: String,
         message: String,
         primary: Pair<String, () -> Unit>,
         secondary: Pair<String, () -> Unit>?,
-        wake: Boolean = false,
         wakeSettings: Boolean = false,
     ) {
         val wasShown = errorPanel.isVisible && shownError == kind
@@ -477,13 +686,19 @@ class MainActivity : Activity() {
         secondaryButton.visibility = if (secondary != null) View.VISIBLE else View.GONE
         secondaryButton.text = secondary?.first.orEmpty()
         secondaryButton.setOnClickListener { secondary?.second?.invoke() }
-        wakeButton.visibility = if (wake) View.VISIBLE else View.GONE
-        wakeButton.setOnClickListener { onWakePressed() }
         wakeSettingsButton.visibility = if (wakeSettings) View.VISIBLE else View.GONE
         wakeSettingsButton.setOnClickListener { wakeDialog.show() }
         errorPanel.visibility = View.VISIBLE
+        syncBackCallback()
         // Not on every tick of the waking timer: focus only moves when a panel first appears.
         if (!wasShown) retryButton.requestFocus()
+    }
+
+    /** Hides the native panel only; the wake state and [unreachable] stay. */
+    private fun hidePanel() {
+        shownError = null
+        errorPanel.visibility = View.GONE
+        syncBackCallback()
     }
 
     private fun hideError() {
@@ -491,6 +706,7 @@ class MainActivity : Activity() {
         unreachable = null
         pcWakePanel = false
         errorPanel.visibility = View.GONE
+        syncBackCallback()
         main.removeCallbacks(wakeTicker)
         // Closing the panel ends a running wake flow (docs/12 D2).
         wake.cancel()
@@ -509,32 +725,17 @@ class MainActivity : Activity() {
      */
     private fun renderCorePanel() {
         main.removeCallbacks(wakeTicker)
-        // Set only while a panel is meant to be up (cleared by showPanel / hideError).
+        // Set only while a panel is meant to be up (cleared by showError / hideError).
         val status = unreachable
         if (destroyed || (status == null && !pcWakePanel)) return
         val kind = if (status != null) ErrorKind.CORE else ErrorKind.WAKE
         val title = getString(if (status != null) R.string.error_core_title else R.string.wake_button)
-        val backToCore: () -> Unit = {
-            wake.cancel()
-            renderCorePanel()
-        }
+        val backToCore: () -> Unit = ::closeWakePanel
         val close = getString(R.string.wake_close) to backToCore
         when (val state = wake.state) {
-            WakeState.Idle, WakeState.Done -> if (status == null) {
-                hideError()
-            } else {
-                setPanel(
-                    ErrorKind.CORE,
-                    title,
-                    getString(R.string.error_core_message, status.endpoint.toString()),
-                    primary = getString(R.string.error_retry) to { checkCore() },
-                    // "Adresi değiştir": back to the UI, whose settings/connect screen edits the address.
-                    secondary = getString(R.string.error_change_address) to { hideError() },
-                    wake = true,
-                    // "Adresler": where the home address (and the wake settings) are entered.
-                    wakeSettings = true,
-                )
-            }
+            // From the page's "Çekirdeğe ulaşılamıyor" screen: only the native panel goes, the
+            // screen under it (and [unreachable], for its wake button) stays.
+            WakeState.Idle, WakeState.Done -> if (status == null) hideError() else hidePanel()
             WakeState.Sending -> setPanel(
                 kind,
                 getString(R.string.wake_title),
@@ -555,6 +756,15 @@ class MainActivity : Activity() {
             }
             is WakeState.Stopped -> renderWakeStop(state.reason, kind, title, close)
         }
+    }
+
+    /**
+     * The wake panel's cancel / close button, and Back over it (T64.7): the wake ends; a wake from
+     * the page closes its panel, one from the Core screen goes back to that screen.
+     */
+    private fun closeWakePanel() {
+        wake.cancel()
+        renderCorePanel()
     }
 
     private fun renderWakeStop(reason: WakeStop, kind: ErrorKind, title: String, close: Pair<String, () -> Unit>) {
@@ -608,9 +818,13 @@ class MainActivity : Activity() {
         return getString(if (minutes) R.string.wake_wait_minutes else R.string.wake_wait_seconds, value)
     }
 
-    /** The Core-unreachable panel's wake button (the manual path while the page cannot connect). */
+    /**
+     * The wake button of the page's Core-unreachable screen ([ShadowBridge.wakeCore]; the manual
+     * path while the page cannot connect). Ignored unless the last check found the Core
+     * unreachable, or while a native panel is up (it has its own buttons).
+     */
     private fun onWakePressed() {
-        if (destroyed || unreachable == null) return
+        if (destroyed || unreachable == null || errorPanel.isVisible) return
         startWake(fromPage = false)
     }
 
@@ -690,22 +904,6 @@ class MainActivity : Activity() {
         main.post { if (!destroyed) webView.evaluateJavascript(js, null) }
     }
 
-    /**
-     * The update screen (T16.2), started like the launcher shortcut starts it: in its own task
-     * (UpdateActivity's affinity, where the install-status PendingIntent also lands) and fresh,
-     * so it always begins with a new check.
-     */
-    private fun openUpdateScreen() {
-        try {
-            startActivity(
-                Intent(this, UpdateActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
-            )
-        } catch (e: ActivityNotFoundException) {
-            Log.w(TAG, "Update screen did not start", e)
-        }
-    }
-
     private fun sendEvent(name: String, payload: JSONObject) {
         if (destroyed) return
         webView.evaluateJavascript(BridgeJs.eventScript(name, payload), null)
@@ -755,6 +953,8 @@ class MainActivity : Activity() {
         // otherwise, so the resume after the permission dialog cannot ask again in a loop.
         resumeDeferredUi(explain = false)
         checkCore()
+        // Back from "install unknown apps" with access granted: the update continues.
+        update.onResume()
         // Opening the app (also a return from Settings or a permission dialog): send the provider's
         // current value, catching up on a missed broadcast. No-op without the permission; REPLACE keeps one job.
         CaseBatterySync.syncIfAllowed(this)
@@ -782,6 +982,8 @@ class MainActivity : Activity() {
         wake.cancel()
         wakeScheduler.shutdown()
         wakeDialog.dismiss()
+        update.release()
+        syncBackCallback()
         focus.releaseAll()
         webView.removeJavascriptInterface("ShadowAndroid")
         webView.destroy()
@@ -795,5 +997,8 @@ class MainActivity : Activity() {
         const val REQ_LOCAL_NETWORK = 3
         const val FLAG_NOTIFY_ASKED = "notifyPermissionAsked"
         const val FLAG_CASE_BATTERY_ASKED = "caseBatteryPermissionAsked"
+        const val KEY_UPDATE_STATUS = "updateStatus"
+        const val KEY_UPDATE_OPEN = "updateOpen"
+        const val KEY_UPDATE_HIDDEN = "updateHidden"
     }
 }

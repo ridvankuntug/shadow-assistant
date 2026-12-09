@@ -130,6 +130,16 @@ Also a UI menu item (open question 2, decided; built in T16.2): the UI's
 version page calls the one-line bridge method `openUpdates()`, which starts
 `UpdateActivity`.
 
+**T64.6 (supersedes the screen part of D5):** the update screen is drawn by the
+page (`ui/src/ui/UpdateScreen.tsx`, event `updateState`, docs/03 §4.1/§4.3);
+`UpdateActivity` is gone. A view-less `UpdateController` in MainActivity runs
+the same flow; verification and install stay native (`Updater`, `UpdateRules`,
+`InstallSessions`). The shortcut goes to the trampoline
+`UpdateShortcutActivity` (own task affinity, finishes at once), which brings
+MainActivity forward without clearing it; the install-status `PendingIntent`
+targets MainActivity through the non-exported alias `.UpdateActivity`
+(docs/03 §4.3 "Update entry").
+
 ### D6 — Data kept across updates (constraints for implementers)
 
 Do not rename: SharedPreferences files, Keystore alias `shadow.deviceToken.v1`,

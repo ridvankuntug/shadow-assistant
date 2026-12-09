@@ -2,6 +2,7 @@
 import type { Notice, Phase } from "../assistant/state.ts";
 import type { ConnectionStatus } from "../protocol/client.ts";
 import type { DevAction, DevRuleInfo, DeviceNameItem, MemoryWarning, NotificationAction } from "../protocol/types.ts";
+import type { ShellUpdateError } from "../platform/types.ts";
 import type { Quality } from "../scene/quality.ts";
 import type { SttStatus } from "./serviceHealth.ts";
 
@@ -681,6 +682,32 @@ export const PC_BAND_TEXT: Record<"off" | "no_session" | "dev", string> = {
 /** The Android shell's wake button (T22.2): the PC band (`off`) and the "⋮" menu. */
 export const WAKE_PC_LABEL = "Bilgisayarı uyandır";
 
+// ------------------------------------------------ the shell's Core screens (T64.6)
+
+/*
+ * Moved word for word from the Android error panel (android res/values/strings.xml).
+ * Only in the Android app: the shell checks the Core and sends the result
+ * (`AppInfo.coreCheck`); a browser never shows these.
+ */
+export const CORE_SCREEN_BRAND = "SHADOW";
+export const CORE_RETRY_LABEL = "Tekrar dene";
+export const CORE_CHANGE_ADDRESS_LABEL = "Adresi değiştir";
+export const CORE_OPEN_SETTINGS_LABEL = "Ayarları aç";
+export const CORE_ADDRESSES_LABEL = "Adresler";
+export const CORE_UNREACHABLE_TITLE = "Çekirdeğe ulaşılamıyor";
+export const CORE_CLEARTEXT_TITLE = "Şifresiz bağlantıya izin yok";
+export const LOCAL_NETWORK_TITLE = "Yerel ağ izni gerekli";
+export const LOCAL_NETWORK_TEXT =
+  "Evdeyken çekirdeğe ve uyandırma cihazına ev ağındaki adresleri üzerinden bağlanılıyor; Android bunun için \"Yerel ağ\" izni istiyor. İzin verilmeden çekirdeğe bağlanılamaz. Tekrar dene ile izni yeniden iste ya da Ayarları aç → İzinler bölümünden \"Yerel ağ\" iznini aç.";
+
+export function coreUnreachableText(address: string): string {
+  return `${address} adresine bağlanılamadı. Evdeysen Adresler'de çekirdeğin ev adresinin girili olduğundan, dışarıdaysan telefonda Tailscale'in bağlı olduğundan; her zaman açık kutunun ve Shadow çekirdeğinin çalıştığından emin ol.`;
+}
+
+export function coreCleartextText(host: string): string {
+  return `${host} adresine şifresiz (ws://) bağlanılamaz: şifresiz bağlantı yalnız ev ağındaki bir IPv4 adresine (10.x.x.x, 172.16–31.x.x, 192.168.x.x) izinli. Adresi değiştir ya da wss:// kullan.`;
+}
+
 // ------------------------------------------------ version band (T12.3, docs/13 §6.1 M3 `version_base`)
 
 /** `X.Y` of `X.Y` / `X.Y.Z`; anything else is shown as "?" (only the bases differ, patches are never compared). */
@@ -691,4 +718,56 @@ function shownBase(version: string | null): string {
 
 export function versionBaseBandText(uiVersion: string, coreVersion: string | null): string {
   return `Sürüm uyuşmuyor: arayüz ${shownBase(uiVersion)}, çekirdek ${shownBase(coreVersion)} — güncelleyin`;
+}
+
+// ------------------------------------------------ update screen (T64.6; word for word from the Android app's former UpdateActivity strings)
+
+export const UPDATE_TITLE = "Shadow güncellemesi";
+export const UPDATE_CHECKING = "Güncelleme denetleniyor…";
+export const UPDATE_NEED_INSTALL_ACCESS =
+  'Güncellemeyi kurmak için Shadow\'a bir kez "Bilinmeyen uygulamaları yükle" izni vermen gerekiyor. Ayarları aç, izni ver ve geri dön.';
+export const UPDATE_NEED_INSTALL_ACCESS_MANUAL =
+  'Ayarlar ekranı açılamadı. Ayarlar → Uygulamalar → Shadow → "Bilinmeyen uygulamaları yükle" iznini verip tekrar dene.';
+export const UPDATE_INSTALLING = "Doğrulandı, kurulum hazırlanıyor…";
+export const UPDATE_WAITING_CONFIRM = "Android'in kurulum onayını bekliyor…";
+export const UPDATE_DONE = "Güncelleme kuruldu.";
+export const UPDATE_ABORTED = "Kurulum iptal edildi.";
+export const UPDATE_BUSY = "Bir güncelleme işlemi zaten sürüyor.";
+export const UPDATE_BUTTON_INSTALL = "Güncelle";
+export const UPDATE_BUTTON_CANCEL = "Vazgeç";
+export const UPDATE_BUTTON_CLOSE = "Kapat";
+export const UPDATE_BUTTON_RETRY = "Tekrar dene";
+export const UPDATE_BUTTON_SETTINGS = "Ayarları aç";
+
+/** The failure messages by the shell's error kind; `install` carries the installer's code (`updateFailedInstallText`). */
+export const UPDATE_FAILED: Record<Exclude<ShellUpdateError, "install">, string> = {
+  network: "GitHub'a ulaşılamadı. İnternet bağlantını kontrol edip tekrar dene.",
+  noRelease: "Henüz yayımlanmış bir sürüm yok.",
+  badRelease: "Son sürüm beklenen biçimde değil (update.json ya da APK eksik veya hatalı); kurulmadı.",
+  blocked: "İzin verilmeyen bir adrese yönlendirildi; güncelleme durduruldu.",
+  tooLarge: "Güncelleme dosyası izin verilen boyutu aşıyor; kurulmadı.",
+  hash: "İndirilen dosyanın SHA-256 özeti update.json ile uyuşmuyor; kurulmadı.",
+  package: "İndirilen APK bu uygulamaya ya da duyurulan sürüme ait değil; kurulmadı.",
+  notNewer: "İndirilen sürüm yüklü sürümden yeni değil; kurulmadı.",
+  signer:
+    "İmza uyuşmuyor: güncelleme yüklü uygulamayla aynı anahtarla imzalanmamış (telefonda debug derlemesi olabilir). Hiçbir şey değişmedi; çözüm için android/README.md.",
+  conflict: "Android güncellemeyi reddetti (imza ya da sürüm uyuşmuyor). Uygulama ve verileri olduğu gibi duruyor.",
+  storage: "Kurulum için yeterli depolama alanı yok.",
+  generic: "Güncelleme kurulamadı. Tekrar dene.",
+};
+
+export function updateUpToDateText(installed: string): string {
+  return `Shadow güncel (${installed}).`;
+}
+
+export function updateAvailableText(version: string, installed: string): string {
+  return `${version} sürümü mevcut (yüklü: ${installed}). Güncellensin mi? Ayarlar ve izinler korunur.`;
+}
+
+export function updateDownloadingText(percent: number): string {
+  return `İndiriliyor… %${percent}`;
+}
+
+export function updateFailedInstallText(status: number): string {
+  return `Kurulum tamamlanamadı (durum ${status}).`;
 }

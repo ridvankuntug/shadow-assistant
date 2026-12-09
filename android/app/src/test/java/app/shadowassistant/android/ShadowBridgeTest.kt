@@ -39,6 +39,20 @@ class ShadowBridgeTest {
         // T22.2: the page's wake and PC state reach the shell through their own names.
         assertTrue("wakePc" in jsMethods && "setPcState" in jsMethods)
         assertTrue("startWakePc" in callbacks && "onPcState" in callbacks)
+        // T64.6: the page's Core screen.
+        assertTrue("retryConnection" in jsMethods && "openAppSettings" in jsMethods && "wakeCore" in jsMethods)
+        assertTrue("retryCoreCheck" in callbacks && "showAppSettings" in callbacks && "startWakeCore" in callbacks)
+        // T64.6: the page's update screen.
+        assertTrue(
+            "updateCheck" in jsMethods && "updateInstall" in jsMethods &&
+                "updateOpenInstallSettings" in jsMethods && "updateCancel" in jsMethods,
+        )
+        assertTrue(
+            "checkUpdate" in callbacks && "installUpdate" in callbacks &&
+                "openInstallAccess" in callbacks && "closeUpdate" in callbacks,
+        )
+        // T64.7: Back.
+        assertTrue("setBackLayers" in jsMethods && "onBackLayers" in callbacks)
         val names = methods.map { it.name }.toSet()
         assertEquals(emptySet<String>(), callbacks.filter { it in names && it !in allowed }.toSet())
     }

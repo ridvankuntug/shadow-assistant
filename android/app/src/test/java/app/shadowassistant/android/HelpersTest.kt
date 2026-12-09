@@ -43,6 +43,21 @@ class HelpersTest {
     }
 
     @Test
+    fun coreStatusEventCarriesOnlyTheStateAndTheAddress() {
+        // T64.6: the page draws the Core screens from these; nothing else (no token, no wake data).
+        assertEquals("coreStatus", BridgeJs.CORE_STATUS)
+        assertEquals("""{"state":"ok"}""", BridgeJs.coreOk().toString())
+        assertEquals("""{"state":"localNetwork"}""", BridgeJs.coreLocalNetwork().toString())
+        val unreachable = BridgeJs.coreUnreachable("192.168.1.10:8700")
+        assertEquals(2, unreachable.length())
+        assertEquals("unreachable", unreachable.getString("state"))
+        assertEquals("192.168.1.10:8700", unreachable.getString("address"))
+        val cleartext = BridgeJs.coreCleartext("example.org")
+        assertEquals("cleartext", cleartext.getString("state"))
+        assertEquals("example.org", cleartext.getString("address"))
+    }
+
+    @Test
     fun infoHasBridgeVersionOne() {
         val o = JSONObject(BridgeJs.info("0.1.57", 57, "phone", null))
         assertEquals(1, o.getInt("bridgeVersion"))

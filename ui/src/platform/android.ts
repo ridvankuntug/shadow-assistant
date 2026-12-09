@@ -10,10 +10,16 @@
 import {
   PlatformError,
   type AppInfo,
+  type CoreCheck,
   type DeviceClass,
   type GeminiHandoff,
   type PlatformAdapter,
   type PlatformErrorCode,
+  type ShellCoreStatus,
+  type ShellUpdateError,
+  type ShellBack,
+  type ShellUpdateState,
+  type UpdateFlow,
   type Utterance,
 } from "./types.ts";
 
@@ -50,6 +56,25 @@ export interface ShadowAndroidBridge {
   wakePc?(): void;
   /** Optional (T22.2): the PC state from the Core's `pc` frame; "" = not known. */
   setPcState?(state: string): void;
+  /** Optional (T64.6, with openAppSettings and wakeCore): "Tekrar dene" on the Core screen. */
+  retryConnection?(): void;
+  /** Optional (T64.6): opens this app's system settings page (a fixed target). */
+  openAppSettings?(): void;
+  /** Optional (T64.6): the wake button of the "Çekirdeğe ulaşılamıyor" screen. */
+  wakeCore?(): void;
+  /**
+   * Optional (T64.6, the four together): the update screen's buttons. The page passes nothing;
+   * the shell answers with the next `updateState` event.
+   */
+  updateCheck?(): void;
+  updateInstall?(): void;
+  updateOpenInstallSettings?(): void;
+  updateCancel?(): void;
+  /**
+   * Optional (T64.7): whether the page has an open layer. The shell's Back then comes to the page
+   * as the event `back`; without one the shell keeps Android's own Back.
+   */
+  setBackLayers?(hasLayers: boolean): void;
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
@@ -103,6 +128,85 @@ const KNOWN_CODES: PlatformErrorCode[] = [
   "cancelled",
   "unknown",
 ];
+
+/**
+ * The payload of the shell's `coreStatus` event (T64.6); null for anything else, so a
+ * malformed event changes nothing on screen.
+ */
+export function parseCoreStatus(data: Record<string, unknown>): ShellCoreStatus | null {
+  switch (data.state) {
+    case "ok":
+      return { state: "ok" };
+    case "localNetwork":
+      return { state: "localNetwork" };
+    case "unreachable":
+    case "cleartext":
+      return typeof data.address === "string" && data.address !== ""
+        ? { state: data.state, address: data.address }
+        : null;
+    default:
+      return null;
+  }
+}
+
+const UPDATE_ERRORS: ShellUpdateError[] = [
+  "network",
+  "noRelease",
+  "badRelease",
+  "blocked",
+  "tooLarge",
+  "hash",
+  "package",
+  "notNewer",
+  "signer",
+  "generic",
+  "conflict",
+  "storage",
+  "install",
+];
+
+const nonEmpty = (v: unknown): v is string => typeof v === "string" && v !== "";
+
+/**
+ * The payload of the shell's `updateState` event (T64.6); null for anything else, so a
+ * malformed event changes nothing on screen. Only the fields the screen shows are kept.
+ */
+export function parseUpdateState(data: Record<string, unknown>): ShellUpdateState | null {
+  switch (data.state) {
+    case "idle":
+    case "checking":
+    case "needInstallAccess":
+    case "needInstallAccessManual":
+    case "installing":
+    case "waiting":
+    case "done":
+    case "aborted":
+    case "busy":
+      return { state: data.state };
+    case "upToDate":
+      return nonEmpty(data.installed) ? { state: "upToDate", installed: data.installed } : null;
+    case "available":
+      return nonEmpty(data.version) && nonEmpty(data.installed)
+        ? { state: "available", version: data.version, installed: data.installed }
+        : null;
+    case "downloading":
+      return typeof data.percent === "number" && Number.isFinite(data.percent)
+        ? { state: "downloading", percent: Math.round(Math.max(0, Math.min(100, data.percent))) }
+        : null;
+    case "failed": {
+      const error = data.error as ShellUpdateError;
+      if (!UPDATE_ERRORS.includes(error)) return null;
+      return {
+        state: "failed",
+        error,
+        ...(data.retry === "check" || data.retry === "install" ? { retry: data.retry } : {}),
+        ...(typeof data.status === "number" && Number.isSafeInteger(data.status) ? { status: data.status } : {}),
+      };
+    }
+    default:
+      return null;
+  }
+}
 
 export function isAndroidBridge(value: unknown): value is ShadowAndroidBridge {
   if (typeof value !== "object" || value === null) return false;
@@ -194,6 +298,14 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
   };
 
   const geminiFailedListeners = new Set<() => void>();
+  // The shell's Core check (T64.6): kept, so a screen that subscribes late still gets it.
+  let coreStatus: ShellCoreStatus = { state: "ok" };
+  const coreStatusListeners = new Set<(status: ShellCoreStatus) => void>();
+  // The shell's update screen (T64.6): kept like the Core status.
+  let updateState: ShellUpdateState = { state: "idle" };
+  const updateListeners = new Set<(state: ShellUpdateState) => void>();
+  // The shell's Back (T64.7): sent only while the page said it has an open layer.
+  const backListeners = new Set<() => void>();
 
   win.__shadowAndroidEvent = (name, payload) => {
     let data: Record<string, unknown>;
@@ -208,6 +320,21 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
       emitVisibility();
     }
     if (name === "geminiFailed") for (const l of geminiFailedListeners) l();
+    if (name === "back") for (const l of backListeners) l();
+    if (name === "coreStatus") {
+      const status = parseCoreStatus(data);
+      if (status) {
+        coreStatus = status;
+        for (const l of coreStatusListeners) l(status);
+      }
+    }
+    if (name === "updateState") {
+      const next = parseUpdateState(data);
+      if (next) {
+        updateState = next;
+        for (const l of updateListeners) l(next);
+      }
+    }
   };
 
   const cancelCapture = () => {
@@ -290,6 +417,72 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
         }
       : {}),
   };
+
+  const call = (fn: () => void) => () => {
+    try {
+      fn();
+    } catch {
+      // ignore
+    }
+  };
+
+  // T64.6: the Core screen only with a shell that offers all three of its buttons.
+  if (
+    typeof bridge.retryConnection === "function" &&
+    typeof bridge.openAppSettings === "function" &&
+    typeof bridge.wakeCore === "function"
+  ) {
+    const coreCheck: CoreCheck = {
+      current: () => coreStatus,
+      onChange(listener) {
+        coreStatusListeners.add(listener);
+        return () => coreStatusListeners.delete(listener);
+      },
+      retry: call(() => bridge.retryConnection?.()),
+      openAppSettings: call(() => bridge.openAppSettings?.()),
+      wake: call(() => bridge.wakeCore?.()),
+    };
+    app.coreCheck = coreCheck;
+  }
+
+  // T64.6: the update screen only with a shell that offers all four of its buttons.
+  if (
+    typeof bridge.updateCheck === "function" &&
+    typeof bridge.updateInstall === "function" &&
+    typeof bridge.updateOpenInstallSettings === "function" &&
+    typeof bridge.updateCancel === "function"
+  ) {
+    const update: UpdateFlow = {
+      current: () => updateState,
+      onChange(listener) {
+        updateListeners.add(listener);
+        return () => updateListeners.delete(listener);
+      },
+      check: call(() => bridge.updateCheck?.()),
+      install: call(() => bridge.updateInstall?.()),
+      openInstallSettings: call(() => bridge.updateOpenInstallSettings?.()),
+      cancel: call(() => bridge.updateCancel?.()),
+    };
+    app.update = update;
+  }
+
+  // T64.7: Back comes to the page only with a shell that can be told about its layers.
+  if (typeof bridge.setBackLayers === "function") {
+    const back: ShellBack = {
+      report(hasLayers) {
+        try {
+          bridge.setBackLayers?.(hasLayers === true);
+        } catch {
+          // ignore
+        }
+      },
+      onBack(listener) {
+        backListeners.add(listener);
+        return () => backListeners.delete(listener);
+      },
+    };
+    app.back = back;
+  }
 
   const safeNumber = (fn: () => number): number => {
     try {

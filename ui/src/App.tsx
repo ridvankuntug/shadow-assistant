@@ -7,6 +7,7 @@ import {
   useState,
   useSyncExternalStore,
   type CSSProperties,
+  type ReactNode,
 } from "react";
 import {
   canPreviewVoice,
@@ -34,14 +35,21 @@ import {
   versionBaseBand,
 } from "./assistant/state.ts";
 import type { AssistantController } from "./assistant/controller.ts";
+import type { CoreFeature } from "./protocol/types.ts";
 import { STORAGE_KEYS, type PlatformAdapter } from "./platform/types.ts";
 import { PHASE_COLOR } from "./scene/phaseStyle.ts";
 import { resolveQuality, type Quality } from "./scene/quality.ts";
 import { AppMenu } from "./ui/AppMenu.tsx";
+import { startBackHandling, useBackLayer } from "./ui/backLayer.ts";
+import { BackLevel } from "./ui/backStack.ts";
 import { Band } from "./ui/Band.tsx";
 import { ConfirmCard } from "./ui/ConfirmCard.tsx";
 import { Composer } from "./ui/Composer.tsx";
 import { ConnectScreen } from "./ui/ConnectScreen.tsx";
+import { CoreScreenHost } from "./ui/CoreScreen.tsx";
+import { coreScreenView, watchCoreCheck, type CoreScreenAction } from "./ui/coreScreen.ts";
+import { UpdateScreenHost } from "./ui/UpdateScreen.tsx";
+import { runUpdateAction, updateScreenView, watchUpdate, type UpdateAction } from "./ui/updateScreen.ts";
 import { defaultCoreUrl, trayCoreUrl } from "./ui/coreAddress.ts";
 import { Conversation } from "./ui/Conversation.tsx";
 import { DevPanel } from "./ui/DevPanel.tsx";
@@ -84,6 +92,14 @@ import {
 type Props = { adapter: PlatformAdapter; controller: AssistantController };
 
 type Panel = "none" | "history" | "settings" | "memory" | "dev" | "notifications" | "connect" | "version" | "permissions" | "names";
+
+/** The Core feature a panel needs to be drawn (its render condition below); the rest always are. */
+const PANEL_FEATURE: Partial<Record<Panel, CoreFeature>> = {
+  dev: "dev",
+  permissions: "pc_permissions",
+  names: "names",
+  notifications: "notifications",
+};
 
 /** The tray opens the UI at `#dev` / `#notifications` / `#permissions` (docs/08 §T7.w.4, §T7.w.5; docs/13 §3.3; ui/trayHash.ts). */
 const atHash = (panel: "dev" | "notifications" | "permissions") => typeof window !== "undefined" && trayTarget(window.location.hash) === panel;
@@ -265,6 +281,11 @@ export default function App({ adapter, controller }: Props) {
 
   useEffect(() => () => controller.dispose(), [controller]);
 
+  // Back (T64.7, ui/backStack.ts): the Android shell's Back key/gesture while a layer is open, and
+  // Escape everywhere, close the top layer. A browser's own Back is left alone.
+  const shellBack = adapter.app?.back;
+  useEffect(() => startBackHandling(window, shellBack), [shellBack]);
+
   // Measured overflow guard (T51.3, ui/topbar.ts). Callback refs: the bar mounts only after the connect
   // screen, so the watch starts (and stops) with it. Undefined without ResizeObserver: the icon count decides.
   const [topbarEl, setTopbarEl] = useState<HTMLElement | null>(null);
@@ -339,6 +360,39 @@ export default function App({ adapter, controller }: Props) {
   const pcUnseen = pcPermissionsBadgeCount(state);
   const pcBandState = pcBand(state);
 
+  // The shell's Core screen (T64.6, Android only): the shell checks the Core and sends each result,
+  // also a repeat, which brings a screen closed with "Adresi değiştir" back (as the native panel did).
+  const coreCheck = adapter.app?.coreCheck;
+  const [shellCore, setShellCore] = useState(() => coreCheck?.current() ?? null);
+  // Subscribes, then reads again: a status sent before the subscription is not lost.
+  useEffect(() => (coreCheck ? watchCoreCheck(coreCheck, setShellCore) : undefined), [coreCheck]);
+  const coreView = shellCore && coreScreenView(shellCore, { canOpenAddresses: onOpenAddresses !== undefined });
+  const onCoreAction = (id: CoreScreenAction) => {
+    if (!coreCheck) return;
+    if (id === "retry") coreCheck.retry();
+    else if (id === "settings") coreCheck.openAppSettings();
+    // Its panel (native until T65.2) covers the page, like the menu's wake.
+    else if (id === "wake") handOff(coreCheck.wake);
+    else if (id === "addresses") onOpenAddresses?.();
+    // Back to the page, whose connection settings edit the address.
+    else setShellCore(null);
+  };
+
+  // The shell's update screen (T64.6, Android only): opened by the launcher shortcut, the version
+  // panel or an install result; the shell runs the flow and sends each state.
+  const updateFlow = adapter.app?.update;
+  const [shellUpdate, setShellUpdate] = useState(() => updateFlow?.current() ?? null);
+  useEffect(() => (updateFlow ? watchUpdate(updateFlow, setShellUpdate) : undefined), [updateFlow]);
+  const updateView = shellUpdate && updateScreenView(shellUpdate);
+  const updateOpen = updateView !== null;
+  // Like leaving for the old update screen: nothing keeps listening or speaking behind it.
+  useEffect(() => {
+    if (updateOpen) controller.leaveForOtherApp();
+  }, [updateOpen, controller]);
+  const onUpdateAction = (id: UpdateAction) => {
+    if (updateFlow && shellUpdate) runUpdateAction(updateFlow, shellUpdate, id);
+  };
+
   const status = state.connection.status;
   const unauthorized = status === "unauthorized";
   const connectScreen = !coreUrl || !token || unauthorized || panel === "connect";
@@ -349,7 +403,7 @@ export default function App({ adapter, controller }: Props) {
   const [outage, setOutage] = useState(NO_OUTAGE);
   const outageNow = nextOutage(outage, status);
   if (outageNow !== outage) setOutage(outageNow);
-  const connMessage = outageMessageVisible(outageNow, connectScreen)
+  const connMessage = outageMessageVisible(outageNow, connectScreen || coreView !== null || updateOpen)
     ? connectionMessage({
         connectedOnce: state.connectedOnce,
         coreUrl,
@@ -372,8 +426,34 @@ export default function App({ adapter, controller }: Props) {
   }, [connMessageTitle, connMessageText]);
   useEffect(() => () => hideMessage(CONNECTION_MESSAGE), []);
 
+  // What Back closes (T64.7), each as its own close button does. The side panel or the connection
+  // settings on screen (their render conditions below), back to where it was opened from; the
+  // connection screen shown for a missing or refused configuration is the main screen, not a layer.
+  const panelFeature = PANEL_FEATURE[panel];
+  const panelShown = connectScreen
+    ? panel === "connect" && !!coreUrl && !!token && !unauthorized
+    : panel !== "none" && (panelFeature === undefined || hasFeature(state, panelFeature));
+  useBackLayer(panelShown, panel === "memory" || panel === "connect" ? backToSettings : panel === "dev" ? closeDev : closePanel);
+  // The connection message: as its close button (closed for the rest of this outage).
+  useBackLayer(connMessage !== undefined, () => setOutage(dismissOutage));
+  // The Core screen: back to the page, as "Adresi değiştir" (the next check shows it again).
+  useBackLayer(coreView !== null, () => setShellCore(null), BackLevel.coreScreen);
+  // The update screen: closed; a running step goes on in the shell and shows its result.
+  useBackLayer(updateOpen, () => updateFlow?.cancel(), BackLevel.updateScreen);
+
+  // Over everything, the connection screen too, as the native panel covered the whole page; the
+  // page stays mounted underneath (CoreScreenHost), so the connection form keeps what was typed.
+  // The update screen goes over that too (an update may be what fixes the connection).
+  const withCoreScreen = (page: ReactNode) => (
+    <UpdateScreenHost view={updateView} screenKey={shellUpdate?.state ?? "idle"} onAction={onUpdateAction}>
+      <CoreScreenHost view={coreView} onAction={onCoreAction}>
+        {page}
+      </CoreScreenHost>
+    </UpdateScreenHost>
+  );
+
   if (connectScreen) {
-    return (
+    return withCoreScreen(
       <ConnectScreen
         initialUrl={coreUrl}
         initialToken={token}
@@ -382,7 +462,7 @@ export default function App({ adapter, controller }: Props) {
         onSubmit={saveConnection}
         onCancel={coreUrl && token && !unauthorized ? () => setPanel("none") : undefined}
         onOpenAddresses={onOpenAddresses}
-      />
+      />,
     );
   }
 
@@ -402,7 +482,7 @@ export default function App({ adapter, controller }: Props) {
       (pcUnseen > 0 ? 1 : 0) >=
     CROWDED_FROM;
 
-  return (
+  return withCoreScreen(
     <div className={`app phase-${phase}`} style={{ "--accent": accent } as CSSProperties}>
       <header
         ref={setTopbarEl}
@@ -679,6 +759,6 @@ export default function App({ adapter, controller }: Props) {
           onClose={closePanel}
         />
       )}
-    </div>
+    </div>,
   );
 }
