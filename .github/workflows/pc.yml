@@ -57,7 +57,8 @@ jobs:
           dotnet-version: 10.0.x
 
       # The service's integration test (CoreIntegrationTests) starts the real Core agent
-      # channel from core/src with tsx; without Node and core/node_modules it is skipped.
+      # channel from core/src with tsx. Locally it is skipped without Node and
+      # core/node_modules; here SHADOW_REQUIRE_CORE_IT=1 (Service tests) makes that a failure.
       - uses: actions/setup-node@v5
         with:
           node-version: 24
@@ -71,6 +72,8 @@ jobs:
       # Not in ci.yml (Linux only): these are the only CI runs of the PC tests.
       - name: Service tests
         working-directory: deploy/windows/agent
+        env:
+          SHADOW_REQUIRE_CORE_IT: "1"
         run: dotnet test ShadowAgent.slnx -c Release
 
       - name: Tray tests

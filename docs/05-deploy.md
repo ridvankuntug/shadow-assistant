@@ -2116,7 +2116,7 @@ shared pipe library `Shadow.Pipe` is under `deploy/windows/agent/src/`),
 | `VERSION` | `<X.Y>.<n>`, one line |
 | `service\` | `dotnet publish` of `agent\src\ShadowAgent` (`ShadowAgent.exe`, `ShadowAgent.dll`, `Shadow.Pipe.dll`, ...); its `ProductVersion` is `<X.Y>.<n>` |
 | `tray\` | `dotnet publish` of `tray\src\ShadowTray` (`ShadowTray.exe`, `ShadowTray.dll`, ...); same version |
-| `scripts\` | `agent-common.ps1`, `install-agent.ps1`, `uninstall-agent.ps1`, `install-core-task.ps1`, `uninstall-core-task.ps1`. Not the public key: the PC must never take its trust root from the package it checks |
+| `scripts\` | `agent-common.ps1`, `install-agent.ps1`, `uninstall-agent.ps1`, `install-core-task.ps1`, `uninstall-core-task.ps1`, `pc-release-common.ps1`, `update-pc.ps1` (T12.5). Not the public key: the PC must never take its trust root from the package it checks |
 
 `service\` and `tray\` are what `install-agent.ps1` takes as `-PublishDir` and
 `-TrayPublishDir`; the workflow checks the package with the installer's own
@@ -2195,11 +2195,97 @@ SYSTEM only; never taken from a package) and the package's SHA-256. It switches
 rolls back otherwise (the version goes into `updater\failed`, event 1101).
 Modes, full behaviour and exit codes: `Get-Help .\update-pc.ps1 -Full`. Log:
 `%ProgramData%\ShadowAssistant\logs\updater.log`. The scheduled task and the
-first install come with T12.6 (`install-pc.ps1`).
+first install come from `install-pc.ps1` (below).
 
-Tests (no admin rights, temporary folders and a fake service only):
+Tests (no admin rights, temporary folders and a fake service only; they also
+cover `install-pc.ps1`):
 
 ```powershell
 powershell -NoProfile -File .\test-pc-update.ps1
 pwsh -NoProfile -File .\test-pc-update.ps1
 ```
+
+### First install from a release (T12.6)
+
+`deploy/windows/install-pc.ps1` runs from the repository clone (it is not in
+the package) and trusts only the repository's `deploy/windows/pc-release.pub`:
+without that file, or with anything but one P-256 public key in it, it stops
+before downloading anything. It picks the newest `pc-v<X.Y>.<n>` (`X.Y` from
+`VERSION`; `-Version X.Y` for another series, `-Version X.Y.Z` for exactly
+one release), downloads and verifies it with the updater's own code, then:
+runs the package's `scripts\install-agent.ps1` (service and tray, absolute
+paths), copies the package's `scripts\` into `releases\<version>\scripts\`,
+writes the public key to `%ProgramData%\ShadowAssistant\updater\pc-release.pub`
+(Administrators and SYSTEM only), registers the task
+`\ShadowAssistant\Shadow Assistant PC update` (SYSTEM, daily at 04:00 plus up
+to an hour, and 10 minutes after start-up) and runs the package's
+`scripts\install-core-task.ps1 -Force -RepoRoot <this clone>` (the tray's
+sign-in task). It holds the updater's lock while it runs and stops if an
+interrupted update left `updater\pending`. An existing
+`%ProgramData%\ShadowAssistant` or `updater\` is used only when no
+non-administrator can change it (owner Administrators or SYSTEM; no entry
+letting a user, Users, Authenticated Users or Everyone write, delete, change
+its ACL or take it over; the service's own grants from `install-agent.ps1` are
+fine); otherwise it stops before writing anything: check the folder, remove it
+and run the script again. The same applies to a leftover `updater\install-*`
+folder of an interrupted install: it is removed only when safe, otherwise
+remove it by hand.
+
+**[USER ACTION] Install**, once the public key is committed and the first
+release `pc-v<X.Y>.<n>` is published (section "Release packages" above),
+signed in as the account that uses the tray. First the dry run from a
+**normal (not elevated)** PowerShell: it downloads and verifies the release
+into your temporary folder and runs every step with `-WhatIf` (an elevated
+dry run works too, but then runs the package's `install-agent.ps1` with
+administrator rights from a folder under your user's temporary folder, so
+prefer the unelevated one):
+
+```powershell
+cd <repo>
+git pull
+cd deploy\windows
+.\install-pc.ps1 -WhatIf      # unelevated: downloads and verifies, changes nothing
+```
+
+Then the install from an **elevated** PowerShell (Run as administrator):
+
+```powershell
+cd <repo>\deploy\windows
+.\install-pc.ps1              # this PC already has agent.json and the token
+```
+
+On a PC without the agent yet add `-PiAddress <pi-lan-ip> -PiPort <core-port>`
+(it asks for the token, or `-TokenFile <file>`). `-SetToken` and `-Force` are
+passed to `install-agent.ps1`. The tray task is registered again with
+`-Force`: if it was installed with `-NodePath` or `-LogDir`, give them again;
+`-NoCoreTask` leaves it alone (e.g. when the elevated account is not the one
+that signs in: then run `install-core-task.ps1 -Force -RepoRoot <repo>` from
+that account). Check afterwards:
+
+```powershell
+Get-ScheduledTask -TaskPath '\ShadowAssistant\' | Format-Table TaskName, State
+& "$env:ProgramFiles\ShadowAssistant\current\scripts\update-pc.ps1" -Check
+```
+
+**Using the updater by hand** (elevated PowerShell):
+
+```powershell
+$u = "$env:ProgramFiles\ShadowAssistant\current\scripts\update-pc.ps1"
+& $u -Check      # what would be installed; changes nothing
+& $u -DryRun     # download and verify only
+& $u -Now        # update now (also while automatic updates are off)
+& $u -Disable    # the task then does nothing
+& $u -Enable
+Start-ScheduledTask -TaskPath '\ShadowAssistant\' -TaskName 'Shadow Assistant PC update'
+Get-Content "$env:ProgramData\ShadowAssistant\logs\updater.log" -Tail 30
+```
+
+A release that failed its health check is listed in
+`%ProgramData%\ShadowAssistant\updater\failed` and never tried again; to allow
+it, delete its line (or the file) from an elevated editor:
+`notepad "$env:ProgramData\ShadowAssistant\updater\failed"`. A new `X.Y`
+series is never installed by the updater: run `install-pc.ps1 -Version X.Y`.
+
+**Remove:** `uninstall-agent.ps1` also removes the updater task (section
+"Remove" above). The folder `%ProgramData%\ShadowAssistant\updater\` (key,
+failed list) stays; remove it by hand if wanted.

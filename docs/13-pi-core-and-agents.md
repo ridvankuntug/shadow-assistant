@@ -1071,6 +1071,26 @@ updates". Where it differs from or adds to the updater item above:
   version (a bad setup is not mistaken for a bad release). A new `X.Y` is
   installed by hand.
 
+**Built (T12.6, 2026-12-09; not yet run on the PC).** `deploy/windows/install-pc.ps1`;
+user steps in docs/05 section 8 "First install from a release". Where it
+differs from or adds to the "First install" item above:
+
+- Not `install-agent.ps1` alone: `install-pc.ps1` runs from the repository
+  clone (not packed), trusts only the committed `pc-release.pub`, verifies the
+  release with the updater's code, then runs the package's `install-agent.ps1`
+  and `install-core-task.ps1`, installs the key under `updater\` and registers
+  the updater task. A missing or unusable key stops it before any download.
+- The updater task (SYSTEM, daily and 10 min after start-up) runs
+  `powershell.exe -EncodedCommand` (`Get-PcUpdaterTaskArguments`): the updater
+  of `current`, else of the newest release folder, so a run killed while
+  `current` is being switched still reaches an updater.
+- It holds the updater's lock and refuses while `updater\pending` exists.
+  `uninstall-agent.ps1` removes the updater task.
+- It writes the owner and ACL of the data root and `updater\` whole before
+  using them (a link there is refused), unpacks only into Administrators-only
+  folders when elevated (also for `-WhatIf`), and runs the tray task's checks
+  (`install-core-task.ps1 -WhatIf` on the package) before installing anything.
+
 **Plan tasks.** T12.1, T12.2, T12.3, T14.9, T16.6; new tasks for the PC release
 and updater (implementation map).
 

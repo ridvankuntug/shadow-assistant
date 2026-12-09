@@ -10,6 +10,8 @@ namespace ShadowAgent.Tests;
 /// by tests/core-harness/agent-core.mts on 127.0.0.1 with <c>CORE_AGENT_SOURCE=127.0.0.1</c>
 /// and a test token. Skipped when node or core/node_modules (tsx) is missing, or when
 /// <c>SHADOW_AGENT_SKIP_CORE=1</c>. Requirements: Node 22+ on PATH and <c>npm ci</c> in core/.
+/// With <c>SHADOW_REQUIRE_CORE_IT=1</c> (set in CI, .github/workflows/pc.yml) they are never
+/// skipped: a missing requirement fails them instead, so CI cannot stay green without them.
 /// </summary>
 public sealed class CoreIntegrationTests
 {
@@ -20,7 +22,7 @@ public sealed class CoreIntegrationTests
     {
         public CoreFactAttribute()
         {
-            if (CoreHarness.Unavailable() is { } why) Skip = why;
+            if (!CoreHarness.Required && CoreHarness.Unavailable() is { } why) Skip = why;
         }
     }
 
@@ -155,6 +157,9 @@ internal sealed class CoreHarness : IAsyncDisposable
         return null;
     }
 
+    /// <summary>SHADOW_REQUIRE_CORE_IT=1: the tests fail rather than skip when the harness cannot run.</summary>
+    public static bool Required => Environment.GetEnvironmentVariable("SHADOW_REQUIRE_CORE_IT") == "1";
+
     /// <summary>Null when the harness can run, else why not (the skip reason).</summary>
     public static string? Unavailable()
     {
@@ -168,6 +173,9 @@ internal sealed class CoreHarness : IAsyncDisposable
 
     public static async Task<CoreHarness> StartAsync(int pingMs = 5_000, int pongTimeoutMs = 15_000)
     {
+        // Reached only when not skipped: unavailable here means SHADOW_REQUIRE_CORE_IT=1.
+        if (Unavailable() is { } why)
+            throw new InvalidOperationException($"SHADOW_REQUIRE_CORE_IT=1, but the Core integration test cannot run: {why}");
         var root = RepoRoot()!;
         var psi = new ProcessStartInfo(FindNode()!)
         {

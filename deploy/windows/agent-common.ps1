@@ -21,6 +21,10 @@ $TokenEntropy = [Text.Encoding]::UTF8.GetBytes('ShadowAssistant.AgentToken.v1')
 $TokenMinLength = 32
 $TokenMaxLength = 4096
 $EventSourceKey = "HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\$ServiceName"
+# The PC updater's scheduled task (docs/13 6.4): registered by install-pc.ps1, removed by
+# uninstall-agent.ps1.
+$UpdaterTaskName = 'Shadow Assistant PC update'
+$UpdaterTaskPath = '\ShadowAssistant\'
 
 function Test-Elevated {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -161,6 +165,14 @@ function Get-AclMismatch($Acl, [object[]] $Grants) {
 function Get-InstallRootGrants([string] $ServiceSid) {
     return @((New-AclGrant $AdminsSid FullControl), (New-AclGrant $SystemSid FullControl),
         (New-AclGrant $UsersSid ReadAndExecute), (New-AclGrant $ServiceSid ReadAndExecute))
+}
+
+# The 8.3 grants of the data root (ProgramData\ShadowAssistant): only "list this folder" for the
+# service and users; each child sets its own. install-agent.ps1 writes them; install-pc.ps1 too
+# when it creates the folder first (for updater\).
+function Get-DataRootGrants([string] $ServiceSid) {
+    return @((New-AclGrant $AdminsSid FullControl), (New-AclGrant $SystemSid FullControl),
+        (New-AclGrant $ServiceSid ReadAndExecute -ThisFolderOnly), (New-AclGrant $UsersSid ReadAndExecute -ThisFolderOnly))
 }
 
 # Replaces owner and DACL of $Path with New-ExactAcl, then reads them back and stops the

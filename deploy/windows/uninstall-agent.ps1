@@ -12,6 +12,8 @@
         NT SERVICE\ShadowAgent (the logon account, NT AUTHORITY\LocalService, was given
         nothing and is left alone);
       - removes the event log source "ShadowAgent" (past entries stay in the log).
+      - removes the PC updater's scheduled task "\ShadowAssistant\Shadow Assistant PC update"
+        (install-pc.ps1).
     Only when asked:
       -RemoveFiles  the "current" junction and releases\ under Program Files\ShadowAssistant,
                     the installed tray included: exit the tray first (a running exe cannot
@@ -72,6 +74,17 @@ else {
     }
     Invoke-Sc @('delete', $ServiceName)
     if (-not $dryRun) { Write-Output "Deleted service $ServiceName." }
+}
+
+# The updater's task (install-pc.ps1): without the service it has nothing to update.
+$updaterTask = Get-ScheduledTask -TaskName $UpdaterTaskName -TaskPath $UpdaterTaskPath -ErrorAction SilentlyContinue
+if (-not $updaterTask) {
+    Write-Output "Task $UpdaterTaskPath$UpdaterTaskName is not registered."
+}
+elseif ($PSCmdlet.ShouldProcess("$UpdaterTaskPath$UpdaterTaskName", 'Unregister scheduled task (PC updater)')) {
+    if ($updaterTask.State -eq 'Running') { Stop-ScheduledTask -TaskName $UpdaterTaskName -TaskPath $UpdaterTaskPath }
+    Unregister-ScheduledTask -TaskName $UpdaterTaskName -TaskPath $UpdaterTaskPath -Confirm:$false
+    Write-Output "Removed $UpdaterTaskPath$UpdaterTaskName."
 }
 
 if ($PSCmdlet.ShouldProcess($ServiceSidName, 'Remove account right SeShutdownPrivilege (LSA)')) {

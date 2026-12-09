@@ -554,6 +554,33 @@ Test 'pending from a run killed before or during the switch: back on the previou
     finally { Remove-TestDir $m.Dir }
 }
 
+Test 'pending from a run killed before the switch, previous release does not come up: pending stays, error event, not failed' {
+    $m = New-Machine '0.2.5'
+    try {
+        Publish-Release $m.Source '0.2.7'
+        Write-ReleaseList $m.Source @('0.2.7')
+        [IO.File]::WriteAllText((Join-Path $m.State 'pending'), "prev_dir=0.2.5`r`nnew_version=0.2.7`r`nstage=installing`r`n")
+        # A stale health.json from before the interruption says 0.2.5 started; the updater must
+        # clear it first, or Wait-Healthy passes on it. 0.2.5 never writes a new one.
+        Write-Health $m '0.2.5'
+        $p = New-FakePlatform $m @('0.2.5')
+        $global:PcTestSvc.Status = 'Stopped'
+        $r = Invoke-Updater $m 'Now' $p
+        Assert ($r.Code -eq 1 -and $r.Out -match 'does not report releases\\0\.2\.5') $r.Out
+        Assert ((Get-CurrentName $m) -eq '0.2.5' -and -not (Test-Path -LiteralPath (Join-Path $m.Releases '0.2.7'))) "current $(Get-CurrentName $m): $($r.Out)"
+        Assert (Test-Path -LiteralPath (Join-Path $m.State 'pending')) 'pending removed although the service does not come up'
+        Assert (@($global:PcTestSvc.Events | Where-Object { $_ -like 'Error 1102 *0.2.7*interrupted*0.2.5*' }).Count -eq 1) ($global:PcTestSvc.Events -join '|')
+        Assert (-not (Test-Path -LiteralPath (Join-Path $m.State 'failed'))) 'recorded as failed'
+
+        # The next run, the service comes up again: pending finished and the update goes on.
+        $global:PcTestSvc.Fail = @()
+        $global:PcTestSvc.Status = 'Stopped'
+        $r = Invoke-Updater $m 'Now' $p
+        Assert ($r.Code -eq 0 -and (Get-CurrentName $m) -eq '0.2.7' -and -not (Test-Path -LiteralPath (Join-Path $m.State 'pending'))) $r.Out
+    }
+    finally { Remove-TestDir $m.Dir }
+}
+
 Test 'a staging leftover is removed by the next run' {
     $m = New-Machine
     try {
@@ -810,6 +837,433 @@ Test 'wrong use: no mode, two modes, test options without SHADOW_UPDATE_TEST, no
         Assert ($r.Code -eq 2 -and $r.Out -match 'elevated') $r.Out
     }
     finally { Remove-TestDir $m.Dir }
+}
+
+# ------------------------------------------------------------------ first install (install-pc.ps1)
+
+$installPc = Join-Path $PSScriptRoot 'install-pc.ps1'
+$repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..')).TrimEnd('\')
+
+# A machine with nothing installed: install and data roots do not exist yet.
+function New-EmptyMachine {
+    $t = New-TempDir
+    $m = @{ Dir = $t; Install = Join-Path $t 'pf'; Data = Join-Path $t 'pd'; Source = Join-Path $t 'src' }
+    $m.Releases = Join-Path $m.Install 'releases'
+    $m.Current = Join-Path $m.Install 'current'
+    $m.State = Join-Path $m.Data 'updater'
+    New-Item -ItemType Directory -Path $m.Source | Out-Null
+    return $m
+}
+
+# Fake install scripts and task registration; $global:PcInstall records the calls in order.
+# The fake install-agent.ps1 does what the real one does to the install root: releases\<v>\
+# from the package's service\ and tray\, and "current" on it.
+function New-InstallPlatform($M) {
+    $global:PcInstall = @{ Calls = New-Object Collections.Generic.List[string]; Agent = $null; AgentSaw = $null; Core = $null; CoreCheck = $null; CoreFails = $false; Task = $null; TaskName = $null; Acl = New-Object Collections.Generic.List[string]; AclFor = @{}; Machine = $M }
+    return @{
+        IsElevated      = { $true }
+        # The ACL a folder has: $global:PcInstall.AclFor[<path>] when set, else what install-pc.ps1
+        # and install-agent.ps1 write (the temp folders' real owner is the test's account).
+        ReadAcl         = {
+            param([string] $Path)
+            if ($global:PcInstall.AclFor.ContainsKey($Path)) { return $global:PcInstall.AclFor[$Path] }
+            if ($Path -eq $global:PcInstall.Machine.Data) { return New-ExactAcl -Grants (Get-DataRootGrants (Get-ServiceSid 'ShadowAgent')) -Directory }
+            return New-ExactAcl -Grants @((New-AclGrant $AdminsSid FullControl), (New-AclGrant $SystemSid FullControl)) -Directory
+        }
+        SetFolderAcl    = { param($Path, $Grants) $global:PcInstall.Acl.Add("$Path|$(Format-AclGrants $Grants)") }
+        SetFileAcl      = { param($Path, $Grants) $global:PcInstall.Acl.Add("$Path|$(Format-AclGrants $Grants)") }
+        InstallAgent    = {
+            param([string] $Script, [hashtable] $Arguments)
+            $global:PcInstall.Calls.Add('agent')
+            $global:PcInstall.Agent = $Arguments
+            $global:PcInstall.AgentSaw = @{
+                Script = (Test-Path -LiteralPath $Script -PathType Leaf)
+                Service = (Test-Path -LiteralPath (Join-Path $Arguments.PublishDir 'ShadowAgent.exe') -PathType Leaf)
+                Tray = (Test-Path -LiteralPath (Join-Path $Arguments.TrayPublishDir 'ShadowTray.exe') -PathType Leaf)
+            }
+            if ($Arguments.WhatIf) { return }
+            $v = (Split-Path -Leaf (Split-Path -Parent $Arguments.PublishDir)).Substring('shadow-pc-'.Length)
+            $m = $global:PcInstall.Machine
+            $rel = Join-Path $m.Releases $v
+            New-Item -ItemType Directory -Path $rel -Force | Out-Null
+            Copy-Item -Path (Join-Path $Arguments.PublishDir '*') -Destination $rel -Force
+            Copy-Item -Path (Join-Path $Arguments.TrayPublishDir '*') -Destination $rel -Force
+            if (Test-Path -LiteralPath $m.Current) { [IO.Directory]::Delete($m.Current, $false) }
+            New-Item -ItemType Junction -Path $m.Current -Target $rel | Out-Null
+        }
+        InstallCoreTask = {
+            param([string] $Script, [hashtable] $Arguments)
+            if ($global:PcInstall.CoreFails) { throw 'node.exe not found (test)' }
+            if ($Arguments.WhatIf) { $global:PcInstall.Calls.Add('core-check'); $global:PcInstall.CoreCheck = $Arguments }
+            else { $global:PcInstall.Calls.Add('core'); $global:PcInstall.Core = $Arguments }
+        }
+        NewPrivateDir   = { param([string] $Path) $global:PcInstall.Calls.Add('private-dir'); New-Item -ItemType Directory -Path $Path -WhatIf:$false | Out-Null }
+        # A plain folder (the real one sets owner Administrators, which needs elevation).
+        NewDataRoot     = { param([string] $Path) if (-not (Test-Path -LiteralPath $Path)) { New-Item -ItemType Directory -Path $Path | Out-Null } }
+        RegisterTask    = { param([string] $Name, [string] $Path, $Task) $global:PcInstall.Calls.Add('task'); $global:PcInstall.TaskName = "$Path$Name"; $global:PcInstall.Task = $Task }
+    }
+}
+
+function Invoke-InstallPc($M, [hashtable] $Platform, [hashtable] $Extra = @{}) {
+    $splat = @{ InstallRoot = $M.Install; DataRoot = $M.Data; Source = $M.Source; PublicKey = $pub; Platform = $Platform; PiAddress = '192.0.2.10'; PiPort = 8700 }
+    foreach ($k in $Extra.Keys) { $splat[$k] = $Extra[$k] }
+    $err = $null
+    $global:LASTEXITCODE = 0
+    try { $out = & $installPc @splat *>&1 | Out-String -Width 4096 }
+    catch { $err = $_.Exception.Message; $out = '' }
+    return @{ Out = $out; Error = $err; Code = $LASTEXITCODE }
+}
+
+# A folder ACL like New-ExactAcl's, then changed by $Change (owner, extra entries).
+function New-TestDirAcl([object[]] $Grants, [scriptblock] $Change) {
+    $acl = New-ExactAcl -Grants $Grants -Directory
+    if ($Change) { & $Change $acl }
+    return $acl
+}
+
+function Add-TestAllow($Acl, [string] $Sid, [Security.AccessControl.FileSystemRights] $Rights, [string] $Inherit = 'ContainerInherit, ObjectInherit', [string] $Propagate = 'None') {
+    $Acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($Sid), $Rights, $Inherit, $Propagate, 'Allow'))
+}
+
+function Assert-NothingInstalled($M, $Result) {
+    Assert ($null -ne $Result.Error) "no error: $($Result.Out)"
+    $calls = @($global:PcInstall.Calls | Where-Object { $_ -ne 'private-dir' })
+    Assert ($calls.Count -eq 0) "called: $($global:PcInstall.Calls -join ',')"
+    Assert (-not (Test-Path -LiteralPath $M.Install)) 'install root created'
+    Assert (-not (Test-Path -LiteralPath (Join-Path $M.State 'pc-release.pub'))) 'key installed'
+    Assert (-not ((Test-Path -LiteralPath $M.State) -and @(Get-ChildItem -LiteralPath $M.State -Filter 'install*').Count)) 'work folder left'
+}
+
+Test 'install-pc: newest pc-v<X.Y>.<n>, verified, install-agent with absolute package paths, scripts, key, updater task, tray task' {
+    $m = New-EmptyMachine
+    try {
+        foreach ($v in @('0.2.5', '0.2.7', '0.3.1')) { Publish-Release $m.Source $v }
+        Write-ReleaseList $m.Source @('0.3.1', '0.2.7', '0.2.5')
+        $p = New-InstallPlatform $m
+        $r = Invoke-InstallPc $m $p @{ Version = '0.2' }
+        Assert ($null -eq $r.Error) "error: $($r.Error)"
+        Assert (($global:PcInstall.Calls -join ',') -eq 'private-dir,core-check,agent,task,core') "calls $($global:PcInstall.Calls -join ',')"
+        $a = $global:PcInstall.Agent
+        Assert ([IO.Path]::IsPathRooted($a.PublishDir) -and $a.PublishDir -like '*\shadow-pc-0.2.7\service') "PublishDir $($a.PublishDir)"
+        Assert ([IO.Path]::IsPathRooted($a.TrayPublishDir) -and $a.TrayPublishDir -like '*\shadow-pc-0.2.7\tray') "TrayPublishDir $($a.TrayPublishDir)"
+        Assert ($global:PcInstall.AgentSaw.Script -and $global:PcInstall.AgentSaw.Service -and $global:PcInstall.AgentSaw.Tray) 'package not there at install time'
+        Assert ($a.PiAddress -eq '192.0.2.10' -and $a.PiPort -eq 8700 -and $a.InstallRoot -eq $m.Install -and $a.WhatIf -eq $false) 'install-agent options'
+        $c = $global:PcInstall.Core
+        $cc = $global:PcInstall.CoreCheck
+        Assert ($cc.TrayPath -like '*\shadow-pc-0.2.7\tray\ShadowTray.exe' -and $cc.RepoRoot -eq $repoRoot -and $cc.NoShortcut) "core task check $($cc.TrayPath)"
+        Assert ($c.RepoRoot -eq $repoRoot -and $c.TrayPath -eq (Join-Path $m.Install 'current\ShadowTray.exe') -and $c.Force -and $c.WhatIf -eq $false) "core task options $($c.RepoRoot) $($c.TrayPath)"
+        Assert (Test-Path -LiteralPath (Join-Path $m.Releases '0.2.7\scripts\update-pc.ps1') -PathType Leaf) 'scripts not in the release'
+        Assert (Test-Path -LiteralPath (Join-Path $m.Current 'scripts\pc-release-common.ps1') -PathType Leaf) 'scripts not reachable through current'
+        $installed = Join-Path $m.State 'pc-release.pub'
+        Assert ([IO.File]::ReadAllText($installed) -eq [IO.File]::ReadAllText($pub)) 'public key not installed'
+        $adminOnly = Format-AclGrants @((New-AclGrant $AdminsSid FullControl), (New-AclGrant $SystemSid FullControl))
+        Assert ($global:PcInstall.Acl -contains "$($m.State)|$adminOnly") "updater\ ACL: $($global:PcInstall.Acl -join '; ')"
+        Assert ($global:PcInstall.Acl -contains "$installed|$adminOnly") "key ACL: $($global:PcInstall.Acl -join '; ')"
+        Assert ($global:PcInstall.Acl -contains "$($m.Data)|$(Format-AclGrants (Get-DataRootGrants (Get-ServiceSid 'ShadowAgent')))") 'data root ACL'
+        Assert (-not @(Get-ChildItem -LiteralPath $m.State -Filter 'install*').Count) 'work folder left'
+        $t = $global:PcInstall.Task
+        Assert ($global:PcInstall.TaskName -eq '\ShadowAssistant\Shadow Assistant PC update') $global:PcInstall.TaskName
+        Assert ($t.Actions[0].Execute -like '*\System32\WindowsPowerShell\v1.0\powershell.exe') $t.Actions[0].Execute
+        Assert ($t.Actions[0].Arguments -ceq (Get-PcUpdaterTaskArguments $m.Install)) 'task arguments are not Get-PcUpdaterTaskArguments'
+        Assert ($t.Principal.UserId -eq 'SYSTEM' -and [string]$t.Principal.RunLevel -eq 'Highest') "principal $($t.Principal.UserId) $($t.Principal.RunLevel)"
+        $kinds = @($t.Triggers | ForEach-Object { $_.CimClass.CimClassName })
+        Assert (($kinds -contains 'MSFT_TaskDailyTrigger') -and ($kinds -contains 'MSFT_TaskBootTrigger') -and $kinds.Count -eq 2) "triggers $($kinds -join ',')"
+        $boot = @($t.Triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskBootTrigger' })[0]
+        Assert ($boot.Delay -eq 'PT10M') "boot delay $($boot.Delay)"
+        Assert ([string]$t.Settings.MultipleInstances -eq 'IgnoreNew') 'multiple instances'
+
+        # The updater installed this way finds no newer release and reaches it through current.
+        $global:PcInstall.Calls.Clear()
+        $r = Invoke-InstallPc $m $p @{ Version = '0.2.5'; NoCoreTask = $true }
+        Assert ($null -eq $r.Error -and $global:PcInstall.Agent.PublishDir -like '*\shadow-pc-0.2.5\service') "exact version: $($r.Error) $($global:PcInstall.Agent.PublishDir)"
+        Assert (($global:PcInstall.Calls -join ',') -eq 'private-dir,agent,task') "-NoCoreTask: $($global:PcInstall.Calls -join ',')"
+    }
+    finally { Remove-TestDir $m.Dir }
+}
+
+Test 'install-pc: refused before anything is installed (other signer, corrupt package, wrong VERSION, missing, other or non-P-256 key)' {
+    $cases = @(
+        @{ Name = 'other signer'; Publish = { param($s) Publish-Release $s '0.2.7' -SignWith $otherKey }; Key = $pub; Want = 'signature of SHA256SUMS does not verify' }
+        @{ Name = 'corrupt package'; Publish = { param($s) Publish-Release $s '0.2.7' -CorruptZip }; Key = $pub; Want = 'SHA-256 of shadow-pc-0.2.7.zip does not match' }
+        @{ Name = 'wrong VERSION'; Publish = { param($s) Publish-Release $s '0.2.7' -Mutate { param($root) [IO.File]::WriteAllText((Join-Path $root 'VERSION'), "0.2.8`n") } }; Key = $pub; Want = "VERSION is '0.2.8'" }
+        @{ Name = 'missing key'; Publish = { param($s) Publish-Release $s '0.2.7' }; Key = (Join-Path $keyDir 'none.pub'); Want = 'is missing' }
+        @{ Name = 'other key'; Publish = { param($s) Publish-Release $s '0.2.7' }; Key = $otherPub; Want = 'does not verify' }
+        @{ Name = 'P-384 key'; Publish = { param($s) Publish-Release $s '0.2.7' }; Key = (Join-Path $keyDir 'p384.pub'); Want = 'not usable' }
+    )
+    foreach ($case in $cases) {
+        $m = New-EmptyMachine
+        try {
+            & $case.Publish $m.Source
+            Write-ReleaseList $m.Source @('0.2.7')
+            $p = New-InstallPlatform $m
+            $r = Invoke-InstallPc $m $p @{ Version = '0.2'; PublicKey = $case.Key }
+            Assert ($r.Error -match [regex]::Escape($case.Want)) "$($case.Name): $($r.Error) $($r.Out)"
+            Assert-NothingInstalled $m $r
+            if ($case.Name -in @('missing key', 'P-384 key')) { Assert (-not (Test-Path -LiteralPath $m.Data)) "$($case.Name): data root created before the key was checked" }
+        }
+        catch { throw "$($case.Name): $($_.Exception.Message)" }
+        finally { Remove-TestDir $m.Dir }
+    }
+}
+
+Test 'install-pc: refused while an interrupted update left pending; not published: refused' {
+    $m = New-EmptyMachine
+    try {
+        Publish-Release $m.Source '0.2.7'
+        Write-ReleaseList $m.Source @('0.2.7')
+        New-Item -ItemType Directory -Path $m.State -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $m.State 'pending'), "prev_dir=0.2.5`r`nnew_version=0.2.7`r`nstage=installing`r`n")
+        $p = New-InstallPlatform $m
+        $r = Invoke-InstallPc $m $p @{ Version = '0.2' }
+        Assert ($r.Error -match 'pending exists') "$($r.Error) $($r.Out)"
+        Assert-NothingInstalled $m $r
+        Remove-Item -LiteralPath (Join-Path $m.State 'pending')
+        $r = Invoke-InstallPc $m $p @{ Version = '0.3' }
+        Assert ($r.Error -match 'No published pc-v0\.3') "$($r.Error) $($r.Out)"
+        Assert-NothingInstalled $m $r
+    }
+    finally { Remove-TestDir $m.Dir }
+}
+
+Test 'install-pc -WhatIf: verified, every step a dry run, nothing written to the install or data root' {
+    $m = New-EmptyMachine
+    try {
+        Publish-Release $m.Source '0.2.7'
+        Write-ReleaseList $m.Source @('0.2.7')
+        $p = New-InstallPlatform $m
+        $p.IsElevated = { $false }
+        $r = Invoke-InstallPc $m $p @{ Version = '0.2'; WhatIf = $true }
+        Assert ($null -eq $r.Error) "error: $($r.Error)"
+        Assert ($r.Out -match 'Verified\s+: pc-v0\.2\.7' -and $r.Out -match 'Dry run') $r.Out
+        Assert (($global:PcInstall.Calls -join ',') -eq 'core-check,agent') "calls $($global:PcInstall.Calls -join ',')"
+        Assert ($global:PcInstall.Agent.WhatIf -eq $true -and $global:PcInstall.AgentSaw.Service) 'install-agent not run as a dry run on the package'
+        Assert ($r.Out -match 'would run install-core-task\.ps1') $r.Out
+        Assert (-not (Test-Path -LiteralPath $m.Install) -and -not (Test-Path -LiteralPath $m.Data)) 'something written'
+        Assert ($global:PcInstall.Acl.Count -eq 0) 'ACL written'
+
+        # Elevated: unpacked into a folder made Administrators and SYSTEM only at creation.
+        $p.IsElevated = { $true }
+        $global:PcInstall.Calls.Clear()
+        $r = Invoke-InstallPc $m $p @{ Version = '0.2'; WhatIf = $true }
+        Assert ($null -eq $r.Error -and ($global:PcInstall.Calls -join ',') -eq 'private-dir,core-check,agent') "elevated: $($r.Error) $($global:PcInstall.Calls -join ',')"
+    }
+    finally { Remove-TestDir $m.Dir }
+}
+
+Test 'install-pc: a failing tray task check stops before the service is installed' {
+    $m = New-EmptyMachine
+    try {
+        Publish-Release $m.Source '0.2.7'
+        Write-ReleaseList $m.Source @('0.2.7')
+        $p = New-InstallPlatform $m
+        $global:PcInstall.CoreFails = $true
+        $r = Invoke-InstallPc $m $p @{ Version = '0.2' }
+        Assert ($r.Error -match 'node.exe not found') "$($r.Error) $($r.Out)"
+        Assert-NothingInstalled $m $r
+    }
+    finally { Remove-TestDir $m.Dir }
+}
+
+Test 'install-pc: an existing safe data root is used (ACL written); a junction there, or a link in a leftover work folder, is not followed' {
+    $m = New-EmptyMachine
+    $outside = New-TempDir
+    try {
+        Publish-Release $m.Source '0.2.7'
+        Write-ReleaseList $m.Source @('0.2.7')
+        [IO.File]::WriteAllText((Join-Path $outside 'keep.txt'), 'keep')
+        New-Item -ItemType Directory -Path (Join-Path $m.State 'install-old') -Force | Out-Null
+        New-Item -ItemType Junction -Path (Join-Path $m.State 'install-old\link') -Target $outside | Out-Null
+        $p = New-InstallPlatform $m
+        $r = Invoke-InstallPc $m $p @{ Version = '0.2'; NoCoreTask = $true }
+        Assert ($null -eq $r.Error) "error: $($r.Error)"
+        Assert (Test-Path -LiteralPath (Join-Path $outside 'keep.txt')) 'the junction target was emptied'
+        Assert (-not (Test-Path -LiteralPath (Join-Path $m.State 'install-old'))) 'leftover not removed'
+        Assert ($global:PcInstall.Acl -contains "$($m.Data)|$(Format-AclGrants (Get-DataRootGrants (Get-ServiceSid 'ShadowAgent')))") 'existing data root ACL not written'
+
+        $m2 = New-EmptyMachine
+        try {
+            Publish-Release $m2.Source '0.2.7'
+            Write-ReleaseList $m2.Source @('0.2.7')
+            New-Item -ItemType Junction -Path $m2.Data -Target $outside | Out-Null
+            $p = New-InstallPlatform $m2
+            $r = Invoke-InstallPc $m2 $p @{ Version = '0.2' }
+            Assert ($r.Error -match 'link or junction') "$($r.Error) $($r.Out)"
+            Assert ($global:PcInstall.Calls.Count -eq 0 -and $global:PcInstall.Acl.Count -eq 0) 'went on'
+        }
+        finally { Remove-TestDir $m2.Dir }
+    }
+    finally { Remove-TestDir $m.Dir; Remove-TestDir $outside }
+}
+
+Test 'install-pc: an existing data root or updater\ a non-administrator can change is refused, nothing written or called; a correctly set one is used' {
+    $adminOnly = @((New-AclGrant $AdminsSid FullControl), (New-AclGrant $SystemSid FullControl))
+    $svcSid = Get-ServiceSid 'ShadowAgent'
+    $dataGrants = Get-DataRootGrants $svcSid
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $cases = @(
+        @{ Name = 'data root owned by a user'; Dir = 'Data'; Acl = (New-TestDirAcl $dataGrants { param($a) $a.SetOwner([Security.Principal.SecurityIdentifier]::new($me)) }); Want = "owner is $me" }
+        @{ Name = 'data root writable by Users'; Dir = 'Data'; Acl = (New-TestDirAcl $dataGrants { param($a) Add-TestAllow $a $UsersSid Modify }); Want = "$UsersSid may change it" }
+        @{ Name = 'data root: Authenticated Users may create folders (children only)'; Dir = 'Data'; Acl = (New-TestDirAcl $dataGrants { param($a) Add-TestAllow $a 'S-1-5-11' AppendData 'ContainerInherit' 'InheritOnly' }); Want = 'S-1-5-11 may change it' }
+        @{ Name = 'updater\ owned by a user'; Dir = 'State'; Acl = (New-TestDirAcl $adminOnly { param($a) $a.SetOwner([Security.Principal.SecurityIdentifier]::new($me)) }); Want = "owner is $me" }
+        @{ Name = 'updater\ ACL changeable by the user'; Dir = 'State'; Acl = (New-TestDirAcl $adminOnly { param($a) Add-TestAllow $a $me ChangePermissions }); Want = "$me may change it" }
+        @{ Name = 'updater\ ownable by Everyone'; Dir = 'State'; Acl = (New-TestDirAcl $adminOnly { param($a) Add-TestAllow $a 'S-1-1-0' TakeOwnership }); Want = 'S-1-1-0 may change it' }
+    )
+    foreach ($case in $cases) {
+        $m = New-EmptyMachine
+        try {
+            Publish-Release $m.Source '0.2.7'
+            Write-ReleaseList $m.Source @('0.2.7')
+            New-Item -ItemType Directory -Path $m.State -Force | Out-Null
+            $p = New-InstallPlatform $m
+            $global:PcInstall.AclFor[$m[$case.Dir]] = $case.Acl
+            $r = Invoke-InstallPc $m $p @{ Version = '0.2' }
+            Assert ($r.Error -match 'not safe to use' -and $r.Error -match [regex]::Escape($case.Want)) "$($case.Name): $($r.Error) $($r.Out)"
+            Assert ($global:PcInstall.Calls.Count -eq 0 -and $global:PcInstall.Acl.Count -eq 0) "$($case.Name): went on: $($global:PcInstall.Calls -join ',') / $($global:PcInstall.Acl -join '; ')"
+            Assert (-not (Test-Path -LiteralPath $m.Install)) "$($case.Name): install root created"
+            Assert (@(Get-ChildItem -LiteralPath $m.State -Force).Count -eq 0) "$($case.Name): written to updater\"
+        }
+        catch { throw "$($case.Name): $($_.Exception.Message)" }
+        finally { Remove-TestDir $m.Dir }
+    }
+
+    # As install-agent.ps1 leaves it (the service's grants, even a write one on a child's
+    # behalf, are not a reason to refuse) and updater\ Administrators and SYSTEM only: used.
+    $m = New-EmptyMachine
+    try {
+        Publish-Release $m.Source '0.2.7'
+        Write-ReleaseList $m.Source @('0.2.7')
+        New-Item -ItemType Directory -Path (Join-Path $m.Data 'agent') -Force | Out-Null
+        New-Item -ItemType Directory -Path $m.State -Force | Out-Null
+        $p = New-InstallPlatform $m
+        $global:PcInstall.AclFor[$m.Data] = New-TestDirAcl $dataGrants { param($a) Add-TestAllow $a $svcSid Modify 'ContainerInherit' 'InheritOnly' }
+        $global:PcInstall.AclFor[$m.State] = New-TestDirAcl $adminOnly
+        $r = Invoke-InstallPc $m $p @{ Version = '0.2'; NoCoreTask = $true }
+        Assert ($null -eq $r.Error) "safe folders refused: $($r.Error) $($r.Out)"
+        Assert (($global:PcInstall.Calls -join ',') -eq 'private-dir,agent,task') "calls $($global:PcInstall.Calls -join ',')"
+    }
+    finally { Remove-TestDir $m.Dir }
+}
+
+Test 'install-pc: a data root missing at the first look but made by someone else before the create is checked, not taken over' {
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $svcSid = Get-ServiceSid 'ShadowAgent'
+    # The hook stands in for the race: the folder appears (a user's, or a junction) just before
+    # the create call, which then leaves it as it is.
+    $cases = @(
+        @{ Name = 'a user''s folder'; Want = "not safe to use: its owner is $me"; Make = {
+                param($Path)
+                New-Item -ItemType Directory -Path $Path | Out-Null
+                $global:PcInstall.AclFor[$Path] = New-TestDirAcl (Get-DataRootGrants $svcSid) { param($a) $a.SetOwner([Security.Principal.SecurityIdentifier]::new($me)) }
+            } }
+        @{ Name = 'a junction'; Want = 'link or junction'; Make = {
+                param($Path)
+                New-Item -ItemType Junction -Path $Path -Target (Join-Path $global:PcInstall.Machine.Dir 'outside') | Out-Null
+            } }
+    )
+    foreach ($case in $cases) {
+        $m = New-EmptyMachine
+        try {
+            Publish-Release $m.Source '0.2.7'
+            Write-ReleaseList $m.Source @('0.2.7')
+            New-Item -ItemType Directory -Path (Join-Path $m.Dir 'outside') | Out-Null
+            $p = New-InstallPlatform $m
+            $p.NewDataRoot = $case.Make
+            Assert (-not (Test-Path -LiteralPath $m.Data)) 'data root there before the run'
+            $r = Invoke-InstallPc $m $p @{ Version = '0.2' }
+            Assert ($r.Error -match [regex]::Escape($case.Want)) "$($case.Name): $($r.Error) $($r.Out)"
+            Assert ($global:PcInstall.Calls.Count -eq 0 -and $global:PcInstall.Acl.Count -eq 0) "$($case.Name): went on: $($global:PcInstall.Calls -join ',') / $($global:PcInstall.Acl -join '; ')"
+            Assert (@(Get-ChildItem -LiteralPath (Join-Path $m.Dir 'outside') -Force).Count -eq 0) "$($case.Name): written through the junction"
+            Assert (-not (Test-Path -LiteralPath $m.Install)) "$($case.Name): install root created"
+        }
+        catch { throw "$($case.Name): $($_.Exception.Message)" }
+        finally { Remove-TestDir $m.Dir }
+    }
+}
+
+Test 'install-pc: a leftover work folder a non-administrator can change is not deleted (refused, nothing called)' {
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $adminOnly = @((New-AclGrant $AdminsSid FullControl), (New-AclGrant $SystemSid FullControl))
+    $cases = @(
+        @{ Name = 'owned by a user'; Sub = ''; Acl = (New-TestDirAcl $adminOnly { param($a) $a.SetOwner([Security.Principal.SecurityIdentifier]::new($me)) }); Want = "owner is $me" }
+        @{ Name = 'a subfolder writable by the user'; Sub = 'a\b'; Acl = (New-TestDirAcl $adminOnly { param($a) Add-TestAllow $a $me Write }); Want = "$me may change it" }
+        # The link's own owner and ACL count (its target is never entered).
+        @{ Name = 'a junction owned by a user'; Sub = 'a\link'; Link = $true; Acl = (New-TestDirAcl $adminOnly { param($a) $a.SetOwner([Security.Principal.SecurityIdentifier]::new($me)) }); Want = "owner is $me" }
+        @{ Name = 'a junction the user may change'; Sub = 'a\link'; Link = $true; Acl = (New-TestDirAcl $adminOnly { param($a) Add-TestAllow $a $UsersSid Modify }); Want = "$UsersSid may change it" }
+    )
+    foreach ($case in $cases) {
+        $m = New-EmptyMachine
+        try {
+            Publish-Release $m.Source '0.2.7'
+            Write-ReleaseList $m.Source @('0.2.7')
+            $old = Join-Path $m.State 'install-old'
+            New-Item -ItemType Directory -Path (Join-Path $old 'a\b') -Force | Out-Null
+            [IO.File]::WriteAllText((Join-Path $old 'a\b\f.txt'), 'x')
+            if ($case['Link']) {
+                New-Item -ItemType Directory -Path (Join-Path $m.Dir 'outside') | Out-Null
+                [IO.File]::WriteAllText((Join-Path $m.Dir 'outside\keep.txt'), 'keep')
+                New-Item -ItemType Junction -Path (Join-Path $old $case.Sub) -Target (Join-Path $m.Dir 'outside') | Out-Null
+            }
+            $p = New-InstallPlatform $m
+            $bad = if ($case.Sub) { Join-Path $old $case.Sub } else { $old }
+            $global:PcInstall.AclFor[$bad] = $case.Acl
+            $r = Invoke-InstallPc $m $p @{ Version = '0.2' }
+            Assert ($r.Error -match 'not safe to delete' -and $r.Error -match [regex]::Escape($bad) -and $r.Error -match [regex]::Escape($case.Want)) "$($case.Name): $($r.Error) $($r.Out)"
+            Assert ($global:PcInstall.Calls.Count -eq 0) "$($case.Name): called $($global:PcInstall.Calls -join ',')"
+            Assert (Test-Path -LiteralPath (Join-Path $old 'a\b\f.txt')) "$($case.Name): leftover deleted"
+            if ($case['Link']) { Assert ((Test-Path -LiteralPath (Join-Path $old $case.Sub)) -and (Test-Path -LiteralPath (Join-Path $m.Dir 'outside\keep.txt'))) "$($case.Name): link or its target removed" }
+            Assert (-not (Test-Path -LiteralPath $m.Install)) "$($case.Name): install root created"
+            Assert (@(Get-ChildItem -LiteralPath $m.State -Force -Filter 'install*').Count -eq 1) "$($case.Name): work folder made"
+        }
+        catch { throw "$($case.Name): $($_.Exception.Message)" }
+        finally { Remove-TestDir $m.Dir }
+    }
+}
+
+Test 'install-pc: test options without SHADOW_UPDATE_TEST, not elevated' {
+    $m = New-EmptyMachine
+    try {
+        $env:SHADOW_UPDATE_TEST = $null
+        try { $out = & $installPc -PublicKey $pub -WhatIf *>&1 | Out-String -Width 4096 }
+        finally { $env:SHADOW_UPDATE_TEST = '1' }
+        Assert ($LASTEXITCODE -eq 2 -and $out -match 'deploy tests only') "test option: $out"
+        Publish-Release $m.Source '0.2.7'
+        Write-ReleaseList $m.Source @('0.2.7')
+        $p = New-InstallPlatform $m
+        $p.IsElevated = { $false }
+        $r = Invoke-InstallPc $m $p @{ Version = '0.2' }
+        Assert ($r.Error -match 'elevated') "$($r.Error) $($r.Out)"
+        Assert-NothingInstalled $m $r
+    }
+    finally { Remove-TestDir $m.Dir }
+}
+
+# The real install-agent.ps1 of the package, from the repository's own publish folders, in a
+# child process (its "What if" lines go to the host). Not elevated: -WhatIf only.
+$agentPublish = Join-Path $PSScriptRoot 'agent\publish'
+$trayPublish = Join-Path $PSScriptRoot 'tray\publish'
+if ((Test-Path -LiteralPath (Join-Path $agentPublish 'ShadowAgent.dll')) -and (Test-Path -LiteralPath (Join-Path $trayPublish 'ShadowTray.dll'))) {
+    Test 'install-pc -WhatIf end to end: real install-agent.ps1 dry run from the verified package, task registration planned' {
+        $m = New-EmptyMachine
+        try {
+            Publish-Release $m.Source '0.2.99' -Mutate {
+                param($root)
+                Remove-Item -LiteralPath (Join-Path $root 'service'), (Join-Path $root 'tray') -Recurse -Force
+                Copy-Item -LiteralPath $agentPublish -Destination (Join-Path $root 'service') -Recurse
+                Copy-Item -LiteralPath $trayPublish -Destination (Join-Path $root 'tray') -Recurse
+            }
+            Write-ReleaseList $m.Source @('0.2.99')
+            $exe = (Get-Process -Id $PID).Path
+            $out = & $exe -NoProfile -NonInteractive -File $installPc -Version 0.2 -Source $m.Source -PublicKey $pub -InstallRoot $m.Install -DataRoot $m.Data -PiAddress 192.0.2.10 -PiPort 8700 -WhatIf 2>&1 | Out-String -Width 4096
+            Assert ($LASTEXITCODE -eq 0) "exit $LASTEXITCODE`: $out"
+            Assert ($out -match 'Verified\s+: pc-v0\.2\.99' -and $out -match 'Image path') $out
+            Assert ($out -match [regex]::Escape('Shadow Assistant PC update') -and $out -match 'would run install-core-task' -and $out -match 'Tray task    : checking') $out
+            Assert (-not (Test-Path -LiteralPath $m.Install) -and -not (Test-Path -LiteralPath $m.Data)) 'something written'
+        }
+        finally { Remove-TestDir $m.Dir }
+    }
+}
+else {
+    Write-Output "skip install-pc -WhatIf end to end: $agentPublish or $trayPublish is not published"
 }
 
 Remove-TestDir $work

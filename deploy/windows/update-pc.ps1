@@ -425,10 +425,15 @@ function Resume-Pending {
     if (-not $cur) { Set-CurrentDir $p.PrevDir }
     Write-Log "an earlier run was interrupted before switching to $($p.NewVersion); current is releases\$($p.PrevDir)"
     if ((& $hooks.ServiceStatus) -ne 'Running') {
+        # A health.json left from before the interruption would pass Wait-Healthy at once.
+        try { Clear-Health } catch { Write-Log "health.json not cleared: $($_.Exception.Message)" }
         [void](Start-AgentService)
         if (-not (Wait-Healthy $p.PrevDir)) {
-            Remove-Item -LiteralPath $pendingFile -Force
-            Write-Log "the service does not report releases\$($p.PrevDir) after the interrupted run; not updating. Check $DataRoot\logs\agent.log"
+            # As Exit-NotSwitched: pending stays (the next run starts the service again) and the
+            # failure is an event, not only a log line. Not recorded as failed: $($p.NewVersion)
+            # never ran, the release that does not come up is the previous one.
+            Write-Log "the service does not report releases\$($p.PrevDir) after the interrupted run; not updating, $pendingFile stays so the next run tries again. Check $DataRoot\logs\agent.log"
+            Write-UpdaterEvent 'Error' $EventFailed "Shadow Assistant PC update to $($p.NewVersion) was interrupted before switching, and the service does not report releases\$($p.PrevDir) healthy after starting it again. The next update run tries again; see $DataRoot\logs\agent.log and updater.log."
             Exit-Run 1
         }
     }

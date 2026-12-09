@@ -320,7 +320,7 @@ try {
         }
     }
     # The root: only "list this folder" for the service and users; the children set their own.
-    Set-FolderAcl $DataRoot ($full + @((New-AclGrant $serviceSid ReadAndExecute -ThisFolderOnly), (New-AclGrant $UsersSid ReadAndExecute -ThisFolderOnly)))
+    Set-FolderAcl $DataRoot (Get-DataRootGrants $serviceSid)
     Set-FolderAcl $agentDir ($full + @(New-AclGrant $serviceSid ReadAndExecute))
     Set-FolderAcl $logDir ($full + @((New-AclGrant $serviceSid Modify), (New-AclGrant $UsersSid ReadAndExecute)))
 

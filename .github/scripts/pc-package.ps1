@@ -43,7 +43,8 @@ $ErrorActionPreference = 'Stop'
 
 # The scripts T12.5 / T12.6 need to install or update from the package: the updater
 # (update-pc.ps1, with pc-release-common.ps1) is installed from here into each release folder.
-# Not packed: the test scripts, run-core.ps1 (manual Core fallback from the repository),
+# Not packed: install-pc.ps1 (the first install runs from the repository clone and trusts the
+# repository's public key, never a package's own installer), the test scripts, run-core.ps1 (manual Core fallback from the repository),
 # copy-data-to-pi.ps1 (one-off move to the Pi).
 $PackedScripts = @(
     'agent-common.ps1'
