@@ -70,13 +70,13 @@ svg {
 .btn {
   min-height: var(--touch);
   min-width: var(--touch);
-  padding: 0 16px;
-  border-radius: 12px;
+  padding: 0 var(--space-lg);
+  border-radius: var(--radius-md);
   border: 1px solid var(--line);
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: 15px;
+  font-size: var(--font-base);
   cursor: pointer;
   touch-action: manipulation;
 }
@@ -130,8 +130,8 @@ input:focus-visible {
   position: relative; /* anchors .svc-list to the bar, not to the indicator */
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 8px 0 16px;
+  gap: var(--space-sm);
+  padding: var(--space-xs) var(--space-sm) 0 var(--space-lg);
   /* Above .chat (z-index 2, later in the page): the open menu and service list reach over the
      chat area, whose transparent box would otherwise take their taps (T64.8). */
   z-index: 3;
@@ -139,7 +139,7 @@ input:focus-visible {
 .brand {
   font-weight: 600;
   letter-spacing: 0.38em;
-  font-size: 15px;
+  font-size: var(--font-base);
   color: var(--accent);
   text-shadow: 0 0 18px color-mix(in srgb, var(--accent) 60%, transparent);
   transition: color 600ms ease;
@@ -147,8 +147,8 @@ input:focus-visible {
 .conn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  gap: var(--space-sm);
+  font-size: var(--font-xs);
   color: var(--muted);
   min-width: 0;
   overflow: hidden;
@@ -191,8 +191,8 @@ input:focus-visible {
 /* Phone widths: room for one more icon (the Gemini button) next to the badges. */
 @media (max-width: 420px) {
   .topbar {
-    gap: 4px;
-    padding-left: 12px;
+    gap: var(--space-xs);
+    padding-left: var(--space-md);
   }
   .brand {
     letter-spacing: 0.2em;
@@ -231,7 +231,7 @@ input:focus-visible {
   top: calc(100% + 4px);
   z-index: 10;
   margin: 0;
-  padding: 6px;
+  padding: var(--space-sm);
   list-style: none;
   min-width: 200px;
   max-width: calc(100vw - 24px);
@@ -243,13 +243,13 @@ input:focus-visible {
   display: block;
   width: 100%;
   min-height: var(--touch);
-  padding: 0 12px;
+  padding: 0 var(--space-md);
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: 15px;
+  font-size: var(--font-base);
   text-align: left;
   cursor: pointer;
   overflow-wrap: anywhere;
@@ -266,7 +266,7 @@ input:focus-visible {
   /* Labels up to 40 %, values in the rest: a long version string wraps in its column instead of
      widening the drawer (T64.3). */
   grid-template-columns: fit-content(40%) minmax(0, 1fr);
-  gap: 6px 16px;
+  gap: var(--space-sm) var(--space-lg);
   margin: 0;
 }
 .version-info dt {
@@ -281,9 +281,9 @@ input:focus-visible {
 
 /* Service health: hidden while all ok; a dot + count, tap for the reasons. */
 .svc-btn {
-  gap: 4px;
+  gap: var(--space-xs);
   grid-auto-flow: column;
-  font-size: 12px;
+  font-size: var(--font-xs);
   color: var(--muted);
 }
 .svc-dot {
@@ -306,20 +306,20 @@ input:focus-visible {
   top: calc(100% + 4px);
   z-index: 10;
   margin: 0;
-  padding: 8px 12px;
+  padding: var(--space-sm) var(--space-md);
   list-style: none;
   width: max-content;
   max-width: min(320px, calc(100vw - 24px));
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--panel-solid);
-  font-size: 13px;
+  font-size: var(--font-sm);
 }
 .svc-item {
   display: flex;
   align-items: baseline;
-  gap: 8px;
-  padding: 4px 0;
+  gap: var(--space-sm);
+  padding: var(--space-xs) 0;
 }
 /* Long service names and reasons wrap inside the capped list (T64.3). */
 .svc-item > * {
@@ -350,11 +350,11 @@ input:focus-visible {
   align-self: end;
   justify-self: center;
   z-index: 1;
-  margin: 0 0 8px;
+  margin: 0 0 var(--space-sm);
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 12px;
+  gap: var(--space-sm);
+  font-size: var(--font-xs);
   letter-spacing: 0.2em;
   text-transform: uppercase;
   color: var(--accent);
@@ -437,26 +437,26 @@ input:focus-visible {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 8px 14px;
+  padding: var(--space-sm) var(--space-lg);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-sm);
   overscroll-behavior: contain;
 }
 .conversation-empty {
   justify-content: center;
   text-align: center;
   color: var(--muted);
-  font-size: 14px;
+  font-size: var(--font-md);
 }
 .msg {
   max-width: 88%;
-  padding: 10px 13px;
+  padding: var(--space-md) var(--space-md);
   border-radius: var(--radius);
   background: var(--panel);
   border: 1px solid var(--line);
   line-height: 1.45;
-  font-size: 15px;
+  font-size: var(--font-base);
 }
 .msg p {
   margin: 0;
@@ -477,23 +477,23 @@ input:focus-visible {
   border-color: color-mix(in srgb, var(--danger) 50%, transparent);
 }
 .msg-note {
-  margin-top: 4px !important;
-  font-size: 12px;
+  margin-top: var(--space-xs) !important;
+  font-size: var(--font-xs);
   color: var(--muted);
 }
 .tools {
   list-style: none;
-  margin: 0 0 6px;
+  margin: 0 0 var(--space-sm);
   padding: 0;
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--space-xs);
 }
 .tool {
   max-width: 100%;
   overflow-wrap: anywhere;
-  font-size: 11px;
-  padding: 2px 8px;
+  font-size: var(--font-xs);
+  padding: var(--space-2xs) var(--space-sm);
   border-radius: 999px;
   border: 1px solid var(--line);
   color: var(--muted);
@@ -538,18 +538,18 @@ input:focus-visible {
 }
 /* A persistent information band (T11.5 "prova"): quieter than .notice, never dismissed. */
 .band {
-  margin: 6px 12px 0;
-  padding: 4px 12px;
+  margin: var(--space-sm) var(--space-md) 0;
+  padding: var(--space-xs) var(--space-md);
   border-radius: var(--radius);
-  font-size: 13px;
+  font-size: var(--font-sm);
   text-align: center;
   overflow-wrap: anywhere;
 }
 .band-action {
-  margin-left: 8px;
+  margin-left: var(--space-sm);
   min-height: 32px;
-  padding: 4px 12px;
-  font-size: 13px;
+  padding: var(--space-xs) var(--space-md);
+  font-size: var(--font-sm);
 }
 .band-info {
   background: var(--panel);
@@ -557,9 +557,9 @@ input:focus-visible {
   color: var(--muted);
 }
 .resolved {
-  margin: 4px 14px;
+  margin: var(--space-xs) var(--space-lg);
   overflow-wrap: anywhere;
-  font-size: 13px;
+  font-size: var(--font-sm);
   color: var(--muted);
   text-align: center;
 }
@@ -567,8 +567,8 @@ input:focus-visible {
 /* -------------------------------------------------------------- confirm card */
 
 .confirm-card {
-  margin: 8px 12px;
-  padding: 14px 16px;
+  margin: var(--space-sm) var(--space-md);
+  padding: var(--space-lg) var(--space-lg);
   border-radius: var(--radius);
   background: var(--panel-solid);
   border: 1px solid var(--accent);
@@ -576,15 +576,15 @@ input:focus-visible {
   animation: rise 220ms ease-out;
 }
 .confirm-card h2 {
-  margin: 0 0 6px;
-  font-size: 13px;
+  margin: 0 0 var(--space-sm);
+  font-size: var(--font-sm);
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--accent);
 }
 .confirm-summary {
-  margin: 0 0 8px;
-  font-size: 17px;
+  margin: 0 0 var(--space-sm);
+  font-size: var(--font-xl);
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
@@ -593,9 +593,9 @@ input:focus-visible {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  gap: 0 8px;
-  margin: 0 0 4px;
-  font-size: 12px;
+  gap: 0 var(--space-sm);
+  margin: 0 0 var(--space-xs);
+  font-size: var(--font-xs);
   color: var(--muted);
 }
 .confirm-tool {
@@ -607,14 +607,14 @@ input:focus-visible {
   display: grid;
   /* minmax(0, …): a long label wraps in its half instead of widening the card (T64.3). */
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 10px;
+  gap: var(--space-md);
+  margin-top: var(--space-md);
 }
 .confirm-actions .btn {
   min-width: 0;
   overflow-wrap: anywhere;
   min-height: 52px;
-  font-size: 16px;
+  font-size: var(--font-lg);
 }
 .confirm-actions-remember .confirm-always {
   grid-column: 1 / -1;
