@@ -22,6 +22,8 @@
   --text: #d9f6f8;
   --muted: #7fa3a8;
   --danger: #ff6b6b;
+  /* Text on an accent-filled (primary) button (index.css .btn-primary). */
+  --on-accent: #01141a;
 
   /* Spacing. */
   --space-xs: 4px;

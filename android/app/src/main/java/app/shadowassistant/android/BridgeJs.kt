@@ -51,6 +51,23 @@ object BridgeJs {
     const val GEMINI_FAILED = "geminiFailed"
 
     /**
+     * Event `coreStatus` (T64.6): the shell's Core check, drawn by the page's own screen
+     * (it replaced the native error panel). `state` is `ok` (no screen), `unreachable` or
+     * `cleartext` (with the `address` the shell tried: `host:port` / the host), or
+     * `localNetwork` (Android's local network permission is missing). Only what the page
+     * needs to show; the decision (probe, cleartext gate, permission) stays in the shell.
+     */
+    const val CORE_STATUS = "coreStatus"
+
+    fun coreOk(): JSONObject = JSONObject().put("state", "ok")
+
+    fun coreUnreachable(address: String): JSONObject = JSONObject().put("state", "unreachable").put("address", address)
+
+    fun coreCleartext(host: String): JSONObject = JSONObject().put("state", "cleartext").put("address", host)
+
+    fun coreLocalNetwork(): JSONObject = JSONObject().put("state", "localNetwork")
+
+    /**
      * `getInfo()` result; `reducedMotion` is omitted when unknown (the UI then asks the WebView).
      * `appVersionCode` (T16.2) is the installed versionCode, shown on the UI's version page.
      */

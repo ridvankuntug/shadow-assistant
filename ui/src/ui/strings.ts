@@ -681,6 +681,32 @@ export const PC_BAND_TEXT: Record<"off" | "no_session" | "dev", string> = {
 /** The Android shell's wake button (T22.2): the PC band (`off`) and the "⋮" menu. */
 export const WAKE_PC_LABEL = "Bilgisayarı uyandır";
 
+// ------------------------------------------------ the shell's Core screens (T64.6)
+
+/*
+ * Moved word for word from the Android error panel (android res/values/strings.xml).
+ * Only in the Android app: the shell checks the Core and sends the result
+ * (`AppInfo.coreCheck`); a browser never shows these.
+ */
+export const CORE_SCREEN_BRAND = "SHADOW";
+export const CORE_RETRY_LABEL = "Tekrar dene";
+export const CORE_CHANGE_ADDRESS_LABEL = "Adresi değiştir";
+export const CORE_OPEN_SETTINGS_LABEL = "Ayarları aç";
+export const CORE_ADDRESSES_LABEL = "Adresler";
+export const CORE_UNREACHABLE_TITLE = "Çekirdeğe ulaşılamıyor";
+export const CORE_CLEARTEXT_TITLE = "Şifresiz bağlantıya izin yok";
+export const LOCAL_NETWORK_TITLE = "Yerel ağ izni gerekli";
+export const LOCAL_NETWORK_TEXT =
+  "Evdeyken çekirdeğe ve uyandırma cihazına ev ağındaki adresleri üzerinden bağlanılıyor; Android bunun için \"Yerel ağ\" izni istiyor. İzin verilmeden çekirdeğe bağlanılamaz. Tekrar dene ile izni yeniden iste ya da Ayarları aç → İzinler bölümünden \"Yerel ağ\" iznini aç.";
+
+export function coreUnreachableText(address: string): string {
+  return `${address} adresine bağlanılamadı. Evdeysen Adresler'de çekirdeğin ev adresinin girili olduğundan, dışarıdaysan telefonda Tailscale'in bağlı olduğundan; her zaman açık kutunun ve Shadow çekirdeğinin çalıştığından emin ol.`;
+}
+
+export function coreCleartextText(host: string): string {
+  return `${host} adresine şifresiz (ws://) bağlanılamaz: şifresiz bağlantı yalnız ev ağındaki bir IPv4 adresine (10.x.x.x, 172.16–31.x.x, 192.168.x.x) izinli. Adresi değiştir ya da wss:// kullan.`;
+}
+
 // ------------------------------------------------ version band (T12.3, docs/13 §6.1 M3 `version_base`)
 
 /** `X.Y` of `X.Y` / `X.Y.Z`; anything else is shown as "?" (only the bases differ, patches are never compared). */

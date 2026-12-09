@@ -42,6 +42,8 @@ import { Band } from "./ui/Band.tsx";
 import { ConfirmCard } from "./ui/ConfirmCard.tsx";
 import { Composer } from "./ui/Composer.tsx";
 import { ConnectScreen } from "./ui/ConnectScreen.tsx";
+import { CoreScreen } from "./ui/CoreScreen.tsx";
+import { coreScreenView, type CoreScreenAction } from "./ui/coreScreen.ts";
 import { defaultCoreUrl, trayCoreUrl } from "./ui/coreAddress.ts";
 import { Conversation } from "./ui/Conversation.tsx";
 import { DevPanel } from "./ui/DevPanel.tsx";
@@ -339,6 +341,23 @@ export default function App({ adapter, controller }: Props) {
   const pcUnseen = pcPermissionsBadgeCount(state);
   const pcBandState = pcBand(state);
 
+  // The shell's Core screen (T64.6, Android only): the shell checks the Core and sends each result,
+  // also a repeat, which brings a screen closed with "Adresi değiştir" back (as the native panel did).
+  const coreCheck = adapter.app?.coreCheck;
+  const [shellCore, setShellCore] = useState(() => coreCheck?.current() ?? null);
+  useEffect(() => coreCheck?.onChange(setShellCore), [coreCheck]);
+  const coreView = shellCore && coreScreenView(shellCore, { canOpenAddresses: onOpenAddresses !== undefined });
+  const onCoreAction = (id: CoreScreenAction) => {
+    if (!coreCheck) return;
+    if (id === "retry") coreCheck.retry();
+    else if (id === "settings") coreCheck.openAppSettings();
+    // Its panel (native until T65.2) covers the page, like the menu's wake.
+    else if (id === "wake") handOff(coreCheck.wake);
+    else if (id === "addresses") onOpenAddresses?.();
+    // Back to the page, whose connection settings edit the address.
+    else setShellCore(null);
+  };
+
   const status = state.connection.status;
   const unauthorized = status === "unauthorized";
   const connectScreen = !coreUrl || !token || unauthorized || panel === "connect";
@@ -349,7 +368,7 @@ export default function App({ adapter, controller }: Props) {
   const [outage, setOutage] = useState(NO_OUTAGE);
   const outageNow = nextOutage(outage, status);
   if (outageNow !== outage) setOutage(outageNow);
-  const connMessage = outageMessageVisible(outageNow, connectScreen)
+  const connMessage = outageMessageVisible(outageNow, connectScreen || coreView !== null)
     ? connectionMessage({
         connectedOnce: state.connectedOnce,
         coreUrl,
@@ -371,6 +390,9 @@ export default function App({ adapter, controller }: Props) {
     );
   }, [connMessageTitle, connMessageText]);
   useEffect(() => () => hideMessage(CONNECTION_MESSAGE), []);
+
+  // Over everything, the connection screen too: the native panel covered the whole page.
+  if (coreView) return <CoreScreen view={coreView} onAction={onCoreAction} />;
 
   if (connectScreen) {
     return (

@@ -816,6 +816,29 @@ input {
   font-size: 22px;
   text-align: center;
 }
+/* The shell's Core screen (T64.6, ui/CoreScreen.tsx): theme.css values only. */
+.core-screen {
+  text-align: center;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.core-screen-title {
+  margin: var(--space-lg) 0 0;
+  font-size: var(--font-lg);
+  font-weight: 600;
+}
+.core-screen-text {
+  margin: var(--space-sm) 0 0;
+  color: var(--muted);
+  font-size: var(--font-base);
+  line-height: 1.4;
+}
+.core-screen-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin-top: var(--space-lg);
+}
 .connect-lead {
   margin: 0 0 8px;
   color: var(--muted);

@@ -38,6 +38,10 @@ class ShadowBridge(
     // T22.2; named unlike the bridge methods (see postNotify above).
     private val onPcState: (String?) -> Unit,
     private val startWakePc: () -> Unit,
+    // T64.6, the page's Core screen; named unlike the bridge methods (see postNotify above).
+    private val retryCoreCheck: () -> Unit,
+    private val showAppSettings: () -> Unit,
+    private val startWakeCore: () -> Unit,
 ) {
     @JavascriptInterface
     fun getInfo(): String = if (trusted()) info else "{}"
@@ -157,6 +161,37 @@ class ShadowBridge(
     @JavascriptInterface
     fun wakePc() {
         if (trusted()) main.post { startWakePc() }
+    }
+
+    /**
+     * "Tekrar dene" on the page's Core screen (T64.6, event `coreStatus`; optional for the
+     * page). The shell decides what it means: ask for the local network permission again
+     * while it is missing, else check the Core again. The page passes nothing; the answer
+     * comes as the next `coreStatus` event.
+     */
+    @JavascriptInterface
+    fun retryConnection() {
+        if (trusted()) main.post { retryCoreCheck() }
+    }
+
+    /**
+     * "Ayarları aç" on the page's local network screen (T64.6): opens this app's own system
+     * settings page (a fixed target; the page passes nothing).
+     */
+    @JavascriptInterface
+    fun openAppSettings() {
+        if (trusted()) main.post { showAppSettings() }
+    }
+
+    /**
+     * "Bilgisayarı uyandır" on the page's "Çekirdeğe ulaşılamıyor" screen (T64.6): the shell's
+     * wake flow that waits for the Core's `/health` (docs/12 D2), as the native panel's button
+     * did. Ignored unless the shell's last check found the Core unreachable. The page passes
+     * nothing and gets nothing back; the wake panel stays native.
+     */
+    @JavascriptInterface
+    fun wakeCore() {
+        if (trusted()) main.post { startWakeCore() }
     }
 
     @JavascriptInterface

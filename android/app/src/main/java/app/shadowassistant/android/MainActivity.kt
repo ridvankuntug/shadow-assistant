@@ -74,7 +74,6 @@ class MainActivity : Activity() {
     private lateinit var errorMessage: TextView
     private lateinit var retryButton: Button
     private lateinit var secondaryButton: Button
-    private lateinit var wakeButton: Button
     private lateinit var wakeSettingsButton: Button
 
     private lateinit var storage: BridgeStorage
@@ -92,9 +91,10 @@ class MainActivity : Activity() {
     private lateinit var wakeDialog: WakeDialog
 
     /**
-     * The last "Core unreachable" result while its panel is shown. Its wake button is the
-     * manual path when the page cannot reach the Core at all (before the move to the Pi: the
-     * PC is off; after it: the Pi or the network is down).
+     * The last "Core unreachable" result while the page shows its screen (event `coreStatus`,
+     * T64.6). Its wake button ([ShadowBridge.wakeCore]) is the manual path when the page cannot
+     * reach the Core at all (before the move to the Pi: the PC is off; after it: the Pi or the
+     * network is down).
      */
     private var unreachable: CoreStatus.Unreachable? = null
 
@@ -122,11 +122,22 @@ class MainActivity : Activity() {
     @Volatile
     private var pageCsp: String = UiOrigin.CONTENT_SECURITY_POLICY
 
-    /** The UI was not loaded because the local network permission is missing (API 37+). */
+    /**
+     * The page was loaded without the local network permission (API 37+): its connections to
+     * home addresses fail, so it is reloaded once the permission is granted.
+     */
     private var uiDeferred = false
 
-    /** WAKE: the wake panel of a wake started from the page (T22.2), over a page that is connected. */
-    private enum class ErrorKind { MISSING_UI, LOAD_FAILED, CORE, LOCAL_NETWORK, WAKE }
+    /** The permission request was answered without it: the page shows its local network screen. */
+    private var localNetworkExplained = false
+
+    /**
+     * The native panel (T64.6: only what the page cannot draw, plus the wake panels that T65.2
+     * removes). MISSING_UI / LOAD_FAILED: there is no page. CORE: a wake started from the page's
+     * "Çekirdeğe ulaşılamıyor" screen, drawn over it. WAKE: a wake started from the page (T22.2),
+     * over a page that is connected.
+     */
+    private enum class ErrorKind { MISSING_UI, LOAD_FAILED, CORE, WAKE }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -138,7 +149,6 @@ class MainActivity : Activity() {
         errorMessage = findViewById(R.id.error_message)
         retryButton = findViewById(R.id.error_retry)
         secondaryButton = findViewById(R.id.error_secondary)
-        wakeButton = findViewById(R.id.error_wake)
         wakeSettingsButton = findViewById(R.id.error_wake_settings)
         applyInsets()
 
@@ -189,11 +199,12 @@ class MainActivity : Activity() {
         )
         if (askCase) flags.put(FLAG_CASE_BATTERY_ASKED, "1")
         val startup = LocalNetworkPermission.startupRequest(Build.VERSION.SDK_INT, localNetworkGranted(), askNotify, askCase)
-        // Without the local network permission the UI's first WebSocket would fail; load it
-        // once the request is answered (onRequestPermissionsResult) instead.
+        // Without the local network permission the page's connections to home addresses fail:
+        // it still loads (it draws the explanation, T64.6) and is reloaded once the permission is
+        // granted; until the request is answered the shell does not check the Core.
         uiDeferred = localNetworkMissing()
         if (startup.isNotEmpty()) requestPermissions(startup.toTypedArray(), REQ_STARTUP)
-        if (!uiDeferred) loadUi()
+        loadUi()
     }
 
     private fun localNetworkGranted(): Boolean =
@@ -202,14 +213,34 @@ class MainActivity : Activity() {
     private fun localNetworkMissing(): Boolean =
         LocalNetworkPermission.missing(Build.VERSION.SDK_INT, localNetworkGranted())
 
-    /** After a request or a return from Settings: load the deferred UI, or explain why it cannot be. */
+    /**
+     * After a request or a return from Settings: reload the page once the permission is there,
+     * or let the page explain why it cannot connect ([checkCore] sends `localNetwork`).
+     */
     private fun resumeDeferredUi(explain: Boolean) {
         if (!uiDeferred || destroyed) return
         if (!localNetworkMissing()) {
             uiDeferred = false
+            localNetworkExplained = false
             loadUi()
         } else if (explain) {
-            showError(ErrorKind.LOCAL_NETWORK)
+            localNetworkExplained = true
+            checkCore()
+        }
+    }
+
+    /**
+     * "Tekrar dene" on the page's Core screen ([ShadowBridge.retryConnection]): ask for the
+     * local network permission again while it is missing (once permanently denied Android
+     * answers at once without a dialog), else check the Core again.
+     */
+    private fun retryCore() {
+        if (destroyed) return
+        when {
+            uiDeferred && localNetworkMissing() ->
+                requestPermissions(arrayOf(LocalNetworkPermission.PERMISSION), REQ_LOCAL_NETWORK)
+            uiDeferred -> resumeDeferredUi(explain = true)
+            else -> checkCore()
         }
     }
 
@@ -324,6 +355,10 @@ class MainActivity : Activity() {
                 wake.pcStateChanged(PcStatus.up(state))
             },
             startWakePc = { if (!destroyed) onWakePc() },
+            retryCoreCheck = ::retryCore,
+            // Settings → Permissions; onResume re-checks when the user comes back.
+            showAppSettings = { if (!destroyed) openAppSettings() },
+            startWakeCore = ::onWakePressed,
         )
         // Injected before the first load so selectAdapter() finds it (docs/03 §2).
         webView.addJavascriptInterface(bridge, "ShadowAndroid")
@@ -380,11 +415,23 @@ class MainActivity : Activity() {
         return true
     }
 
-    /** Shows a native error when the configured Core cannot be reached (only once a token is set). */
+    /**
+     * Checks the configured Core (only once a token is set) and tells the page, which draws the
+     * "Çekirdeğe ulaşılamıyor" / cleartext / local network screen itself (event `coreStatus`,
+     * T64.6). The decision stays here: [CoreProbe], the cleartext gate and the permission.
+     */
     private fun checkCore() {
         if (!pageLoaded || destroyed) return
+        if (uiDeferred) {
+            // No probe without the permission (a home address would fail anyway); the page
+            // explains the permission once the request was answered, and says nothing before.
+            if (localNetworkExplained) showCoreScreen(BridgeJs.coreLocalNetwork())
+            return
+        }
         if (!storage.hasToken()) {
             if (shownError == ErrorKind.CORE) hideError()
+            unreachable = null
+            sendEvent(BridgeJs.CORE_STATUS, BridgeJs.coreOk())
             return
         }
         probe.check(storage.homeCoreUrl(), storage.awayCoreUrl()) { selection ->
@@ -394,10 +441,14 @@ class MainActivity : Activity() {
             when (val status = selection.status) {
                 // While waking, only the flow's /health poll decides (docs/12 D2: an open TCP port is not
                 // a usable Core yet); the flow closes the panel itself once the Core answers.
-                CoreStatus.Fine -> if (shownError == ErrorKind.CORE && !wake.active) hideError()
+                CoreStatus.Fine -> if (!wake.active) {
+                    if (shownError == ErrorKind.CORE) hideError()
+                    unreachable = null
+                    sendEvent(BridgeJs.CORE_STATUS, BridgeJs.coreOk())
+                }
                 is CoreStatus.Unreachable -> {
                     // A wake from the page waits for the `pc` frame, which cannot arrive now: it ends,
-                    // and the Core-unreachable panel (with its own wake button) takes over.
+                    // and the Core-unreachable screen (with its own wake button) takes over.
                     if (pcWakePanel) {
                         pcWakePanel = false
                         wake.cancel()
@@ -405,67 +456,45 @@ class MainActivity : Activity() {
                     // A finished wake result is replaced by the fresh check; a running one keeps its panel.
                     if (wake.state is WakeState.Stopped) wake.cancel()
                     unreachable = status
+                    sendEvent(BridgeJs.CORE_STATUS, BridgeJs.coreUnreachable(status.endpoint.toString()))
                     renderCorePanel()
                 }
-                is CoreStatus.CleartextBlocked -> showCoreError(
-                    getString(R.string.error_cleartext_title),
-                    getString(R.string.error_cleartext_message, status.endpoint.host),
-                )
+                is CoreStatus.CleartextBlocked -> showCoreScreen(BridgeJs.coreCleartext(status.endpoint.host))
             }
         }
     }
 
-    private fun showError(kind: ErrorKind) {
-        when (kind) {
-            ErrorKind.MISSING_UI -> showPanel(kind, getString(R.string.error_ui_title), getString(R.string.error_ui_message), null)
-            ErrorKind.LOAD_FAILED -> showPanel(kind, getString(R.string.error_load_title), getString(R.string.error_load_message), null)
-            // Not the Core's fault: Android blocks LAN connections until the user allows "Yerel ağ".
-            ErrorKind.LOCAL_NETWORK -> showPanel(
-                kind,
-                getString(R.string.error_local_network_title),
-                getString(R.string.error_local_network_message),
-                getString(R.string.error_open_settings),
-            )
-            ErrorKind.CORE, ErrorKind.WAKE -> Unit
-        }
+    /**
+     * The page's Core screen for a state without a wake (cleartext, local network): it replaces
+     * the native wake panel, and a running wake flow ends with it.
+     */
+    private fun showCoreScreen(payload: JSONObject) {
+        hideError()
+        sendEvent(BridgeJs.CORE_STATUS, payload)
     }
 
-    // "Adresi değiştir": back to the UI, whose settings/connect screen edits the address.
-    private fun showCoreError(title: String, message: String) =
-        showPanel(ErrorKind.CORE, title, message, getString(R.string.error_change_address))
-
-    /** [secondary] is the label of the second button (null: hidden); its action depends on [kind]. */
-    private fun showPanel(kind: ErrorKind, title: String, message: String, secondary: String?) {
-        // Another panel replaces the Core-unreachable / wake one: a running wake flow ends with it.
+    /** The native panel for a page that is not there (T64.6: the page draws every other screen). */
+    private fun showError(kind: ErrorKind) {
+        val (title, message) = when (kind) {
+            ErrorKind.MISSING_UI -> R.string.error_ui_title to R.string.error_ui_message
+            ErrorKind.LOAD_FAILED -> R.string.error_load_title to R.string.error_load_message
+            ErrorKind.CORE, ErrorKind.WAKE -> return
+        }
+        // Another panel replaces a wake panel: a running wake flow ends with it.
         unreachable = null
         pcWakePanel = false
         main.removeCallbacks(wakeTicker)
         wake.cancel()
-        setPanel(
-            kind,
-            title,
-            message,
-            primary = getString(R.string.error_retry) to {
-                when (kind) {
-                    ErrorKind.CORE -> checkCore()
-                    // Asks again; once permanently denied Android answers at once without a dialog.
-                    ErrorKind.LOCAL_NETWORK -> requestPermissions(arrayOf(LocalNetworkPermission.PERMISSION), REQ_LOCAL_NETWORK)
-                    else -> loadUi()
-                }
-            },
-            // Settings → Permissions; onResume re-checks when the user comes back.
-            secondary = secondary?.let { label -> label to { if (kind == ErrorKind.LOCAL_NETWORK) openAppSettings() else hideError() } },
-        )
+        setPanel(kind, getString(title), getString(message), primary = getString(R.string.error_retry) to ::loadUi, secondary = null)
     }
 
-    /** Fills the panel; [wake] / [wakeSettings] show the wake buttons (Core-unreachable panel only). */
+    /** Fills the panel; [wakeSettings] shows the "Adresler" button (wake panels only). */
     private fun setPanel(
         kind: ErrorKind,
         title: String,
         message: String,
         primary: Pair<String, () -> Unit>,
         secondary: Pair<String, () -> Unit>?,
-        wake: Boolean = false,
         wakeSettings: Boolean = false,
     ) {
         val wasShown = errorPanel.isVisible && shownError == kind
@@ -477,13 +506,17 @@ class MainActivity : Activity() {
         secondaryButton.visibility = if (secondary != null) View.VISIBLE else View.GONE
         secondaryButton.text = secondary?.first.orEmpty()
         secondaryButton.setOnClickListener { secondary?.second?.invoke() }
-        wakeButton.visibility = if (wake) View.VISIBLE else View.GONE
-        wakeButton.setOnClickListener { onWakePressed() }
         wakeSettingsButton.visibility = if (wakeSettings) View.VISIBLE else View.GONE
         wakeSettingsButton.setOnClickListener { wakeDialog.show() }
         errorPanel.visibility = View.VISIBLE
         // Not on every tick of the waking timer: focus only moves when a panel first appears.
         if (!wasShown) retryButton.requestFocus()
+    }
+
+    /** Hides the native panel only; the wake state and [unreachable] stay. */
+    private fun hidePanel() {
+        shownError = null
+        errorPanel.visibility = View.GONE
     }
 
     private fun hideError() {
@@ -509,7 +542,7 @@ class MainActivity : Activity() {
      */
     private fun renderCorePanel() {
         main.removeCallbacks(wakeTicker)
-        // Set only while a panel is meant to be up (cleared by showPanel / hideError).
+        // Set only while a panel is meant to be up (cleared by showError / hideError).
         val status = unreachable
         if (destroyed || (status == null && !pcWakePanel)) return
         val kind = if (status != null) ErrorKind.CORE else ErrorKind.WAKE
@@ -520,21 +553,9 @@ class MainActivity : Activity() {
         }
         val close = getString(R.string.wake_close) to backToCore
         when (val state = wake.state) {
-            WakeState.Idle, WakeState.Done -> if (status == null) {
-                hideError()
-            } else {
-                setPanel(
-                    ErrorKind.CORE,
-                    title,
-                    getString(R.string.error_core_message, status.endpoint.toString()),
-                    primary = getString(R.string.error_retry) to { checkCore() },
-                    // "Adresi değiştir": back to the UI, whose settings/connect screen edits the address.
-                    secondary = getString(R.string.error_change_address) to { hideError() },
-                    wake = true,
-                    // "Adresler": where the home address (and the wake settings) are entered.
-                    wakeSettings = true,
-                )
-            }
+            // From the page's "Çekirdeğe ulaşılamıyor" screen: only the native panel goes, the
+            // screen under it (and [unreachable], for its wake button) stays.
+            WakeState.Idle, WakeState.Done -> if (status == null) hideError() else hidePanel()
             WakeState.Sending -> setPanel(
                 kind,
                 getString(R.string.wake_title),
@@ -608,9 +629,13 @@ class MainActivity : Activity() {
         return getString(if (minutes) R.string.wake_wait_minutes else R.string.wake_wait_seconds, value)
     }
 
-    /** The Core-unreachable panel's wake button (the manual path while the page cannot connect). */
+    /**
+     * The wake button of the page's Core-unreachable screen ([ShadowBridge.wakeCore]; the manual
+     * path while the page cannot connect). Ignored unless the last check found the Core
+     * unreachable, or while a native panel is up (it has its own buttons).
+     */
     private fun onWakePressed() {
-        if (destroyed || unreachable == null) return
+        if (destroyed || unreachable == null || errorPanel.isVisible) return
         startWake(fromPage = false)
     }
 

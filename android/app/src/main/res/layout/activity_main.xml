@@ -13,7 +13,8 @@
         android:layout_height="match_parent" />
 
     <!--
-      Native error screen: missing UI bundle, load failure, Core unreachable (+ waking the PC).
+      Native panel, only for what the page cannot draw (T64.6): a missing UI bundle, a load
+      failure, and the wake panels (removed with T65.2). The Core screens are the page's own.
       Styled like the web UI's connect screen (ui/src/index.css: .connect-card, .btn-primary,
       .btn-ghost); scrolls when the text and buttons do not fit (small phones, landscape).
     -->
@@ -75,19 +76,11 @@
                     android:layout_marginTop="20dp"
                     android:text="@string/error_retry" />
 
-                <!-- Only on the "Çekirdeğe ulaşılamıyor" panel (docs/12 D2). -->
-                <Button
-                    android:id="@+id/error_wake"
-                    style="@style/Widget.Shadow.Button.Ghost"
-                    android:layout_marginTop="8dp"
-                    android:text="@string/wake_button"
-                    android:visibility="gone" />
-
                 <Button
                     android:id="@+id/error_secondary"
                     style="@style/Widget.Shadow.Button.Ghost"
                     android:layout_marginTop="8dp"
-                    android:text="@string/error_change_address"
+                    android:text="@string/wake_close"
                     android:visibility="gone" />
 
                 <Button

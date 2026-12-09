@@ -10,10 +10,12 @@
 import {
   PlatformError,
   type AppInfo,
+  type CoreCheck,
   type DeviceClass,
   type GeminiHandoff,
   type PlatformAdapter,
   type PlatformErrorCode,
+  type ShellCoreStatus,
   type Utterance,
 } from "./types.ts";
 
@@ -50,6 +52,12 @@ export interface ShadowAndroidBridge {
   wakePc?(): void;
   /** Optional (T22.2): the PC state from the Core's `pc` frame; "" = not known. */
   setPcState?(state: string): void;
+  /** Optional (T64.6, with openAppSettings and wakeCore): "Tekrar dene" on the Core screen. */
+  retryConnection?(): void;
+  /** Optional (T64.6): opens this app's system settings page (a fixed target). */
+  openAppSettings?(): void;
+  /** Optional (T64.6): the wake button of the "Çekirdeğe ulaşılamıyor" screen. */
+  wakeCore?(): void;
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
@@ -103,6 +111,26 @@ const KNOWN_CODES: PlatformErrorCode[] = [
   "cancelled",
   "unknown",
 ];
+
+/**
+ * The payload of the shell's `coreStatus` event (T64.6); null for anything else, so a
+ * malformed event changes nothing on screen.
+ */
+export function parseCoreStatus(data: Record<string, unknown>): ShellCoreStatus | null {
+  switch (data.state) {
+    case "ok":
+      return { state: "ok" };
+    case "localNetwork":
+      return { state: "localNetwork" };
+    case "unreachable":
+    case "cleartext":
+      return typeof data.address === "string" && data.address !== ""
+        ? { state: data.state, address: data.address }
+        : null;
+    default:
+      return null;
+  }
+}
 
 export function isAndroidBridge(value: unknown): value is ShadowAndroidBridge {
   if (typeof value !== "object" || value === null) return false;
@@ -194,6 +222,9 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
   };
 
   const geminiFailedListeners = new Set<() => void>();
+  // The shell's Core check (T64.6): kept, so a screen that subscribes late still gets it.
+  let coreStatus: ShellCoreStatus = { state: "ok" };
+  const coreStatusListeners = new Set<(status: ShellCoreStatus) => void>();
 
   win.__shadowAndroidEvent = (name, payload) => {
     let data: Record<string, unknown>;
@@ -208,6 +239,13 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
       emitVisibility();
     }
     if (name === "geminiFailed") for (const l of geminiFailedListeners) l();
+    if (name === "coreStatus") {
+      const status = parseCoreStatus(data);
+      if (status) {
+        coreStatus = status;
+        for (const l of coreStatusListeners) l(status);
+      }
+    }
   };
 
   const cancelCapture = () => {
@@ -290,6 +328,33 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
         }
       : {}),
   };
+
+  const call = (fn: () => void) => () => {
+    try {
+      fn();
+    } catch {
+      // ignore
+    }
+  };
+
+  // T64.6: the Core screen only with a shell that offers all three of its buttons.
+  if (
+    typeof bridge.retryConnection === "function" &&
+    typeof bridge.openAppSettings === "function" &&
+    typeof bridge.wakeCore === "function"
+  ) {
+    const coreCheck: CoreCheck = {
+      current: () => coreStatus,
+      onChange(listener) {
+        coreStatusListeners.add(listener);
+        return () => coreStatusListeners.delete(listener);
+      },
+      retry: call(() => bridge.retryConnection?.()),
+      openAppSettings: call(() => bridge.openAppSettings?.()),
+      wake: call(() => bridge.wakeCore?.()),
+    };
+    app.coreCheck = coreCheck;
+  }
 
   const safeNumber = (fn: () => number): number => {
     try {

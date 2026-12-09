@@ -168,7 +168,37 @@ export type AppInfo = {
    * `full`, `dev`, or null when not known. A wake the shell runs ends when the PC is up.
    */
   reportPcState?: (state: "off" | "no_session" | "full" | "dev" | null) => void;
+  /**
+   * The shell's own Core check (T64.6, Android shells that offer it): the page draws the
+   * "Çekirdeğe ulaşılamıyor", cleartext and local network screens from it. Absent = none
+   * (always in a browser).
+   */
+  coreCheck?: CoreCheck;
 };
+
+/**
+ * What the shell's Core check found (bridge event `coreStatus`). `address`: what the shell
+ * tried (`host:port` when unreachable, the host for a refused cleartext address).
+ */
+export type ShellCoreStatus =
+  | { state: "ok" }
+  | { state: "unreachable"; address: string }
+  | { state: "cleartext"; address: string }
+  | { state: "localNetwork" };
+
+/** The shell side of the page's Core screen. The decisions stay in the shell; nothing returns a value. */
+export interface CoreCheck {
+  /** The last status the shell sent; `ok` until it sends one. */
+  current(): ShellCoreStatus;
+  /** Every status the shell sends, also a repeat of the same one. Returns an unsubscribe function. */
+  onChange(listener: (status: ShellCoreStatus) => void): () => void;
+  /** "Tekrar dene": asks for the missing permission again, else checks the Core again. Never throws. */
+  retry(): void;
+  /** "Ayarları aç": this app's system settings page. Never throws. */
+  openAppSettings(): void;
+  /** "Bilgisayarı uyandır" for an unreachable Core (the shell's wake flow and panel). Never throws. */
+  wake(): void;
+}
 
 /** Storage keys used by the app (documented for the Android side). */
 export const STORAGE_KEYS = {

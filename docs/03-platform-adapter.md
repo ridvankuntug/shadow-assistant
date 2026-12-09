@@ -61,6 +61,13 @@ interface PlatformAdapter {
     openAddresses?: () => void;              // the shell's native "Adresler" dialog; absent = no "Adresler" button
     wakePc?: () => void;                     // T22.2: the shell's "Bilgisayarı uyandır"; absent = no wake button
     reportPcState?: (state: "off" | "no_session" | "full" | "dev" | null) => void; // T22.2: PC state for the shell's wake
+    coreCheck?: {                            // T64.6: the shell's Core check, drawn by the page; absent = no Core screen
+      current(): ShellCoreStatus;            // the last `coreStatus` event; { state: "ok" } before the first
+      onChange(listener: (s: ShellCoreStatus) => void): () => void; // every event, also a repeat
+      retry(): void;                         // retryConnection()
+      openAppSettings(): void;               // openAppSettings()
+      wake(): void;                          // wakeCore()
+    };
   };
 }
 
@@ -220,6 +227,9 @@ never block the bridge thread for long.
 | `openAddresses()` | void | sync | Opens the shell's native **Adresler** dialog (Core home address, wake-svc addresses, wake token; the same dialog as on the "Çekirdeğe ulaşılamıyor" panel), from the UI's "Adresler" button (Ayarlar, next to "Bağlantı ayarları", and the connect screen). Takes no argument and returns nothing: the page never sees the dialog's values. Before calling it the UI cancels a recording and stops speech. Optional; missing = no button. |
 | `setPcState(state: String)` | void | sync | The PC state from the Core's `pc` frame (T22.2, docs/13 §2.4): `off`, `no_session`, `full`, `dev`, or `""` when not known (not connected, or a Core without `pc_status`). Sent whenever it changes. A wake the shell started from the page ends when the state becomes `full` or `no_session`; other values are ignored. Optional, only together with `wakePc`. |
 | `wakePc()` | void | sync | Starts the shell's own wake flow (docs/12 D2) with its stored wake settings (T22.2), from the PC band's **Bilgisayarı uyandır** button (only while the Core reports `off`; never in `dev`) and the "⋮" menu entry of the same name (manual, any state). The shell shows its wake panel over the page; without wake settings it opens **Adresler** first. Takes no argument and returns nothing. Optional, only together with `setPcState`; missing = no button. |
+| `retryConnection()` | void | sync | "Tekrar dene" on the page's Core screen (T64.6, event `coreStatus`). The shell decides what it means: while the local network permission is missing it asks for it again, else it checks the Core again; the answer is the next `coreStatus` event. No argument, nothing returned. Optional, only together with `openAppSettings` and `wakeCore`; missing = the page shows no Core screen. |
+| `openAppSettings()` | void | sync | "Ayarları aç" on the page's local network screen (T64.6): this app's own system settings page (a fixed target). No argument, nothing returned. Optional (see `retryConnection`). |
+| `wakeCore()` | void | sync | "Bilgisayarı uyandır" on the page's "Çekirdeğe ulaşılamıyor" screen (T64.6): the shell's wake flow that waits for the Core's `/health` (docs/12 D2), with its native wake panel over the page; without wake settings it opens **Adresler** first. Ignored unless the shell's last check found the Core unreachable, or while a native panel is up. No argument, nothing returned. Optional (see `retryConnection`). |
 | `getItem(key: String): String?` | string or null | sync | Persistent storage (see storage keys). Store `shadow.deviceToken` encrypted (e.g. Android Keystore-backed). |
 | `setItem(key: String, value: String)` | void | sync | |
 | `removeItem(key: String)` | void | sync | |
@@ -279,6 +289,7 @@ window.__shadowAndroidEvent(name, payload)   // payload: JSON string or object
 |---|---|---|
 | `visibility` | `{"visible":false}` / `{"visible":true}` | `onPause` / `onResume` of the activity hosting the WebView |
 | `geminiFailed` | `{}` | after `openGemini()` when no Gemini target could be started (T16.3); the UI shows a short hint and asks `canOpenGemini()` again |
+| `coreStatus` | `{"state":"ok"}`, `{"state":"unreachable","address":"host:port"}`, `{"state":"cleartext","address":"host"}`, `{"state":"localNetwork"}` | after each Core check of the shell (T64.6: page load, return to the foreground, a changed address or token, `retryConnection()`), and once the local network permission request was answered without it. The page draws its Core screen for anything but `ok` (the texts of the former native panel); a repeat brings a screen closed with "Adresi değiştir" back. The decision (probe, home/away choice, cleartext gate, permission) stays in the shell; no token or wake setting is ever in it. |
 
 The adapter combines this with `document.visibilityState`; either one hidden
 means "in background". Calling `webView.onPause()/onResume()` as well is
