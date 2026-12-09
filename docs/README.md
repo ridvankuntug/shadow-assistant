@@ -15,6 +15,7 @@ Project documentation and plans.
 - [`12-wake-and-headless-core.md`](12-wake-and-headless-core.md): waking the PC from the phone, and a Core that runs before sign-in (T21 design).
 - [`13-pi-core-and-agents.md`](13-pi-core-and-agents.md): Core on the Pi, the PC system agent (`/agent` channel), the tray pipe, HTTPS on the LAN for the UI, voice proxy, release/update (Pi and PC), file layout and service hardening (v0.2 T10 design, awaiting review).
 - [`14-intent-gate-and-confirmed-names.md`](14-intent-gate-and-confirmed-names.md): write gate (question lock, target provenance), confirmed device names and the repeated-error stop (T4 design and implementation).
+- [`15-ui-design.md`](15-ui-design.md): UI design inventory: theme literals, component inconsistencies, Android shell colours, 360 px overflow candidates and the T64.4 order (T64.2).
 
 Archive (completed plans, kept for history):
 
