@@ -110,9 +110,9 @@ object UpdateFlow {
         OPEN,
 
         /**
-         * Hidden while its step runs ([Close.HIDE]): the new instance runs the step again hidden
-         * ([UpdateIntents.Launch.REOPEN_HIDDEN]), so its result or failure still opens the screen
-         * (the old instance's step reports to a released controller and is dropped).
+         * Hidden while its step runs ([Close.HIDE]): the new instance takes the step over hidden
+         * ([UpdateIntents.Launch.REOPEN_HIDDEN], [UpdateJob]), so its result or failure still
+         * opens the screen; after process death it checks again, hidden.
          */
         HIDDEN,
     }
@@ -204,10 +204,10 @@ object UpdateIntents {
         /** Recreated with a saved install result: show its screen again ([UpdateFlow.statusStep] redraw). */
         REDRAW_STATUS,
 
-        /** Recreated while the screen was open without a result: open it again (a new check, as the old screen did). */
+        /** Recreated while the screen was open without a result: open it again (the running step taken over, else a new check). */
         REOPEN,
 
-        /** Recreated while the screen was hidden over a running step: run it again, still hidden. */
+        /** Recreated while the screen was hidden over a running step: take it over (else check again), still hidden. */
         REOPEN_HIDDEN,
 
         /** Handle the launch intent's install result. */

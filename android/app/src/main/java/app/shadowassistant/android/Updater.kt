@@ -484,5 +484,8 @@ class Updater(context: Context) {
 
         /** Install sessions of this process: which results are current, unknown or stale. */
         val sessions = InstallSessions()
+
+        /** The running step and its result, across MainActivity instances ([UpdateController.reopen]). */
+        val job = UpdateJob<Check.Available>()
     }
 }

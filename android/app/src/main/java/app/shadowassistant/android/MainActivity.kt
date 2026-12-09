@@ -238,8 +238,9 @@ class MainActivity : Activity() {
         )
         when (launch) {
             UpdateIntents.Launch.REDRAW_STATUS -> savedStatus?.let { update.handleStatus(it, redraw = true) }
-            UpdateIntents.Launch.REOPEN, UpdateIntents.Launch.SHOW -> update.open()
-            UpdateIntents.Launch.REOPEN_HIDDEN -> update.reopenHidden()
+            UpdateIntents.Launch.SHOW -> update.open()
+            UpdateIntents.Launch.REOPEN -> update.reopen(hidden = false)
+            UpdateIntents.Launch.REOPEN_HIDDEN -> update.reopen(hidden = true)
             UpdateIntents.Launch.STATUS -> update.handleStatus(intent)
             UpdateIntents.Launch.NONE -> Unit
         }
@@ -271,8 +272,8 @@ class MainActivity : Activity() {
         } else {
             when (update.saved) {
                 UpdateFlow.Saved.OPEN -> outState.putBoolean(KEY_UPDATE_OPEN, true)
-                // Hidden over a running step (T64.7): the new instance runs it again, still hidden,
-                // so its result or failure opens the screen there.
+                // Hidden over a running step (T64.7): the new instance takes the step over (or,
+                // after process death, checks again), still hidden; its result opens the screen.
                 UpdateFlow.Saved.HIDDEN -> outState.putBoolean(KEY_UPDATE_HIDDEN, true)
                 UpdateFlow.Saved.NONE -> Unit
             }

@@ -19,9 +19,10 @@ import androidx.core.net.toUri
  * [cancel]); the verification and the install stay here ([Updater], [UpdateRules],
  * [InstallSessions]).
  *
- * Main thread only. One per MainActivity; results of a background step that arrive after
- * [release] are dropped (the thread still clears [Updater.inFlight], and an install it commits
- * still reports to the next MainActivity through the status PendingIntent).
+ * Main thread only. One per MainActivity. The background step reports to the process's
+ * [Updater.job], not to this controller: after [release] the step goes on, and the controller of
+ * a MainActivity recreated in the same process takes it over ([reopen]); an install it commits
+ * still reports to that MainActivity through the status PendingIntent.
  */
 class UpdateController(
     private val activity: Activity,
@@ -44,6 +45,13 @@ class UpdateController(
     private var waitingForInstallAccess = false
     private var released = false
 
+    /** This controller as the owner of [Updater.job] (the step's progress and result). */
+    private val owner = UpdateJob.Owner<Updater.Check.Available> { next, found, finished ->
+        if (released) return@Owner
+        if (finished) available = found
+        show(next)
+    }
+
     /**
      * The last install result the screen showed (also those delivered to `onNewIntent`, which do
      * not replace the activity's intent). Saved across recreation by MainActivity, so the screen
@@ -54,8 +62,9 @@ class UpdateController(
 
     /**
      * Opens the screen: the launcher shortcut, the version panel (`openUpdates`), "Tekrar dene"
-     * after a failed check (`updateCheck`). While a step runs it only shows that step again;
-     * otherwise a new check (as the old screen always began with one).
+     * after a failed check (`updateCheck`). While a step runs (also one an earlier MainActivity
+     * started) it only shows that step again; otherwise a new check (as the old screen always
+     * began with one).
      */
     fun open() {
         hidden = false
@@ -63,17 +72,35 @@ class UpdateController(
             show(view)
             return
         }
+        if (takeOver(takeFinished = false)) return
         startCheck()
     }
 
     /**
-     * After recreation with the screen hidden over a running step ([UpdateFlow.Saved.HIDDEN]):
-     * a new check, hidden like the old step; its result (or a failure) opens the screen.
+     * After recreation with the screen open ([UpdateFlow.Saved.OPEN]) or hidden over a running
+     * step ([UpdateFlow.Saved.HIDDEN], [hidden]). In the same process the old instance's step
+     * goes on in [Updater.job]: this takes it over, hidden or not as before, and its result (also
+     * one that ended in between) opens the screen. After process death there is no step: a new
+     * check, hidden or not.
      */
-    fun reopenHidden() {
+    fun reopen(hidden: Boolean) {
         if (view.running) return
-        hidden = true
+        this.hidden = hidden
+        if (takeOver(takeFinished = true)) return
         startCheck()
+    }
+
+    /** Becomes the owner of the process's active step, if any ([UpdateJob.attach]). */
+    private fun takeOver(takeFinished: Boolean): Boolean {
+        when (val found = Updater.job.attach(owner, takeFinished)) {
+            null -> return false
+            is UpdateJob.Found.Running -> show(found.view)
+            is UpdateJob.Found.Finished -> {
+                available = found.available
+                show(found.view)
+            }
+        }
+        return true
     }
 
     /** "Güncelle", or "Tekrar dene" after a failed download/install. Ignored in any other state. */
@@ -126,6 +153,7 @@ class UpdateController(
 
     fun release() {
         released = true
+        Updater.job.detach(owner)
     }
 
     private fun show(next: UpdateView) {
@@ -139,30 +167,13 @@ class UpdateController(
         available = null
         waitingForInstallAccess = false
         lastStatus = null
-        if (!Updater.inFlight.compareAndSet(false, true)) {
+        if (Updater.job.active || !Updater.inFlight.compareAndSet(false, true)) {
             show(UpdateView.Busy)
             return
         }
         show(UpdateView.Checking)
-        val updater = Updater(activity)
-        Thread {
-            val result = runCatching { updater.check() }
-            Updater.inFlight.set(false)
-            onMain {
-                result.fold(
-                    onSuccess = { check ->
-                        when (check) {
-                            is Updater.Check.UpToDate -> show(UpdateView.UpToDate(check.installedName))
-                            is Updater.Check.Available -> {
-                                available = check
-                                show(UpdateView.Available(check.release.versionName, check.installedName))
-                            }
-                        }
-                    },
-                    onFailure = { show(failed(it, UpdateRetry.CHECK)) },
-                )
-            }
-        }.start()
+        Updater.job.begin(UpdateView.Checking, owner)
+        runCheck(Updater(activity), Updater.job, main)
     }
 
     private fun startDownload(check: Updater.Check.Available) {
@@ -172,43 +183,13 @@ class UpdateController(
             show(UpdateView.NeedInstallAccess)
             return
         }
-        if (!Updater.inFlight.compareAndSet(false, true)) {
+        if (Updater.job.active || !Updater.inFlight.compareAndSet(false, true)) {
             show(UpdateView.Busy)
             return
         }
         show(UpdateView.Downloading(0))
-        val updater = Updater(activity)
-        Thread {
-            var lastPercent = -1
-            val result = runCatching {
-                val apk = updater.download(check.release, check.manifest) { done, total ->
-                    val percent = if (total > 0) ((done * 100) / total).toInt().coerceIn(0, 100) else 0
-                    if (percent != lastPercent) {
-                        lastPercent = percent
-                        onMain { show(UpdateView.Downloading(percent)) }
-                    }
-                }
-                onMain { show(UpdateView.Installing) }
-                updater.install(apk)
-            }
-            Updater.inFlight.set(false)
-            onMain {
-                result.fold(
-                    // The result may already be here (Android can fail a session at once): then
-                    // its screen (with buttons) stays; "waiting" must not replace it.
-                    onSuccess = { sessionId ->
-                        if (!Updater.sessions.hasEnded(sessionId)) show(UpdateView.Waiting)
-                    },
-                    onFailure = { show(failed(it, UpdateRetry.INSTALL)) },
-                )
-            }
-        }.start()
-    }
-
-    private fun failed(error: Throwable, step: UpdateRetry): UpdateView.Failed {
-        val failure = (error as? UpdateRules.UpdateException)?.failure
-        Log.w(TAG, "update failed: ${failure ?: error.javaClass.simpleName}")
-        return UpdateFlow.failed(failure, step)
+        Updater.job.begin(UpdateView.Downloading(0), owner, check)
+        runDownload(Updater(activity), check, Updater.job, main)
     }
 
     /**
@@ -270,11 +251,64 @@ class UpdateController(
         return if (info.flags and ApplicationInfo.FLAG_SYSTEM != 0) confirm else null
     }
 
-    private fun onMain(block: () -> Unit) {
-        main.post { if (!released) block() }
-    }
-
+    /**
+     * The step threads report only to [job] (through [main]): they hold no controller or
+     * activity, so a recreated MainActivity takes their result over ([reopen]).
+     */
     private companion object {
         const val TAG = "Shadow"
+
+        fun runCheck(updater: Updater, job: UpdateJob<Updater.Check.Available>, main: Handler) {
+            Thread {
+                val result = runCatching { updater.check() }
+                Updater.inFlight.set(false)
+                main.post {
+                    result.fold(
+                        onSuccess = { check ->
+                            when (check) {
+                                is Updater.Check.UpToDate -> job.finish(UpdateView.UpToDate(check.installedName), null)
+                                is Updater.Check.Available ->
+                                    job.finish(UpdateView.Available(check.release.versionName, check.installedName), check)
+                            }
+                        },
+                        onFailure = { job.finish(failed(it, UpdateRetry.CHECK), null) },
+                    )
+                }
+            }.start()
+        }
+
+        fun runDownload(updater: Updater, check: Updater.Check.Available, job: UpdateJob<Updater.Check.Available>, main: Handler) {
+            Thread {
+                var lastPercent = -1
+                val result = runCatching {
+                    val apk = updater.download(check.release, check.manifest) { done, total ->
+                        val percent = if (total > 0) ((done * 100) / total).toInt().coerceIn(0, 100) else 0
+                        if (percent != lastPercent) {
+                            lastPercent = percent
+                            main.post { job.progress(UpdateView.Downloading(percent)) }
+                        }
+                    }
+                    main.post { job.progress(UpdateView.Installing) }
+                    updater.install(apk)
+                }
+                Updater.inFlight.set(false)
+                main.post {
+                    result.fold(
+                        // The result may already be here (Android can fail a session at once): then
+                        // its screen (with buttons) stays; "waiting" must not replace it.
+                        onSuccess = { sessionId ->
+                            job.finish(if (Updater.sessions.hasEnded(sessionId)) null else UpdateView.Waiting)
+                        },
+                        onFailure = { job.finish(failed(it, UpdateRetry.INSTALL)) },
+                    )
+                }
+            }.start()
+        }
+
+        fun failed(error: Throwable, step: UpdateRetry): UpdateView.Failed {
+            val failure = (error as? UpdateRules.UpdateException)?.failure
+            Log.w(TAG, "update failed: ${failure ?: error.javaClass.simpleName}")
+            return UpdateFlow.failed(failure, step)
+        }
     }
 }
