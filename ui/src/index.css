@@ -8,22 +8,12 @@
  */
 
 :root {
-  --interface: #00e5ff;
-  --accent: var(--interface);
-  --bg: #01060c;
-  --panel: rgba(4, 18, 28, 0.82);
-  --panel-solid: #06141e;
-  --line: rgba(0, 229, 255, 0.18);
-  --text: #d9f6f8;
-  --muted: #7fa3a8;
-  --danger: #ff6b6b;
-  --touch: 44px;
-  --radius: 14px;
+  /* Colours, --touch, --radius and the font stack: theme.css (T64.0). */
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font-family);
   color-scheme: dark;
   color: var(--text);
   background-color: var(--bg);

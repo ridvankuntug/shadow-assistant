@@ -1,0 +1,47 @@
+/*
+ * The UI theme (T64.0): the one place for colours, spacing, type sizes and
+ * corner radii. The colours, `--touch`, `--radius` and the font stack moved
+ * here from index.css unchanged; the spacing, type and smaller radius steps
+ * are the values index.css already uses most (4/8/12/16 px gaps and paddings,
+ * 12-16 px text, 8/12 px corners), named so new components (ui/kit/) use
+ * nothing else. Existing index.css rules keep their literal values for now;
+ * the other screens move to these names with T64.4.
+ *
+ * Bundled with the app: no web fonts, no remote URLs (the Android WebView
+ * runs offline).
+ */
+
+:root {
+  /* Colours (the dark holographic palette, see index.css for its origin). */
+  --interface: #00e5ff;
+  --accent: var(--interface);
+  --bg: #01060c;
+  --panel: rgba(4, 18, 28, 0.82);
+  --panel-solid: #06141e;
+  --line: rgba(0, 229, 255, 0.18);
+  --text: #d9f6f8;
+  --muted: #7fa3a8;
+  --danger: #ff6b6b;
+
+  /* Spacing. */
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+
+  /* Type. */
+  --font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-xs: 12px;
+  --font-sm: 13px;
+  --font-md: 14px;
+  --font-base: 15px;
+  --font-lg: 16px;
+
+  /* Corners. */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius: 14px;
+
+  /* The smallest touch target. */
+  --touch: 44px;
+}

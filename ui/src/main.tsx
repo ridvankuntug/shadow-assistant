@@ -5,6 +5,7 @@ import { AssistantController } from "./assistant/controller.ts";
 import type { AndroidWindow } from "./platform/android.ts";
 import { selectAdapter } from "./platform/select.ts";
 import { createWebAdapter } from "./platform/web.ts";
+import "./theme.css";
 import "./index.css";
 
 const rootElement = document.getElementById("root");
