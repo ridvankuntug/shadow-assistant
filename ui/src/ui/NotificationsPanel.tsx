@@ -101,9 +101,10 @@ export function NotificationsPanel({ notifications, connected, canSuppress, canF
           <p className="hint">
             {text.question} {NOTIFICATION_DISMISS_HINT[dismiss]}
           </p>
+          {/* Delete and "do not show again" both remove: the danger look, as in the other panels (T64.4). */}
           <button
             type="button"
-            className="btn btn-primary"
+            className="btn btn-danger"
             disabled={!usable}
             onClick={() => {
               setConfirming(null);

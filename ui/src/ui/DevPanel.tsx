@@ -69,9 +69,10 @@ export function DevPanel({ dev, connected, onRefresh, onAction, onClose }: Props
       return (
         <div className="memory-actions dev-confirm" role="group" aria-label={question.label}>
           <p className="hint">{question.question}</p>
+          {/* Removing a rule has the danger look of the other delete confirmations; adding one stays primary (T64.4). */}
           <button
             type="button"
-            className="btn btn-primary"
+            className={asked === "remove_rule" ? "btn btn-danger" : "btn btn-primary"}
             disabled={!usable}
             onClick={() => {
               setConfirming(null);
