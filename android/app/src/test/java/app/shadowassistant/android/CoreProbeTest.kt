@@ -7,7 +7,7 @@ import java.io.IOException
 class CoreProbeTest {
     private class FakeHttp(private val answer: () -> HttpAnswer) : WakeHttp {
         val asked = mutableListOf<String>()
-        override fun postWake(wakeUrl: String, token: String): HttpAnswer = throw AssertionError("not used")
+        override fun postWake(wakeUrl: String, token: String, connectTimeoutMs: Int): HttpAnswer = throw AssertionError("not used")
         override fun getHealth(healthUrl: String): HttpAnswer {
             asked += healthUrl
             return answer()

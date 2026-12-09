@@ -18,22 +18,22 @@ import java.util.concurrent.TimeUnit
  * `Authorization` header; nothing here logs.
  */
 class UrlConnectionWakeHttp(private val healthTimeoutMs: Int = HEALTH_TIMEOUT_MS) : WakeHttp {
-    override fun postWake(wakeUrl: String, token: String): HttpAnswer =
-        request(wakeUrl, "POST", WAKE_TIMEOUT_MS) { conn ->
+    override fun postWake(wakeUrl: String, token: String, connectTimeoutMs: Int): HttpAnswer =
+        request(wakeUrl, "POST", WAKE_TIMEOUT_MS, connectTimeoutMs) { conn ->
             conn.setRequestProperty("Authorization", "Bearer $token")
             conn.doOutput = true
             conn.setFixedLengthStreamingMode(0)
         }
 
-    override fun getHealth(healthUrl: String): HttpAnswer = request(healthUrl, "GET", healthTimeoutMs) {}
+    override fun getHealth(healthUrl: String): HttpAnswer = request(healthUrl, "GET", healthTimeoutMs, healthTimeoutMs) {}
 
-    private fun request(url: String, method: String, timeoutMs: Int, setup: (HttpURLConnection) -> Unit): HttpAnswer {
+    private fun request(url: String, method: String, timeoutMs: Int, connectTimeoutMs: Int, setup: (HttpURLConnection) -> Unit): HttpAnswer {
         val conn = URL(url).openConnection() as? HttpURLConnection ?: throw IOException("not an HTTP URL")
         try {
             conn.requestMethod = method
             conn.instanceFollowRedirects = false
             conn.useCaches = false
-            conn.connectTimeout = timeoutMs
+            conn.connectTimeout = connectTimeoutMs
             conn.readTimeout = timeoutMs
             conn.setRequestProperty("Accept", "application/json")
             setup(conn)

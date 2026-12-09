@@ -41,13 +41,15 @@ class WakeFlowTest {
         val wakeAnswers = ArrayDeque<() -> HttpAnswer>()
         var health: () -> HttpAnswer = { throw IOException("refused") }
         val wakeCalls = mutableListOf<Pair<String, String>>()
+        val connectTimeouts = mutableListOf<Int>()
         var healthCalls = 0
 
         /** Simulated duration of a health request (it uses up its timeout). */
         var healthTakesMs = 0L
 
-        override fun postWake(wakeUrl: String, token: String): HttpAnswer {
+        override fun postWake(wakeUrl: String, token: String, connectTimeoutMs: Int): HttpAnswer {
             wakeCalls += wakeUrl to token
+            connectTimeouts += connectTimeoutMs
             return wakeAnswers.removeFirst()()
         }
 
@@ -318,6 +320,25 @@ class WakeFlowTest {
         assertTrue(flow.state is WakeState.Waking)
         flow.coreAddressChanged("wss://other.example.test/ws")
         assertEquals(WakeState.Idle, flow.state)
+    }
+
+    @Test
+    fun anAddressWithAFallbackGetsTheShortConnectTimeout() {
+        // T45: away from home the LAN address does not answer; the full 5 s held up the away one.
+        val both = WakeTarget(listOf("http://10.0.0.5:8704/wake", "https://wake.example.test:8443/wake"), "t", listOf("http://10.0.0.2:8700/health"))
+        http.wakeAnswers += { throw SocketTimeoutException("connect timed out") }
+        http.wakeAnswers += answer(202)
+        assertTrue(flow.start(both))
+        sched.advance(0)
+        assertTrue(flow.state is WakeState.Waking)
+        assertEquals(listOf(WakeFlow.FALLBACK_CONNECT_TIMEOUT_MS, UrlConnectionWakeHttp.WAKE_TIMEOUT_MS), http.connectTimeouts)
+        assertTrue(WakeFlow.FALLBACK_CONNECT_TIMEOUT_MS < UrlConnectionWakeHttp.WAKE_TIMEOUT_MS)
+    }
+
+    @Test
+    fun aSingleAddressKeepsTheFullConnectTimeout() {
+        pressWith(202)
+        assertEquals(listOf(UrlConnectionWakeHttp.WAKE_TIMEOUT_MS), http.connectTimeouts)
     }
 
     @Test

@@ -78,6 +78,19 @@ class WakeNetTest {
     }
 
     @Test
+    fun aShortConnectTimeoutDoesNotShortenTheWaitForTheAnswer() {
+        // T45: only the connection is bounded by the short timeout; a slower answer still arrives.
+        server.createContext("/slow") { ex ->
+            Thread.sleep(400)
+            val bytes = "{\"sent\":true}".toByteArray()
+            ex.sendResponseHeaders(202, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        val answer = http.postWake("$base/slow", "t", connectTimeoutMs = 100)
+        assertEquals(202, answer.status)
+    }
+
+    @Test
     fun noServerIsAnIOException() {
         server.stop(0)
         val result = runCatching { http.postWake("$base/wake", "t") }

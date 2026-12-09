@@ -9,8 +9,12 @@ data class HttpAnswer(val status: Int, val body: String)
 
 /** The two requests of the waking flow. Both throw (usually [java.io.IOException]) when there is no answer (incl. timeouts). */
 interface WakeHttp {
-    /** `POST <wakeUrl>` with `Authorization: Bearer <token>`, empty body, no redirects, timeout 5 s. */
-    fun postWake(wakeUrl: String, token: String): HttpAnswer
+    /**
+     * `POST <wakeUrl>` with `Authorization: Bearer <token>`, empty body, no redirects, read
+     * timeout 5 s; [connectTimeoutMs] bounds the connection (shorter when another address
+     * follows, T45).
+     */
+    fun postWake(wakeUrl: String, token: String, connectTimeoutMs: Int = UrlConnectionWakeHttp.WAKE_TIMEOUT_MS): HttpAnswer
 
     /** `GET <healthUrl>`, no redirects, timeout 3 s. */
     fun getHealth(healthUrl: String): HttpAnswer
@@ -147,8 +151,12 @@ class WakeFlow(
         for ((i, url) in t.wakeUrls.withIndex()) {
             // Cancelled while the previous address timed out: send nothing more.
             if (i > 0 && targetFor(gen) == null) return
+            // T45: an address with another one after it (home before away) gets a short connect
+            // timeout: away from home the LAN address usually does not answer at all, and the
+            // full 5 s held up the away address. Once connected, the answer may take the full time.
+            val connectMs = if (i < t.wakeUrls.lastIndex) FALLBACK_CONNECT_TIMEOUT_MS else UrlConnectionWakeHttp.WAKE_TIMEOUT_MS
             val answer = try {
-                http.postWake(url, t.token)
+                http.postWake(url, t.token, connectMs)
             } catch (_: Exception) {
                 null
             } ?: continue
@@ -209,6 +217,13 @@ class WakeFlow(
 
     companion object {
         const val POLL_INTERVAL_MS = 5_000L
+
+        /**
+         * T45: connect timeout for a wake address that has another one after it (the home
+         * address before the away one); the same 1.5 s as the Core's home probe
+         * ([CoreProbe.HOME_TIMEOUT_MS]): plenty for a LAN, short enough not to hold up the away address.
+         */
+        const val FALLBACK_CONNECT_TIMEOUT_MS = 1_500
 
         /** docs/12 Q9: 4 min (cold boot + boot task delay + Core start); tune after measuring. */
         const val GIVE_UP_MS = 4 * 60_000L
