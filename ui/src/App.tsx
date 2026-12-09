@@ -423,8 +423,10 @@ export default function App({ adapter, controller }: Props) {
   useEffect(() => () => hideMessage(CONNECTION_MESSAGE), []);
 
   // The wake's answer (T65.2): a message box until the user closes it; a new press replaces it.
+  // Not over the Core or update screen (as the connection message): its Back would close the
+  // screen under it; it comes back with the page.
   const pcWakeShown = state.pcWake.shown;
-  const pcWakeMessage = pcWakeShown ? pcWakeText(pcWakeShown) : undefined;
+  const pcWakeMessage = pcWakeShown && coreView === null && !updateOpen ? pcWakeText(pcWakeShown) : undefined;
   useEffect(() => {
     if (pcWakeMessage === undefined) {
       hideMessage(PC_WAKE_MESSAGE);

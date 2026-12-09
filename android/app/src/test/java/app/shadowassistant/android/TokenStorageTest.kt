@@ -247,6 +247,30 @@ class TokenStorageTest {
     }
 
     @Test
+    fun aHomeAddressWithoutAnAwayOneIsNotLostWhenItIsClearedOrReplaced() {
+        // T65.2: the connect screen shows the home address as the address in use and saves it
+        // back (dropped as a write-back), then clears or replaces the home field.
+        for (newHome in listOf(null, "ws://10.0.0.3:8700/ws")) {
+            val plain = MapStore()
+            val s = BridgeStorage(plain, MapStore(), cipher) {}
+            s.setHomeCoreUrl(home)
+            s.set(BridgeStorage.CORE_URL_KEY, home)
+            s.set(BridgeStorage.TOKEN_KEY, token)
+            assertNull(s.awayCoreUrl())
+            assertTrue(s.setHomeCoreUrl(newHome))
+            assertEquals(home, s.awayCoreUrl())
+            assertEquals(newHome, s.homeCoreUrl())
+            assertEquals(BridgeStorage.Connection(home, token), s.connection())
+        }
+        // With an away address stored, it stays as it is.
+        val s = BridgeStorage(MapStore(), MapStore(), cipher) {}
+        s.set(BridgeStorage.CORE_URL_KEY, away)
+        s.setHomeCoreUrl(home)
+        s.setHomeCoreUrl(null)
+        assertEquals(away, s.awayCoreUrl())
+    }
+
+    @Test
     fun changingTheHomeAddressResetsTheSelection() {
         val s = BridgeStorage(MapStore(), MapStore(), cipher) {}
         s.set(BridgeStorage.CORE_URL_KEY, away)

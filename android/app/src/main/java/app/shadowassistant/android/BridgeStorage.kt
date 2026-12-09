@@ -85,10 +85,17 @@ class BridgeStorage(
     /**
      * Sets or (null) removes the home address; a changed one is used only once the next check
      * picks it. Validated by the caller ([CoreAddress.checkHome]). False if nothing changed.
+     *
+     * Without a stored away address the old (usable) home address becomes it: the page showed
+     * it as the address in use and saved it back unchanged ([set] keeps a write-back of the home
+     * address out of the away slot), so replacing or clearing the home address must not leave
+     * no address at all (T65.2).
      */
     fun setHomeCoreUrl(url: String?): Boolean = synchronized(PAIR_LOCK) {
         val next = url?.trim()?.takeIf { it.isNotEmpty() }
-        if (next == homeCoreUrl()) return@synchronized false
+        val old = homeCoreUrl()
+        if (next == old) return@synchronized false
+        if (old != null && plain.get(CORE_URL_KEY).isNullOrBlank() && CoreAddress.usable(old)) plain.put(CORE_URL_KEY, old)
         secret.remove(USE_HOME_KEY)
         if (next == null) secret.remove(CORE_HOME_KEY) else secret.put(CORE_HOME_KEY, next)
         true
