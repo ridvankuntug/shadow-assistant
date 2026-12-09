@@ -88,11 +88,11 @@ svg {
 .talk:focus-visible,
 .segment:focus-visible,
 input:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--interface);
   outline-offset: 2px;
 }
 .btn-primary {
-  background: color-mix(in srgb, var(--accent) 85%, black);
+  background: color-mix(in srgb, var(--interface) 85%, black);
   border-color: transparent;
   color: var(--on-accent);
   font-weight: 600;
@@ -256,7 +256,7 @@ input:focus-visible {
 }
 .app-menu-item:hover,
 .app-menu-item:focus-visible {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  background: color-mix(in srgb, var(--interface) 18%, transparent);
   outline: none;
 }
 
@@ -465,7 +465,7 @@ input:focus-visible {
 }
 .msg-user {
   align-self: flex-end;
-  background: color-mix(in srgb, var(--accent) 16%, var(--panel-solid));
+  background: color-mix(in srgb, var(--interface) 16%, var(--panel-solid));
 }
 .msg-assistant {
   align-self: flex-start;
@@ -551,7 +551,7 @@ input:focus-visible {
 }
 .band-info {
   background: var(--panel);
-  border: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent);
+  border: 1px dashed color-mix(in srgb, var(--interface) 45%, transparent);
   color: var(--muted);
 }
 .resolved {
@@ -804,7 +804,7 @@ input {
   cursor: pointer;
 }
 .segment-on {
-  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  background: color-mix(in srgb, var(--interface) 30%, transparent);
   font-weight: 600;
 }
 .switch {
@@ -818,7 +818,7 @@ input {
   width: 22px;
   min-height: 22px;
   height: 22px;
-  accent-color: var(--accent);
+  accent-color: var(--interface);
 }
 .hint {
   margin: 0;
@@ -1021,7 +1021,7 @@ input {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--accent);
+  color: var(--interface);
   font: inherit;
   text-decoration: underline;
   cursor: pointer;
@@ -1097,7 +1097,7 @@ input {
   min-width: 16px;
   padding: 0 4px;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  background: color-mix(in srgb, var(--interface) 30%, transparent);
   color: var(--text);
   line-height: 16px;
   text-align: center;
@@ -1145,7 +1145,7 @@ input {
   color: var(--muted);
 }
 .notification-unread {
-  border-left: 3px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  border-left: 3px solid color-mix(in srgb, var(--interface) 60%, transparent);
 }
 .notification-urgent {
   padding: 0 6px;

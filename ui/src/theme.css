@@ -14,6 +14,10 @@
 :root {
   /* Colours (the dark holographic palette, see index.css for its origin). */
   --interface: #00e5ff;
+  /* The assistant phase colour (App.tsx sets it per phase on .app). Only the stage and phase
+     indicators use it (brand, phase label, orb, talk button, confirm card frame); controls
+     (buttons, focus ring, menu, selections, links) use --interface so they look the same on
+     every screen (T64.4, user decision pending). */
   --accent: var(--interface);
   --bg: #01060c;
   --panel: rgba(4, 18, 28, 0.82);

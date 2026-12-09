@@ -19,12 +19,12 @@
   touch-action: manipulation;
 }
 .kit-button:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--interface);
   outline-offset: 2px;
 }
 /* The primary action (index.css .btn-primary). */
 .kit-button.kit-button-primary {
-  background: color-mix(in srgb, var(--accent) 85%, black);
+  background: color-mix(in srgb, var(--interface) 85%, black);
   border-color: transparent;
   color: var(--on-accent);
   font-weight: 600;
