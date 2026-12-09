@@ -3,6 +3,7 @@ import {
   CONNECTION_LABEL,
   connectionLabel,
   reconnectNoticeText,
+  connectionMessage,
   DEV_ACTION_LABEL,
   devActionLabel,
   devConfirmText,
@@ -169,5 +170,37 @@ describe("reconnect notice (T63)", () => {
   it("carries the countdown that left the top bar", () => {
     expect(reconnectNoticeText(2_400)).toBe("Çekirdeğe ulaşılamıyor; 3 sn içinde yeniden denenecek.");
     expect(reconnectNoticeText(undefined)).toBe("Çekirdeğe ulaşılamıyor.");
+  });
+});
+
+describe("connection message box (T64.5)", () => {
+  const base = { connectedOnce: true, coreUrl: "ws://192.168.1.20:8700/ws", attempt: 3, canWake: false };
+
+  it("titles with the top bar's short status", () => {
+    expect(connectionMessage(base).title).toBe("Bağlantı koptu");
+    expect(connectionMessage({ ...base, connectedOnce: false }).title).toBe("Bağlanılamadı");
+  });
+
+  it("says why, the address, what is being tried and what to do, one per line", () => {
+    const lines = connectionMessage(base).text.split("\n");
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toMatch(/^Çekirdekle bağlantı kesildi\./);
+    expect(lines[1]).toBe("Adres: ws://192.168.1.20:8700/ws");
+    expect(lines[2]).toBe("3 deneme başarısız oldu; kendiliğinden yeniden deneniyor.");
+    expect(lines[3]).toContain("“Şimdi dene”");
+    expect(lines[3]).toContain("Bağlantı ayarları");
+    expect(lines[3]).not.toContain("uyandır");
+  });
+
+  it("mentions a wrong address when nothing was ever connected", () => {
+    expect(connectionMessage({ ...base, connectedOnce: false }).text.split("\n")[0]).toContain("adres yanlış");
+  });
+
+  it("offers the wake only when the shell has it", () => {
+    expect(connectionMessage({ ...base, canWake: true }).text).toContain("“Bilgisayarı uyandır”ı seç");
+  });
+
+  it("drops the count before any failed attempt", () => {
+    expect(connectionMessage({ ...base, attempt: 0 }).text.split("\n")[2]).toBe("Kendiliğinden yeniden deneniyor.");
   });
 });

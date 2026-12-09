@@ -57,9 +57,13 @@ import { CROWDED_FROM, measureTopbar, topbarIconCount, watchTopbar } from "./ui/
 import { VersionPanel } from "./ui/VersionPanel.tsx";
 import { clearTrayHash, trayTarget, watchTrayHash } from "./ui/trayHash.ts";
 import { VoicePicker } from "./ui/VoicePicker.tsx";
+import { dismissOutage, nextOutage, NO_OUTAGE, outageMessageVisible } from "./ui/connectionAlert.ts";
+import { hideMessage, showMessage } from "./ui/kit/notify.tsx";
 import { Stage } from "./ui/Stage.tsx";
 import {
   connectionLabel,
+  connectionMessage,
+  MESSAGE_CLOSE_LABEL,
   reconnectNoticeText,
   devOpenText,
   NAMES_TITLE,
@@ -86,6 +90,9 @@ const atHash = (panel: "dev" | "notifications" | "permissions") => typeof window
 const atDevHash = () => atHash("dev");
 const atNotificationsHash = () => atHash("notifications");
 const atPermissionsHash = () => atHash("permissions");
+
+/** The kit message key of the connection message box (T64.5). */
+const CONNECTION_MESSAGE = "connection";
 
 export default function App({ adapter, controller }: Props) {
   const state = useSyncExternalStore(controller.subscribe, controller.getState);
@@ -334,8 +341,38 @@ export default function App({ adapter, controller }: Props) {
 
   const status = state.connection.status;
   const unauthorized = status === "unauthorized";
+  const connectScreen = !coreUrl || !token || unauthorized || panel === "connect";
 
-  if (!coreUrl || !token || unauthorized || panel === "connect") {
+  // The connection message box (T64.5, ui/connectionAlert.ts): the explanation the top bar's short status
+  // leaves out. Tracked here, above the connection screen's early return, so a user's close lasts the
+  // whole outage. The outage follows the status during render (no extra frame with a stale box).
+  const [outage, setOutage] = useState(NO_OUTAGE);
+  const outageNow = nextOutage(outage, status);
+  if (outageNow !== outage) setOutage(outageNow);
+  const connMessage = outageMessageVisible(outageNow, connectScreen)
+    ? connectionMessage({
+        connectedOnce: state.connectedOnce,
+        coreUrl,
+        attempt: state.connection.attempt,
+        canWake: wakePc !== undefined,
+      })
+    : undefined;
+  const connMessageTitle = connMessage?.title;
+  const connMessageText = connMessage?.text;
+  useEffect(() => {
+    if (connMessageTitle === undefined || connMessageText === undefined) {
+      hideMessage(CONNECTION_MESSAGE);
+      return;
+    }
+    showMessage(
+      CONNECTION_MESSAGE,
+      { title: connMessageTitle, text: connMessageText, closeLabel: MESSAGE_CLOSE_LABEL },
+      () => setOutage(dismissOutage),
+    );
+  }, [connMessageTitle, connMessageText]);
+  useEffect(() => () => hideMessage(CONNECTION_MESSAGE), []);
+
+  if (connectScreen) {
     return (
       <ConnectScreen
         initialUrl={coreUrl}

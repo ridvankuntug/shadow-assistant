@@ -22,7 +22,7 @@ const registry = createMessageRegistry<(toastId: string | number) => ReactElemen
  * the user closes it (the button or a swipe), never on `hideMessage`.
  */
 export function showMessage(key: string, content: MessageContent, onUserClose: () => void): void {
-  registry.show(key, (toastId) => <MessageBox {...content} onClose={() => toast.dismiss(toastId)} />, onUserClose);
+  registry.show(key, (close) => () => <MessageBox {...content} onClose={close} />, onUserClose);
 }
 
 /** Hides the message `key` if it is shown. */

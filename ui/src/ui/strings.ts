@@ -41,6 +41,47 @@ export function reconnectNoticeText(retryInMs?: number): string {
     : `Çekirdeğe ulaşılamıyor; ${Math.ceil(retryInMs / 1000)} sn içinde yeniden denenecek.`;
 }
 
+/** The message area's accessible name (ui/kit MessageHost, T64.0). */
+export const MESSAGES_LABEL = "Bildirimler";
+/** A message box's close button (T64.0). */
+export const MESSAGE_CLOSE_LABEL = "Kapat";
+
+export type ConnectionMessageInfo = {
+  /** The app reached the Core at least once since it was set up (T44). */
+  connectedOnce: boolean;
+  /** The Core address being tried. */
+  coreUrl: string;
+  /** Failed attempts in a row (`StatusEvent.attempt`). */
+  attempt: number;
+  /** The shell offers "Bilgisayarı uyandır" in the menu (T22.2). */
+  canWake: boolean;
+};
+
+/**
+ * The connection message box (T64.5): the short status as its title, then why,
+ * what the app is doing and what the user can do, one paragraph per line. Only
+ * what the app knows; the countdown stays in the chat's notice (T63), which
+ * also has the "Şimdi dene" button.
+ */
+export function connectionMessage(info: ConnectionMessageInfo): { title: string; text: string } {
+  const why = info.connectedOnce
+    ? "Çekirdekle bağlantı kesildi. Bilgisayar kapalı ya da uykuda olabilir, ya da bu cihaz ona ağdan ulaşamıyor."
+    : "Çekirdeğe bağlanılamadı. Bilgisayar kapalı ya da uykuda olabilir, adres yanlış olabilir ya da bu cihaz ona ağdan ulaşamıyor.";
+  const trying =
+    info.attempt > 0
+      ? `${info.attempt} deneme başarısız oldu; kendiliğinden yeniden deneniyor.`
+      : "Kendiliğinden yeniden deneniyor.";
+  const todo = [
+    "Beklemeden denemek için sohbetteki “Şimdi dene”ye dokun.",
+    ...(info.canWake ? [`Bilgisayar uykudaysa menüden “${WAKE_PC_LABEL}”ı seç.`] : []),
+    "Adres yanlışsa Ayarlar › Bağlantı ayarları'ndan düzelt.",
+  ].join(" ");
+  return {
+    title: connectionLabel("reconnecting", info.connectedOnce),
+    text: [why, `Adres: ${info.coreUrl}`, trying, todo].join("\n"),
+  };
+}
+
 /** The stage label while the Core is not connected and nothing runs locally. */
 const OFFLINE_STAGE_LABEL: Record<Exclude<ConnectionStatus, "connected">, string> = {
   connecting: "Bağlanıyor…",

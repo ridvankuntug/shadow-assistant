@@ -5,6 +5,8 @@ import { AssistantController } from "./assistant/controller.ts";
 import type { AndroidWindow } from "./platform/android.ts";
 import { selectAdapter } from "./platform/select.ts";
 import { createWebAdapter } from "./platform/web.ts";
+import { MessageHost } from "./ui/kit/MessageHost.tsx";
+import { MESSAGES_LABEL } from "./ui/strings.ts";
 import "./theme.css";
 import "./index.css";
 
@@ -21,5 +23,7 @@ const controller = new AssistantController({ adapter, clientVersion: adapter.app
 createRoot(rootElement).render(
   <StrictMode>
     <App adapter={adapter} controller={controller} />
+    {/* Outside the app's grid: the kit's messages (T64.0), above every screen. */}
+    <MessageHost label={MESSAGES_LABEL} />
   </StrictMode>,
 );
