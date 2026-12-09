@@ -31,7 +31,9 @@ type Props = {
 
 /** Core URL + device token entry (and the shell's home address). Values are persisted by the caller through the adapter. */
 export function ConnectScreen({ initialUrl, initialToken, defaultUrl = DEFAULT_CORE_URL, error, onSubmit, onCancel, homeAddress }: Props) {
-  const [url, setUrl] = useState(initialUrl || defaultUrl);
+  // With the shell's addresses the field is the stored away address, not the one in use (the home
+  // address while at home, T64.1). No away address (only a home one) or an older shell: as before.
+  const [url, setUrl] = useState(() => homeAddress?.away?.() || initialUrl || defaultUrl);
   const [token, setToken] = useState(initialToken);
   const [home, setHome] = useState(() => homeAddress?.current() ?? "");
   const [showToken, setShowToken] = useState(false);

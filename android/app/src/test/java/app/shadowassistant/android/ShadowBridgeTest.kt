@@ -39,6 +39,7 @@ class ShadowBridgeTest {
         // T65.2: the Core's home address; the shell's own wake flow and its methods are gone.
         assertTrue("getHomeCoreUrl" in jsMethods && "checkHomeCoreUrl" in jsMethods && "setHomeCoreUrl" in jsMethods)
         assertTrue("onHomeCoreUrlChanged" in callbacks)
+        assertTrue("getAwayCoreUrl" in jsMethods) // T64.1
         for (gone in listOf("wakePc", "setPcState", "wakeCore", "openAddresses")) assertTrue(gone, gone !in jsMethods)
         // T64.6: the page's Core screen.
         assertTrue("retryConnection" in jsMethods && "openAppSettings" in jsMethods)

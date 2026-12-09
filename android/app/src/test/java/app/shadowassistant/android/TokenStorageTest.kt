@@ -287,6 +287,24 @@ class TokenStorageTest {
     }
 
     @Test
+    fun savingBackTheShownAwayAddressKeepsTheSelection() {
+        val s = BridgeStorage(MapStore(), MapStore(), cipher) {}
+        s.set(BridgeStorage.CORE_URL_KEY, away)
+        s.set(BridgeStorage.TOKEN_KEY, token)
+        s.setHomeCoreUrl(home)
+        s.selectHome(true)
+        // The connect screen shows the stored away address (T64.1) and saves it back unchanged.
+        s.set(BridgeStorage.CORE_URL_KEY, " $away ")
+        s.set(BridgeStorage.TOKEN_KEY, token)
+        assertEquals(home, s.get(BridgeStorage.CORE_URL_KEY))
+        assertEquals(BridgeStorage.Connection(home, token), s.connection())
+        // Another away address still drops the choice until the next check.
+        s.set(BridgeStorage.CORE_URL_KEY, newUrl)
+        s.set(BridgeStorage.TOKEN_KEY, token)
+        assertEquals(newUrl, s.get(BridgeStorage.CORE_URL_KEY))
+    }
+
+    @Test
     fun anExistingWssAddressStaysTheAwayAddress() {
         // Upgrade from a version with one address: nothing to migrate, it is the away address.
         val plain = MapStore()

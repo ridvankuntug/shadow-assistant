@@ -130,9 +130,12 @@ class BridgeStorage(
                 val writesBackHome = home != null && activeCoreUrl() == home &&
                     CoreAddress.sameAddress(value, home)
                 if (!writesBackHome) {
+                    // The connect screen shows the stored away address (T64.1): saving it back
+                    // unchanged keeps the check's home/away choice.
+                    val sameAway = CoreAddress.sameAddress(value, plain.get(key))
                     plain.put(key, value)
                     // A new away address: the home one is used again only once the next check picks it.
-                    secret.remove(USE_HOME_KEY)
+                    if (!sameAway) secret.remove(USE_HOME_KEY)
                 }
                 true
             }

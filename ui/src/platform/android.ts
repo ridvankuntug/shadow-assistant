@@ -60,6 +60,8 @@ export interface ShadowAndroidBridge {
   getHomeCoreUrl?(): string;
   checkHomeCoreUrl?(url: string): string;
   setHomeCoreUrl?(url: string): string;
+  /** Optional (T64.1): the stored away address, "" when none (with the three above). */
+  getAwayCoreUrl?(): string;
   /** Optional (T64.6, with openAppSettings): "Tekrar dene" on the Core screen. */
   retryConnection?(): void;
   /** Optional (T64.6): opens this app's system settings page (a fixed target). */
@@ -599,6 +601,18 @@ function homeAddress(bridge: ShadowAndroidBridge): HomeAddress {
         return "";
       }
     },
+    ...(typeof bridge.getAwayCoreUrl === "function"
+      ? {
+          away() {
+            try {
+              const url = bridge.getAwayCoreUrl?.();
+              return typeof url === "string" ? url : "";
+            } catch {
+              return "";
+            }
+          },
+        }
+      : {}),
     check(url) {
       try {
         return homeProblem(bridge.checkHomeCoreUrl?.(url));

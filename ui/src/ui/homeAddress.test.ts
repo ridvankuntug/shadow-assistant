@@ -52,6 +52,21 @@ describe("Core home address", () => {
     expect(web).not.toContain(AWAY_ADDRESS_HINT);
   });
 
+  it("connect screen (T64.1): the away field shows the stored away address, not the one in use", () => {
+    const inUse = "ws://192.168.1.20:8700/ws";
+    const away = "wss://box.example.ts.net/ws";
+    const render = (homeAddress: HomeAddress) =>
+      renderToStaticMarkup(createElement(ConnectScreen, { initialUrl: inUse, initialToken: "", onSubmit: noop, homeAddress }));
+    const withAway = render({ ...home(inUse), away: () => away });
+    expect(withAway).toContain(`value="${away}"`);
+    // The home field keeps the home address.
+    expect(withAway.indexOf(`value="${away}"`)).toBeLessThan(withAway.indexOf(`value="${inUse}"`));
+    // Only a home address stored, or an older shell without away(): the address in use, as before.
+    for (const h of [{ ...home(inUse), away: () => "" }, home(inUse)]) {
+      expect(render(h).split(`value="${inUse}"`).length - 1).toBe(2);
+    }
+  });
+
   it("settings: no Adresler button any more, the connection settings stay", () => {
     const html = renderToStaticMarkup(
       createElement(SettingsPanel, {

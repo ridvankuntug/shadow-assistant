@@ -186,6 +186,11 @@ export type HomeAddressProblem = "invalid" | "cleartext";
 export interface HomeAddress {
   /** The stored home address, "" when there is none. */
   current(): string;
+  /**
+   * The stored away address (T64.1), "" when there is none; the connect screen shows it under the
+   * away heading instead of the address in use. Absent with an older shell.
+   */
+  away?(): string;
   /** Checks an address without storing it: null = it would be stored ("" too: none). */
   check(url: string): HomeAddressProblem | null;
   /** Stores it ("" removes it); the shell then checks the Core again. Null = stored. */

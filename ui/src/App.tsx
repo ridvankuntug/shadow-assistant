@@ -304,12 +304,15 @@ export default function App({ adapter, controller }: Props) {
     // After the address: the shell keeps the stored address when the page saves back the home
     // address it was shown, which it can tell only while the old home address is still stored.
     if (homeAddress && home !== undefined && home !== homeAddress.current()) homeAddress.set(home);
-    setCoreUrl(url);
+    // With the shell's addresses the form shows the away address, but the shell hands out the one
+    // in use (the home address while it is selected, T64.1): connect to what it now answers.
+    const active = (homeAddress && adapter.storage.get(STORAGE_KEYS.coreUrl)) || url;
+    setCoreUrl(active);
     setToken(newToken);
     setPanel("none");
     // Same values again (e.g. after "unauthorized"): the effect will not
     // re-run, so reconnect explicitly.
-    if (url === coreUrl && newToken === token) controller.connect(url, newToken);
+    if (active === coreUrl && newToken === token) controller.connect(active, newToken);
   };
 
   const changeQuality = (q: Quality) => {

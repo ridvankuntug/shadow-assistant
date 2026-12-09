@@ -144,6 +144,13 @@ class ShadowBridge(
     @JavascriptInterface
     fun getHomeCoreUrl(): String = if (trusted()) storage.homeCoreUrl().orEmpty() else ""
 
+    /**
+     * The Core's stored away address (T64.1; optional for the page): the connect screen shows it
+     * under its own heading instead of the address in use. "" when none is stored.
+     */
+    @JavascriptInterface
+    fun getAwayCoreUrl(): String = if (trusted()) storage.awayCoreUrl().orEmpty() else ""
+
     /** Checks a home address without storing it: "" = it would be stored ("" too: none), else [homeAnswer]'s problem. */
     @JavascriptInterface
     fun checkHomeCoreUrl(url: String?): String {

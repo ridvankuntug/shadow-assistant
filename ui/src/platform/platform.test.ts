@@ -246,6 +246,24 @@ describe("Android adapter", () => {
     expect(broken?.check("ws://10.0.0.2:8700/ws")).toBe("invalid");
     expect(broken?.set("ws://10.0.0.2:8700/ws")).toBe("invalid");
 
+    // T64.1: the stored away address only with a shell that offers it; a throwing one answers "".
+    expect(home?.away).toBeUndefined();
+    const withAway = createAndroidAdapter({
+      ShadowAndroid: fakeBridge({ getHomeCoreUrl, checkHomeCoreUrl, setHomeCoreUrl, getAwayCoreUrl: () => "wss://box.example.ts.net/ws" }),
+    }).app?.homeAddress;
+    expect(withAway?.away?.()).toBe("wss://box.example.ts.net/ws");
+    const awayThrows = createAndroidAdapter({
+      ShadowAndroid: fakeBridge({
+        getHomeCoreUrl,
+        checkHomeCoreUrl,
+        setHomeCoreUrl,
+        getAwayCoreUrl: () => {
+          throw new Error("x");
+        },
+      }),
+    }).app?.homeAddress;
+    expect(awayThrows?.away?.()).toBe("");
+
     // An older shell, or one with only part of it: no field.
     expect(createAndroidAdapter({ ShadowAndroid: fakeBridge() }).app?.homeAddress).toBeUndefined();
     expect(createAndroidAdapter({ ShadowAndroid: fakeBridge({ getHomeCoreUrl, setHomeCoreUrl }) }).app?.homeAddress).toBeUndefined();
