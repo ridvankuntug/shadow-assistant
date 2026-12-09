@@ -252,6 +252,7 @@ input:focus-visible {
   font-size: 15px;
   text-align: left;
   cursor: pointer;
+  overflow-wrap: anywhere;
 }
 .app-menu-item:hover,
 .app-menu-item:focus-visible {
@@ -262,12 +263,15 @@ input:focus-visible {
 /* "Güncelleme ve sürüm" page (T16.2). */
 .version-info {
   display: grid;
-  grid-template-columns: auto 1fr;
+  /* Labels up to 40 %, values in the rest: a long version string wraps in its column instead of
+     widening the drawer (T64.3). */
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
   gap: 6px 16px;
   margin: 0;
 }
 .version-info dt {
   color: var(--muted);
+  overflow-wrap: anywhere;
 }
 .version-info dd {
   margin: 0;
@@ -316,6 +320,11 @@ input:focus-visible {
   align-items: baseline;
   gap: 8px;
   padding: 4px 0;
+}
+/* Long service names and reasons wrap inside the capped list (T64.3). */
+.svc-item > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .svc-item small {
   color: var(--muted);
@@ -481,6 +490,8 @@ input:focus-visible {
   gap: 4px;
 }
 .tool {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-size: 11px;
   padding: 2px 8px;
   border-radius: 999px;
@@ -509,9 +520,15 @@ input:focus-visible {
   border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
   font-size: 14px;
 }
+/* An address or a long word in the text wraps; the button keeps its size (T64.3). */
 .notice p {
   margin: 0;
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.notice .btn {
+  flex: none;
 }
 .notice-soft {
   background: var(--panel);
@@ -524,6 +541,7 @@ input:focus-visible {
   border-radius: var(--radius);
   font-size: 13px;
   text-align: center;
+  overflow-wrap: anywhere;
 }
 .band-action {
   margin-left: 8px;
@@ -538,6 +556,7 @@ input:focus-visible {
 }
 .resolved {
   margin: 4px 14px;
+  overflow-wrap: anywhere;
   font-size: 13px;
   color: var(--muted);
   text-align: center;
@@ -565,24 +584,33 @@ input:focus-visible {
   margin: 0 0 8px;
   font-size: 17px;
   line-height: 1.4;
+  overflow-wrap: anywhere;
 }
+/* A long tool name wraps and pushes the countdown to its own line (T64.3). */
 .confirm-meta {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
+  gap: 0 8px;
   margin: 0 0 4px;
   font-size: 12px;
   color: var(--muted);
 }
 .confirm-tool {
+  min-width: 0;
   font-family: ui-monospace, monospace;
+  overflow-wrap: anywhere;
 }
 .confirm-actions {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  /* minmax(0, …): a long label wraps in its half instead of widening the card (T64.3). */
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
   margin-top: 10px;
 }
 .confirm-actions .btn {
+  min-width: 0;
+  overflow-wrap: anywhere;
   min-height: 52px;
   font-size: 16px;
 }
@@ -612,6 +640,11 @@ input:focus-visible {
 .composer-text {
   display: flex;
   gap: 6px;
+}
+/* A flex item's input otherwise keeps its intrinsic width beside the button (T64.3). */
+.composer-text input,
+.token-row input {
+  min-width: 0;
 }
 input {
   min-height: var(--touch);
@@ -710,6 +743,8 @@ input {
 .drawer-head h2 {
   margin: 0;
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 16px;
 }
 .drawer-body {
@@ -787,6 +822,7 @@ input {
 }
 .hint {
   margin: 0;
+  overflow-wrap: anywhere;
   font-size: 13px;
   color: var(--muted);
   line-height: 1.4;
@@ -798,6 +834,8 @@ input {
   min-height: 100%;
   display: grid;
   place-items: center;
+  /* minmax(0, …): the card is never wider than the screen, whatever its content (T64.3). */
+  grid-template-columns: minmax(0, 1fr);
   padding: calc(16px + var(--safe-top)) calc(16px + var(--safe-right)) calc(16px + var(--safe-bottom))
     calc(16px + var(--safe-left));
   overflow-y: auto;
@@ -812,6 +850,9 @@ input {
   border-radius: var(--radius);
   background: var(--panel);
   border: 1px solid var(--line);
+  /* Long addresses in labels, hints and errors break instead of widening the card (T64.3). */
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .connect-card .brand {
   margin: 0 0 4px;
@@ -890,6 +931,7 @@ input {
   background: color-mix(in srgb, var(--danger) 16%, transparent);
   color: #ffc9c9;
   font-size: 14px;
+  overflow-wrap: anywhere;
 }
 
 /* ------------------------------------------------------- wider screens */
@@ -1032,6 +1074,7 @@ input {
   border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
   font-size: 13px;
   line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 .memory-error {
   color: var(--danger);
@@ -1068,6 +1111,7 @@ input {
   font-size: 13px;
   color: var(--muted);
   line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 .dev-confirm .hint {
   flex-basis: 100%;
