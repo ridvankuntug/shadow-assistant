@@ -42,8 +42,8 @@ public sealed record AgentPcParts(IConsoleSessionSource Console, IPowerActions P
 /// to the SCM recovery actions (5 s / 10 s / 60 s, then every 60 s for good), which restart a
 /// process that fails the same way each time; a running service that logs the problem once
 /// and looks again every <see cref="ConfigRetry"/> picks up a fixed file without a restart and
-/// keeps the event log quiet. It is also what the updater's health check will expect (§6.4:
-/// "started" regardless of the Pi).
+/// keeps the event log quiet. The updater's health check (§6.4) needs exactly that: health.json is
+/// written once the configuration is usable, regardless of the Pi.
 /// </remarks>
 public sealed class AgentWorker(
     AgentPaths paths,
@@ -158,6 +158,10 @@ public sealed class AgentWorker(
         }
         if (lastProblem is not null) _log.LogInformation("configuration is usable now");
         if (config.Settings!.DevProblem is { } devProblem) _log.LogWarning("{Problem}", devProblem);
+        // docs/13 §6.4 step 4: the start-up checks passed (the pipe and the session watch run, the
+        // configuration and the token are usable); the Pi need not answer.
+        if (AgentHealth.Write(paths.HealthFile, AgentVersion.Current, time.GetUtcNow(), _log))
+            _log.LogInformation("health.json written (version {Version}, started)", AgentVersion.Current);
 
         var tray = Tray;
         var state = State;

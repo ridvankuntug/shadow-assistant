@@ -41,8 +41,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# The scripts T12.5 / T12.6 need to install or update from the package. Not packed:
-# test-agent-scripts.ps1 (tests), run-core.ps1 (manual Core fallback from the repository),
+# The scripts T12.5 / T12.6 need to install or update from the package: the updater
+# (update-pc.ps1, with pc-release-common.ps1) is installed from here into each release folder.
+# Not packed: the test scripts, run-core.ps1 (manual Core fallback from the repository),
 # copy-data-to-pi.ps1 (one-off move to the Pi).
 $PackedScripts = @(
     'agent-common.ps1'
@@ -50,6 +51,8 @@ $PackedScripts = @(
     'uninstall-agent.ps1'
     'install-core-task.ps1'
     'uninstall-core-task.ps1'
+    'pc-release-common.ps1'
+    'update-pc.ps1'
 )
 
 function Fail([string] $Message) {

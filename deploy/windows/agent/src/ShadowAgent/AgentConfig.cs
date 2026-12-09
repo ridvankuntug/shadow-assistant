@@ -16,6 +16,8 @@ public sealed record AgentPaths(string DataRoot)
     public string AgentDir => Path.Combine(DataRoot, "agent");
     public string SettingsFile => Path.Combine(AgentDir, "agent.json");
     public string TokenFile => Path.Combine(AgentDir, "agent.token");
+    /// <summary>Written at start for the updater's health check (docs/13 §6.4, <see cref="AgentHealth"/>).</summary>
+    public string HealthFile => Path.Combine(AgentDir, "health.json");
     public string LogDir => Path.Combine(DataRoot, "logs");
 }
 

@@ -2182,3 +2182,24 @@ sha256sum -c SHA256SUMS
 ```
 
 Both must answer `Verified OK` and `shadow-pc-<X.Y>.<n>.zip: OK`.
+
+### Automatic updates (T12.5)
+
+`deploy/windows/update-pc.ps1` (packed into every release, installed as
+`releases\<version>\scripts\update-pc.ps1`) installs the newest
+`pc-v<X.Y>.<n>` of the installed `X.Y`, after verifying `SHA256SUMS.sig` with
+`%ProgramData%\ShadowAssistant\updater\pc-release.pub` (Administrators and
+SYSTEM only; never taken from a package) and the package's SHA-256. It switches
+`current`, waits up to 60 s for the service to write
+`%ProgramData%\ShadowAssistant\agent\health.json` with the new version, and
+rolls back otherwise (the version goes into `updater\failed`, event 1101).
+Modes, full behaviour and exit codes: `Get-Help .\update-pc.ps1 -Full`. Log:
+`%ProgramData%\ShadowAssistant\logs\updater.log`. The scheduled task and the
+first install come with T12.6 (`install-pc.ps1`).
+
+Tests (no admin rights, temporary folders and a fake service only):
+
+```powershell
+powershell -NoProfile -File .\test-pc-update.ps1
+pwsh -NoProfile -File .\test-pc-update.ps1
+```

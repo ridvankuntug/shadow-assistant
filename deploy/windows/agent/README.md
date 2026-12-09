@@ -68,6 +68,13 @@ token) and checks hello -> welcome, ping -> pong, `agent_bye`, a wrong token
   only hand the same failure to the SCM restart actions (5 s, 10 s, 60 s, then
   every 60 s for good) and fill the logs; a fixed file is picked up without a
   restart.
+- **health.json** (docs/13 6.4, T12.5). Once the configuration and the token
+  are usable (the pipe already runs), the service writes
+  `agent\health.json` = `{"version":"<version>","started":true,"time":"<UTC>"}`,
+  whether or not the Pi answers; the PC updater's health check waits for it.
+  Written in place with no sharing (the service may modify only this file in
+  `agent\`; `install-agent.ps1` creates it); a write that fails is logged and
+  never stops the service.
 - **Connection** (docs/13 1.3-1.4): `ws://<host>:<port>/agent`; `agent_hello`
   with `agentProtocol:1`, the token, the build version, `capabilities`
   (`power`, plus `desktop` while a tray is attached) and the current `state`

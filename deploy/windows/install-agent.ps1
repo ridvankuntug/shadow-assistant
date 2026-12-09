@@ -39,6 +39,7 @@
            ProgramData\ShadowAssistant\     Administrators, SYSTEM: full; service, Users: list this folder
              agent\                         Administrators, SYSTEM: full; service: read
              agent\agent.token              Administrators, SYSTEM: full; service: read
+             agent\health.json              Administrators, SYSTEM: full; service: modify
              logs\                          Administrators, SYSTEM: full; service: modify; Users: read
          Built-in groups are given by SID, so a localised Windows works the same.
       6. Write agent\agent.json ({"pi":{"host":...,"port":...}}) when -PiAddress is given.
@@ -51,7 +52,7 @@
       8. Register the event log source "ShadowAgent" (Application log).
       9. Start the service (not with -NoStart).
 
-    Not done here (later tasks): the updater task and health.json (6.4). The tray's
+    Not done here: the updater's scheduled task (install-pc.ps1, T12.6). The tray's
     sign-in task is install-core-task.ps1 (run it again after this script; by default
     it starts the tray installed here).
 
@@ -173,6 +174,7 @@ $agentDir = Join-Path $DataRoot 'agent'
 $logDir = Join-Path $DataRoot 'logs'
 $settingsFile = Join-Path $agentDir 'agent.json'
 $tokenPath = Join-Path $agentDir 'agent.token'
+$healthFile = Join-Path $agentDir 'health.json'
 $serviceSid = Get-ServiceSid $ServiceName
 # Whether step 2 copies files: a new version, or -Force over an installed one.
 $releaseExists = Test-Path -LiteralPath $release
@@ -311,7 +313,7 @@ try {
     # -------------------------------------------------------------- 5. folders and ACLs
     $full = @((New-AclGrant $AdminsSid FullControl), (New-AclGrant $SystemSid FullControl))
     $fileGrants = $full + @(New-AclGrant $serviceSid Read)
-    Set-FolderAcl $InstallRoot ($full + @((New-AclGrant $UsersSid ReadAndExecute), (New-AclGrant $serviceSid ReadAndExecute)))
+    Set-FolderAcl $InstallRoot (Get-InstallRootGrants $serviceSid)
     foreach ($dir in @($DataRoot, $agentDir, $logDir)) {
         if (-not (Test-Path -LiteralPath $dir) -and $PSCmdlet.ShouldProcess($dir, 'Create folder')) {
             New-Item -ItemType Directory -Path $dir | Out-Null
@@ -321,6 +323,15 @@ try {
     Set-FolderAcl $DataRoot ($full + @((New-AclGrant $serviceSid ReadAndExecute -ThisFolderOnly), (New-AclGrant $UsersSid ReadAndExecute -ThisFolderOnly)))
     Set-FolderAcl $agentDir ($full + @(New-AclGrant $serviceSid ReadAndExecute))
     Set-FolderAcl $logDir ($full + @((New-AclGrant $serviceSid Modify), (New-AclGrant $UsersSid ReadAndExecute)))
+
+    # health.json (docs/13 6.4 step 4): the service writes it in place at every start, for the
+    # updater's health check; it may modify this file only (it cannot create files in agent\).
+    $healthExists = Test-DataFile $healthFile
+    if (-not $healthExists -and $PSCmdlet.ShouldProcess($healthFile, 'Create (empty) for the service to write')) {
+        Write-FileAtomic $healthFile ([byte[]]@())
+        $healthExists = $true
+    }
+    if ($healthExists) { Set-FileAcl $healthFile ($full + @(New-AclGrant $serviceSid Modify)) }
 
     # -------------------------------------------------------------- 6. agent.json
     if ($PiAddress -and $PSCmdlet.ShouldProcess($settingsFile, "Write pi $PiAddress`:$PiPort")) {

@@ -1046,6 +1046,31 @@ the CI item above:
 - Release trigger as 6.1, plus the package script and the workflow; Markdown
   files under `deploy/windows/` do not trigger it.
 
+**Built (T12.5, 2026-12-09; not yet run on the PC).** `deploy/windows/update-pc.ps1`
+(the updater, a PowerShell script packed into every release rather than a
+separate executable), `deploy/windows/pc-release-common.ps1` (signature, checksum,
+unpack, release list; shared with the first install), `AgentHealth.cs` (the
+service writes `health.json`); user steps in docs/05 section 8 "Automatic
+updates". Where it differs from or adds to the updater item above:
+
+- `health.json` is created by the installer with service-modify rights on that
+  file only and written by the service in place (no temporary file and
+  rename: the service cannot create files in `agent\`, which holds the token).
+- The public key is read from `%ProgramData%\ShadowAssistant\updater\pc-release.pub`;
+  `updater\` (key, `failed`, `pending`, `disabled`, lock) is Administrators and
+  SYSTEM only and refused if its ACL differs or any entry is a link.
+- A `pending` file covers a run killed between stop and health check: the next
+  run finishes or repeats the rollback. Since the review: when the install
+  stops before the switch and the service cannot be started again, `pending`
+  stays (event 1102) so the next run retries the start.
+- Pruning keeps `current`, the previous release and the newest others up to
+  three; failed versions are pruned first; a folder a tray or the service still
+  runs from (process list and an exclusive-open check of the executables) is
+  kept, never stopped.
+- No update while the service is not running or does not report the installed
+  version (a bad setup is not mistaken for a bad release). A new `X.Y` is
+  installed by hand.
+
 **Plan tasks.** T12.1, T12.2, T12.3, T14.9, T16.6; new tasks for the PC release
 and updater (implementation map).
 

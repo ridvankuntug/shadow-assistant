@@ -155,6 +155,14 @@ function Get-AclMismatch($Acl, [object[]] $Grants) {
     return $null
 }
 
+# The 8.3 grants of the installation root (Program Files\ShadowAssistant), inherited by every
+# releases\<version>\ folder: install-agent.ps1 writes them, update-pc.ps1 checks them before a
+# new release goes in.
+function Get-InstallRootGrants([string] $ServiceSid) {
+    return @((New-AclGrant $AdminsSid FullControl), (New-AclGrant $SystemSid FullControl),
+        (New-AclGrant $UsersSid ReadAndExecute), (New-AclGrant $ServiceSid ReadAndExecute))
+}
+
 # Replaces owner and DACL of $Path with New-ExactAcl, then reads them back and stops the
 # install if anything else is there.
 function Set-ExactAcl {
