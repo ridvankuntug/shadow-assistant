@@ -20,6 +20,8 @@ import android.os.VibratorManager
 import android.provider.Settings
 import android.util.Log
 import android.view.View
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -27,6 +29,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.widget.Button
 import android.widget.TextView
+import androidx.annotation.RequiresApi
 import androidx.core.view.ViewCompat
 import androidx.core.view.isVisible
 import androidx.core.view.WindowInsetsCompat
@@ -190,7 +193,10 @@ class MainActivity : Activity() {
         }
 
         // The update screen (T64.6): drawn by the page; its state waits until the page has loaded.
-        update = UpdateController(this, main) { sendUpdateState() }
+        update = UpdateController(this, main) {
+            sendUpdateState()
+            syncBackCallback()
+        }
 
         configureWebView()
 
@@ -223,6 +229,7 @@ class MainActivity : Activity() {
             restored = saved != null,
             savedStatus = savedStatus != null,
             savedOpen = saved?.getBoolean(KEY_UPDATE_OPEN) == true,
+            fromHistory = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0,
             route = UpdateIntents.route(intent?.action, intent?.component?.className),
         )
         when (launch) {
@@ -258,6 +265,47 @@ class MainActivity : Activity() {
             outState.putParcelable(KEY_UPDATE_STATUS, status)
         } else if (update.view != UpdateView.Idle) {
             outState.putBoolean(KEY_UPDATE_OPEN, true)
+        }
+    }
+
+    /**
+     * Back closes the update screen while it can be closed ([UpdateFlow.backCloses]), as it closed
+     * the earlier UpdateActivity; otherwise Back keeps the default. Where the platform still calls
+     * this (below API 33, or 33+ without predictive Back) through here; with predictive Back
+     * (targetSdk 36+ on API 36+) through an [OnBackInvokedCallback] registered only while needed
+     * ([syncBackCallback]), so the default Back (and its animation) stays when the screen is closed.
+     */
+    // Lint: the gesture on API 36+ is handled by syncBackCallback's OnBackInvokedCallback; this
+    // covers only where the platform still calls it (no androidx.activity in this shell).
+    @SuppressLint("GestureBackNavigation")
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (UpdateFlow.backCloses(update.view)) {
+            update.cancel()
+        } else {
+            @Suppress("DEPRECATION")
+            super.onBackPressed()
+        }
+    }
+
+    /** The registered [OnBackInvokedCallback] (API 33+), or null; `Any?` so older APIs never load the class. */
+    private var backCallback: Any? = null
+
+    private fun syncBackCallback() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) syncBackCallback33()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun syncBackCallback33() {
+        val want = !destroyed && UpdateFlow.backCloses(update.view)
+        val registered = backCallback as OnBackInvokedCallback?
+        if (want && registered == null) {
+            val callback = OnBackInvokedCallback { if (UpdateFlow.backCloses(update.view)) update.cancel() }
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
+            backCallback = callback
+        } else if (!want && registered != null) {
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(registered)
+            backCallback = null
         }
     }
 
@@ -873,6 +921,7 @@ class MainActivity : Activity() {
         wakeScheduler.shutdown()
         wakeDialog.dismiss()
         update.release()
+        syncBackCallback()
         focus.releaseAll()
         webView.removeJavascriptInterface("ShadowAndroid")
         webView.destroy()

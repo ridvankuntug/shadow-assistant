@@ -74,6 +74,13 @@ object UpdateFlow {
         return UpdateView.Failed(error, if (canRetry) step else null)
     }
 
+    /**
+     * Back closes the update screen (as it closed the earlier UpdateActivity) exactly when
+     * [UpdateController.cancel] would: the screen is open and no step runs. Otherwise Back
+     * keeps its default behaviour.
+     */
+    fun backCloses(view: UpdateView): Boolean = view != UpdateView.Idle && !view.running
+
     /** A terminal install result (anything but PENDING_USER_ACTION). */
     fun installResult(status: Int): UpdateView = when (status) {
         PackageInstaller.STATUS_SUCCESS -> UpdateView.Done
@@ -170,11 +177,16 @@ object UpdateIntents {
      * What MainActivity's `onCreate` does about the update screen. [restored]: there is saved
      * state, so the launch intent was already handled by the instance before (a repeat must not
      * be classified again: it would start the confirmation twice or be dropped as stale).
+     * [fromHistory]: the launch intent has `FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`. With no task
+     * left, the alias's SHOW / STATUS intent became the task's root intent; Recents restarting the
+     * task without saved state (API 29/30 Back, package update, reboot) delivers it again, already
+     * handled: no new check, and no confirmation of a finished session.
      */
-    fun launch(restored: Boolean, savedStatus: Boolean, savedOpen: Boolean, route: Route): Launch = when {
+    fun launch(restored: Boolean, savedStatus: Boolean, savedOpen: Boolean, fromHistory: Boolean, route: Route): Launch = when {
         savedStatus -> Launch.REDRAW_STATUS
         savedOpen -> Launch.REOPEN
         restored -> Launch.NONE
+        fromHistory -> Launch.NONE
         route == Route.STATUS -> Launch.STATUS
         route == Route.SHOW -> Launch.SHOW
         else -> Launch.NONE

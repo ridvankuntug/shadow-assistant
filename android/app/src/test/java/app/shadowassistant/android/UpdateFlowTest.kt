@@ -47,18 +47,47 @@ class UpdateFlowTest {
 
     @Test
     fun `a cold start handles the launch request`() {
-        assertEquals(UpdateIntents.Launch.SHOW, UpdateIntents.launch(false, false, false, UpdateIntents.Route.SHOW))
-        assertEquals(UpdateIntents.Launch.STATUS, UpdateIntents.launch(false, false, false, UpdateIntents.Route.STATUS))
-        assertEquals(UpdateIntents.Launch.NONE, UpdateIntents.launch(false, false, false, UpdateIntents.Route.NONE))
+        assertEquals(UpdateIntents.Launch.SHOW, UpdateIntents.launch(false, false, false, false, UpdateIntents.Route.SHOW))
+        assertEquals(UpdateIntents.Launch.STATUS, UpdateIntents.launch(false, false, false, false, UpdateIntents.Route.STATUS))
+        assertEquals(UpdateIntents.Launch.NONE, UpdateIntents.launch(false, false, false, false, UpdateIntents.Route.NONE))
     }
 
     @Test
     fun `a recreated activity does not handle its launch intent again`() {
         // The first instance handled it; a repeat would start the confirmation twice or reopen a closed screen.
-        assertEquals(UpdateIntents.Launch.NONE, UpdateIntents.launch(true, false, false, UpdateIntents.Route.STATUS))
-        assertEquals(UpdateIntents.Launch.NONE, UpdateIntents.launch(true, false, false, UpdateIntents.Route.SHOW))
-        assertEquals(UpdateIntents.Launch.REDRAW_STATUS, UpdateIntents.launch(true, true, false, UpdateIntents.Route.NONE))
-        assertEquals(UpdateIntents.Launch.REOPEN, UpdateIntents.launch(true, false, true, UpdateIntents.Route.NONE))
+        assertEquals(UpdateIntents.Launch.NONE, UpdateIntents.launch(true, false, false, false, UpdateIntents.Route.STATUS))
+        assertEquals(UpdateIntents.Launch.NONE, UpdateIntents.launch(true, false, false, false, UpdateIntents.Route.SHOW))
+        assertEquals(UpdateIntents.Launch.REDRAW_STATUS, UpdateIntents.launch(true, true, false, false, UpdateIntents.Route.NONE))
+        assertEquals(UpdateIntents.Launch.REOPEN, UpdateIntents.launch(true, false, true, false, UpdateIntents.Route.NONE))
+    }
+
+    @Test
+    fun `a task restarted from Recents does not handle its root intent again`() {
+        // The alias's intent became the task's root; Recents delivers it again without saved state.
+        assertEquals(UpdateIntents.Launch.NONE, UpdateIntents.launch(false, false, false, true, UpdateIntents.Route.SHOW))
+        assertEquals(UpdateIntents.Launch.NONE, UpdateIntents.launch(false, false, false, true, UpdateIntents.Route.STATUS))
+        // Saved state still wins (it says what the screen was, not the intent).
+        assertEquals(UpdateIntents.Launch.REDRAW_STATUS, UpdateIntents.launch(true, true, false, true, UpdateIntents.Route.STATUS))
+        assertEquals(UpdateIntents.Launch.REOPEN, UpdateIntents.launch(true, false, true, true, UpdateIntents.Route.SHOW))
+    }
+
+    @Test
+    fun `back closes the screen only when it can be closed`() {
+        assertFalse(UpdateFlow.backCloses(UpdateView.Idle))
+        assertFalse(UpdateFlow.backCloses(UpdateView.Checking))
+        assertFalse(UpdateFlow.backCloses(UpdateView.Downloading(40)))
+        assertFalse(UpdateFlow.backCloses(UpdateView.Installing))
+        listOf(
+            UpdateView.UpToDate("1.0"),
+            UpdateView.Available("1.1", "1.0"),
+            UpdateView.NeedInstallAccess,
+            UpdateView.NeedInstallAccessManual,
+            UpdateView.Waiting,
+            UpdateView.Done,
+            UpdateView.Aborted,
+            UpdateView.Busy,
+            UpdateView.Failed(UpdateError.NETWORK, UpdateRetry.CHECK),
+        ).forEach { assertTrue(it.toString(), UpdateFlow.backCloses(it)) }
     }
 
     // --- install results --------------------------------------------------------------------
