@@ -73,3 +73,8 @@ captures/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Signing keys (the PC release key lives outside the repo; only pc-release.pub is committed)
+*.key
+*.pem
+*.p12
