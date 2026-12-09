@@ -111,7 +111,8 @@ class MainActivity : Activity() {
     @Volatile
     private var trustedPage = false
     private var destroyed = false
-    private var pageLoaded = false
+    /** The current load's page can draw (no main frame error, [PageLoad]). */
+    private val pageLoad = PageLoad()
     private var shownError: ErrorKind? = null
 
     /** What the current page load was given: the Core address it reads and its policy. */
@@ -286,6 +287,7 @@ class MainActivity : Activity() {
 
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 trustedPage = UiOrigin.isTrustedUrl(url)
+                pageLoad.started()
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
@@ -293,17 +295,22 @@ class MainActivity : Activity() {
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
-                if (!UiOrigin.isTrustedUrl(url)) return
-                pageLoaded = true
-                checkCore()
+                // After a main frame error the native panel stays (no page to draw the Core screens).
+                if (pageLoad.finished(UiOrigin.isTrustedUrl(url))) checkCore()
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceErrorCompat) {
-                if (request.isForMainFrame) showError(ErrorKind.LOAD_FAILED)
+                if (request.isForMainFrame) {
+                    pageLoad.mainFrameFailed()
+                    showError(ErrorKind.LOAD_FAILED)
+                }
             }
 
             override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
-                if (request.isForMainFrame) showError(ErrorKind.MISSING_UI)
+                if (request.isForMainFrame) {
+                    pageLoad.mainFrameFailed()
+                    showError(ErrorKind.MISSING_UI)
+                }
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -386,11 +393,11 @@ class MainActivity : Activity() {
     private fun loadUi() {
         // A wake started from the page keeps its panel: the new page reports the PC state again.
         if (shownError != ErrorKind.WAKE) hideError()
+        pageLoad.started()
         if (!uiBundlePresent()) {
             showError(ErrorKind.MISSING_UI)
             return
         }
-        pageLoaded = false
         val policy = currentPolicy()
         loadedPolicy = policy
         loadedCoreUrl = storage.get(BridgeStorage.CORE_URL_KEY)
@@ -421,7 +428,7 @@ class MainActivity : Activity() {
      * T64.6). The decision stays here: [CoreProbe], the cleartext gate and the permission.
      */
     private fun checkCore() {
-        if (!pageLoaded || destroyed) return
+        if (!pageLoad.loaded || destroyed) return
         if (uiDeferred) {
             // No probe without the permission (a home address would fail anyway); the page
             // explains the permission once the request was answered, and says nothing before.

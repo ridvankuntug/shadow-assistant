@@ -1,4 +1,4 @@
-import type { ShellCoreStatus } from "../platform/types.ts";
+import type { CoreCheck, ShellCoreStatus } from "../platform/types.ts";
 import {
   CORE_ADDRESSES_LABEL,
   CORE_CHANGE_ADDRESS_LABEL,
@@ -66,4 +66,18 @@ export function coreScreenView(status: ShellCoreStatus, opts: { canOpenAddresses
       // Not the Core's fault: Android blocks LAN connections until the user allows "Yerel ağ".
       return { title: LOCAL_NETWORK_TITLE, text: LOCAL_NETWORK_TEXT, actions: actions(["retry", "settings"]) };
   }
+}
+
+/**
+ * Follows the shell's check from a component: subscribes, then reads the current status once
+ * more, so a status sent between the first render's read and the subscription is not lost.
+ * Returns the unsubscribe function.
+ */
+export function watchCoreCheck(
+  check: Pick<CoreCheck, "current" | "onChange">,
+  listener: (status: ShellCoreStatus) => void,
+): () => void {
+  const off = check.onChange(listener);
+  listener(check.current());
+  return off;
 }

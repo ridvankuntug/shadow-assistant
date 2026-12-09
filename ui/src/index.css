@@ -817,6 +817,17 @@ input {
   text-align: center;
 }
 /* The shell's Core screen (T64.6, ui/CoreScreen.tsx): theme.css values only. */
+/* The page under it stays mounted (App.tsx) without a box of its own. */
+.core-screen-under {
+  display: contents;
+}
+/* Over the page and its drawers (z-index 60), like the native panel over the WebView. */
+.core-screen-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: var(--bg);
+}
 .core-screen {
   text-align: center;
   min-width: 0;

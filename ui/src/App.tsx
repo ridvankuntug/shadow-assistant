@@ -7,6 +7,7 @@ import {
   useState,
   useSyncExternalStore,
   type CSSProperties,
+  type ReactNode,
 } from "react";
 import {
   canPreviewVoice,
@@ -42,8 +43,8 @@ import { Band } from "./ui/Band.tsx";
 import { ConfirmCard } from "./ui/ConfirmCard.tsx";
 import { Composer } from "./ui/Composer.tsx";
 import { ConnectScreen } from "./ui/ConnectScreen.tsx";
-import { CoreScreen } from "./ui/CoreScreen.tsx";
-import { coreScreenView, type CoreScreenAction } from "./ui/coreScreen.ts";
+import { CoreScreenHost } from "./ui/CoreScreen.tsx";
+import { coreScreenView, watchCoreCheck, type CoreScreenAction } from "./ui/coreScreen.ts";
 import { defaultCoreUrl, trayCoreUrl } from "./ui/coreAddress.ts";
 import { Conversation } from "./ui/Conversation.tsx";
 import { DevPanel } from "./ui/DevPanel.tsx";
@@ -345,7 +346,8 @@ export default function App({ adapter, controller }: Props) {
   // also a repeat, which brings a screen closed with "Adresi değiştir" back (as the native panel did).
   const coreCheck = adapter.app?.coreCheck;
   const [shellCore, setShellCore] = useState(() => coreCheck?.current() ?? null);
-  useEffect(() => coreCheck?.onChange(setShellCore), [coreCheck]);
+  // Subscribes, then reads again: a status sent before the subscription is not lost.
+  useEffect(() => (coreCheck ? watchCoreCheck(coreCheck, setShellCore) : undefined), [coreCheck]);
   const coreView = shellCore && coreScreenView(shellCore, { canOpenAddresses: onOpenAddresses !== undefined });
   const onCoreAction = (id: CoreScreenAction) => {
     if (!coreCheck) return;
@@ -391,11 +393,16 @@ export default function App({ adapter, controller }: Props) {
   }, [connMessageTitle, connMessageText]);
   useEffect(() => () => hideMessage(CONNECTION_MESSAGE), []);
 
-  // Over everything, the connection screen too: the native panel covered the whole page.
-  if (coreView) return <CoreScreen view={coreView} onAction={onCoreAction} />;
+  // Over everything, the connection screen too, as the native panel covered the whole page; the
+  // page stays mounted underneath (CoreScreenHost), so the connection form keeps what was typed.
+  const withCoreScreen = (page: ReactNode) => (
+    <CoreScreenHost view={coreView} onAction={onCoreAction}>
+      {page}
+    </CoreScreenHost>
+  );
 
   if (connectScreen) {
-    return (
+    return withCoreScreen(
       <ConnectScreen
         initialUrl={coreUrl}
         initialToken={token}
@@ -404,7 +411,7 @@ export default function App({ adapter, controller }: Props) {
         onSubmit={saveConnection}
         onCancel={coreUrl && token && !unauthorized ? () => setPanel("none") : undefined}
         onOpenAddresses={onOpenAddresses}
-      />
+      />,
     );
   }
 
@@ -424,7 +431,7 @@ export default function App({ adapter, controller }: Props) {
       (pcUnseen > 0 ? 1 : 0) >=
     CROWDED_FROM;
 
-  return (
+  return withCoreScreen(
     <div className={`app phase-${phase}`} style={{ "--accent": accent } as CSSProperties}>
       <header
         ref={setTopbarEl}
@@ -701,6 +708,6 @@ export default function App({ adapter, controller }: Props) {
           onClose={closePanel}
         />
       )}
-    </div>
+    </div>,
   );
 }

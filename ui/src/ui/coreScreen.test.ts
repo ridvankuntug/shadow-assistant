@@ -6,9 +6,11 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { createAndroidAdapter, parseCoreStatus, type ShadowAndroidBridge } from "../platform/android.ts";
+import type { ShellCoreStatus } from "../platform/types.ts";
 import { createWebAdapter } from "../platform/web.ts";
-import { CoreScreen } from "./CoreScreen.tsx";
-import { coreScreenView } from "./coreScreen.ts";
+import { ConnectScreen } from "./ConnectScreen.tsx";
+import { CoreScreen, CoreScreenHost } from "./CoreScreen.tsx";
+import { coreScreenView, watchCoreCheck } from "./coreScreen.ts";
 
 const ids = (v: ReturnType<typeof coreScreenView>) => v?.actions.map((a) => a.id);
 
@@ -144,5 +146,55 @@ describe("coreCheck: only in the Android shell that offers it", () => {
     expect(retryConnection).toHaveBeenCalledWith();
     expect(openAppSettings).toHaveBeenCalledWith();
     expect(wakeCore).toHaveBeenCalledWith();
+  });
+});
+
+describe("watchCoreCheck", () => {
+  it("reads the status again after subscribing: one sent before the subscription is not lost", () => {
+    let status: ShellCoreStatus = { state: "ok" };
+    const listeners: ((s: ShellCoreStatus) => void)[] = [];
+    const check = {
+      current: () => status,
+      onChange: (l: (s: ShellCoreStatus) => void) => {
+        listeners.push(l);
+        return () => listeners.splice(listeners.indexOf(l), 1);
+      },
+    };
+    // The first render read "ok"; the shell sent "unreachable" before the effect subscribed.
+    status = { state: "unreachable", address: "h:1" };
+    const seen: ShellCoreStatus[] = [];
+    const off = watchCoreCheck(check, (s) => seen.push(s));
+    expect(seen).toEqual([{ state: "unreachable", address: "h:1" }]);
+    // Later statuses still arrive, until unsubscribed.
+    listeners.forEach((l) => l({ state: "localNetwork" }));
+    expect(seen).toHaveLength(2);
+    off();
+    expect(listeners).toHaveLength(0);
+  });
+});
+
+describe("CoreScreenHost", () => {
+  const render = (status: ShellCoreStatus) =>
+    renderToStaticMarkup(
+      createElement(
+        CoreScreenHost,
+        { view: coreScreenView(status, { canOpenAddresses: false }), onAction: () => {} },
+        createElement(ConnectScreen, { initialUrl: "", initialToken: "", onSubmit: () => {} }),
+      ),
+    );
+
+  it("draws the screen over the connection form, which stays mounted (inert) so its draft is kept", () => {
+    const html = render({ state: "unreachable", address: "h:1" });
+    expect(html.startsWith('<div class="core-screen-under" inert=""><main class="connect"><form class="connect-card"')).toBe(
+      true,
+    );
+    expect(html.indexOf('class="connect core-screen-overlay"')).toBeGreaterThan(html.indexOf("</form>"));
+    expect(html).toContain("Çekirdeğe ulaşılamıyor</h1>");
+  });
+
+  it("without a screen the same wrapper holds the form, not inert, and there is no overlay", () => {
+    const html = render({ state: "ok" });
+    expect(html.startsWith('<div class="core-screen-under"><main class="connect"><form class="connect-card"')).toBe(true);
+    expect(html).not.toContain("core-screen-overlay");
   });
 });
