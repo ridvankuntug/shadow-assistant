@@ -23,7 +23,7 @@
     <string name="error_cleartext_message">%1$s adresine şifresiz (ws://) bağlanılamaz: şifresiz bağlantı yalnız ev ağındaki bir IPv4 adresine (10.x.x.x, 172.16–31.x.x, 192.168.x.x) izinli. Adresi değiştir ya da wss:// kullan.</string>
 
     <string name="error_local_network_title">Yerel ağ izni gerekli</string>
-    <string name="error_local_network_message">Çekirdeğe Tailscale ağındaki adres üzerinden bağlanılıyor; Android bu adrese bağlanmak için \"Yerel ağ\" izni istiyor. İzin verilmeden çekirdeğe bağlanılamaz. Tekrar dene ile izni yeniden iste ya da Ayarları aç → İzinler bölümünden \"Yerel ağ\" iznini aç.</string>
+    <string name="error_local_network_message">Evdeyken çekirdeğe ve uyandırma cihazına ev ağındaki adresleri üzerinden bağlanılıyor; Android bunun için \"Yerel ağ\" izni istiyor. İzin verilmeden çekirdeğe bağlanılamaz. Tekrar dene ile izni yeniden iste ya da Ayarları aç → İzinler bölümünden \"Yerel ağ\" iznini aç.</string>
 
     <!-- Waking the PC from the Core error panel (docs/12 D2). -->
     <string name="wake_button">Bilgisayarı uyandır</string>
