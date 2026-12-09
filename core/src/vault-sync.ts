@@ -116,6 +116,11 @@ const ENV_KEEP = [
   "ProgramFiles",
 ];
 
+/** process.env with CREDENTIALS_DIRECTORY put back for the sync's own processes only. */
+export function vaultBaseEnv(base: NodeJS.ProcessEnv, credentialsDir: string | undefined): NodeJS.ProcessEnv {
+  return credentialsDir ? { ...base, CREDENTIALS_DIRECTORY: credentialsDir } : base;
+}
+
 /** The environment of every git (and push guard) process of the sync. */
 export function gitEnv(base: NodeJS.ProcessEnv, lazyFetch: boolean, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
@@ -742,6 +747,12 @@ export interface VaultSetupOptions {
   role: "prod" | "dev";
   notifications?: SyncNotificationPort;
   logger: Logger;
+  /**
+   * $CREDENTIALS_DIRECTORY as systemd set it. index.ts removes it from
+   * process.env at start, so the git and guard processes get it from here
+   * (vault-ssh reads the deploy key from it).
+   */
+  credentialsDir?: string;
   /** Test seams. */
   git?: GitRun;
   guard?: GuardRun;
@@ -766,14 +777,15 @@ export async function setupVault(o: VaultSetupOptions): Promise<VaultSetup> {
   if (o.vaultDir === undefined || area === undefined || segments === null) {
     return off("needs SHADOW_VAULT_DIR and a plain relative SHADOW_ASSISTANT_DIR", true);
   }
-  const git = o.git ?? nodeGit(o.vaultDir);
+  const base = vaultBaseEnv(process.env, o.credentialsDir);
+  const git = o.git ?? nodeGit(o.vaultDir, base);
   const clone = await checkClone(o.vaultDir, segments.join("/"), git);
   if (!clone.ok) return off(clone.reason, true);
   const sync = new VaultSync({
     vaultDir: o.vaultDir,
     area,
     git,
-    guard: o.guard ?? nodeGuard(o.vaultDir, [o.sync.guard]),
+    guard: o.guard ?? nodeGuard(o.vaultDir, [o.sync.guard], base),
     ...(o.notifications ? { notifications: o.notifications } : {}),
     logger: o.logger,
     intervalMs: o.sync.intervalMs,

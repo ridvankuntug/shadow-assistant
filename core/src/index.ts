@@ -195,6 +195,7 @@ export async function main(): Promise<void> {
     vaultDir: cfg.vaultDir,
     companion: env.SHADOW_ASSISTANT_DIR,
     role: cfg.role,
+    ...(creds.dir ? { credentialsDir: creds.dir } : {}),
     notifications: {
       raise: (input) => notificationCenter.raise(input),
       resolve: (source, key) => notificationCenter.resolve(source, key),

@@ -28,6 +28,8 @@ import {
   parseRaw,
   setupVault,
   sidecarName,
+  gitEnv,
+  vaultBaseEnv,
   type GuardRun,
   type SyncNotificationPort,
 } from "../src/vault-sync.js";
@@ -697,4 +699,13 @@ test("edge: a second cycle with nothing to do is a no-op (no new commit, no push
   const r = await h.sync.sync();
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(git(w.bare, "rev-parse", "main").trim(), before);
+});
+
+test("vaultBaseEnv: the sync's git gets CREDENTIALS_DIRECTORY back after index.ts removed it", () => {
+  const base: NodeJS.ProcessEnv = { PATH: "/usr/bin", HA_CORE_TOKEN: "x" };
+  const withDir = gitEnv(vaultBaseEnv(base, "/run/credentials/shadow-core.service"), false);
+  assert.equal(withDir.CREDENTIALS_DIRECTORY, "/run/credentials/shadow-core.service");
+  assert.equal(withDir.HA_CORE_TOKEN, undefined);
+  assert.equal(base.CREDENTIALS_DIRECTORY, undefined, "process.env itself is not changed");
+  assert.equal(gitEnv(vaultBaseEnv(base, undefined), false).CREDENTIALS_DIRECTORY, undefined);
 });
