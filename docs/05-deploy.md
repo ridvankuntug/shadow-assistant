@@ -1574,8 +1574,9 @@ the Pi Core while port 443 still points to the PC Core. Placeholder port
 `<test-port>` (T22.1 used a free port above 10000):
 
 ```sh
-tailscale serve status --json > ~/shadow-serve-backup/serve-status-before-<stamp>.json   # backup first
-sudo tailscale serve --bg --https=<test-port> http://127.0.0.1:8700
+mkdir -p -m 700 ~/shadow-serve-backup &&
+  tailscale serve status --json > ~/shadow-serve-backup/serve-status-before-<stamp>.json &&
+  sudo tailscale serve --bg --https=<test-port> http://127.0.0.1:8700     # only after the backup
 tailscale serve status        # 443 and 8443 unchanged, one new entry
 curl -i https://<box>.<tailnet>.ts.net:<test-port>/health
 # 200 {"status":"ok","service":"core",...}
@@ -1583,7 +1584,11 @@ curl -i https://<box>.<tailnet>.ts.net:<test-port>/health
 
 In the phone this can be tried as the away address
 `wss://<box>.<tailnet>.ts.net:<test-port>/ws` (connect screen; the app
-accepts any port with `wss://`). Put the production away address back
+accepts any port with `wss://`). Try it on mobile data with Tailscale (or
+with the Core home address cleared in **Adresler**): the app asks the home
+address first, so on the home Wi-Fi it would still use the PC Core. The Pi
+Core shows the "prova" band while `CORE_REHEARSAL=1`, which tells the two
+apart. Put the production away address (and the home address) back
 afterwards. Remove the test entry with
 `sudo tailscale serve --https=<test-port> off` (at the latest in T23.2 step 5).
 
@@ -1601,8 +1606,11 @@ Core stopped, data copied, Pi Core started without the rehearsal flag):
 
    ```sh
    curl -s http://127.0.0.1:8700/health     # 200, "service":"core"
-   tailscale serve status --json > ~/shadow-serve-backup/serve-status-before-T23.2.json
+   mkdir -p -m 700 ~/shadow-serve-backup &&
+     tailscale serve status --json > ~/shadow-serve-backup/serve-status-before-T23.2.json
    ```
+
+   Go on only when the backup was written.
 
 2. **[USER ACTION]** Point port 443 at the Pi Core (one command; it replaces
    the PC target of that port only, 8443 stays):
@@ -1641,8 +1649,13 @@ Core stopped, data copied, Pi Core started without the rehearsal flag):
    phone reach TCP 8700 (section 5, step 2 and "Home addresses" step 2) is no
    longer needed for the phone once the PC Core is removed (T23.2).
 
-Back (only before the PC Core is removed, R8): `sudo tailscale serve --bg
---https=443 http://<pc-lan-ip>:8700` and the old home address in the phone.
+The move is one way (plan R8): once the Pi Core runs without the rehearsal
+flag it writes the live data, and nothing copies that back to the PC. Turning
+`serve` back to the PC (`sudo tailscale serve --bg --https=443
+http://<pc-lan-ip>:8700`) and the old home address in the phone is therefore
+only an emergency path while the PC Core still exists: the PC Core has to be
+started again first (otherwise `serve` answers `502`), and everything the Pi
+Core wrote since step 4 stays on the Pi only.
 
 ### Vault clone (T18.1)
 
