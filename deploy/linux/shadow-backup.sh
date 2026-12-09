@@ -125,6 +125,7 @@ resolve_data_dir() {
 }
 
 resolve_dirs() {
+  [[ -z "$RUNTIME" ]] || return 0   # once per process (restore calls it twice)
   STATE="${STATE_DIRECTORY:-}"
   # One StateDirectory= in the unit; take the first if more.
   STATE="${STATE%%:*}"

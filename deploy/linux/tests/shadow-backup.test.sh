@@ -163,6 +163,7 @@ runb --instance restore/test
 check '[[ $RC -eq 0 ]] && has "RESTORE TEST: PASS"' "--instance restore/test works"
 runb --instance "restore-test:$NAME"
 check '[[ $RC -eq 0 ]] && has "RESTORE TEST: PASS ($NAME)"' "--instance restore-test:<archive> works"
+check '[[ -z "$(ls -A "$RUNTIME")" ]]' "no temporary folder left behind"
 
 # --- 8. the drill fails on a damaged remote copy, and on a local copy that differs
 scenario "restore test detects damage"
