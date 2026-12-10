@@ -770,3 +770,28 @@ The open tasks carry their v0.2 plan number: T17.3 → T16, T17.4–T17.11 → T
   cancel is not logged as `declined` (the gate's deny reason is `cancelled`). Not done here: switch changes in the same file (`kind:"switch"`),
   `ambiguous` (T31), Turkish confirm texts naming the target for power (T34).
   Protocol unchanged (docs/02 not touched).
+- 2026-12-10: T17.6 / v0.2 T32, sites and searches. Core `core/src/pc/sites.ts`:
+  three `PcToolSpec`s on the T30 flow, all `write` and window-opening (D8):
+  `pc_open_site` (`site`), `pc_web_search` (`query`), `pc_youtube` (`query`,
+  `service` `youtube`|`youtube_music`), the D2 names and the existing
+  `pc_request` shapes (`target` = host or query, `params.service`), so the
+  service's §8.5 checks and docs/13 are unchanged. Sites: alias catalogue
+  (committed public hosts, no DNS), otherwise a plain host parsed as a browser
+  would (numeric hosts are IP literals); refused as D5 lists, plus `.localhost`,
+  `.localdomain`, `.arpa`, `.home`, `.corp`; one DNS lookup (2 s, injected in
+  tests) before the row: no answer → "bulamadım", no row; any private /
+  loopback / link-local / CGNAT / multicast / reserved / IPv4-mapped address →
+  refused. Row = host without `www.`; the tray opens the host as given
+  (`www.` kept). IDN label "bücher.de (xn--bcher-kva.de)". At most 3 new rows
+  per turn over **all** PC tools (`MAX_NEW_PC_ROWS_PER_TURN` in `tools.ts`);
+  further refusals of the turn add nothing. Searches: `SEARCH_SERVICES` (Core)
+  and `PcSites.SearchTemplates` (tray) carry the same `enabled` flags; web and
+  YouTube are enabled, **YouTube Music is disabled** (D6 "Verify"): the Core
+  answers "bu hizmetin arama adresi henüz doğrulanmadı", no row, nothing sent.
+  T35 adds Prime Video / HBO Max / Anizium there, disabled. The query is only
+  in `pc_request.target`: not in the action log, the Core log, the row or the
+  tray log. Tray (`ShadowTray/PcSites.cs`, `PcRequestExecutor`): re-checks the
+  host (LDH labels, no IP / localhost / private suffix / port / path), builds
+  `https://<host>/` or template + `Uri.EscapeDataString(query)`, `locked` while
+  the session is locked, opens through `ShellLauncher` on the UI thread
+  (fallback: start from the tray).

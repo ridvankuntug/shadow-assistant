@@ -90,19 +90,25 @@ async function allow(s: Setup, tool: string, action: string): Promise<void> {
 
 // ------------------------------------------------------------------ catalogue and levels
 
-test("the tools are the four actions the PC runs today, in step with tool-availability.ts", () => {
+test("the tools are the actions the PC runs today (T62.1 lock + power, T32 sites + searches), in step with tool-availability.ts", () => {
   assert.deepEqual(
     PC_TOOL_SPECS.map((s) => s.name),
-    ["pc_lock", "pc_sleep", "pc_shutdown", "pc_restart"],
+    ["pc_lock", "pc_sleep", "pc_shutdown", "pc_restart", "pc_open_site", "pc_web_search", "pc_youtube"],
   );
   assert.deepEqual(
     PC_TOOL_SPECS.filter((s) => s.level === "confirm").map((s) => s.name).sort(),
     [...PC_POWER_TOOLS].sort(),
   );
-  assert.equal(PC_TOOL_SPECS.find((s) => s.level === "write")?.name, PC_LOCK_TOOL);
+  assert.deepEqual(
+    PC_TOOL_SPECS.filter((s) => s.level === "write").map((s) => s.name),
+    [PC_LOCK_TOOL, "pc_open_site", "pc_web_search", "pc_youtube"],
+  );
+  const actions: Record<string, string> = { pc_web_search: "web_search", pc_youtube: "media_search" };
   for (const s of PC_TOOL_SPECS) {
     assert.match(s.description, /Home Assistant'taki 'Bilgisayar'/, `${s.name} tells the model not to use the HA device`);
-    assert.equal(s.action, s.name.slice(3), "the row action is the tool name without pc_");
+    assert.equal(s.action, actions[s.name] ?? s.name.slice(3), "the row action (docs/11 D2)");
+    // docs/11 D8: exactly the window-opening tools are refused while locked.
+    assert.equal(s.opensWindow === true, ["pc_open_site", "pc_web_search", "pc_youtube"].includes(s.name), s.name);
   }
 });
 
@@ -110,6 +116,7 @@ test("levels are fixed in code: lock write, power confirm, an unknown shadow-pc 
   const policy = new PermissionPolicy([pcServiceDef()]);
   const level = (t: string) => policy.levelFor(`mcp__${PC_SERVICE}__${t}`).level;
   assert.equal(level("pc_lock"), "write");
+  for (const t of ["pc_open_site", "pc_web_search", "pc_youtube"]) assert.equal(level(t), "write", t);
   for (const t of ["pc_sleep", "pc_shutdown", "pc_restart"]) assert.equal(level(t), "confirm", t);
   assert.equal(level("pc_open_app"), "confirm");
 });

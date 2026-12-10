@@ -3,10 +3,11 @@
  * docs/13 §1.7, §2.2).
  *
  * Only the actions the PC side runs today get a tool: the three power actions
- * (run by the Windows service, also without a signed-in user) and `pc_lock`
- * (run by the tray; without one the service answers itself). Every other docs/11
- * D2 action is answered `unsupported` by the tray until Group F (T30-T37), so it
- * has no tool here: the model cannot offer what the PC cannot do.
+ * (run by the Windows service, also without a signed-in user), `pc_lock`
+ * (run by the tray; without one the service answers itself) and the site /
+ * search tools of `sites.ts` (T32; run by the tray). Every other docs/11 D2
+ * action is answered `unsupported` by the tray until its Group F task, so it has
+ * no tool here: the model cannot offer what the PC cannot do.
  *
  * | Tool          | Level (code, not services.yaml) | Permission row (docs/11 D3) |
  * |---------------|---------------------------------|-----------------------------|
@@ -14,6 +15,7 @@
  * | `pc_sleep`    | confirm (Q1: asks every time)   | `sleep · system:sleep`      |
  * | `pc_shutdown` | confirm                         | `shutdown · system:shutdown`|
  * | `pc_restart`  | confirm                         | `restart · system:restart`  |
+ * | `pc_open_site`, `pc_web_search`, `pc_youtube` | write | `sites.ts` (T32) |
  *
  * One call (docs/11 D4, adapted to v0.2: the agent channel instead of `/pc`; T30):
  * 1. Gateway: arguments, then the PC state (`tool-availability.ts`, T13.2:
@@ -29,6 +31,8 @@
  *       Lock and power never open a window, so they run while locked.
  *    c. the permission row. Missing or off: `recordRefusal()` (the row is
  *       created **off**, or its counter bumped), "bu komut izinli değil"
+ *       (at most MAX_NEW_PC_ROWS_PER_TURN rows are created per turn, docs/11
+ *       D5 "Abuse limits" / D9: further refusals of that turn add nothing),
  *       (decision 2: a refusal is terminal; a "shall I?" card would let a voice
  *       "evet" bypass the switch). Store unavailable: refused, nothing written.
  *    Then a plan for the gate: the confirmation text (if any) and the resolved
@@ -61,6 +65,7 @@ import type { PcSnapshot } from "../pc-state.js";
 import type { ServiceDef } from "../services.js";
 import type { PcActionConfirm, PcActionDecision, PcActionSink } from "./action-log.js";
 import type { PcAction, PcPermissionView, PcTargetRef } from "./permissions.js";
+import { siteToolSpecs, type SiteResolveOptions } from "./sites.js";
 import { PC_LOCK_TOOL, PC_POWER_TOOLS, PC_SERVICE, PC_TOOL_MESSAGES } from "./tool-availability.js";
 
 /** What the tools need of the agent channel (`AgentChannel.request`). */
@@ -85,7 +90,17 @@ export interface PcToolsOptions {
   actions?: PcActionSink;
   /** One short Core-log line per call: tool, decision, code. Never arguments or texts. */
   log?: (level: "info" | "warn", msg: string) => void;
+  /** The DNS lookup of the site tool (tests); absent = the system resolver. */
+  sites?: SiteResolveOptions;
 }
+
+/**
+ * docs/11 D5 "Abuse limits" (threat model D9): a refusal creates at most this many new rows per
+ * turn, over all PC tools; further refusals of that turn are still refused but add nothing.
+ */
+export const MAX_NEW_PC_ROWS_PER_TURN = 3;
+/** Turns whose new-row count is remembered (oldest dropped first). */
+const MAX_TRACKED_TURNS = 256;
 
 /**
  * The target of one call, from a spec's `resolve` hook (docs/11 D4/D5): the
@@ -136,7 +151,7 @@ const NOT_HA =
 
 const POWER_NOTE = "Sistem önce kullanıcıdan onay alır. Shadow çalışmaya devam eder; yalnız bilgisayar kapanır.";
 
-export const PC_TOOL_SPECS: readonly PcToolSpec[] = [
+const SYSTEM_TOOL_SPECS: readonly PcToolSpec[] = [
   {
     name: "pc_lock",
     action: "lock",
@@ -180,6 +195,13 @@ export const PC_TOOL_SPECS: readonly PcToolSpec[] = [
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
   },
 ];
+
+/** Every `shadow-pc` tool; `sites` injects the site tool's DNS lookup (tests). */
+export function pcToolSpecs(sites?: SiteResolveOptions): PcToolSpec[] {
+  return [...SYSTEM_TOOL_SPECS, ...siteToolSpecs(sites)];
+}
+
+export const PC_TOOL_SPECS: readonly PcToolSpec[] = pcToolSpecs();
 
 /** Appended to every refusal and failure so the model does not reach for the HA device instead. */
 const NO_FALLBACK = "Tell the user exactly this; do not retry and do not use a Home Assistant device or another tool instead.";
@@ -254,9 +276,33 @@ export function pcResponseText(spec: PcToolSpec, r: PcResponse): { text: string;
 }
 
 /** The `shadow-pc` tools of the table above. */
-export function pcTools(o: PcToolsOptions, specs: readonly PcToolSpec[] = PC_TOOL_SPECS): LocalTool[] {
+export function pcTools(o: PcToolsOptions, specs: readonly PcToolSpec[] = o.sites ? pcToolSpecs(o.sites) : PC_TOOL_SPECS): LocalTool[] {
   const log = (level: "info" | "warn", msg: string) => o.log?.(level, `[shadow-core] pc tool ${msg}`);
   const desktop = () => o.state?.().pc ?? null;
+  // New rows per turn (MAX_NEW_PC_ROWS_PER_TURN), shared by every tool of this service.
+  const newRows = new Map<string, number>();
+  // Every call through the Core's gate carries its turn (Session.gate sets `origin.turnId`); a call
+  // without one (a direct handler call in tests) has no turn to count against and is not limited.
+  const turnKey = (ctx: LocalCallContext) => (ctx.origin.turnId !== undefined ? `${ctx.origin.sessionId ?? ""}|${ctx.origin.turnId}` : undefined);
+  /** Reserves one new row for the call's turn; false at the limit. */
+  const reserveNewRow = (key: string | undefined): boolean => {
+    if (key === undefined) return true;
+    const n = newRows.get(key) ?? 0;
+    if (n >= MAX_NEW_PC_ROWS_PER_TURN) return false;
+    newRows.delete(key); // re-insert: the most recent turn last
+    newRows.set(key, n + 1);
+    while (newRows.size > MAX_TRACKED_TURNS) {
+      const oldest = newRows.keys().next().value;
+      if (oldest === undefined) break;
+      newRows.delete(oldest);
+    }
+    return true;
+  };
+  const releaseNewRow = (key: string | undefined) => {
+    if (key === undefined) return;
+    const n = newRows.get(key);
+    if (n !== undefined) newRows.set(key, Math.max(0, n - 1));
+  };
   return specs.map((spec): LocalTool => {
     const power = PC_POWER_TOOLS.includes(spec.name);
     /** One action-log line (docs/11 D9). Never throws; the sink warns on its own failures. */
@@ -303,7 +349,15 @@ export function pcTools(o: PcToolsOptions, specs: readonly PcToolSpec[] = PC_TOO
         void record(ctx, "not_allowed", ref, confirm, row.rowId);
         return { text: PC_TOOLS_TEXT.notAllowed(false), isError: true };
       }
+      // A new row counts against the turn's limit (reserved before the write, so parallel calls cannot pass it).
+      const key = turnKey(ctx);
+      if (row.state === "missing" && !reserveNewRow(key)) {
+        log("info", `${spec.name}: not allowed (no row; ${MAX_NEW_PC_ROWS_PER_TURN} new rows this turn already, none added)`);
+        void record(ctx, "not_allowed", ref, null, null);
+        return { text: PC_TOOLS_TEXT.notAllowed(false), isError: true };
+      }
       const rec = await o.permissions.recordRefusal(ref);
+      if (row.state === "missing" && !(rec.ok && rec.created)) releaseNewRow(key);
       log("info", `${spec.name}: not allowed (row ${row.rowId} ${row.state}${rec.ok ? "" : `, not recorded: ${rec.reason}`})`);
       void record(ctx, "not_allowed", ref, null, row.rowId);
       return { text: PC_TOOLS_TEXT.notAllowed(rec.ok), isError: true };

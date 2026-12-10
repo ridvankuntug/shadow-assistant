@@ -29,6 +29,21 @@ internal sealed class ManualTime : TimeProvider
     public void Advance(TimeSpan by) => _now += by;
 }
 
+/// <summary>Never opens anything: records the URLs and answers <see cref="Result"/>.</summary>
+internal sealed class FakeOpener : IUrlOpener
+{
+    public ConcurrentQueue<string> Opened { get; } = new();
+    public bool Result { get; set; } = true;
+    public Action? OnOpen { get; set; }
+
+    public bool Open(string url)
+    {
+        Opened.Enqueue(url);
+        OnOpen?.Invoke();
+        return Result;
+    }
+}
+
 public sealed class PcRequestExecutorTests
 {
     private readonly FakeLock _lock = new();
@@ -73,10 +88,7 @@ public sealed class PcRequestExecutorTests
     [InlineData("pc_open_app", "app-id", null)]
     [InlineData("pc_close_app", "app-id", null)]
     [InlineData("pc_force_close_app", "app-id", null)]
-    [InlineData("pc_open_site", "example.org", null)]
-    [InlineData("pc_web_search", "weather", null)]
     [InlineData("pc_play_game", "steam:1", null)]
-    [InlineData("pc_youtube", "song", """{"service":"youtube_music"}""")]
     [InlineData("pc_watch", "show", """{"service":"hbo_max","season":2,"episode":3}""")]
     [InlineData("pc_volume", null, """{"op":"set","percent":40}""")]
     [InlineData("pc_volume", null, """{"op":"mute"}""")]
@@ -209,6 +221,184 @@ public sealed class PcRequestExecutorTests
         await executor.ExecuteAsync(Run("pc_open_app", "secret-app-name"));
         await executor.ExecuteAsync(Run("pc_lock", "secret-target", id: "r-2"));
         Assert.DoesNotContain(_log, l => l.Contains("secret"));
+    }
+
+    // ------------------------------------------------------------------ sites and searches (T32)
+
+    private readonly FakeOpener _opener = new();
+
+    private PcRequestExecutor SiteExecutor() => new(_lock, () => _locked, _log.Enqueue, _time, _opener);
+
+    [Theory]
+    [InlineData("example.org", "https://example.org/")]
+    [InlineData("www.youtube.com", "https://www.youtube.com/")]
+    [InlineData("music.youtube.com", "https://music.youtube.com/")]
+    [InlineData("xn--bcher-kva.de", "https://xn--bcher-kva.de/")]
+    public async Task A_site_opens_https_host_root_only(string host, string url)
+    {
+        var answer = await SiteExecutor().ExecuteAsync(Run("pc_open_site", host));
+        Assert.Equal(new PipePcResponse("r-1", true, "done"), answer);
+        Assert.Equal([url], _opener.Opened);
+    }
+
+    [Theory]
+    [InlineData("1.2.3.4")]
+    [InlineData("127.0.0.1")]
+    [InlineData("2130706433")]
+    [InlineData("0x7f.1")]
+    [InlineData("[::1]")]
+    [InlineData("::1")]
+    [InlineData("localhost")]
+    [InlineData("foo.localhost")]
+    [InlineData("intranet")]
+    [InlineData("nas.local")]
+    [InlineData("printer.lan")]
+    [InlineData("svc.internal")]
+    [InlineData("box.home.arpa")]
+    [InlineData("example.org:8080")]
+    [InlineData("user@example.org")]
+    [InlineData("example.org/path")]
+    [InlineData("https://example.org/")]
+    [InlineData("http://example.org")]
+    [InlineData("javascript:alert(1)")]
+    [InlineData("Example.org")]
+    [InlineData("bücher.de")]
+    [InlineData("example.org.")]
+    [InlineData("example..org")]
+    [InlineData("-a.example.org")]
+    [InlineData("under_score.example.org")]
+    [InlineData("example.org?q=1")]
+    [InlineData("example.org#x")]
+    [InlineData("exa mple.org")]
+    [InlineData("example.org\n")]
+    public async Task A_site_that_is_not_a_plain_public_host_is_rejected_and_nothing_opens(string host)
+    {
+        var answer = await SiteExecutor().ExecuteAsync(Run("pc_open_site", host));
+        Assert.Equal(new PipePcResponse("r-1", false, "rejected"), answer);
+        Assert.Empty(_opener.Opened);
+    }
+
+    [Fact]
+    public async Task Searches_use_the_fixed_templates_with_the_query_url_encoded()
+    {
+        var executor = SiteExecutor();
+        Assert.Equal("done", (await executor.ExecuteAsync(Run("pc_web_search", "hava durumu & yağmur?", id: "r-1"))).Code);
+        Assert.Equal("done", (await executor.ExecuteAsync(Run("pc_youtube", "lofi/çalışma#1", """{"service":"youtube"}""", id: "r-2"))).Code);
+        Assert.Equal(
+            [
+                "https://www.google.com/search?q=hava%20durumu%20%26%20ya%C4%9Fmur%3F",
+                "https://www.youtube.com/results?search_query=lofi%2F%C3%A7al%C4%B1%C5%9Fma%231",
+            ],
+            _opener.Opened);
+    }
+
+    [Fact]
+    public async Task A_disabled_template_is_unsupported_and_nothing_opens()
+    {
+        Assert.False(PcSites.SearchTemplates["youtube_music"].Enabled);
+        var answer = await SiteExecutor().ExecuteAsync(Run("pc_youtube", "song", """{"service":"youtube_music"}"""));
+        Assert.Equal(new PipePcResponse("r-1", false, "unsupported"), answer);
+        Assert.Empty(_opener.Opened);
+    }
+
+    [Fact]
+    public void The_template_table_is_https_with_the_query_last()
+    {
+        Assert.Equal(["web", "youtube", "youtube_music"], PcSites.SearchTemplates.Keys.Order(StringComparer.Ordinal));
+        Assert.True(PcSites.SearchTemplates["web"].Enabled);
+        Assert.True(PcSites.SearchTemplates["youtube"].Enabled);
+        foreach (var (_, t) in PcSites.SearchTemplates)
+        {
+            Assert.StartsWith("https://", t.Prefix);
+            Assert.EndsWith("=", t.Prefix);
+        }
+        Assert.Null(PcSites.SearchUrl("prime_video", "x", out var problem));
+        Assert.Equal(PcSites.SearchProblem.Unknown, problem);
+        Assert.Null(PcSites.SearchUrl("web", "  ", out problem));
+        Assert.Equal(PcSites.SearchProblem.EmptyQuery, problem);
+    }
+
+    [Theory]
+    [InlineData("pc_open_site", "example.org", null)]
+    [InlineData("pc_web_search", "x", null)]
+    [InlineData("pc_youtube", "x", """{"service":"youtube"}""")]
+    public async Task Sites_and_searches_are_refused_while_locked_and_nothing_opens(string action, string target, string? p)
+    {
+        _locked = true;
+        var answer = await SiteExecutor().ExecuteAsync(Run(action, target, p));
+        Assert.Equal(new PipePcResponse("r-1", false, "locked"), answer);
+        Assert.Empty(_opener.Opened);
+    }
+
+    [Fact]
+    public async Task An_opener_failure_is_failed_and_no_opener_is_unsupported()
+    {
+        _opener.Result = false;
+        Assert.Equal(new PipePcResponse("r-1", false, "failed"), await SiteExecutor().ExecuteAsync(Run("pc_open_site", "example.org")));
+        Assert.Equal(new PipePcResponse("r-1", false, "unsupported"), await Executor().ExecuteAsync(Run("pc_open_site", "example.org")));
+    }
+
+    [Fact]
+    public async Task A_lock_while_opening_is_answered_locked()
+    {
+        _opener.Result = false;
+        _opener.OnOpen = () => _locked = true;
+        Assert.Equal(new PipePcResponse("r-1", false, "locked"), await SiteExecutor().ExecuteAsync(Run("pc_open_site", "example.org")));
+    }
+
+    [Fact]
+    public async Task Site_and_search_logs_carry_neither_the_host_nor_the_query()
+    {
+        var executor = SiteExecutor();
+        await executor.ExecuteAsync(Run("pc_open_site", "secret-host.example.org", id: "r-1"));
+        await executor.ExecuteAsync(Run("pc_web_search", "secret query", id: "r-2"));
+        await executor.ExecuteAsync(Run("pc_open_site", "secret.local", id: "r-3"));
+        _opener.Result = false;
+        await executor.ExecuteAsync(Run("pc_youtube", "secret song", """{"service":"youtube"}""", id: "r-4"));
+        Assert.DoesNotContain(_log, l => l.Contains("secret"));
+    }
+}
+
+/// <summary>A UI thread stand-in: posted callbacks wait in a queue until <see cref="Pump"/>, or run at once.</summary>
+internal sealed class QueueContext(bool inline) : SynchronizationContext
+{
+    private readonly ConcurrentQueue<(SendOrPostCallback, object?)> _queue = new();
+    public override void Post(SendOrPostCallback d, object? state)
+    {
+        if (inline) d(state);
+        else _queue.Enqueue((d, state));
+    }
+    public int Pump()
+    {
+        var n = 0;
+        while (_queue.TryDequeue(out var item)) { item.Item1(item.Item2); n++; }
+        return n;
+    }
+}
+
+// Only the paths that never reach the shell: nothing here opens a browser.
+public sealed class DesktopUrlOpenerTests
+{
+    private readonly ConcurrentQueue<string> _log = new();
+
+    [Fact]
+    public void A_request_the_UI_thread_did_not_start_in_time_is_cancelled_and_never_runs_later()
+    {
+        var ui = new QueueContext(inline: false);
+        var lockChecks = 0;
+        var opener = new DesktopUrlOpener(ui, () => { lockChecks++; return false; }, _log.Enqueue, TimeSpan.FromMilliseconds(50));
+        Assert.False(opener.Open("https://example.org/"));
+        Assert.Equal(1, ui.Pump()); // the UI thread frees up: the callback returns at once
+        Assert.Equal(0, lockChecks);
+        Assert.Contains(_log, l => l.Contains("cancelled"));
+    }
+
+    [Fact]
+    public void A_session_locked_while_waiting_opens_nothing()
+    {
+        var opener = new DesktopUrlOpener(new QueueContext(inline: true), () => true, _log.Enqueue);
+        Assert.False(opener.Open("https://example.org/"));
+        Assert.Contains(_log, l => l.Contains("locked meanwhile"));
     }
 }
 

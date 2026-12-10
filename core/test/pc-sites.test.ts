@@ -1,0 +1,379 @@
+/**
+ * T32 (old T17.6): sites and searches on the PC (pc/sites.ts; docs/11 D5 "Sites", D6).
+ * Host checks, the alias catalogue, the DNS existence check (an injected lookup: nothing
+ * here touches the network), the per-turn row limit, disabled search services, the D8
+ * lock rule and the D9 log without query texts. The gate and the agent channel are fakes.
+ */
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import type { PcRequest, PcResponse } from "../src/agent-channel.js";
+import { McpGateway, type GatewayGate } from "../src/mcp-gateway.js";
+import type { PermissionDecision, ToolCallOrigin } from "../src/model-provider.js";
+import { PcStateTracker, type AgentStateReport } from "../src/pc-state.js";
+import type { PcActionRecord } from "../src/pc/action-log.js";
+import { canonicalHost, PcPermissionStore, pcPermissionView } from "../src/pc/permissions.js";
+import {
+  checkHost,
+  isPublicAddress,
+  normalizeSiteName,
+  resolveSearch,
+  resolveSite,
+  SEARCH_SERVICES,
+  SITE_CATALOGUE,
+  siteLabel,
+  SITES_TEXT,
+  type SiteLookup,
+} from "../src/pc/sites.js";
+import { PC_SERVICE, pcToolAvailability } from "../src/pc/tool-availability.js";
+import { MAX_NEW_PC_ROWS_PER_TURN, PC_TOOLS_TEXT, pcTools, type PcCommandChannel } from "../src/pc/tools.js";
+
+const base = mkdtempSync(join(tmpdir(), "shadow-pc-sites-test-"));
+after(() => rmSync(base, { recursive: true, force: true }));
+let dirs = 0;
+
+const MANAGER = "browser";
+const report = (pc: { locked?: boolean; fullscreen?: boolean } = {}): AgentStateReport => ({
+  session: "active",
+  tray: true,
+  pc: { locked: pc.locked ?? false, fullscreen: pc.fullscreen ?? false, gameMode: false },
+});
+
+/** A fake resolver: a fixed table; anything else has no answer. Counts lookups. */
+class FakeDns {
+  table = new Map<string, string[]>([
+    ["example.org", ["93.184.215.14"]],
+    ["www.example.org", ["93.184.215.14", "2606:2800:21f:cb07:6820:80da:af6b:8b2c"]],
+    ["a.example.net", ["198.252.206.1"]],
+    ["b.example.net", ["198.252.206.2"]],
+    ["c.example.net", ["198.252.206.3"]],
+    ["d.example.net", ["198.252.206.4"]],
+    ["xn--bcher-kva.de", ["81.169.145.1"]],
+    ["router.example.com", ["192.168.1.1"]],
+    ["mixed.example.com", ["93.184.215.14", "10.0.0.5"]],
+    ["tailnet.example.com", ["100.101.102.103"]],
+    ["v6local.example.com", ["fd00::1"]],
+    ["mapped.example.com", ["::ffff:127.0.0.1"]],
+  ]);
+  hang = new Set<string>();
+  asked: string[] = [];
+  lookup: SiteLookup = async (host) => {
+    this.asked.push(host);
+    if (this.hang.has(host)) return new Promise<string[]>(() => {});
+    const a = this.table.get(host);
+    if (!a) throw Object.assign(new Error("ENOTFOUND"), { code: "ENOTFOUND" });
+    return a;
+  };
+}
+
+class FakeChannel implements PcCommandChannel {
+  sent: PcRequest[] = [];
+  answer: Omit<PcResponse, "requestId"> = { ok: true, code: "done" };
+  async request(req: PcRequest): Promise<PcResponse> {
+    this.sent.push(req);
+    return { requestId: `r-${this.sent.length}`, ...this.answer };
+  }
+}
+
+class MemorySink {
+  records: PcActionRecord[] = [];
+  async append(r: PcActionRecord): Promise<void> {
+    this.records.push(r);
+  }
+}
+
+async function setup(o: { state?: AgentStateReport } = {}) {
+  const dir = join(base, `d${++dirs}`);
+  mkdirSync(dir, { recursive: true });
+  const store = new PcPermissionStore({ dir, managers: [MANAGER] });
+  await store.load();
+  const tracker = new PcStateTracker();
+  tracker.report(o.state ?? report());
+  const channel = new FakeChannel();
+  const sink = new MemorySink();
+  const dns = new FakeDns();
+  const logs: string[] = [];
+  const tools = pcTools({
+    channel: () => channel,
+    permissions: pcPermissionView(store),
+    state: () => tracker.snapshot(),
+    actions: sink,
+    log: (level, m) => logs.push(`${level} ${m}`),
+    sites: { lookup: dns.lookup, timeoutMs: 50 },
+  });
+  const gw = new McpGateway({ availability: pcToolAvailability(tracker), sources: [{ kind: "local", service: PC_SERVICE, tools }] });
+  const asked: string[] = [];
+  let origin: ToolCallOrigin = { device: "phone", sessionId: "s-1", turnId: "t1", tier: 1 };
+  const call = (tool: string, args: Record<string, unknown>) => {
+    const gate: GatewayGate = Object.assign(
+      async (name: string, input: Record<string, unknown>): Promise<PermissionDecision> => {
+        asked.push(name);
+        return { behavior: "allow", updatedInput: input };
+      },
+      { origin },
+    );
+    return gw.call(PC_SERVICE, tool, args, gate, { signal: new AbortController().signal, toolUseID: "tu" });
+  };
+  const turn = (turnId: string) => {
+    origin = { ...origin, turnId };
+  };
+  /** Switches the one unswitched row on (created off by a refusal first). */
+  const allow = async (tool: string, args: Record<string, unknown>) => {
+    const r = await call(tool, args);
+    assert.equal(textOf(r), PC_TOOLS_TEXT.notAllowed(true), "first call refused, row added");
+    const row = (await store.list()).rows.find((x) => !x.enabled);
+    assert.ok(row);
+    assert.deepEqual(await store.setEnabled(MANAGER, row.rowId, true), { ok: true, changed: true });
+    channel.sent = [];
+    sink.records = [];
+    asked.length = 0;
+    return row;
+  };
+  return { store, tracker, channel, sink, dns, logs, call, turn, allow, asked };
+}
+
+const textOf = (r: { content: Array<{ text: string }> }) => r.content[0]?.text ?? "";
+
+// ------------------------------------------------------------------ host syntax (docs/11 D5 "Rejected outright")
+
+test("checkHost accepts plain public host names and keeps www for opening, drops it for the row", () => {
+  assert.deepEqual(checkHost("example.org"), { ok: true, host: "example.org", rowHost: "example.org" });
+  assert.deepEqual(checkHost("  WWW.Example.ORG. "), { ok: true, host: "www.example.org", rowHost: "example.org" });
+  assert.deepEqual(checkHost("https://example.org/"), { ok: true, host: "example.org", rowHost: "example.org" });
+  assert.deepEqual(checkHost("example.org/"), { ok: true, host: "example.org", rowHost: "example.org" });
+  assert.deepEqual(checkHost("music.youtube.com"), { ok: true, host: "music.youtube.com", rowHost: "music.youtube.com" });
+  assert.deepEqual(checkHost("bücher.de"), { ok: true, host: "xn--bcher-kva.de", rowHost: "xn--bcher-kva.de" });
+});
+
+test("checkHost refuses IP literals, localhost, single labels, private suffixes, ports, user info, paths and other schemes", () => {
+  const refused = [
+    // IP literals, also the forms a browser reads as IPv4
+    "1.2.3.4", "127.0.0.1", "8.8.8.8", "2130706433", "0x7f.0.0.1", "0177.0.0.1", "127.1", "[::1]", "::1", "[2001:db8::1]",
+    "https://192.168.1.1/",
+    // localhost and single labels
+    "localhost", "LOCALHOST", "foo.localhost", "intranet", "router", "com",
+    // private-use suffixes
+    "nas.local", "printer.lan", "svc.internal", "box.home.arpa", "1.0.0.127.in-addr.arpa", "pc.localdomain",
+    // ports (also the default one the URL parser would drop)
+    "example.org:8080", "example.org:443", "https://example.org:443/", "example.org:",
+    "https://example.org:443/a/..", "example.org/a/..", "example.org/./", "https://https://example.org", "example.org//",
+    // user info
+    "user@example.org", "user:pw@example.org", "https://user@example.org/",
+    // paths, queries, fragments
+    "example.org/watch", "https://example.org/path", "example.org?q=1", "example.org#x", "https://example.org/?q=1",
+    // schemes other than https
+    "http://example.org", "ftp://example.org", "javascript:alert(1)", "file:///c:/x", "mailto:a@example.org", "https:example.org",
+    // not a host at all
+    "", "   ", "two words.com", "exa mple.org", "ex%61mple.org", "a\\b.org", "under_score.example.org", "-bad.example.org", "bad-.example.org",
+    "example..org", ".example.org", "www.com", "x".repeat(64) + ".com",
+  ];
+  for (const raw of refused) assert.equal(checkHost(raw).ok, false, raw);
+});
+
+test("siteLabel shows the Unicode and the ASCII form of an IDN, the ASCII form alone otherwise", () => {
+  assert.equal(siteLabel("xn--bcher-kva.de"), "bücher.de (xn--bcher-kva.de)");
+  assert.equal(siteLabel("youtube.com"), "youtube.com");
+});
+
+test("isPublicAddress refuses private, loopback, link-local, CGNAT, multicast, reserved and mapped addresses", () => {
+  for (const a of ["93.184.215.14", "8.8.8.8", "2606:4700::1111"]) assert.equal(isPublicAddress(a), true, a);
+  for (const a of [
+    "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1", "127.0.0.1", "169.254.1.1", "100.64.0.1", "100.127.255.255", "0.0.0.0",
+    "224.0.0.1", "255.255.255.255", "192.0.2.1", "::1", "::", "fe80::1", "fd00::1", "fc00::1", "ff02::1", "::ffff:127.0.0.1",
+    "::ffff:8.8.8.8", "2001:db8::1", "not-an-ip", "",
+  ]) {
+    assert.equal(isPublicAddress(a), false, a);
+  }
+});
+
+// ------------------------------------------------------------------ resolution
+
+test("catalogue names resolve to committed hosts without a DNS lookup; the spoken name is kept as an alias", async () => {
+  const dns = new FakeDns();
+  const yt = await resolveSite("YouTube'u", { lookup: dns.lookup });
+  assert.deepEqual(yt, {
+    ok: true,
+    ref: { action: "open_site", kind: "site", id: "youtube.com", label: "youtube.com", alias: "youtube" },
+    target: "www.youtube.com",
+    summary: "youtube.com açılsın mı?",
+  });
+  const music = await resolveSite("YouTube Music", { lookup: dns.lookup });
+  assert.ok(music.ok && music.ref.id === "music.youtube.com" && music.target === "music.youtube.com");
+  for (const [name, row] of [["gmail", "mail.google.com"], ["Vikipedi", "tr.wikipedia.org"], ["google", "google.com"], ["İnstagram", "instagram.com"]] as const) {
+    const r = await resolveSite(name, { lookup: dns.lookup });
+    assert.ok(r.ok && r.ref.id === row, name);
+  }
+  // A catalogue host typed exactly as a host is not looked up either.
+  assert.ok((await resolveSite("https://WWW.YouTube.com/", { lookup: dns.lookup })).ok);
+  assert.deepEqual(dns.asked, []);
+  // Only the exact catalogue hosts skip DNS: a host sharing a catalogue row key is looked up.
+  assert.deepEqual(await resolveSite("www.www.youtube.com", { lookup: dns.lookup }), { ok: false, decision: "not_found", text: SITES_TEXT.notFound });
+  dns.table.set("www.mail.google.com", ["127.0.0.1"]);
+  assert.deepEqual(await resolveSite("www.mail.google.com", { lookup: dns.lookup }), { ok: false, decision: "not_found", text: SITES_TEXT.privateAddress });
+  assert.deepEqual(dns.asked, ["www.www.youtube.com", "www.mail.google.com"]);
+  dns.asked.length = 0;
+  // A label the permission list could not store (> 200 characters) is refused before DNS.
+  const long = `${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}.${"d".repeat(30)}.com`;
+  assert.equal(checkHost(long).ok, true);
+  assert.deepEqual(await resolveSite(long, { lookup: dns.lookup }), { ok: false, decision: "not_found", text: SITES_TEXT.notHost });
+  assert.deepEqual(dns.asked, []);
+    // Every catalogue host is a valid public host name and a valid row id.
+  for (const e of SITE_CATALOGUE) {
+    const c = checkHost(e.host);
+    assert.ok(c.ok && c.host === e.host && canonicalHost(e.host) === c.rowHost, e.host);
+  }
+  assert.equal(normalizeSiteName("  YouTube   Music’i "), "youtube music");
+});
+
+test("an invented domain (no DNS answer) is 'bulamadım'; a timeout too; one lookup each", async () => {
+  const dns = new FakeDns();
+  assert.deepEqual(await resolveSite("shadow-invented-site.example", { lookup: dns.lookup }), { ok: false, decision: "not_found", text: SITES_TEXT.notFound });
+  dns.hang.add("slow.example.com");
+  const t0 = Date.now();
+  assert.deepEqual(await resolveSite("slow.example.com", { lookup: dns.lookup, timeoutMs: 30 }), { ok: false, decision: "not_found", text: SITES_TEXT.notFound });
+  assert.ok(Date.now() - t0 < 1000);
+  // An empty answer is no answer.
+  dns.table.set("empty.example.com", []);
+  assert.equal((await resolveSite("empty.example.com", { lookup: dns.lookup })).ok, false);
+  assert.deepEqual(dns.asked, ["shadow-invented-site.example", "slow.example.com", "empty.example.com"]);
+});
+
+test("a host resolving to a private, Tailscale or mapped address is refused, also when only one address is private", async () => {
+  const dns = new FakeDns();
+  for (const h of ["router.example.com", "mixed.example.com", "tailnet.example.com", "v6local.example.com", "mapped.example.com"]) {
+    assert.deepEqual(await resolveSite(h, { lookup: dns.lookup }), { ok: false, decision: "not_found", text: SITES_TEXT.privateAddress }, h);
+  }
+  const ok = await resolveSite("www.example.org", { lookup: dns.lookup });
+  assert.ok(ok.ok && ok.target === "www.example.org" && ok.ref.id === "example.org");
+  const idn = await resolveSite("bücher.de", { lookup: dns.lookup });
+  assert.ok(idn.ok && idn.ref.label === "bücher.de (xn--bcher-kva.de)" && idn.target === "xn--bcher-kva.de");
+});
+
+test("searches: enabled services resolve to their row with the query as target; a disabled one is refused", () => {
+  assert.deepEqual(resolveSearch("web", "  hava\n durumu  "), {
+    ok: true,
+    ref: { action: "web_search", kind: "search", id: "web", label: "Google araması" },
+    target: "hava durumu",
+    summary: "Google araması sayfası açılsın mı?",
+  });
+  const yt = resolveSearch("youtube", "lofi");
+  assert.ok(yt.ok && yt.ref.action === "media_search" && yt.ref.id === "youtube");
+  assert.deepEqual(yt.ok && yt.params, { service: "youtube" });
+  assert.equal(SEARCH_SERVICES.youtube_music.enabled, false, "docs/11 D6: YouTube Music waits for verification");
+  assert.deepEqual(resolveSearch("youtube_music", "lofi"), { ok: false, decision: "unavailable", text: SITES_TEXT.serviceOff });
+  assert.deepEqual(resolveSearch("web", " \t "), { ok: false, decision: "not_found", text: SITES_TEXT.badQuery });
+});
+
+// ------------------------------------------------------------------ through the flow
+
+test("pc_open_site: invented domain → bulamadım, no row, nothing sent; a rejected host the same", async () => {
+  const s = await setup();
+  const r = await s.call("pc_open_site", { site: "shadow-invented-site.example" });
+  assert.equal(r.isError, true);
+  assert.equal(textOf(r), SITES_TEXT.notFound);
+  const ip = await s.call("pc_open_site", { site: "http://192.168.1.1/admin" });
+  assert.equal(textOf(ip), SITES_TEXT.notHost);
+  const priv = await s.call("pc_open_site", { site: "router.example.com" });
+  assert.equal(textOf(priv), SITES_TEXT.privateAddress);
+  assert.deepEqual((await s.store.list()).rows, []);
+  assert.deepEqual(s.channel.sent, []);
+  assert.deepEqual(s.asked, []);
+  assert.deepEqual(s.sink.records.map((x) => [x.decision, x.row, x.label]), [["not_found", null, null], ["not_found", null, null], ["not_found", null, null]]);
+});
+
+test("pc_open_site: off row refused; switched on, one pc_request with the host only (never a URL)", async () => {
+  const s = await setup();
+  const row = await s.allow("pc_open_site", { site: "www.example.org" });
+  assert.equal(row.label, "example.org");
+  assert.equal(row.action, "open_site");
+  const r = await s.call("pc_open_site", { site: "www.example.org" });
+  assert.equal(textOf(r), "Siteyi bilgisayarda açtım.");
+  assert.notEqual(r.isError, true);
+  assert.deepEqual(s.channel.sent, [{ op: "run", action: "pc_open_site", target: "www.example.org" }]);
+  // The same row without www (docs/11 D3: exact host without www.).
+  await s.call("pc_open_site", { site: "example.org" });
+  assert.deepEqual(s.channel.sent[1], { op: "run", action: "pc_open_site", target: "example.org" });
+  assert.equal((await s.store.list()).rows.length, 1);
+  assert.deepEqual(s.sink.records.map((x) => [x.decision, x.row, x.label]), [["done", row.rowId, "example.org"], ["done", row.rowId, "example.org"]]);
+});
+
+test("at most 3 new rows per turn; further refusals in that turn add nothing; a new turn may add again", async () => {
+  assert.equal(MAX_NEW_PC_ROWS_PER_TURN, 3);
+  const s = await setup();
+  for (const h of ["a.example.net", "b.example.net", "c.example.net"]) {
+    assert.equal(textOf(await s.call("pc_open_site", { site: h })), PC_TOOLS_TEXT.notAllowed(true), h);
+  }
+  const fourth = await s.call("pc_open_site", { site: "d.example.net" });
+  assert.equal(textOf(fourth), PC_TOOLS_TEXT.notAllowed(false));
+  // A search row is a new row too: the limit is per turn over every PC tool.
+  assert.equal(textOf(await s.call("pc_web_search", { query: "x" })), PC_TOOLS_TEXT.notAllowed(false));
+  // A refusal of an existing row still counts its request.
+  assert.equal(textOf(await s.call("pc_open_site", { site: "a.example.net" })), PC_TOOLS_TEXT.notAllowed(true));
+  let rows = (await s.store.list()).rows;
+  assert.deepEqual(rows.map((r) => r.label).sort(), ["a.example.net", "b.example.net", "c.example.net"]);
+  assert.equal(rows.find((r) => r.label === "a.example.net")?.requests, 2);
+  assert.ok(s.logs.some((l) => l.includes("3 new rows this turn already")));
+  assert.ok(!s.logs.some((l) => l.includes("d.example.net")), "the Core log has no host");
+  s.turn("t2");
+  assert.equal(textOf(await s.call("pc_open_site", { site: "d.example.net" })), PC_TOOLS_TEXT.notAllowed(true));
+  rows = (await s.store.list()).rows;
+  assert.equal(rows.length, 4);
+  assert.deepEqual(s.channel.sent, []);
+});
+
+test("searches through the flow: web and YouTube send the service id and the query; the query is in no log", async () => {
+  const s = await setup();
+  const web = await s.allow("pc_web_search", { query: "gizli sorgu bir" });
+  assert.equal(web.label, "Google araması");
+  const r = await s.call("pc_web_search", { query: "gizli sorgu iki" });
+  assert.equal(textOf(r), "Arama sayfasını bilgisayarda açtım.");
+  assert.deepEqual(s.channel.sent, [{ op: "run", action: "pc_web_search", target: "gizli sorgu iki" }]);
+
+  const yt = await s.allow("pc_youtube", { query: "gizli sorgu üç", service: "youtube" });
+  assert.equal(yt.action, "media_search");
+  await s.call("pc_youtube", { query: "gizli sorgu dört", service: "youtube" });
+  assert.deepEqual(s.channel.sent, [{ op: "run", action: "pc_youtube", target: "gizli sorgu dört", params: { service: "youtube" } }]);
+  assert.equal(s.sink.records.length, 1);
+  assert.equal(s.sink.records[0]?.label, "YouTube araması");
+  assert.ok(!JSON.stringify(s.sink.records).includes("gizli"), "docs/11 D9: no search text in the action log");
+  assert.ok(!s.logs.some((l) => l.includes("gizli")), "no search text in the Core log");
+  const rows = (await s.store.list()).rows;
+  assert.ok(!JSON.stringify(rows).includes("gizli"), "no search text in the permission list");
+});
+
+test("a YouTube grant does not carry over to YouTube Music; YouTube Music is refused before any row or request", async () => {
+  const s = await setup();
+  await s.allow("pc_youtube", { query: "a", service: "youtube" });
+  const r = await s.call("pc_youtube", { query: "a", service: "youtube_music" });
+  assert.equal(textOf(r), SITES_TEXT.serviceOff);
+  assert.equal(r.isError, true);
+  assert.deepEqual(s.channel.sent, []);
+  assert.equal((await s.store.list()).rows.length, 1, "no youtube-music row");
+  assert.deepEqual(s.sink.records.map((x) => [x.decision, x.row]), [["unavailable", null]]);
+});
+
+test("docs/11 D8: sites and searches are refused while the PC is locked (no row, nothing sent), asked while fullscreen", async () => {
+  const s = await setup({ state: report({ locked: true }) });
+  for (const [tool, args] of [
+    ["pc_open_site", { site: "youtube" }],
+    ["pc_web_search", { query: "x" }],
+    ["pc_youtube", { query: "x", service: "youtube" }],
+  ] as const) {
+    const r = await s.call(tool, args);
+    assert.equal(textOf(r), PC_TOOLS_TEXT.desktopLocked, tool);
+  }
+  assert.deepEqual((await s.store.list()).rows, []);
+  assert.deepEqual(s.channel.sent, []);
+  assert.deepEqual(s.sink.records.map((x) => x.decision), ["locked", "locked", "locked"]);
+
+  const f = await setup({ state: report({ fullscreen: true }) });
+  f.tracker.report(report());
+  await f.allow("pc_open_site", { site: "youtube" });
+  f.tracker.report(report({ fullscreen: true }));
+  await f.call("pc_open_site", { site: "youtube" });
+  assert.equal(f.asked.length, 1);
+  assert.equal(f.channel.sent.length, 1);
+  assert.deepEqual(f.sink.records.map((x) => [x.decision, x.confirm]), [["done", "fullscreen"]], "fullscreen asks first (docs/11 D8)");
+});

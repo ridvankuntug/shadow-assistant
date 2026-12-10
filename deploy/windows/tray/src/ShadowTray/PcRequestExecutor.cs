@@ -30,6 +30,7 @@ public static class PcResponseCodes
     public const string Unsupported = "unsupported";
     public const string Rejected = "rejected";
     public const string AlreadyLocked = "already_locked";
+    public const string Locked = "locked";
 }
 
 /// <summary>What the tray does with an action that passed the checks.</summary>
@@ -37,6 +38,12 @@ public enum PcRequestKind
 {
     /// <summary><c>pc_lock</c>: run here.</summary>
     Lock,
+
+    /// <summary><c>pc_open_site</c>: <c>https://&lt;host&gt;/</c> in the default browser (T32, <see cref="PcSites"/>).</summary>
+    OpenSite,
+
+    /// <summary><c>pc_web_search</c>, <c>pc_youtube</c>: a fixed search template (T32, <see cref="PcSites"/>).</summary>
+    Search,
 
     /// <summary>In the docs/11 catalogue, but its executor is a later task (Group F): answered <c>unsupported</c>.</summary>
     NotYetImplemented,
@@ -93,10 +100,10 @@ public static partial class PcRequestRules
         ["pc_open_app"] = Later(TargetRule.Required),
         ["pc_close_app"] = Later(TargetRule.Required),
         ["pc_force_close_app"] = Later(TargetRule.Required),
-        ["pc_open_site"] = Later(TargetRule.Required),
-        ["pc_web_search"] = Later(TargetRule.Required),
+        ["pc_open_site"] = new(PcRequestKind.OpenSite, TargetRule.Required, NoParams),
+        ["pc_web_search"] = new(PcRequestKind.Search, TargetRule.Required, NoParams),
         ["pc_play_game"] = Later(TargetRule.Required),
-        ["pc_youtube"] = Later(TargetRule.Required, new Dictionary<string, ParamRule>
+        ["pc_youtube"] = new(PcRequestKind.Search, TargetRule.Required, new Dictionary<string, ParamRule>
         {
             ["service"] = new EnumParam(true, "youtube", "youtube_music"),
         }),
@@ -209,11 +216,19 @@ public static partial class PcRequestRules
 /// Executes the desktop commands the service forwards (docs/13 §1.7, docs/11 D1): re-validates
 /// each one (<see cref="PcRequestRules"/>; failure <c>rejected</c>, nothing runs), answers a
 /// repeated <c>requestId</c> with the first answer for 10 minutes without running anything, and
-/// runs <c>pc_lock</c>.
+/// runs <c>pc_lock</c>, <c>pc_open_site</c>, <c>pc_web_search</c> and <c>pc_youtube</c>.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Everything else of the docs/11 catalogue (apps, sites, searches, media, volume, games, the
+/// Sites and searches (T32): refused with <c>locked</c> while the session is locked (docs/11 D8,
+/// nothing queued); the URL is built by <see cref="PcSites"/> from the host or the service's fixed
+/// template (an invalid host or an empty query: <c>rejected</c>; a disabled template:
+/// <c>unsupported</c>) and opened through <see cref="IUrlOpener"/> (<c>done</c>, or <c>failed</c>
+/// when it could not be started). Without an opener they are <c>unsupported</c>. Neither the host
+/// nor the query is logged.
+/// </para>
+/// <para>
+/// Everything else of the docs/11 catalogue (apps, media, volume, games, series, the
 /// <c>apps</c> / <c>games</c> inventories) is a later task (Group F): such a request is answered
 /// <c>unsupported</c> after it passed the checks, which is the safe default (the Core tells the
 /// user the PC cannot do it).
@@ -236,6 +251,7 @@ public sealed class PcRequestExecutor
     private sealed record Entry(Task<PipePcResponse> Answer, DateTimeOffset At);
 
     private readonly IWorkstationLock _lock;
+    private readonly IUrlOpener? _urls;
     private readonly Func<bool> _isLocked;
     private readonly Action<string> _log;
     private readonly TimeProvider _time;
@@ -244,9 +260,11 @@ public sealed class PcRequestExecutor
     private readonly Queue<(string Id, DateTimeOffset At)> _order = new();
 
     /// <param name="isLocked">Whether the session is locked now (<see cref="PcStateMonitor.Current"/>).</param>
-    public PcRequestExecutor(IWorkstationLock workstationLock, Func<bool> isLocked, Action<string> log, TimeProvider? time = null)
+    /// <param name="urls">Opens sites and search pages; null = those actions answer <c>unsupported</c>.</param>
+    public PcRequestExecutor(IWorkstationLock workstationLock, Func<bool> isLocked, Action<string> log, TimeProvider? time = null, IUrlOpener? urls = null)
     {
         _lock = workstationLock ?? throw new ArgumentNullException(nameof(workstationLock));
+        _urls = urls;
         _isLocked = isLocked ?? throw new ArgumentNullException(nameof(isLocked));
         _log = log ?? throw new ArgumentNullException(nameof(log));
         _time = time ?? TimeProvider.System;
@@ -335,10 +353,69 @@ public sealed class PcRequestExecutor
                 }
                 _log($"warning: pc_request {r.RequestId} pc_lock: LockWorkStation failed");
                 return Answer(r.RequestId, false, PcResponseCodes.Failed);
+            case PcRequestKind.OpenSite:
+            case PcRequestKind.Search:
+                return OpenPage(r, kind);
             default:
                 _log($"pc_request {r.RequestId} {what}: not available in this tray release (unsupported)");
                 return Answer(r.RequestId, false, PcResponseCodes.Unsupported);
         }
+    }
+
+    /// <summary>A site or a search page (T32). <paramref name="r"/> passed <see cref="PcRequestRules.Check"/>.</summary>
+    private PipePcResponse OpenPage(PipePcRequest r, PcRequestKind kind)
+    {
+        var what = r.Action!;
+        // docs/11 D8: nothing opens on a locked session, and nothing is queued for later.
+        if (_isLocked())
+        {
+            _log($"pc_request {r.RequestId} {what}: refused, the session is locked");
+            return Answer(r.RequestId, false, PcResponseCodes.Locked);
+        }
+        if (_urls is null)
+        {
+            _log($"pc_request {r.RequestId} {what}: no URL opener in this tray (unsupported)");
+            return Answer(r.RequestId, false, PcResponseCodes.Unsupported);
+        }
+        string? url;
+        if (kind == PcRequestKind.OpenSite)
+        {
+            url = PcSites.SiteUrl(r.Target);
+            if (url is null)
+            {
+                _log($"warning: pc_request {r.RequestId} {what} rejected: target is not a plain public host name");
+                return Answer(r.RequestId, false, PcResponseCodes.Rejected);
+            }
+        }
+        else
+        {
+            // pc_web_search has its one service; pc_youtube names it (checked against the enum above).
+            var service = what == "pc_web_search" ? "web" : r.Params!.Value.GetProperty("service").GetString()!;
+            url = PcSites.SearchUrl(service, r.Target, out var problem);
+            switch (problem)
+            {
+                case PcSites.SearchProblem.Disabled:
+                    _log($"pc_request {r.RequestId} {what}: the {service} template is not enabled (unsupported)");
+                    return Answer(r.RequestId, false, PcResponseCodes.Unsupported);
+                case PcSites.SearchProblem.Unknown:
+                case PcSites.SearchProblem.EmptyQuery:
+                    _log($"warning: pc_request {r.RequestId} {what} rejected: {(problem == PcSites.SearchProblem.Unknown ? "no template for the service" : "empty query")}");
+                    return Answer(r.RequestId, false, PcResponseCodes.Rejected);
+            }
+        }
+        if (_urls.Open(url!))
+        {
+            _log($"pc_request {r.RequestId} {what}: done");
+            return Answer(r.RequestId, true, PcResponseCodes.Done);
+        }
+        // The opener checks the lock again right before opening (the session may lock meanwhile).
+        if (_isLocked())
+        {
+            _log($"pc_request {r.RequestId} {what}: not opened, the session was locked meanwhile");
+            return Answer(r.RequestId, false, PcResponseCodes.Locked);
+        }
+        _log($"warning: pc_request {r.RequestId} {what}: the page could not be opened");
+        return Answer(r.RequestId, false, PcResponseCodes.Failed);
     }
 
     /// <summary>Drops answers older than <see cref="RememberFor"/>. Called under the gate.</summary>

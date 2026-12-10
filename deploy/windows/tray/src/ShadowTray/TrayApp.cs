@@ -147,7 +147,8 @@ public sealed class TrayApp : ApplicationContext
         _pipe = new AgentPipe(new AgentPipeOptions(), _log.Info);
         _desktop = new WindowsDesktopProbe();
         _pcState = new PcStateMonitor(_desktop, () => _gameMode.On, _log.Info);
-        var executor = new PcRequestExecutor(new Win32WorkstationLock(), () => _pcState.Current.Locked, _log.Info);
+        // Sites and searches (T32) open on the UI thread through the shell (ShellLauncher needs STA).
+        var executor = new PcRequestExecutor(new Win32WorkstationLock(), () => _pcState.Current.Locked, _log.Info, urls: new DesktopUrlOpener(_sync, () => _pcState.Current.Locked, _log.Info));
         _dispatcher = new PcRequestDispatcher(_pipe, executor, _log.Info);
         _reporter = new TrayStateReporter(_pipe, _pcState, _log.Info);
         _mirror = MirrorCoordinator.Connect(_pipe, new MirrorWriter(mirrorTarget, _log.Info), _log.Info);

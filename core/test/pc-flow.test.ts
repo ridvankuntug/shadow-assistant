@@ -1,8 +1,8 @@
 /**
  * T30: the shared PC flow (docs/11 D4, adapted to v0.2), the desktop-state rules
  * (D8) and the action log (D9). The gate and the agent channel are fakes;
- * window-opening actions are exercised with a test spec, as no shipped tool
- * opens a window yet (T31 apps, T32 sites will).
+ * window-opening actions are exercised with a test spec in place of the shipped
+ * `pc_open_site` (T32), so no DNS lookup is involved.
  */
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -47,7 +47,8 @@ const OPEN_SPEC: PcToolSpec = {
       ? { ok: true, ref: { action: "open_site", kind: "site", id: "example.org", label: "example.org" }, target: "example.org", summary: "example.org açılsın mı?" }
       : { ok: false, decision: "not_found", text: "Bulamadım." },
 };
-const SPECS: readonly PcToolSpec[] = [...PC_TOOL_SPECS, OPEN_SPEC];
+// Replaces the shipped `pc_open_site` (T32), so these flow tests need no DNS (its own tests: pc-sites.test.ts).
+const SPECS: readonly PcToolSpec[] = [...PC_TOOL_SPECS.filter((s) => s.name !== OPEN_SPEC.name), OPEN_SPEC];
 
 class FakeChannel implements PcCommandChannel {
   sent: PcRequest[] = [];
