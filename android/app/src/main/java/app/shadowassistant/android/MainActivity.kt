@@ -353,6 +353,8 @@ class MainActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
     private fun configureWebView() {
         WebView.setWebContentsDebuggingEnabled(applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
+        // Dark from the first frame: the default white WebView background flashes before the UI paints.
+        webView.setBackgroundColor(getColor(R.color.shadow_background))
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = false // storage goes through the bridge

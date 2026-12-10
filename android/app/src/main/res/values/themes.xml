@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="shadow_background">#FF05070D</color>
-    <color name="shadow_accent">#FF4FC3F7</color>
+    <color name="shadow_background">#FF01060C</color>
+    <color name="shadow_accent">#FF00E5FF</color>
 
     <!--
-      The web UI's palette (ui/src/index.css, the :root variables), for native screens drawn next to it
+      The web UI's palette (ui/src/theme.css, the :root variables), for native screens drawn next to it
       (the error panel). The UI is dark only (color-scheme: dark), so these have no light variant.
     -->
     <color name="ui_bg">#FF01060C</color>               <!-- bg -->
