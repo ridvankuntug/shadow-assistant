@@ -188,6 +188,8 @@ public sealed class AgentWorker(
         if (tray is not null)
         {
             link.StatusChanged += s => tray.SetLink(s.ToPipeLink());
+            // docs/13 §1.8 / §3.2: the Core's last status for the tray (stale while the channel is down).
+            link.CoreStatusReceived += tray.SetCoreStatus;
             tray.SetLink(link.Status.ToPipeLink());
         }
         if (tray is not null && state is not null)

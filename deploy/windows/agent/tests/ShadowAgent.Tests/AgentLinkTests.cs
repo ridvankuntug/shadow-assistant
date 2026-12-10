@@ -383,6 +383,27 @@ public sealed class AgentLinkTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Core_status_of_the_welcomed_session_is_announced_and_one_before_the_welcome_is_dropped()
+    {
+        var got = new List<PipeCoreStatus>();
+        _link.CoreStatusReceived += c => { lock (got) got.Add(c); };
+        Start();
+        await Wait.UntilAsync(() => _sockets.Count == 1 && !_sockets[0].Sent.IsEmpty, "hello");
+        var s = _sockets[0];
+        s.PushText(AgentFramesTests.CoreStatusJson);
+        s.PushText(Welcome());
+        await Wait.UntilAsync(() => _link.Status.Pi == LinkPi.Connected, "connected");
+        Assert.Contains(_log.Lines, l => l.Contains("core_status before agent_welcome dropped"));
+        s.PushText(AgentFramesTests.CoreStatusJson.Replace("\"dev\":2", "\"dev\":5"));
+        s.PushText("""{"type":"core_status","version":"0.2.61"}""");
+        s.PushText("""{"type":"ping","n":3}""");
+        await Wait.UntilAsync(() => s.Sent.Contains("""{"type":"pong","n":3}"""), "pong 3");
+        lock (got) Assert.Equal([5], got.Select(c => c.Inbox.Dev));
+        Assert.Contains(_log.Lines, l => l.Contains("unreadable frame from the Core dropped: core_status:"));
+        Assert.Equal(LinkPi.Connected, _link.Status.Pi);
+    }
+
+    [Fact]
     public async Task Unknown_and_unreadable_frames_are_ignored()
     {
         var s = await ConnectAsync();

@@ -59,11 +59,63 @@ public sealed class AgentFramesTests
     }
 
     [Theory]
-    [InlineData("""{"type":"core_status","version":"0.2.61"}""", "core_status")]
+    [InlineData("""{"type":"future_frame","version":"0.2.61"}""", "future_frame")]
     [InlineData("""{"type":"http_request","requestId":"h-1"}""", "http_request")]
     public void Other_types_are_ignored(string json, string type)
     {
         Assert.Equal(type, Assert.IsType<AgentInbound.Ignored>(AgentFrames.Parse(json)).Type);
+    }
+
+    /// <summary>The frame of core/src/core-status.ts (docs/13 §1.8), as the Core serializes it.</summary>
+    internal const string CoreStatusJson =
+        """{"type":"core_status","version":"0.2.61","services":[{"name":"home-assistant","status":"ok","checkedAt":1765000000000},{"name":"whisper-svc","status":"ok","checkedAt":1765000000001,"detail":"idle"},{"name":"tts-svc","status":"unknown","checkedAt":0}],"inbox":{"dev":2,"notifications":1,"notificationsUnavailable":false,"pc":0}}""";
+
+    [Fact]
+    public void Core_status_is_read_into_the_pipe_shape_and_passes_the_pipe_schema_unchanged()
+    {
+        var status = Assert.IsType<AgentInbound.CoreStatus>(AgentFrames.Parse(CoreStatusJson)).Status;
+        Assert.Equal(new PipeCoreStatus("0.2.61",
+            [
+                new CoreServiceStatus("home-assistant", "ok", 1765000000000),
+                new CoreServiceStatus("whisper-svc", "ok", 1765000000001, "idle"),
+                new CoreServiceStatus("tts-svc", "unknown", 0),
+            ],
+            new CoreInbox(2, 1, false, 0)), status);
+        Assert.False(status.Stale);
+        // What the service passes on is what the tray reads back (docs/13 §3.2, the same schema on both sides).
+        var wire = PipeSerializer.SerializeToString(status);
+        Assert.Equal(CoreStatusJson, wire);
+        Assert.Equal(status, PipeSerializer.Parse(wire, PipeSender.Service).Message);
+        // A stale the Core never sends is not taken over; unknown fields are not read.
+        var extra = AgentFrames.Parse(CoreStatusJson.Replace("\"type\":\"core_status\",", "\"type\":\"core_status\",\"stale\":true,\"future\":1,"));
+        Assert.Equal(status, Assert.IsType<AgentInbound.CoreStatus>(extra).Status);
+    }
+
+    [Theory]
+    [InlineData("""{"type":"core_status","version":"0.2.61"}""")]
+    [InlineData("""{"type":"core_status","version":"","services":[],"inbox":{"dev":0,"notifications":0,"notificationsUnavailable":false,"pc":0}}""")]
+    [InlineData("""{"type":"core_status","version":"1","services":{},"inbox":{"dev":0,"notifications":0,"notificationsUnavailable":false,"pc":0}}""")]
+    [InlineData("""{"type":"core_status","version":"1","services":[1],"inbox":{"dev":0,"notifications":0,"notificationsUnavailable":false,"pc":0}}""")]
+    [InlineData("""{"type":"core_status","version":"1","services":[{"name":"a","status":"ok"}],"inbox":{"dev":0,"notifications":0,"notificationsUnavailable":false,"pc":0}}""")]
+    [InlineData("""{"type":"core_status","version":"1","services":[{"name":"a","status":"ok","checkedAt":-1}],"inbox":{"dev":0,"notifications":0,"notificationsUnavailable":false,"pc":0}}""")]
+    [InlineData("""{"type":"core_status","version":"1","services":[{"name":"a","status":"ok","checkedAt":1,"detail":""}],"inbox":{"dev":0,"notifications":0,"notificationsUnavailable":false,"pc":0}}""")]
+    [InlineData("""{"type":"core_status","version":"1","services":[],"inbox":{"dev":-1,"notifications":0,"notificationsUnavailable":false,"pc":0}}""")]
+    [InlineData("""{"type":"core_status","version":"1","services":[],"inbox":{"dev":0,"notifications":1.5,"notificationsUnavailable":false,"pc":0}}""")]
+    [InlineData("""{"type":"core_status","version":"1","services":[],"inbox":{"dev":0,"notifications":0,"notificationsUnavailable":"no","pc":0}}""")]
+    [InlineData("""{"type":"core_status","version":"1","services":[],"inbox":{"dev":0,"notifications":0,"notificationsUnavailable":false}}""")]
+    public void An_unreadable_core_status_is_invalid_and_names_the_frame(string json)
+    {
+        Assert.StartsWith("core_status: ", Assert.IsType<AgentInbound.Invalid>(AgentFrames.Parse(json)).Reason);
+    }
+
+    [Fact]
+    public void A_core_status_beyond_the_pipe_limits_is_invalid()
+    {
+        var name = new string('n', 65);
+        Assert.IsType<AgentInbound.Invalid>(AgentFrames.Parse(CoreStatusJson.Replace("home-assistant", name)));
+        var many = string.Join(",", Enumerable.Range(0, 65).Select(i => $$"""{"name":"s{{i}}","status":"ok","checkedAt":0}"""));
+        Assert.IsType<AgentInbound.Invalid>(AgentFrames.Parse(
+            $$$"""{"type":"core_status","version":"1","services":[{{{many}}}],"inbox":{"dev":0,"notifications":0,"notificationsUnavailable":false,"pc":0}}"""));
     }
 
     [Theory]

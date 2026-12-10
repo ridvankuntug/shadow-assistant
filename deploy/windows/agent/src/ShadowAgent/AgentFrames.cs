@@ -70,6 +70,13 @@ public abstract record AgentInbound
     /// <summary>A <c>mirror_list</c> / <c>mirror_chunk</c> with a usable <c>requestId</c> that failed its schema: the request fails.</summary>
     public sealed record MirrorInvalid(string RequestId, string Reason) : AgentInbound;
 
+    /// <summary>
+    /// <c>core_status</c> (docs/13 §1.8): the tray's icon and counts, already in the pipe's shape
+    /// (<see cref="PipeCoreStatus"/>, never <c>stale</c>) and within the pipe schema's limits, so
+    /// the service passes it on unchanged.
+    /// </summary>
+    public sealed record CoreStatus(PipeCoreStatus Status) : AgentInbound;
+
     /// <summary>A type this release does not handle (unknown frames are ignored, docs/13 §1.9).</summary>
     public sealed record Ignored(string Type) : AgentInbound;
 
@@ -248,6 +255,15 @@ public static class AgentFrames
                     return ShortString(o, "requestId", 128) is { Length: > 0 } ackId
                         ? new AgentInbound.ModeAck(ackId)
                         : new AgentInbound.Invalid("agent_mode_ack: invalid requestId");
+                case "core_status":
+                    try
+                    {
+                        return new AgentInbound.CoreStatus(ParseCoreStatus(o));
+                    }
+                    catch (CoreStatusFieldException e)
+                    {
+                        return new AgentInbound.Invalid($"core_status: {e.Message}");
+                    }
                 case "mirror_list":
                 case "mirror_chunk":
                 {
@@ -280,6 +296,51 @@ public static class AgentFrames
 
     /// <summary>A mirror frame field that does not match the schema; the message never quotes a value.</summary>
     private sealed class MirrorFieldException(string message) : Exception(message);
+
+    /// <summary>A <c>core_status</c> field that does not match the schema; the message never quotes a value.</summary>
+    private sealed class CoreStatusFieldException(string message) : Exception(message);
+
+    /// <summary>The pipe schema's limits for <c>core_status</c> (PipeSerializer): what passes here also passes there.</summary>
+    private const int MaxCoreServices = 64;
+
+    /// <summary>
+    /// <c>core_status</c> with the pipe's rules (docs/13 §3.2: checked against a fixed schema on both
+    /// sides): <c>version</c>, each service's <c>name</c> / <c>status</c> and an optional
+    /// <c>detail</c> are non-empty strings of at most 64 characters, <c>checkedAt</c> and the counts
+    /// non-negative integers, <c>notificationsUnavailable</c> a boolean; at most 64 services. Other
+    /// fields (a <c>stale</c> the Core never sends) are not read.
+    /// </summary>
+    private static PipeCoreStatus ParseCoreStatus(JsonElement o)
+    {
+        var version = CoreString(o, "version") ?? throw new CoreStatusFieldException("version must be a non-empty string of at most 64 characters");
+        if (!o.TryGetProperty("services", out var list) || list.ValueKind != JsonValueKind.Array)
+            throw new CoreStatusFieldException("services must be an array");
+        if (list.GetArrayLength() > MaxCoreServices) throw new CoreStatusFieldException($"services has more than {MaxCoreServices} items");
+        var services = new List<CoreServiceStatus>();
+        foreach (var s in list.EnumerateArray())
+        {
+            if (s.ValueKind != JsonValueKind.Object) throw new CoreStatusFieldException("a services item is not an object");
+            var name = CoreString(s, "name") ?? throw new CoreStatusFieldException("a service name is not a short non-empty string");
+            var status = CoreString(s, "status") ?? throw new CoreStatusFieldException("a service status is not a short non-empty string");
+            var checkedAt = NonNegLong(s, "checkedAt") ?? throw new CoreStatusFieldException("a service checkedAt is not a non-negative integer");
+            string? detail = null;
+            if (s.TryGetProperty("detail", out var d) && d.ValueKind != JsonValueKind.Null)
+                detail = CoreString(s, "detail") ?? throw new CoreStatusFieldException("a service detail is not a short non-empty string");
+            services.Add(new CoreServiceStatus(name, status, checkedAt, detail));
+        }
+        if (!o.TryGetProperty("inbox", out var inbox) || inbox.ValueKind != JsonValueKind.Object)
+            throw new CoreStatusFieldException("inbox must be an object");
+        if (!inbox.TryGetProperty("notificationsUnavailable", out var u) || u.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            throw new CoreStatusFieldException("inbox.notificationsUnavailable must be a boolean");
+        return new PipeCoreStatus(version, services, new CoreInbox(Count(inbox, "dev"), Count(inbox, "notifications"), u.GetBoolean(), Count(inbox, "pc")));
+
+        static int Count(JsonElement inbox, string name) =>
+            inbox.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) && n >= 0
+                ? n
+                : throw new CoreStatusFieldException($"inbox.{name} must be a non-negative integer");
+
+        static string? CoreString(JsonElement o, string name) => ShortString(o, name) is { Length: > 0 } s ? s : null;
+    }
 
     private static AgentInbound ParseMirrorList(JsonElement o, string requestId)
     {

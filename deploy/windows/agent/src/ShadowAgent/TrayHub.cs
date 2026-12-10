@@ -32,9 +32,17 @@ public sealed record TrayInfo(ConsoleSession Console, PcDesktopState? Pc);
 /// checked the client (user, session, image). A tray counts as attached only after a
 /// <c>pipe_hello</c> with this <c>pipeProtocol</c>; another protocol closes the pipe without a
 /// welcome. Every message is parsed against the fixed schema of <c>Shadow.Pipe</c>; unknown
-/// and invalid messages are logged and dropped. <c>core_status</c> is not sent yet. <c>dev_switch</c> goes to
+/// and invalid messages are logged and dropped. <c>dev_switch</c> goes to
 /// <see cref="DevSwitch"/> off the read loop (it waits up to 5 s for the Pi) and its
 /// <c>dev_switch_result</c> goes back to the same connection.
+/// </para>
+/// <para>
+/// <c>core_status</c> (docs/13 §1.8, §3.2): the service keeps the Core's last frame
+/// (<see cref="SetCoreStatus"/>) and sends it at attach and whenever it changes. While the agent
+/// channel is not connected it is sent with <c>stale:true</c> (the counts are shown as not current,
+/// not reset to 0); it stays stale until the Core sends a new one. Before the first frame nothing
+/// is sent. <c>link</c> and <c>core_status</c> go out in that order, each only when it differs from
+/// what the tray last got.
 /// </para>
 /// <para>
 /// A forwarded command never reaches a tray whose user has left the console: right before
@@ -72,10 +80,12 @@ public sealed class TrayHub
         public CancellationToken Ct => Closed.Token;
         public PcDesktopState? Pc { get; set; }
         public ConcurrentDictionary<string, TaskCompletionSource<PcReply>> Open { get; } = new(StringComparer.Ordinal);
-        public SemaphoreSlim LinkGate { get; } = new(1, 1);
+        /// <summary>One <c>link</c> / <c>core_status</c> send at a time, in that order (<see cref="SendStateAsync"/>).</summary>
+        public SemaphoreSlim StateGate { get; } = new(1, 1);
         /// <summary>The last <c>dev_switch</c> run (or unasked result) of this connection; the next one runs after it. Guarded by the peer itself.</summary>
         public Task DevSwitchTail { get; set; } = Task.CompletedTask;
         public PipeLink? LinkSent { get; set; }
+        public PipeCoreStatus? CoreSent { get; set; }
         /// <summary>The one mirror answer awaited on this connection, or null. Guarded by the peer itself.</summary>
         public MirrorExpect? Mirror { get; set; }
         /// <summary>
@@ -127,6 +137,8 @@ public sealed class TrayHub
     private readonly object _gate = new();
     private Peer? _peer;
     private PipeLink _link = AgentLinkStatus.Initial.ToPipeLink();
+    // The Core's last core_status (stale while the link is not connected); null before the first. Guarded by _gate.
+    private PipeCoreStatus? _core;
 
     public TrayHub(TrayHubOptions opts, IConsoleSessionSource console, TimeProvider time, ILogger log)
     {
@@ -161,7 +173,10 @@ public sealed class TrayHub
         }
     }
 
-    /// <summary>The agent channel state to show the tray; sent now if a tray is attached and it differs from what it has.</summary>
+    /// <summary>
+    /// The agent channel state to show the tray; sent now if a tray is attached and it differs from
+    /// what it has. A link that is not connected marks the last <c>core_status</c> stale.
+    /// </summary>
     public void SetLink(PipeLink link)
     {
         ArgumentNullException.ThrowIfNull(link);
@@ -169,9 +184,35 @@ public sealed class TrayHub
         lock (_gate)
         {
             _link = link;
+            if (link.Pi != LinkPi.Connected && _core is { Stale: false } last) _core = last with { Stale = true };
             peer = _peer;
         }
-        if (peer is not null) _ = SendLinkAsync(peer);
+        if (peer is not null) _ = SendStateAsync(peer);
+    }
+
+    /// <summary>
+    /// The Core's latest <c>core_status</c> (docs/13 §1.8); kept and sent now if a tray is attached
+    /// and it differs from what it has. Stale when it arrives while the link is not connected.
+    /// </summary>
+    public void SetCoreStatus(PipeCoreStatus status)
+    {
+        ArgumentNullException.ThrowIfNull(status);
+        Peer? peer;
+        lock (_gate)
+        {
+            _core = status with { Stale = _link.Pi != LinkPi.Connected };
+            peer = _peer;
+        }
+        if (peer is not null) _ = SendStateAsync(peer);
+    }
+
+    /// <summary>The <c>core_status</c> the service holds for the tray (null before the first).</summary>
+    public PipeCoreStatus? CoreStatus
+    {
+        get
+        {
+            lock (_gate) return _core;
+        }
     }
 
     /// <summary>Serves one verified tray connection until it ends or <paramref name="ct"/> is cancelled. Does not dispose the stream.</summary>
@@ -200,7 +241,7 @@ public sealed class TrayHub
         Announce();
         try
         {
-            await SendLinkAsync(peer).ConfigureAwait(false);
+            await SendStateAsync(peer).ConfigureAwait(false);
             try
             {
                 Attached?.Invoke();
@@ -640,12 +681,16 @@ public sealed class TrayHub
         });
     }
 
-    /// <summary>Sends the latest link state to <paramref name="peer"/> unless it already has it.</summary>
-    private async Task SendLinkAsync(Peer peer)
+    /// <summary>
+    /// Sends the latest link state, then the latest <c>core_status</c>, to <paramref name="peer"/>;
+    /// each only when it differs from what the peer already has. Both are read under one lock, so a
+    /// stale mark that came with a link change goes out together with that change.
+    /// </summary>
+    private async Task SendStateAsync(Peer peer)
     {
         try
         {
-            await peer.LinkGate.WaitAsync(peer.Ct).ConfigureAwait(false);
+            await peer.StateGate.WaitAsync(peer.Ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -654,18 +699,30 @@ public sealed class TrayHub
         try
         {
             PipeLink link;
-            lock (_gate) link = _link;
-            if (link.Equals(peer.LinkSent)) return;
-            await peer.Writer.WriteAsync(link, peer.Ct).ConfigureAwait(false);
-            peer.LinkSent = link;
+            PipeCoreStatus? core;
+            lock (_gate)
+            {
+                link = _link;
+                core = _core;
+            }
+            if (!link.Equals(peer.LinkSent))
+            {
+                await peer.Writer.WriteAsync(link, peer.Ct).ConfigureAwait(false);
+                peer.LinkSent = link;
+            }
+            if (core is not null && !core.Equals(peer.CoreSent))
+            {
+                await peer.Writer.WriteAsync(core, peer.Ct).ConfigureAwait(false);
+                peer.CoreSent = core;
+            }
         }
         catch (Exception e)
         {
-            _log.LogDebug("link message not sent ({Error})", AgentLink.Describe(e));
+            _log.LogDebug("link / core_status message not sent ({Error})", AgentLink.Describe(e));
         }
         finally
         {
-            peer.LinkGate.Release();
+            peer.StateGate.Release();
         }
     }
 

@@ -256,6 +256,12 @@ public sealed class AgentLink
     /// <summary>Raised on every status change, in the order of the changes. A throwing handler is logged and ignored.</summary>
     public event Action<AgentLinkStatus>? StatusChanged;
 
+    /// <summary>
+    /// Raised with every valid <c>core_status</c> (docs/13 §1.8) of the live, welcomed session, in
+    /// order with <see cref="StatusChanged"/> (same publish lock). A throwing handler is logged and ignored.
+    /// </summary>
+    public event Action<PipeCoreStatus>? CoreStatusReceived;
+
     /// <summary>Runs until <paramref name="stop"/>; on stop a welcomed session gets <c>agent_bye</c> <c>stopping</c>.</summary>
     public async Task RunAsync(CancellationToken stop)
     {
@@ -695,6 +701,12 @@ public sealed class AgentLink
                         break;
                     case AgentInbound.ModeAck ack:
                         OnModeAck(socket, dev, ack.RequestId);
+                        break;
+                    case AgentInbound.CoreStatus core when welcomed:
+                        PublishCoreStatus(socket, core.Status);
+                        break;
+                    case AgentInbound.CoreStatus:
+                        _log.LogWarning("core_status before agent_welcome dropped");
                         break;
                     case AgentInbound.PcRequest or AgentInbound.PcRejected when welcomed:
                         StartRequest(socket, inbound);
@@ -1226,6 +1238,30 @@ public sealed class AgentLink
             catch (Exception e)
             {
                 _log.LogError("status listener failed: {Error}", Describe(e));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Announces a <c>core_status</c> of <paramref name="socket"/> while it is still the live session
+    /// (a session being replaced or retargeted says nothing about the current Core). Under the publish
+    /// lock, so a listener never sees it overtake a status change.
+    /// </summary>
+    private void PublishCoreStatus(IAgentSocket socket, PipeCoreStatus status)
+    {
+        lock (_publish)
+        {
+            lock (_gate)
+            {
+                if (!ReferenceEquals(_live, socket) || !_liveWelcomed) return;
+            }
+            try
+            {
+                CoreStatusReceived?.Invoke(status);
+            }
+            catch (Exception e)
+            {
+                _log.LogError("core_status listener failed: {Error}", Describe(e));
             }
         }
     }

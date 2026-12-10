@@ -217,6 +217,45 @@ public sealed class TrayIntegrationTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Core_status_reaches_the_tray_at_attach_and_on_change_and_turns_stale_while_the_channel_is_down()
+    {
+        var s = await StartAsync();
+        // Before the first core_status the tray gets none.
+        var early = await AttachAsync();
+        Assert.Equal(LinkPi.Connected, (await early.NextAsync<PipeLink>()).Pi);
+        s.PushText(AgentFramesTests.CoreStatusJson);
+        var first = await early.NextAsync<PipeCoreStatus>();
+        Assert.False(first.Stale);
+        Assert.Equal(new CoreInbox(2, 1, false, 0), first.Inbox);
+        Assert.Equal(["home-assistant", "whisper-svc", "tts-svc"], first.Services.Select(x => x.Name));
+        await early.DisposeAsync();
+        await Wait.UntilAsync(() => _worker.Tray!.Tray is null, "tray left");
+
+        // A tray that attaches later gets the kept frame right after its link.
+        var tray = await AttachAsync();
+        Assert.Equal(LinkPi.Connected, (await tray.NextAsync<PipeLink>()).Pi);
+        Assert.Equal(first, await tray.NextAsync<PipeCoreStatus>());
+        var welcomeAt = tray.All.ToList().FindIndex(m => m is PipeLink);
+        Assert.True(welcomeAt >= 0 && tray.All.ToList().FindIndex(m => m is PipeCoreStatus) > welcomeAt, "link before core_status");
+
+        // A change goes out; the same frame again does not.
+        s.PushText(AgentFramesTests.CoreStatusJson.Replace("\"pc\":0", "\"pc\":4"));
+        Assert.Equal(4, (await tray.NextAsync<PipeCoreStatus>()).Inbox.Pc);
+        s.PushText(AgentFramesTests.CoreStatusJson.Replace("\"pc\":0", "\"pc\":4"));
+        s.PushText("""{"type":"ping","n":9}""");
+        await Wait.UntilAsync(() => s.Sent.Contains("""{"type":"pong","n":9}"""), "pong 9");
+
+        // The channel drops: the link, then the last counts marked stale (not reset).
+        s.PushClose(1006);
+        Assert.Equal(LinkPi.Connecting, (await tray.NextAsync<PipeLink>()).Pi);
+        var stale = await tray.NextAsync<PipeCoreStatus>();
+        Assert.True(stale.Stale);
+        Assert.Equal(new CoreInbox(2, 1, false, 4), stale.Inbox);
+        Assert.Equal(_worker.Tray!.CoreStatus, stale);
+        Assert.Equal(3, tray.All.Count(m => m is PipeCoreStatus));
+    }
+
+    [Fact]
     public async Task A_different_pipeProtocol_is_closed_without_a_welcome()
     {
         await StartAsync();
