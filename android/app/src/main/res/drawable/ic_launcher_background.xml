@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- R1 adaptive icon background: radial glow #062430 (centre) to #01060C (edge).
+     Mirrors the design's SVG radialGradient cx=50% cy=40% r=75% on the 108x108
+     canvas, i.e. centre (54, 43.2) and radius 81. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="43.2"
+                android:gradientRadius="81"
+                android:startColor="#FF062430"
+                android:endColor="#FF01060C" />
+        </aapt:attr>
+    </path>
+</vector>

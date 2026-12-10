@@ -1,16 +1,84 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Simple ring + dot mark on the 108dp adaptive icon canvas (safe zone 66dp). -->
+<!-- R1 "Reaktor" mark on the 108dp adaptive icon canvas (visible centre 72dp).
+     Glow is stacked translucent strokes, not blur, so it maps 1:1 to vector paths.
+     Source of truth: the R1 design (app variant, accent #00E5FF). -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path
-        android:fillColor="#00000000"
-        android:pathData="M54,34a20,20 0,1 1,0 40a20,20 0,1 1,0 -40z"
-        android:strokeWidth="5"
-        android:strokeColor="#FF4FC3F7" />
+        android:pathData="M54.00 33.00 L72.19 43.50 L72.19 64.50 L54.00 75.00 L35.81 64.50 L35.81 43.50z"
+        android:strokeColor="#FF00E5FF"
+        android:strokeWidth="0.6"
+        android:strokeAlpha="0.35"
+        android:strokeLineJoin="round" />
     <path
-        android:fillColor="#FFE6EDF7"
-        android:pathData="M54,47a7,7 0,1 1,0 14a7,7 0,1 1,0 -14z" />
+        android:pathData="M54.00 35.50 L70.02 44.75 L70.02 63.25 L54.00 72.50 L37.98 63.25 L37.98 44.75z"
+        android:strokeColor="#FF00E5FF"
+        android:strokeWidth="0.6"
+        android:strokeAlpha="0.25"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M54.00 38.00 L67.86 46.00 L67.86 62.00 L54.00 70.00 L40.14 62.00 L40.14 46.00z"
+        android:strokeColor="#FF00E5FF"
+        android:strokeWidth="0.6"
+        android:strokeAlpha="0.2"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M54.00 42.00 L64.39 48.00 L64.39 60.00 L54.00 66.00 L43.61 60.00 L43.61 48.00z"
+        android:fillColor="#FF00E5FF"
+        android:fillAlpha="0.08" />
+    <path
+        android:pathData="M54.00 42.00 L64.39 48.00 L64.39 60.00 L54.00 66.00 L43.61 60.00 L43.61 48.00z"
+        android:strokeColor="#FF00E5FF"
+        android:strokeWidth="5.6"
+        android:strokeAlpha="0.1"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M54.00 42.00 L64.39 48.00 L64.39 60.00 L54.00 66.00 L43.61 60.00 L43.61 48.00z"
+        android:strokeColor="#FF00E5FF"
+        android:strokeWidth="3.36"
+        android:strokeAlpha="0.22"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M54.00 42.00 L64.39 48.00 L64.39 60.00 L54.00 66.00 L43.61 60.00 L43.61 48.00z"
+        android:strokeColor="#FF00E5FF"
+        android:strokeWidth="1.82"
+        android:strokeAlpha="0.55"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M54.00 42.00 L64.39 48.00 L64.39 60.00 L54.00 66.00 L43.61 60.00 L43.61 48.00z"
+        android:strokeColor="#FFE8FDFF"
+        android:strokeWidth="0.77"
+        android:strokeAlpha="0.95"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M54.00 28.00 L76.52 41.00 L76.52 67.00 L54.00 80.00 L31.48 67.00 L31.48 41.00z"
+        android:strokeColor="#FF00E5FF"
+        android:strokeWidth="7.2"
+        android:strokeAlpha="0.1"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M54.00 28.00 L76.52 41.00 L76.52 67.00 L54.00 80.00 L31.48 67.00 L31.48 41.00z"
+        android:strokeColor="#FF00E5FF"
+        android:strokeWidth="4.32"
+        android:strokeAlpha="0.22"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M54.00 28.00 L76.52 41.00 L76.52 67.00 L54.00 80.00 L31.48 67.00 L31.48 41.00z"
+        android:strokeColor="#FF00E5FF"
+        android:strokeWidth="2.34"
+        android:strokeAlpha="0.55"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M54.00 28.00 L76.52 41.00 L76.52 67.00 L54.00 80.00 L31.48 67.00 L31.48 41.00z"
+        android:strokeColor="#FFE8FDFF"
+        android:strokeWidth="0.99"
+        android:strokeAlpha="0.95"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M54.00 51.00 L56.60 52.50 L56.60 55.50 L54.00 57.00 L51.40 55.50 L51.40 52.50z"
+        android:fillColor="#FF00E5FF"
+        android:fillAlpha="0.7" />
 </vector>
