@@ -1,15 +1,16 @@
 /**
  * Sites and searches on the PC (docs/11 D5 "Sites", D6; vault plan T32, old T17.6).
  *
- * Three `shadow-pc` tools, each a `PcToolSpec` of the shared flow (`tools.ts`, T30):
+ * Four `shadow-pc` tools, each a `PcToolSpec` of the shared flow (`tools.ts`, T30):
  *
  * | Tool            | Arguments                      | Row (docs/11 D3)                                   |
  * |-----------------|--------------------------------|----------------------------------------------------|
  * | `pc_open_site`  | `site` (name or host)          | `open_site · site:<host without www.>`             |
  * | `pc_web_search` | `query`                        | `web_search · search:web`                          |
  * | `pc_youtube`    | `query`, `service`             | `media_search · search:youtube` / `youtube-music`  |
+ * | `pc_watch`      | `query`, `service`             | `media_search · search:prime-video` / `hbo-max` / `anizium` |
  *
- * All three open a window (docs/11 D8: refused while locked, ask while a game is
+ * All four open a window (docs/11 D8: refused while locked, ask while a game is
  * fullscreen; the flow does that). The model never passes a URL: the Core sends
  * a host (`target`) or a service id + the query text (`target` + `params.service`),
  * and the tray builds `https://<host>/` or the URL of its own fixed search template
@@ -28,8 +29,16 @@
  * **Searches** (`SEARCH_SERVICES`): one entry per service the tools may name, with an
  * `enabled` flag that mirrors the tray's template table. A disabled service is
  * refused here ("henüz doğrulanmadı"), so nothing reaches the tray and no row is
- * added. YouTube Music is disabled until the D6 verification evening; T35 adds
- * Prime Video / HBO Max / Anizium the same way (disabled first).
+ * added. A service the tray has no URL template for (`hasTemplate: false`: its
+ * search address is not known yet) is refused the same way even if `enabled` were
+ * set by mistake. YouTube Music, Prime Video, HBO Max and Anizium are disabled
+ * until the D6 verification evening (T35; docs/11 D6 "Verification checklist").
+ *
+ * **Series and films** (`pc_watch`, T35): only the service's search page with the
+ * user's text ("‹dizi› ‹sezon› ‹bölüm›"). No episode or title address is ever built
+ * from a name, and there is no "not on this service" check: the model uses the
+ * service the user named or asks. One row per service (a Prime grant does not
+ * cover HBO Max).
  *
  * The query text goes only into `pc_request.target`; the action log keeps the row
  * label, never the query (docs/11 D9), and the Core log line has no arguments.
@@ -261,6 +270,8 @@ export const SITES_TEXT = {
 export interface SiteResolveOptions {
   lookup?: SiteLookup;
   timeoutMs?: number;
+  /** The search service table (default `SEARCH_SERVICES`); tests pass one with other flags. */
+  searchServices?: Readonly<Record<string, SearchService>>;
 }
 
 /** The target of `pc_open_site` (docs/11 D5): catalogue, else a public host that resolves. */
@@ -305,19 +316,36 @@ export interface SearchService {
   label: string;
   /** docs/11 D6: only templates verified on the PC are enabled. Must match the tray's table. */
   enabled: boolean;
+  /**
+   * Whether the tray's table has a URL template for the service (false: the search address is
+   * not known yet, the tray's prefix is null). Without one the service is off whatever `enabled` says.
+   */
+  hasTemplate: boolean;
+}
+
+/** Whether a search service may be used: enabled **and** with a template (docs/11 D6). */
+export function searchServiceOn(svc: SearchService): boolean {
+  return svc.enabled && svc.hasTemplate;
 }
 
 /**
  * The search services, keyed by the id the Core sends (`pc_youtube` `params.service`; `web`
  * for `pc_web_search`). The tray keeps the URL templates and the same `enabled` flags
  * (`PcSites.cs`, `SearchTemplates`); a service enabled on one side only is refused by the
- * other. T35 adds `prime_video`, `hbo_max`, `anizium` here **disabled** (with `pc_watch`).
+ * other. A service is switched on only after the docs/11 D6 verification checklist passed,
+ * by setting `enabled` (and, if it had none, the tray's template + `hasTemplate`) on both sides.
  */
 export const SEARCH_SERVICES = {
-  web: { action: "web_search", rowId: "web", label: "Google araması", enabled: true },
-  youtube: { action: "media_search", rowId: "youtube", label: "YouTube araması", enabled: true },
+  web: { action: "web_search", rowId: "web", label: "Google araması", enabled: true, hasTemplate: true },
+  youtube: { action: "media_search", rowId: "youtube", label: "YouTube araması", enabled: true, hasTemplate: true },
   // docs/11 D6 "Verify": enabled after the verification evening (T35 / old T17.9).
-  youtube_music: { action: "media_search", rowId: "youtube-music", label: "YouTube Music araması", enabled: false },
+  youtube_music: { action: "media_search", rowId: "youtube-music", label: "YouTube Music araması", enabled: false, hasTemplate: true },
+  // T35 (pc_watch). Prime Video: the tray has the D6 candidate template, not verified.
+  prime_video: { action: "media_search", rowId: "prime-video", label: "Prime Video araması", enabled: false, hasTemplate: true },
+  // HBO Max (Turkey): no search address known yet (D6 "Verify": domain and route not assumed).
+  hbo_max: { action: "media_search", rowId: "hbo-max", label: "HBO Max araması", enabled: false, hasTemplate: false },
+  // Anizium (user request): no search address known yet; found on the verification evening, never guessed.
+  anizium: { action: "media_search", rowId: "anizium", label: "Anizium araması", enabled: false, hasTemplate: false },
 } as const satisfies Record<string, SearchService>;
 
 export type SearchServiceId = keyof typeof SEARCH_SERVICES;
@@ -332,11 +360,17 @@ export function normalizeQuery(raw: string): string | undefined {
   return q === "" || q.length > MAX_QUERY_CHARS ? undefined : q;
 }
 
-/** The target of a search tool: the service's row, the query as `target`, the service id as a param. */
-export function resolveSearch(service: SearchServiceId, query: string): PcResolution {
-  const svc: SearchService | undefined = SEARCH_SERVICES[service];
-  if (!svc) return { ok: false, decision: "unavailable", text: SITES_TEXT.serviceOff };
-  if (!svc.enabled) return { ok: false, decision: "unavailable", text: SITES_TEXT.serviceOff };
+/** The services `pc_watch` may name (series and films, T35). */
+export const WATCH_SERVICES = ["prime_video", "hbo_max", "anizium"] as const satisfies readonly SearchServiceId[];
+export type WatchServiceId = (typeof WATCH_SERVICES)[number];
+
+/**
+ * The target of a search tool: the service's row, the query as `target`, the service id as a param.
+ * `services` is the table (tests pass their own); an id not in it is refused like a disabled one.
+ */
+export function resolveSearch(service: string, query: string, services: Readonly<Record<string, SearchService>> = SEARCH_SERVICES): PcResolution {
+  const svc = Object.hasOwn(services, service) ? services[service] : undefined;
+  if (!svc || !searchServiceOn(svc)) return { ok: false, decision: "unavailable", text: SITES_TEXT.serviceOff };
   const q = normalizeQuery(query);
   if (q === undefined) return { ok: false, decision: "not_found", text: SITES_TEXT.badQuery };
   return {
@@ -352,7 +386,7 @@ export function resolveSearch(service: SearchServiceId, query: string): PcResolu
 
 const NOT_HA_SITES = "Bilgisayarda açmak için yalnız bu aracı kullan; Home Assistant'taki 'Bilgisayar' adlı cihazı bunun için asla kullanma.";
 
-/** The three site / search tools of `shadow-pc` (table at the top). */
+/** The four site / search tools of `shadow-pc` (table at the top). */
 export function siteToolSpecs(o: SiteResolveOptions = {}): PcToolSpec[] {
   return [
     {
@@ -384,7 +418,7 @@ export function siteToolSpecs(o: SiteResolveOptions = {}): PcToolSpec[] {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       shape: { query: z.string().min(1).max(MAX_QUERY_CHARS).describe("Aranacak metin.") },
       opensWindow: true,
-      resolve: (args) => resolveSearch("web", String(args.query ?? "")),
+      resolve: (args) => resolveSearch("web", String(args.query ?? ""), o.searchServices),
     },
     {
       name: "pc_youtube",
@@ -402,7 +436,35 @@ export function siteToolSpecs(o: SiteResolveOptions = {}): PcToolSpec[] {
         service: z.enum(["youtube", "youtube_music"]).describe("'youtube' ya da 'youtube_music'."),
       },
       opensWindow: true,
-      resolve: (args) => resolveSearch(args.service === "youtube_music" ? "youtube_music" : "youtube", String(args.query ?? "")),
+      resolve: (args) =>
+        resolveSearch(args.service === "youtube_music" ? "youtube_music" : "youtube", String(args.query ?? ""), o.searchServices),
+    },
+    {
+      name: "pc_watch",
+      action: "media_search",
+      label: "Dizi / film araması",
+      level: "write",
+      description:
+        "Kullanıcının Windows bilgisayarında Prime Video, HBO Max ya da Anizium'un arama sonuçları sayfasını açar. " +
+        "'Bilgisayarda Prime'da X'i aç', 'HBO'da X'in 2. sezon 3. bölümünü aç', 'Anizium'da X'i aç' için. `service`: " +
+        "kullanıcının söylediği hizmet; söylemediyse tahmin etme, sor ('Prime'da mı, HBO'da mı, Anizium'da mı?'). " +
+        "`query`: dizi ya da film adı, istendiyse sezon ve bölümle ('X 2. sezon 3. bölüm'). Bölümü ya da filmi kendisi " +
+        "açmaz ve oynatmaz, içeriğin o hizmette olup olmadığını da bilmez; açıldıysa kullanıcıya 'arama sayfasını açtım' " +
+        `de, asla 'oynatıyorum' deme. ${NOT_HA_SITES}`,
+      done: "Arama sayfasını bilgisayarda açtım.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+      shape: {
+        query: z.string().min(1).max(MAX_QUERY_CHARS).describe("Dizi ya da film adı, istenirse sezon ve bölümle."),
+        service: z.enum(WATCH_SERVICES).describe("'prime_video', 'hbo_max' ya da 'anizium': kullanıcının söylediği hizmet."),
+      },
+      opensWindow: true,
+      // Only a watch service, never `web` / `youtube` even if the schema check were bypassed.
+      resolve: (args) =>
+        resolveSearch(
+          (WATCH_SERVICES as readonly unknown[]).includes(args.service) ? String(args.service) : "",
+          String(args.query ?? ""),
+          o.searchServices,
+        ),
     },
   ];
 }

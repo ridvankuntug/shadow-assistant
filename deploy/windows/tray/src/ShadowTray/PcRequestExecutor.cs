@@ -107,9 +107,11 @@ public static partial class PcRequestRules
         {
             ["service"] = new EnumParam(true, "youtube", "youtube_music"),
         }),
-        ["pc_watch"] = Later(TargetRule.Required, new Dictionary<string, ParamRule>
+        // T35: the service's search page only (season / episode are accepted, not used: the Core puts
+        // them in the query text; no episode address is built).
+        ["pc_watch"] = new(PcRequestKind.Search, TargetRule.Required, new Dictionary<string, ParamRule>
         {
-            ["service"] = new EnumParam(true, "prime_video", "hbo_max"),
+            ["service"] = new EnumParam(true, "prime_video", "hbo_max", "anizium"),
             ["season"] = new IntParam(false, 1, 999),
             ["episode"] = new IntParam(false, 1, 9999),
         }),
@@ -389,7 +391,7 @@ public sealed class PcRequestExecutor
         }
         else
         {
-            // pc_web_search has its one service; pc_youtube names it (checked against the enum above).
+            // pc_web_search has its one service; pc_youtube / pc_watch name it (checked against the enum above).
             var service = what == "pc_web_search" ? "web" : r.Params!.Value.GetProperty("service").GetString()!;
             url = PcSites.SearchUrl(service, r.Target, out var problem);
             switch (problem)

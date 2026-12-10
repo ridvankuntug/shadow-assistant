@@ -70,6 +70,9 @@ public sealed class PcCommandRulesTests
     [InlineData("""{"op":"run","action":"pc_watch","target":"x","params":{"service":"hbo_max","season":0}}""")]
     [InlineData("""{"op":"run","action":"pc_watch","target":"x","params":{"service":"hbo_max","episode":10000}}""")]
     [InlineData("""{"op":"run","action":"pc_watch","target":"x","params":{"service":"hbo_max","url":"https://example.org/"}}""")]
+    [InlineData("""{"op":"run","action":"pc_watch","target":"x","params":{"service":"netflix"}}""")]
+    [InlineData("""{"op":"run","action":"pc_watch","target":"x","params":{"service":"youtube"}}""")]
+    [InlineData("""{"op":"run","action":"pc_watch","target":"x"}""")]
     // apps / games take nothing
     [InlineData("""{"op":"apps","action":"pc_open_app"}""")]
     [InlineData("""{"op":"games","target":"steam"}""")]
@@ -115,6 +118,8 @@ public sealed class PcCommandRulesTests
         { """{"op":"run","action":"pc_play_game","target":"steam:570"}""", PcActionKind.Desktop },
         { """{"op":"run","action":"pc_youtube","target":"lofi","params":{"service":"youtube_music"}}""", PcActionKind.Desktop },
         { """{"op":"run","action":"pc_watch","target":"dizi","params":{"service":"prime_video","season":2,"episode":5}}""", PcActionKind.Desktop },
+        { """{"op":"run","action":"pc_watch","target":"dizi 2. sezon 3. bölüm","params":{"service":"hbo_max"}}""", PcActionKind.Desktop },
+        { """{"op":"run","action":"pc_watch","target":"anime","params":{"service":"anizium"}}""", PcActionKind.Desktop },
         { """{"op":"run","action":"pc_volume","params":{"op":"set","percent":0}}""", PcActionKind.Desktop },
         { """{"op":"run","action":"pc_volume","params":{"op":"mute"}}""", PcActionKind.Desktop },
         { """{"op":"run","action":"pc_media","params":{"op":"play_pause"}}""", PcActionKind.Desktop },

@@ -15,7 +15,7 @@
  * | `pc_sleep`    | confirm (Q1: asks every time)   | `sleep · system:sleep`      |
  * | `pc_shutdown` | confirm                         | `shutdown · system:shutdown`|
  * | `pc_restart`  | confirm                         | `restart · system:restart`  |
- * | `pc_open_site`, `pc_web_search`, `pc_youtube` | write | `sites.ts` (T32) |
+ * | `pc_open_site`, `pc_web_search`, `pc_youtube`, `pc_watch` | write | `sites.ts` (T32, T35) |
  *
  * One call (docs/11 D4, adapted to v0.2: the agent channel instead of `/pc`; T30):
  * 1. Gateway: arguments, then the PC state (`tool-availability.ts`, T13.2:

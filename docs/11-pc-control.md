@@ -209,7 +209,7 @@ must not be able to lower a level). The **row** is the permission-list key
 | `pc_open_site` | `site` (name or host) | write | `open_site · site:<host>` | Opens `https://<host>/` only; see D5. |
 | `pc_web_search` | `query` (≤ 200) | write | `web_search · search:web` | Default engine's results page (decision Q12). |
 | `pc_youtube` | `query`, `service` (`youtube`\|`youtube_music`) | write | `media_search · search:youtube` / `search:youtube-music` | Opens the search results page (D6). |
-| `pc_watch` | `title` (≤ 120), `service` (`prime_video`\|`hbo_max`), `season?`, `episode?` | write | `media_search · search:prime-video` / `search:hbo-max` | v1 = search page; episode links only after verification (D6). |
+| `pc_watch` | `query` (≤ 200; "‹dizi› ‹sezon› ‹bölüm›" text), `service` (`prime_video`\|`hbo_max`\|`anizium`) | write | `media_search · search:prime-video` / `search:hbo-max` / `search:anizium` | v1 = search page; episode links only after verification (D6). T35: `query` instead of `title` + `season?` / `episode?` (season and episode go in the text, like the other search tools); the service / tray schema still accepts `season?` / `episode?`, unused. |
 | `pc_volume` | `op` (`set`\|`up`\|`down`\|`mute`\|`unmute`), `percent?` (0–100, `set` only) | write | `volume · system:volume` | Core Audio on the default output; `up`/`down` = ±10. |
 | `pc_media` | `op` (`play_pause`\|`next`\|`previous`\|`stop`) | write | `media · system:media` | Media keys (`SendInput`), work while a game has focus. |
 | `pc_lock` | – | write | `lock · system:lock` | `LockWorkStation`. Already locked: "zaten kilitli", nothing run. |
@@ -246,7 +246,7 @@ tool per action).
 | `app` | AppsFolder parsing name, lower-cased (an AUMID, or the known-folder path of a Win32 exe) | "Steam · aç" |
 | `steam` / `epic` / `battlenet` | Steam app id, Epic app name, Battle.net product code; trimmed, case kept (store ids are case-sensitive) | "World of Warcraft · başlat" |
 | `site` | exact host (`music.youtube.com` and `youtube.com` are two rows): trimmed, lower-cased, one trailing `.` dropped, IDNA ASCII form, every leading `www.` removed; a value that would still change on a second pass is refused | "youtube.com · aç" |
-| `search` | `web`, `youtube`, `youtube-music`, `prime-video`, `hbo-max` | "YouTube Music · ara" |
+| `search` | `web`, `youtube`, `youtube-music`, `prime-video`, `hbo-max`, `anizium` | "YouTube Music · ara" |
 | `system` | `volume`, `media`, `lock`, `sleep`, `shutdown`, `restart` | "Ses düzeyi · değiştir" |
 
 `rowId` = `p-` + the first 16 hex digits of `sha256(action|kind|id)`:
@@ -462,7 +462,7 @@ and Classic are separate targets (separate product codes).
 - Abuse limits: at most 3 new rows per turn (a prompt-injected model cannot
   flood the list); further refusals in that turn add nothing.
 
-### D6. Searches, YouTube, YouTube Music, Prime Video, HBO Max
+### D6. Searches, YouTube, YouTube Music, Prime Video, HBO Max, Anizium
 
 All of these open a page in the default browser through `ShellLauncher`; the
 query is URL-encoded into a fixed template owned by the tray.
@@ -474,6 +474,15 @@ query is URL-encoded into a fixed template owned by the tray.
 | YouTube Music | `https://music.youtube.com/search?q=<q>` | **Verify** (expected to work; check signed in). |
 | Prime Video | `https://www.primevideo.com/search/?phrase=<q>` (form seen in the wild) | **Verify**: domain for a Turkish account, parameter name, whether TR catalogue is shown. |
 | HBO Max (Turkey) | Expected under `play.hbomax.com` with a search route | **Verify**: domain, search route; not assumed. |
+| Anizium (user request, T35) | None known; site `https://anizium.co/` | **Verify**: search address found on the PC (never guessed or taken from the web). |
+
+T35 state (2026-12-10): `pc_watch` is in the code with Prime Video, HBO Max and
+Anizium **disabled** on both sides (Core `SEARCH_SERVICES`, tray
+`PcSites.SearchTemplates`). Prime Video carries the candidate above as an
+unverified template; HBO Max and Anizium have none (`hasTemplate: false` in the
+Core, a null prefix in the tray): even if enabled by mistake they stay off
+(Core "arama adresi henüz doğrulanmadı", tray `unsupported`). Anizium is not in
+the D5 site alias catalogue either (its domain is checked on the same evening).
 
 What is **not** known and must not be assumed:
 
@@ -502,6 +511,70 @@ season, or the series page; does it start playing? (3) repeat after a browser
 restart (session kept?). Results go into this section with the date; only
 templates that passed are enabled. Episode links, if they work, can be stored
 per title from a link the user shares (never constructed).
+
+#### D6 verification checklist (T35 / T17.9, one evening with the user)
+
+Per service, on the PC's default browser, signed in. Write the result and the
+date on each service's "Sonuç" line. A service is switched on only when step 1
+passed; steps 2 and 3 are recorded for later decisions (episode links,
+session), they do not block the search page.
+
+**When a service passes — the rows to switch on (one change, both sides
+together; a flag on one side only is refused by the other):**
+Core `core/src/pc/sites.ts` `SEARCH_SERVICES.<id>.enabled = true` (and, for a
+service that had no template, `hasTemplate: true`) **and** tray
+`deploy/windows/tray/src/ShadowTray/PcSites.cs` `SearchTemplates["<id>"]` →
+`Enabled: true` (and the found prefix, `https://…=`, the query last). Update
+the tests that pin the "disabled" state, then the table at the top of D6.
+Ships with a new Core and a new tray release (the service already accepts the
+ids).
+
+**Prime Video** (`prime_video`, row `search:prime-video`; candidate template
+`https://www.primevideo.com/search/?phrase=`)
+- [ ] 1. Open the candidate with a known title. Results from the Turkish
+  catalogue? If not, search on the site and note the pattern in the address
+  bar (domain, path, parameter name).
+- [ ] 2. Open a series, copy an episode's share link: does it open the
+  episode, the season or the series page? Does it start playing?
+- [ ] 3. Restart the browser and repeat 1-2: is the session kept?
+- Sonuç / tarih: –
+- If it passes: `prime_video` enabled on both sides (template changed if the
+  pattern differs).
+
+**HBO Max (Turkey)** (`hbo_max`, row `search:hbo-max`; no template yet)
+- [ ] 1. First find the search address: search on the site, note the pattern
+  in the address bar (domain, path, parameter name). Then open that pattern
+  with a known title: results from the Turkish catalogue?
+- [ ] 2. Episode share link: episode, season or series page? Starts playing?
+- [ ] 3. Restart the browser and repeat: is the session kept?
+- [ ] 4. Does the D5 alias catalogue's opening address `www.hbomax.com`
+  ("hbo max", "hbo") open the Turkish service (or a redirect / another
+  country's page)? If not, note the right host for the catalogue.
+- Sonuç / tarih: –
+- If it passes: `hbo_max` template added (tray prefix, Core `hasTemplate:
+  true`) and enabled on both sides.
+
+**Anizium** (`anizium`, row `search:anizium`; site `https://anizium.co/`, no
+template yet)
+- [ ] 1. First find the search address: search on the site, note the pattern
+  in the address bar (domain, path, parameter name; a search that has no own
+  address cannot be a template). Then open that pattern with a known title:
+  results shown?
+- [ ] 2. Episode share link: episode, season or series page? Starts playing?
+- [ ] 3. Restart the browser and repeat: is the session kept?
+- [ ] 4. Is `anizium.co` the site's real domain (for a later alias catalogue
+  entry, a separate change)?
+- Sonuç / tarih: –
+- If it passes: `anizium` template added (tray prefix, Core `hasTemplate:
+  true`) and enabled on both sides.
+
+**YouTube Music** (`youtube_music`, row `search:youtube-music`; template
+`https://music.youtube.com/search?q=`, disabled since T32)
+- [ ] 1. Open the template with a known song, signed in: results shown?
+- [ ] 2. A song's share link: does it open the song, does it start playing?
+- [ ] 3. Restart the browser and repeat: is the session kept?
+- Sonuç / tarih: –
+- If it passes: `youtube_music` enabled on both sides.
 
 ### D7. Tier 0 (no model) and learning
 
@@ -654,8 +727,9 @@ user decides.
 
 - Steam `rungameid`, Epic launch URI format, Battle.net `--exec` / `battlenet://`
   behaviour and WoW product codes (T17.7).
-- YouTube Music, Prime Video and HBO Max search templates; any episode deep
-  link; TR catalogue behaviour (T17.9).
+- YouTube Music, Prime Video, HBO Max and Anizium search templates; the
+  `www.hbomax.com` opening address; any episode deep link; TR catalogue
+  behaviour (T17.9, checklist under D6).
 - Media keys via `SendInput` while locked and while a fullscreen game has focus;
   Core Audio volume while locked (T17.4).
 - `SetSuspendState` may hibernate instead of sleep when hibernation is on;
@@ -717,7 +791,7 @@ The open tasks carry their v0.2 plan number: T17.3 → T16, T17.4–T17.11 → T
   starts World of Warcraft through Battle.net.
 - [ ] **T17.8 — Power.** (v0.2 plan: T34) Sleep / shut down / restart with confirmation, "Shadow
   da kapanacak", delayed execution, `submitted` log. Acceptance: scenario 10.
-- [ ] **T17.9 — Series and films.** (v0.2 plan: T35) The D6 verification evening, then Prime
+- [~] **T17.9 — Series and films.** (v0.2 plan: T35) The D6 verification evening, then Prime
   Video / HBO Max search (and episode links only if verified).
 - [ ] **T17.10 — Tier-0 PC rules.** (v0.2 plan: T36) D7 table, `‹hedef›` slot. Acceptance:
   scenario 8 path (typed) without a model call; off row answers without a model.
@@ -795,3 +869,20 @@ The open tasks carry their v0.2 plan number: T17.3 → T16, T17.4–T17.11 → T
   `https://<host>/` or template + `Uri.EscapeDataString(query)`, `locked` while
   the session is locked, opens through `ShellLauncher` on the UI thread
   (fallback: start from the tray).
+- 2026-12-10: T17.9 / v0.2 T35, series and films: the code is ready, every
+  service is **off**; the task closes after the D6 verification evening
+  (checklist under D6). `pc_watch` (`query`, `service`
+  `prime_video`|`hbo_max`|`anizium`) on the T30 flow, `media_search`, one row per
+  service (`search:prime-video` / `search:hbo-max` / `search:anizium`; a grant
+  never carries over), the T32 search path: the query only in
+  `pc_request.target` (not in the action log, the Core log, the row or the tray
+  log). Only the search page; no episode address built from a name, no "not on
+  this service" check (the tool text and `core/prompts/system.md`: use the
+  service the user named or ask; say "arama sayfasını açtım", never
+  "oynatıyorum"). Disabled service → "Bu hizmetin arama adresi henüz
+  doğrulanmadı", no row, nothing sent. A service without a template (HBO Max,
+  Anizium: Core `hasTemplate: false`, tray null prefix) stays off even if
+  enabled by mistake. Tray: `pc_watch` is a search request now (was
+  `unsupported` as not implemented); service (`PcCommandRules`) and tray accept
+  `anizium` in the `pc_watch` enum, so the live PC needs a new service release
+  as well as a new tray and Core.

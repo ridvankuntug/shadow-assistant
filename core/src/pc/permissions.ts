@@ -80,7 +80,7 @@ const ACTION_TARGETS: Record<PcAction, { kinds: readonly PcTargetKind[]; ids?: r
   force_close_app: { kinds: ["app"] },
   open_site: { kinds: ["site"] },
   web_search: { kinds: ["search"], ids: ["web"] },
-  media_search: { kinds: ["search"], ids: ["youtube", "youtube-music", "prime-video", "hbo-max"] },
+  media_search: { kinds: ["search"], ids: ["youtube", "youtube-music", "prime-video", "hbo-max", "anizium"] },
   volume: { kinds: ["system"], ids: ["volume"] },
   media: { kinds: ["system"], ids: ["media"] },
   lock: { kinds: ["system"], ids: ["lock"] },

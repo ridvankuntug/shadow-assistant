@@ -10,9 +10,13 @@ public interface IUrlOpener
 }
 
 /// <summary>One search service: its fixed URL prefix (the query goes at the end) and whether it is enabled.</summary>
-/// <param name="Prefix">An <c>https://</c> URL ending in the query parameter's <c>=</c>.</param>
+/// <param name="Prefix">
+/// An <c>https://</c> URL ending in the query parameter's <c>=</c>; null while the service's search
+/// address is not known (docs/11 D6 "Verify"). A service without a usable prefix is never opened,
+/// whatever <paramref name="Enabled"/> says.
+/// </param>
 /// <param name="Enabled">docs/11 D6: only templates verified on the PC are enabled.</param>
-public sealed record SearchTemplate(string Prefix, bool Enabled);
+public sealed record SearchTemplate(string? Prefix, bool Enabled);
 
 /// <summary>
 /// The tray's URL rules for sites and searches (docs/11 D5 "Sites", D6; vault plan T32). The
@@ -33,7 +37,8 @@ public sealed record SearchTemplate(string Prefix, bool Enabled);
 /// (<c>web</c> for <c>pc_web_search</c>, <c>params.service</c> for <c>pc_youtube</c> /
 /// <c>pc_watch</c>). The query is URL-encoded (<see cref="Uri.EscapeDataString(string)"/>) and
 /// appended to the fixed prefix. The <c>Enabled</c> flags must match the Core's
-/// <c>SEARCH_SERVICES</c> (core/src/pc/sites.ts); a disabled template answers
+/// <c>SEARCH_SERVICES</c> (core/src/pc/sites.ts; a null prefix there is <c>hasTemplate: false</c>);
+/// a disabled template, or one without a usable <c>https://</c> prefix, answers
 /// <c>unsupported</c>.
 /// </para>
 /// </remarks>
@@ -42,9 +47,10 @@ public static partial class PcSites
     public const int MaxHostChars = 253;
 
     /// <summary>
-    /// docs/11 D6. T35 adds <c>prime_video</c>, <c>hbo_max</c>, <c>anizium</c> here disabled
-    /// (with their service ids in the <c>pc_watch</c> enum of <see cref="PcRequestRules"/> and of
-    /// the service's <c>PcCommandRules</c>), and enables a row only after the verification evening.
+    /// docs/11 D6. <c>prime_video</c>, <c>hbo_max</c>, <c>anizium</c> (T35, <c>pc_watch</c>; their ids
+    /// are in the <c>pc_watch</c> enum of <see cref="PcRequestRules"/> and of the service's
+    /// <c>PcCommandRules</c>) stay disabled until the D6 verification checklist passed; then the
+    /// flag (and a found prefix) is set here and in the Core's <c>SEARCH_SERVICES</c> together.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, SearchTemplate> SearchTemplates = new Dictionary<string, SearchTemplate>(StringComparer.Ordinal)
     {
@@ -52,6 +58,13 @@ public static partial class PcSites
         ["youtube"] = new("https://www.youtube.com/results?search_query=", Enabled: true),
         // docs/11 D6 "Verify" (signed in, Turkish catalogue): off until the verification evening.
         ["youtube_music"] = new("https://music.youtube.com/search?q=", Enabled: false),
+        // T35. Prime Video: the D6 candidate ("form seen in the wild"), NOT verified: domain for a
+        // Turkish account, parameter name, Turkish catalogue.
+        ["prime_video"] = new("https://www.primevideo.com/search/?phrase=", Enabled: false),
+        // HBO Max (Turkey): no search address known yet (domain and route not assumed). Not verified.
+        ["hbo_max"] = new(null, Enabled: false),
+        // Anizium: no search address known yet; found on the verification evening, never guessed. Not verified.
+        ["anizium"] = new(null, Enabled: false),
     };
 
     /// <summary>Private-use or special names (docs/11 D5), the same list as the Core's.</summary>
@@ -105,14 +118,22 @@ public static partial class PcSites
     }
 
     /// <summary>The template's prefix + the URL-encoded query, or null with the problem.</summary>
-    public static string? SearchUrl(string service, string? query, out SearchProblem problem)
+    public static string? SearchUrl(string service, string? query, out SearchProblem problem) =>
+        SearchUrl(SearchTemplates, service, query, out problem);
+
+    /// <summary>
+    /// The same against <paramref name="templates"/> (tests pass their own table). A template that is
+    /// enabled but has no usable prefix (null, blank, not <c>https://</c>) counts as disabled.
+    /// </summary>
+    public static string? SearchUrl(IReadOnlyDictionary<string, SearchTemplate> templates, string service, string? query, out SearchProblem problem)
     {
-        if (!SearchTemplates.TryGetValue(service, out var template))
+        ArgumentNullException.ThrowIfNull(templates);
+        if (!templates.TryGetValue(service, out var template))
         {
             problem = SearchProblem.Unknown;
             return null;
         }
-        if (!template.Enabled)
+        if (!template.Enabled || string.IsNullOrWhiteSpace(template.Prefix) || !template.Prefix.StartsWith("https://", StringComparison.Ordinal))
         {
             problem = SearchProblem.Disabled;
             return null;

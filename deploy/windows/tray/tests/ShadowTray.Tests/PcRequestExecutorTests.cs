@@ -89,7 +89,6 @@ public sealed class PcRequestExecutorTests
     [InlineData("pc_close_app", "app-id", null)]
     [InlineData("pc_force_close_app", "app-id", null)]
     [InlineData("pc_play_game", "steam:1", null)]
-    [InlineData("pc_watch", "show", """{"service":"hbo_max","season":2,"episode":3}""")]
     [InlineData("pc_volume", null, """{"op":"set","percent":40}""")]
     [InlineData("pc_volume", null, """{"op":"mute"}""")]
     [InlineData("pc_media", null, """{"op":"next"}""")]
@@ -127,7 +126,9 @@ public sealed class PcRequestExecutorTests
         Run("pc_volume", null, """{"op":"set","percent":5.5}"""), Run("pc_volume", null, """{"op":"louder"}"""),
         Run("pc_media", null, """{"op":"next","op":"stop"}"""), Run("pc_youtube", "x"),
         Run("pc_youtube", "x", """{"service":"vimeo"}"""), Run("pc_watch", "x", """{"service":"hbo_max","season":0}"""),
-        Run("pc_watch", "x", """{"service":"hbo_max","episode":10000}"""),
+        Run("pc_watch", "x", """{"service":"hbo_max","episode":10000}"""), Run("pc_watch", "x"),
+        Run("pc_watch", "x", """{"service":"netflix"}"""), Run("pc_watch", "x", """{"service":"youtube"}"""),
+        Run("pc_watch", null, """{"service":"prime_video"}"""),
         new PipePcRequest("r-1", "run", "pc_lock", null, Json("[1]")),
         // Inventory ops take nothing.
         new PipePcRequest("r-1", "apps", "pc_lock"), new PipePcRequest("r-1", "apps", null, "x"),
@@ -304,18 +305,74 @@ public sealed class PcRequestExecutorTests
     [Fact]
     public void The_template_table_is_https_with_the_query_last()
     {
-        Assert.Equal(["web", "youtube", "youtube_music"], PcSites.SearchTemplates.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(
+            ["anizium", "hbo_max", "prime_video", "web", "youtube", "youtube_music"],
+            PcSites.SearchTemplates.Keys.Order(StringComparer.Ordinal));
         Assert.True(PcSites.SearchTemplates["web"].Enabled);
         Assert.True(PcSites.SearchTemplates["youtube"].Enabled);
         foreach (var (_, t) in PcSites.SearchTemplates)
         {
+            if (t.Prefix is null) continue; // no search address known yet (always disabled)
             Assert.StartsWith("https://", t.Prefix);
             Assert.EndsWith("=", t.Prefix);
         }
-        Assert.Null(PcSites.SearchUrl("prime_video", "x", out var problem));
+        Assert.Null(PcSites.SearchUrl("netflix", "x", out var problem));
         Assert.Equal(PcSites.SearchProblem.Unknown, problem);
         Assert.Null(PcSites.SearchUrl("web", "  ", out problem));
         Assert.Equal(PcSites.SearchProblem.EmptyQuery, problem);
+    }
+
+    [Fact]
+    public void Series_and_film_services_are_all_disabled_and_HBO_Max_and_Anizium_have_no_template()
+    {
+        // docs/11 D6: switched on only after the verification evening, together with the Core's SEARCH_SERVICES.
+        foreach (var service in new[] { "prime_video", "hbo_max", "anizium" })
+        {
+            Assert.False(PcSites.SearchTemplates[service].Enabled, service);
+            Assert.Null(PcSites.SearchUrl(service, "dizi", out var problem));
+            Assert.Equal(PcSites.SearchProblem.Disabled, problem);
+        }
+        Assert.Equal("https://www.primevideo.com/search/?phrase=", PcSites.SearchTemplates["prime_video"].Prefix);
+        Assert.Null(PcSites.SearchTemplates["hbo_max"].Prefix);
+        Assert.Null(PcSites.SearchTemplates["anizium"].Prefix);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("http://example.org/search?q=")]
+    [InlineData("javascript:alert(1)//")]
+    public void An_enabled_template_without_a_usable_prefix_counts_as_disabled(string? prefix)
+    {
+        var table = new Dictionary<string, SearchTemplate>(StringComparer.Ordinal) { ["anizium"] = new(prefix, Enabled: true) };
+        Assert.Null(PcSites.SearchUrl(table, "anizium", "dizi", out var problem));
+        Assert.Equal(PcSites.SearchProblem.Disabled, problem);
+        // The same table with a real https prefix opens (the check is the prefix, not the service).
+        table["anizium"] = new("https://example.org/search?q=", Enabled: true);
+        Assert.Equal("https://example.org/search?q=dizi%201", PcSites.SearchUrl(table, "anizium", "dizi 1", out problem));
+        Assert.Equal(PcSites.SearchProblem.None, problem);
+    }
+
+    [Theory]
+    [InlineData("prime_video")]
+    [InlineData("hbo_max")]
+    [InlineData("anizium")]
+    public async Task Pc_watch_is_unsupported_while_its_service_is_disabled_and_nothing_opens(string service)
+    {
+        var answer = await SiteExecutor().ExecuteAsync(Run("pc_watch", "dizi 2. sezon 3. bölüm", $$"""{"service":"{{service}}"}"""));
+        Assert.Equal(new PipePcResponse("r-1", false, "unsupported"), answer);
+        Assert.Empty(_opener.Opened);
+        Assert.DoesNotContain(_log, l => l.Contains("dizi", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Pc_watch_is_refused_while_locked_and_nothing_opens()
+    {
+        _locked = true;
+        var answer = await SiteExecutor().ExecuteAsync(Run("pc_watch", "dizi", """{"service":"prime_video"}"""));
+        Assert.Equal(new PipePcResponse("r-1", false, "locked"), answer);
+        Assert.Empty(_opener.Opened);
     }
 
     [Theory]

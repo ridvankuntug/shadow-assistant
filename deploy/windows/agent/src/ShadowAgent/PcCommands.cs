@@ -73,7 +73,7 @@ public static class PcCodes
 /// <c>target</c>): <c>pc_volume</c> <c>{op: set|up|down|mute|unmute, percent: 0-100 with set
 /// only and then required}</c>; <c>pc_media</c> <c>{op: play_pause|next|previous|stop}</c>;
 /// <c>pc_youtube</c> <c>{service: youtube|youtube_music}</c>; <c>pc_watch</c> <c>{service:
-/// prime_video|hbo_max, season?: 1-999, episode?: 1-9999}</c>; every other action and the
+/// prime_video|hbo_max|anizium, season?: 1-999, episode?: 1-9999}</c>; every other action and the
 /// <c>apps</c> / <c>games</c> ops: no parameters (an empty object counts as none). Power and
 /// lock take no <c>target</c> either: nothing (no delay, no message, no "force") passes through.
 /// A key given twice is refused (JSON readers disagree on which one wins).
@@ -125,7 +125,7 @@ public static partial class PcCommandRules
         }),
         ["pc_watch"] = Desktop(TargetRule.Required, new Dictionary<string, ParamRule>
         {
-            ["service"] = new EnumParam(true, "prime_video", "hbo_max"),
+            ["service"] = new EnumParam(true, "prime_video", "hbo_max", "anizium"),
             ["season"] = new IntParam(false, 1, 999),
             ["episode"] = new IntParam(false, 1, 9999),
         }),
