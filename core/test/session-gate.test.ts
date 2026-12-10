@@ -116,20 +116,27 @@ class MockHa implements DirectToolClient {
 interface ToolUse {
   tool: string;
   args: Record<string, unknown>;
+  /** Gate options a local tool's `prepare` adds through the gateway (docs/11 D4/D8, T30). */
+  opts?: { summary?: string; confirm?: boolean };
 }
 
 /** Legacy runner: each turn makes the next plan's tool calls through the gate and records the decisions. */
 class MockAgent implements AgentRunner {
   calls: TurnRequest[] = [];
   queue: ToolUse[][] = [];
-  decisions: Array<{ tool: string; behavior: string; message?: string }> = [];
+  decisions: Array<{ tool: string; behavior: string; message?: string; reason?: string }> = [];
   private seq = 0;
   async runTurn(req: TurnRequest, cb: TurnCallbacks): Promise<TurnResult> {
     this.calls.push(req);
     for (const u of this.queue.shift() ?? []) {
       const id = `tu-${++this.seq}`;
-      const d = await req.canUseTool(`${HA}${u.tool}`, u.args, { signal: req.signal ?? new AbortController().signal, toolUseID: id });
-      this.decisions.push({ tool: u.tool, behavior: d.behavior, ...("message" in d ? { message: d.message } : {}) });
+      const d = await req.canUseTool(`${HA}${u.tool}`, u.args, { signal: req.signal ?? new AbortController().signal, toolUseID: id, ...u.opts });
+      this.decisions.push({
+        tool: u.tool,
+        behavior: d.behavior,
+        ...("message" in d ? { message: d.message } : {}),
+        ...("reason" in d && d.reason !== undefined ? { reason: d.reason } : {}),
+      });
       if (d.behavior === "allow") cb.onToolResult?.(id, `${HA}${u.tool}`, false);
     }
     cb.onDelta("Tamam.");
@@ -791,4 +798,52 @@ test("spokenConfirmSummary: a remember offer names the \"Evet, hep bu\" choice; 
     'Onay gerekiyor: pompa, intent__HassTurnOn çalıştırılsın mı? İstersen "Evet, hep bu" de; "pompa" bundan sonra Bahçe Pompası olur.',
   );
   assert.equal(spokenConfirmSummary({ tool: "x" }, { brightness: 5 }), "Onay gerekiyor: x çalıştırılsın mı?");
+});
+
+// ------------------------------------------------------------------ a local tool's own confirmation (docs/11 D4/D8, T30)
+
+test("gate options: `confirm` raises a write tool to a card with the tool's own summary, shown and spoken; declined has its reason", async () => {
+  const h = harness({ targetCheck: false });
+  await h.speechOn();
+  const own = "Oyun tam ekranda; açarsam öne gelir. Açayım mı?";
+  h.agent.queue.push([{ tool: "intent__HassTurnOn", args: { name: "Salon Lamba" }, opts: { summary: own, confirm: true } }]);
+  const req = await h.sayAndAnswer("salon lambasını aç", false);
+  assert.equal(h.confirms().length, 1, "a write tool asks because of `confirm`");
+  assert.equal(req.summary, own);
+  assert.ok(h.spoken().some((t) => t.includes(own)), h.spoken().join(" | "));
+  assert.deepEqual(h.agent.decisions, [{ tool: "intent__HassTurnOn", behavior: "deny", message: "The user declined this action; do not retry.", reason: "declined" }]);
+});
+
+test("gate options: a summary alone does not ask for a write tool; without options nothing changes", async () => {
+  const h = harness({ targetCheck: false });
+  h.agent.queue.push([
+    { tool: "intent__HassTurnOn", args: { name: "Salon Lamba" }, opts: { summary: "Salon açılsın mı?" } },
+    { tool: "intent__HassTurnOff", args: { name: "Salon Lamba" } },
+  ]);
+  await h.say("salon lambasını aç sonra kapat");
+  assert.equal(h.confirms().length, 0);
+  assert.deepEqual(h.agent.decisions.map((d) => d.behavior), ["allow", "allow"]);
+});
+
+test("the gate carries its origin: device, session, turn and tier (docs/11 D9)", async () => {
+  const h = harness({ targetCheck: false });
+  h.agent.queue.push([]);
+  await h.say("merhaba nasılsın");
+  const gate = h.agent.calls[0]?.canUseTool;
+  assert.ok(gate);
+  assert.equal(gate.origin?.device, "browser");
+  assert.match(gate.origin?.sessionId ?? "", /^s\d+$/);
+  assert.equal(gate.origin?.turnId, "t1");
+  assert.ok(gate.origin?.tier === 1 || gate.origin?.tier === 2 || gate.origin?.tier === 3, String(gate.origin?.tier));
+});
+
+test("a confirmation closed by a turn cancel carries reason cancelled (not the user's declined)", async () => {
+  const h = harness({ targetCheck: false });
+  h.agent.queue.push([{ tool: "intent__HassTurnOn", args: { name: "Salon Lamba" }, opts: { confirm: true } }]);
+  const done = h.say("salon lambasını aç");
+  while (h.confirms().length === 0) await new Promise((r) => setTimeout(r, 5));
+  await h.session.handle({ type: "cancel", id: "t1" });
+  await done;
+  assert.equal(h.agent.decisions[0]?.behavior, "deny");
+  assert.equal(h.agent.decisions[0]?.reason, "cancelled");
 });

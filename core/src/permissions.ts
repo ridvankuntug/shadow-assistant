@@ -344,9 +344,16 @@ const MAX_SUMMARY_CHARS = 300;
 /**
  * Human-readable Turkish description of a tool call for the confirm dialog.
  * `gate`: the write gate raised the call; its reason is appended and never
- * clipped away (the call description is shortened instead).
+ * clipped away (the call description is shortened instead). `own`: the tool's
+ * own text (docs/11 D4, a local tool's `prepare`), used instead of the
+ * generated description.
  */
-export function summarizeToolCall(identity: ToolIdentity, input: Record<string, unknown>, gate?: GateRaise): string {
+export function summarizeToolCall(identity: ToolIdentity, input: Record<string, unknown>, gate?: GateRaise, own?: string): string {
+  if (own !== undefined && own.trim() !== "") {
+    if (!gate) return clip(own, MAX_SUMMARY_CHARS);
+    const suffix = ` ${GATE_SUMMARY_SUFFIX[gate]}`;
+    return `${clip(own, MAX_SUMMARY_CHARS - suffix.length)}${suffix}`;
+  }
   const parts: string[] = [];
   for (const [k, v] of Object.entries(input)) {
     if (v === undefined || v === null || v === "") continue;

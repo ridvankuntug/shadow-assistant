@@ -741,3 +741,32 @@ The open tasks carry their v0.2 plan number: T17.3 → T16, T17.4–T17.11 → T
 - 2026-11-13: T17.2 done: review 2 rounds (round 1: a restart after a
   quarantine no longer opens an empty list; site ids made idempotent), core
   1486/1486 and ui 446/446 tests green.
+- 2026-12-10: T17.4 / v0.2 T30, the shared flow part (volume, media and the
+  T34 power texts not included). v0.2 differences from the D4 sketch: no
+  `/pc` link and no token file; "no `pc-svc`" is the PC state of docs/13
+  §2.1 (`off` / `dev` / `no_session`), checked by the gateway's availability
+  hook before `prepare` (T13.2, no row added), and the command goes through
+  `AgentChannel.request()`. No separate coordinator module: the flow lives in
+  `core/src/pc/tools.ts`. Gateway: `LocalTool.prepare(args, ctx)` returns a
+  final result or a plan `{summary?, confirm?, data?}`; the gate takes
+  `summary` (shown and spoken instead of the generated text) and `confirm`
+  (raises a level to confirm, never lowers one); `data` (the resolved
+  target) reaches the handler, so it runs what was checked. `notRun` tells a
+  local tool when a call ended unrun (`unavailable`, `declined`, `timeout`,
+  `denied`); the Core gate's deny now carries its `reason`, and the gate
+  carries an `origin` (device, session, turn, tier). PC tool spec hooks for
+  T31/T32: `resolve(args)` (target; not found adds no row) and `opensWindow`
+  (D8: refused while locked with "Bilgisayar kilitli; açınca tekrar söyle.",
+  nothing queued, no row; while fullscreen asks first with "Oyun tam ekranda;
+  ‹hedef› açarsam öne gelir. Açayım mı?", the D8 text naming the target as
+  D4 asks; the lock is checked again after the confirmation). Order in `prepare`: target, desktop state, permission row.
+  Action log (D9): `core/src/pc/action-log.ts`,
+  `<SHADOW_DATA_DIR>/pc/actions/YYYY-MM-DD.jsonl`, self-ignoring folder, one
+  whitelisted line per decision (`ts, device, sessionId, turnId, tier, tool,
+  action, row, label, decision, confirm, state`; `confirm` is `level`,
+  `fullscreen` or null), 90 days, pruned at startup. A power action's
+  `submitted` line is written (awaited) before it is sent; a
+  non-`interrupted` failure adds a second line. A confirmation closed by a
+  cancel is not logged as `declined` (the gate's deny reason is `cancelled`). Not done here: switch changes in the same file (`kind:"switch"`),
+  `ambiguous` (T31), Turkish confirm texts naming the target for power (T34).
+  Protocol unchanged (docs/02 not touched).

@@ -48,6 +48,7 @@ import { PC_DIR, PcPermissionStore, pcPermissionView } from "./pc/permissions.js
 import { PcStateTracker } from "./pc-state.js";
 import { combineAvailability, pcToolAvailability } from "./pc/tool-availability.js";
 import { pcService } from "./pc/tools.js";
+import { PcActionLog } from "./pc/action-log.js";
 import { trackPcLastSeen } from "./pc/status-tool.js";
 import { wakeService, wakeToolAvailability } from "./pc/wake-tool.js";
 import { loadWakeConfig, WakeClient } from "./wake.js";
@@ -259,12 +260,19 @@ export async function main(): Promise<void> {
   await pcPermissions.load(); // the first badge count, for /health `inbox`
   // The agent channel (T13.1) is built further down; the PC tools read it through this holder at call time.
   const pcChannel: { current?: AgentChannel } = {};
+  // The PC state (docs/13 §2.1): the single source for its consumers (T13.2-T13.4); `off` until an agent says hello.
+  const pcState = new PcStateTracker();
+  // The PC action log (docs/11 D9, T30): one line per PC tool decision, kept 90 days (pruned here, at startup).
+  const pcActions = agentConfig.config ? new PcActionLog(layout.stateDir, undefined, (m) => logger.warn(m)) : undefined;
+  if (pcActions) void pcActions.prune();
   // The `shadow-pc` tools (T62.1): lock and the power actions over the agent channel. Only with /agent configured;
-  // their levels are code-fixed (services.yaml cannot declare the name).
+  // their levels are code-fixed (services.yaml cannot declare the name). The shared flow (docs/11 D4, D8, D9): T30.
   const pcToolService = agentConfig.config
     ? pcService({
         channel: () => pcChannel.current,
         permissions: pcPermissionView(pcPermissions),
+        state: () => pcState.snapshot(),
+        ...(pcActions ? { actions: pcActions } : {}),
         log: (level, m) => (level === "warn" ? logger.warn(m) : logger.info(m)),
       })
     : undefined;
@@ -276,8 +284,6 @@ export async function main(): Promise<void> {
     ...(wakeConfig.config ? { config: wakeConfig.config } : {}),
     log: (level, m) => (level === "warn" ? logger.warn(m) : logger.info(m)),
   });
-  // The PC state (docs/13 §2.1): the single source for its consumers (T13.2-T13.4); `off` until an agent says hello.
-  const pcState = new PcStateTracker();
   // The `pc_wake` tool follows the PC state, so it exists only with /agent (without it the state is always `off`).
   // It also carries `pc_status` (T68.1): "is the PC on?" from the channel, shown in every state.
   const pcLastSeen = trackPcLastSeen(pcState);
@@ -862,6 +868,7 @@ export async function main(): Promise<void> {
           { name: "ha urgency", run: () => haUrgency.flush() },
           // Writes are immediate; this waits for a switch still being written.
           { name: "pc permissions", run: () => pcPermissions.flush() },
+          { name: "pc actions", run: () => pcActions?.flush() },
           // Sweeps and use counts whose write failed are retried once more.
           { name: "confirmed names", run: () => confirmedNames.flush() },
           // Role dev: writes still waiting for the Pi are dropped (dev/dropped-writes.jsonl), appends finished.

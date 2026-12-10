@@ -15,21 +15,36 @@
  * | `pc_shutdown` | confirm                         | `shutdown · system:shutdown`|
  * | `pc_restart`  | confirm                         | `restart · system:restart`  |
  *
- * One call (docs/11 D4, the parts that exist today):
- * 1. Gateway: arguments (none), then the PC state (`tool-availability.ts`, T13.2:
+ * One call (docs/11 D4, adapted to v0.2: the agent channel instead of `/pc`; T30):
+ * 1. Gateway: arguments, then the PC state (`tool-availability.ts`, T13.2:
  *    hidden and refused while `off` / `dev`, desktop tools also in `no_session`).
  *    No row is added for a PC that could not have run the command.
- * 2. `prepare`: the permission row. Missing or off: `recordRefusal()` (the row is
- *    created **off**, or its counter bumped), "bu komut izinli değil", and the
- *    call ends **without** a confirmation (decision 2: a refusal is terminal; a
- *    "shall I?" card would let a voice "evet" bypass the switch). Store
- *    unavailable: refused, nothing written.
+ * 2. `prepare`, in this order, each refusal ending the call **without** a
+ *    confirmation:
+ *    a. target: the spec's `resolve` hook (T31 apps, T32 sites), otherwise the
+ *       fixed system row. Not found: no row.
+ *    b. D8 desktop state, for `opensWindow` actions only: locked → "Bilgisayar
+ *       kilitli; açınca tekrar söyle." (nothing queued, no row); fullscreen →
+ *       the call goes on but must ask (`plan.confirm`, "Oyun tam ekranda…").
+ *       Lock and power never open a window, so they run while locked.
+ *    c. the permission row. Missing or off: `recordRefusal()` (the row is
+ *       created **off**, or its counter bumped), "bu komut izinli değil"
+ *       (decision 2: a refusal is terminal; a "shall I?" card would let a voice
+ *       "evet" bypass the switch). Store unavailable: refused, nothing written.
+ *    Then a plan for the gate: the confirmation text (if any) and the resolved
+ *    target, which the handler runs.
  * 3. The Core's gate (`Session.gate`): `write` runs, `confirm` asks (button or
- *    voice), read-only mode denies both.
- * 4. Handler: the row is looked up again (it may have been switched off during
- *    the confirmation), then one `pc_request` (`op:"run"`, the tool name as the
- *    action, no target, no params) through `AgentChannel.request()`; its code
- *    becomes the tool text below. Nothing is retried.
+ *    voice), a fullscreen plan asks too, read-only mode denies all.
+ * 4. Handler: the row of the same target is looked up again (it may have been
+ *    switched off during the confirmation), the lock again for `opensWindow`,
+ *    then one `pc_request` (`op:"run"`, the tool name as the action, the
+ *    resolved target and params if any) through `AgentChannel.request()`; its
+ *    code becomes the tool text below. Nothing is retried.
+ * 5. Every decision is one line of the action log (`action-log.ts`, docs/11
+ *    D9): refusals in `prepare`, `declined` / `timeout` / `unavailable` through
+ *    the gateway's `notRun`, the answer in the handler. A power action is
+ *    logged `submitted` before it is sent (its completion cannot be observed);
+ *    a later failure adds a second line.
  *
  * The model only ever reads the permission list through `PcPermissionView`
  * (lookup + recordRefusal); it has no way to switch a row (docs/11 D3).
@@ -39,11 +54,14 @@
  * device instead: the live HA has a device named "Bilgisayar", and switching it
  * off is not putting the PC to sleep (T14.8 finding 1).
  */
+import type { z } from "zod";
 import type { PcRequest, PcResponse, PcResponseCode } from "../agent-channel.js";
+import { GATEWAY_MESSAGES, type GatewaySource, type LocalCallContext, type LocalNotRunReason, type LocalTool } from "../mcp-gateway.js";
+import type { PcSnapshot } from "../pc-state.js";
 import type { ServiceDef } from "../services.js";
+import type { PcActionConfirm, PcActionDecision, PcActionSink } from "./action-log.js";
 import type { PcAction, PcPermissionView, PcTargetRef } from "./permissions.js";
-import type { GatewaySource, LocalTool } from "../mcp-gateway.js";
-import { PC_LOCK_TOOL, PC_SERVICE, PC_TOOL_MESSAGES } from "./tool-availability.js";
+import { PC_LOCK_TOOL, PC_POWER_TOOLS, PC_SERVICE, PC_TOOL_MESSAGES } from "./tool-availability.js";
 
 /** What the tools need of the agent channel (`AgentChannel.request`). */
 export interface PcCommandChannel {
@@ -58,22 +76,57 @@ export interface PcToolsOptions {
   channel: () => PcCommandChannel | undefined;
   /** The permission list, lookup and recordRefusal only (docs/11 D3 "Structural separation"). */
   permissions: PcPermissionView;
+  /**
+   * The PC state, read at call time for the docs/11 D8 rules and the log. Absent: the desktop
+   * flags are unknown (no lock / fullscreen rule applies, the log writes `state: null`).
+   */
+  state?: () => PcSnapshot;
+  /** The action log (docs/11 D9); absent = nothing logged (tests). */
+  actions?: PcActionSink;
   /** One short Core-log line per call: tool, decision, code. Never arguments or texts. */
   log?: (level: "info" | "warn", msg: string) => void;
 }
 
-type PcToolName = "pc_lock" | "pc_sleep" | "pc_shutdown" | "pc_restart";
+/**
+ * The target of one call, from a spec's `resolve` hook (docs/11 D4/D5): the
+ * permission row to check and what to send. Not found: the text for the model,
+ * no row is added.
+ */
+export type PcResolution =
+  | {
+      ok: true;
+      ref: PcTargetRef;
+      /** `pc_request.target` (e.g. a normalized host); absent for fixed system targets. */
+      target?: string;
+      /** `pc_request.params`: numbers and enums only (docs/11 D9). */
+      params?: Record<string, unknown>;
+      /** The confirmation text naming the target, if the call asks (Turkish). */
+      summary?: string;
+    }
+  | { ok: false; decision: Extract<PcActionDecision, "not_found" | "unavailable">; text: string };
 
-interface PcToolSpec {
-  name: PcToolName;
-  action: Extract<PcAction, "lock" | "sleep" | "shutdown" | "restart">;
-  /** The row label on the "İzinler" page. */
+export interface PcToolSpec {
+  name: string;
+  action: PcAction;
+  /** The row label on the "İzinler" page (fixed targets; `resolve` gives its own). */
   label: string;
   level: "write" | "confirm";
   description: string;
   /** User-facing text of a `done` answer. */
   done: string;
   annotations: Record<string, unknown>;
+  /** Arguments (zod); none when absent. */
+  shape?: z.ZodRawShape;
+  /**
+   * docs/11 D8: the action brings a window to the front (apps, sites, searches).
+   * Refused while the PC is locked; asks first while a game is fullscreen.
+   */
+  opensWindow?: boolean;
+  /**
+   * Target resolution (docs/11 D4 "resolve target"; T31 apps, T32 sites).
+   * Absent: the fixed system row of `action` with `label`. May be async (DNS).
+   */
+  resolve?(args: Record<string, unknown>): PcResolution | Promise<PcResolution>;
 }
 
 /** Shared tail of every tool description: which requests belong here and not to Home Assistant. */
@@ -139,6 +192,12 @@ export const PC_TOOLS_TEXT = {
   listUnavailable: `Bilgisayar izin listesi kullanılamıyor; bilgisayar komutları şu an çalışmıyor. ${NO_FALLBACK}`,
   noChannel: `Bilgisayar kapalı. ${NO_FALLBACK}`,
   alreadyLocked: "Bilgisayar zaten kilitliydi; bir şey yapılmadı.",
+  /** A power action not sent because its turn was cancelled or ended first (docs/11 D4); the gateway's own text. */
+  turnGone: GATEWAY_MESSAGES.noTurn,
+  /** docs/11 D8: a window-opening action while the PC is locked (not queued). */
+  desktopLocked: `Bilgisayar kilitli; açınca tekrar söyle. ${NO_FALLBACK}`,
+  /** docs/11 D8 (Q3): the confirmation of a window-opening action while a game is fullscreen; names the target (D4). */
+  fullscreenAsk: (target: string) => `Oyun tam ekranda; ${target} açarsam öne gelir. Açayım mı?`,
   /** Per PC answer code; `done` comes from the tool's spec. */
   codes: {
     no_session: `Bilgisayarda oturum açık değil; bu komut şu an çalışmıyor. ${NO_FALLBACK}`,
@@ -156,6 +215,35 @@ function rowRef(spec: PcToolSpec): PcTargetRef {
   return { action: spec.action, kind: "system", id: spec.action, label: spec.label };
 }
 
+/** What `prepare` hands the handler (and the log) through the gateway's plan. */
+interface PcPrepared {
+  ref: PcTargetRef;
+  target?: string;
+  params?: Record<string, unknown>;
+  confirm: PcActionConfirm;
+}
+
+/** The log decision of one PC answer (docs/11 D9). */
+export function pcAnswerDecision(r: PcResponse): PcActionDecision {
+  if ((r.code === "done" || r.code === "already_locked") && r.ok) return "done";
+  switch (r.code) {
+    case "timeout":
+      return "timeout";
+    case "locked":
+      return "locked";
+    case "no_session":
+      return "unavailable";
+    case "not_found":
+      return "not_found";
+    default:
+      return "failed";
+  }
+}
+
+function isPrepared(v: unknown): v is PcPrepared {
+  return typeof v === "object" && v !== null && typeof (v as PcPrepared).ref === "object";
+}
+
 /** The tool text for one `pc_response` (or the channel's own `interrupted` / `timeout`). */
 export function pcResponseText(spec: PcToolSpec, r: PcResponse): { text: string; isError: boolean } {
   if (r.code === "done" && r.ok) return { text: spec.done, isError: false };
@@ -166,42 +254,146 @@ export function pcResponseText(spec: PcToolSpec, r: PcResponse): { text: string;
 }
 
 /** The `shadow-pc` tools of the table above. */
-export function pcTools(o: PcToolsOptions): LocalTool[] {
+export function pcTools(o: PcToolsOptions, specs: readonly PcToolSpec[] = PC_TOOL_SPECS): LocalTool[] {
   const log = (level: "info" | "warn", msg: string) => o.log?.(level, `[shadow-core] pc tool ${msg}`);
-  return PC_TOOL_SPECS.map((spec): LocalTool => {
-    const ref = rowRef(spec);
+  const desktop = () => o.state?.().pc ?? null;
+  return specs.map((spec): LocalTool => {
+    const power = PC_POWER_TOOLS.includes(spec.name);
+    /** One action-log line (docs/11 D9). Never throws; the sink warns on its own failures. */
+    /**
+     * `rowId`: known by the caller (null = none); undefined = looked up from `ref` (read only, never creates one).
+     * Resolves once the line is written (or its failure warned); never rejects.
+     */
+    const record = (ctx: LocalCallContext, decision: PcActionDecision, ref: PcTargetRef | undefined, confirm: PcActionConfirm, rowId?: string | null): Promise<void> => {
+      if (!o.actions) return Promise.resolve();
+      try {
+        const pc = desktop();
+        const looked = rowId === undefined && ref ? o.permissions.lookup(ref) : undefined;
+        const row = rowId !== undefined ? rowId : looked && "rowId" in looked ? looked.rowId : null;
+        return o.actions.append({
+          device: ctx.origin.device ?? null,
+          sessionId: ctx.origin.sessionId ?? null,
+          turnId: ctx.origin.turnId ?? null,
+          tier: ctx.origin.tier ?? null,
+          tool: spec.name,
+          action: spec.action,
+          row,
+          label: ref?.label ?? null,
+          decision,
+          confirm,
+          state: pc ? { locked: pc.locked, fullscreen: pc.fullscreen } : null,
+        }).catch(() => {});
+      } catch {
+        // logging must never change the call
+        return Promise.resolve();
+      }
+    };
+    /** The permission row of `ref`: undefined when on, otherwise the refusal (recorded when `refusal`). */
+    const rowRefusal = async (ctx: LocalCallContext, ref: PcTargetRef, confirm: PcActionConfirm, refusal: boolean) => {
+      const row = o.permissions.lookup(ref);
+      if (row.state === "on") return undefined;
+      if (row.state === "unavailable" || row.state === "invalid") {
+        log("warn", `${spec.name}: refused, permission list ${row.state}`);
+        void record(ctx, "unavailable", ref, confirm, null);
+        return { text: PC_TOOLS_TEXT.listUnavailable, isError: true };
+      }
+      if (!refusal) {
+        // After the confirmation: the switch was turned off meanwhile; no second refusal is counted.
+        log("info", `${spec.name}: not allowed after the confirmation (row ${row.state})`);
+        void record(ctx, "not_allowed", ref, confirm, row.rowId);
+        return { text: PC_TOOLS_TEXT.notAllowed(false), isError: true };
+      }
+      const rec = await o.permissions.recordRefusal(ref);
+      log("info", `${spec.name}: not allowed (row ${row.rowId} ${row.state}${rec.ok ? "" : `, not recorded: ${rec.reason}`})`);
+      void record(ctx, "not_allowed", ref, null, row.rowId);
+      return { text: PC_TOOLS_TEXT.notAllowed(rec.ok), isError: true };
+    };
     return {
       name: spec.name,
       description: spec.description,
-      shape: {},
+      shape: spec.shape ?? {},
       annotations: spec.annotations,
-      async prepare() {
-        const row = o.permissions.lookup(ref);
-        if (row.state === "on") return undefined;
-        if (row.state === "unavailable" || row.state === "invalid") {
-          log("warn", `${spec.name}: refused, permission list ${row.state}`);
-          return { text: PC_TOOLS_TEXT.listUnavailable, isError: true };
+      async prepare(args, ctx) {
+        // a. Target (docs/11 D4/D5). A target that does not exist adds no row.
+        const res: PcResolution = spec.resolve ? await spec.resolve(args) : { ok: true, ref: rowRef(spec) };
+        if (!res.ok) {
+          log("info", `${spec.name}: target ${res.decision}`);
+          void record(ctx, res.decision, undefined, null);
+          return { text: res.text, isError: true };
         }
-        const rec = await o.permissions.recordRefusal(ref);
-        log("info", `${spec.name}: not allowed (row ${row.rowId} ${row.state}${rec.ok ? "" : `, not recorded: ${rec.reason}`})`);
-        return { text: PC_TOOLS_TEXT.notAllowed(rec.ok), isError: true };
+        // b. Desktop state (docs/11 D8), window-opening actions only.
+        const pc = desktop();
+        if (spec.opensWindow && pc?.locked) {
+          log("info", `${spec.name}: refused, PC locked`);
+          void record(ctx, "locked", res.ref, null);
+          return { text: PC_TOOLS_TEXT.desktopLocked, isError: true };
+        }
+        const fullscreen = spec.opensWindow === true && pc?.fullscreen === true;
+        const confirm: PcActionConfirm = fullscreen ? "fullscreen" : spec.level === "confirm" ? "level" : null;
+        // c. The permission row: a refusal is terminal (decision 2).
+        const refused = await rowRefusal(ctx, res.ref, null, true);
+        if (refused) return refused;
+        const prepared: PcPrepared = {
+          ref: res.ref,
+          confirm,
+          ...(res.target !== undefined ? { target: res.target } : {}),
+          ...(res.params !== undefined ? { params: res.params } : {}),
+        };
+        const summary = fullscreen ? PC_TOOLS_TEXT.fullscreenAsk(res.ref.label) : res.summary;
+        return { plan: { data: prepared, ...(summary !== undefined ? { summary } : {}), ...(fullscreen ? { confirm: true } : {}) } };
       },
-      async handler() {
+      notRun(_args, ctx, reason: LocalNotRunReason) {
+        if (reason === "denied") return; // cancelled, read-only, tier, turn over: nothing was decided about the PC
+        const prepared = isPrepared(ctx.prepared) ? ctx.prepared : undefined;
+        // `unavailable` before `prepare` has no resolved target; a fixed one is known anyway.
+        const ref = prepared?.ref ?? (spec.resolve ? undefined : rowRef(spec));
+        void record(ctx, reason, ref, reason === "unavailable" ? null : (prepared?.confirm ?? (spec.level === "confirm" ? "level" : null)));
+      },
+      async handler(_args, ctx) {
+        // The plan of `prepare` (always there through the gateway); without one, the fixed target.
+        const prepared: PcPrepared = isPrepared(ctx.prepared)
+          ? ctx.prepared
+          : { ref: rowRef(spec), confirm: spec.level === "confirm" ? "level" : null };
         // docs/11 D4 re-check: the switch may have been turned off while the confirmation was open.
-        const row = o.permissions.lookup(ref);
-        if (row.state !== "on") {
-          log("info", `${spec.name}: not allowed after the confirmation (row ${row.state})`);
-          return row.state === "unavailable" || row.state === "invalid"
-            ? { text: PC_TOOLS_TEXT.listUnavailable, isError: true }
-            : { text: PC_TOOLS_TEXT.notAllowed(false), isError: true };
+        const refused = await rowRefusal(ctx, prepared.ref, prepared.confirm, false);
+        if (refused) return refused;
+        // docs/11 D8 re-check: the PC may have been locked meanwhile.
+        if (spec.opensWindow && desktop()?.locked) {
+          log("info", `${spec.name}: refused after the confirmation, PC locked`);
+          void record(ctx, "locked", prepared.ref, prepared.confirm);
+          return { text: PC_TOOLS_TEXT.desktopLocked, isError: true };
         }
         const channel = o.channel();
         if (!channel) {
           log("warn", `${spec.name}: no agent channel`);
+          void record(ctx, "unavailable", prepared.ref, prepared.confirm);
           return { text: PC_TOOLS_TEXT.noChannel, isError: true };
         }
-        const r = await channel.request({ op: "run", action: spec.name });
+        // Power: logged (written, not just queued) before it is sent; its completion cannot be observed (docs/11 D4).
+        if (power) {
+          // Not sent for a turn already gone: no line (as the gateway's `denied`, nothing ran).
+          const gone = () => ctx.signal?.aborted === true || ctx.isCurrent?.() === false;
+          if (gone()) return { text: PC_TOOLS_TEXT.turnGone, isError: true };
+          await record(ctx, "submitted", prepared.ref, prepared.confirm);
+          // docs/11 D4 "turn still current", right before sending: the turn may have ended while the
+          // line was written. The `submitted` line cannot be taken back (append-only), so a second
+          // `failed` line closes it, the same pair a failed power request leaves: it was not carried out.
+          if (gone()) {
+            log("info", `${spec.name}: not sent, the turn ended while it was logged`);
+            await record(ctx, "failed", prepared.ref, prepared.confirm);
+            return { text: PC_TOOLS_TEXT.turnGone, isError: true };
+          }
+        }
+        const r = await channel.request({
+          op: "run",
+          action: spec.name,
+          ...(prepared.target !== undefined ? { target: prepared.target } : {}),
+          ...(prepared.params !== undefined ? { params: prepared.params } : {}),
+        });
         log(r.ok ? "info" : "warn", `${spec.name}: ${r.requestId} -> ${r.ok ? "ok" : "not ok"} ${r.code}`);
+        const decision = pcAnswerDecision(r);
+        // A power action that went through, or whose PC dropped the channel while going down, is already logged.
+        if (!power || (decision !== "done" && r.code !== "interrupted")) void record(ctx, decision, prepared.ref, prepared.confirm);
         return pcResponseText(spec, r);
       },
     };

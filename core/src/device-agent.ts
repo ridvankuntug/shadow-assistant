@@ -51,6 +51,7 @@ import {
   type OneShotResult,
   type OpenSessionOptions,
   type PermissionCallback,
+  type GateCallOptions,
   type PermissionDecision,
   type ProviderCapabilities,
   type ProviderSession,
@@ -627,7 +628,7 @@ export class DeviceAgent implements ProviderSession {
    * forwarding that the attempt still runs.
    */
   private readonly dispatch: GatewayGate = Object.assign(
-    async (toolName: string, input: Record<string, unknown>, options: { signal: AbortSignal; toolUseID: string }) => {
+    async (toolName: string, input: Record<string, unknown>, options: GateCallOptions) => {
       const a = this.currentAttempt();
       return a ? this.gateFor(a, toolName, input, options) : CANCELLED_DENY;
     },
@@ -640,6 +641,8 @@ export class DeviceAgent implements ProviderSession {
           isCurrent: () => this.inflight === a && !a.settled && !a.stopReason,
           // The Core turn of the attempt, for the gateway's turn dev-notes (`unknown_tool`, T7.w.10j).
           ...(a.req.turnId !== undefined ? { turnId: a.req.turnId } : {}),
+          // Who made the call (device, session, turn, tier), for the PC action log (docs/11 D9).
+          ...(a.req.canUseTool.origin ? { origin: a.req.canUseTool.origin } : {}),
         };
       },
     },
@@ -654,12 +657,17 @@ export class DeviceAgent implements ProviderSession {
     a: Attempt,
     toolName: string,
     input: Record<string, unknown>,
-    options: { signal: AbortSignal; toolUseID: string },
+    options: GateCallOptions,
   ): Promise<PermissionDecision> {
     if (a.settled || a.stopReason) return CANCELLED_DENY;
     this.pendingGateCalls++;
     try {
-      const r = await a.req.canUseTool(toolName, input, { signal: options.signal, toolUseID: options.toolUseID });
+      const r = await a.req.canUseTool(toolName, input, {
+        signal: options.signal,
+        toolUseID: options.toolUseID,
+        ...(options.summary !== undefined ? { summary: options.summary } : {}),
+        ...(options.confirm ? { confirm: true } : {}),
+      });
       // The attempt may have been cancelled while the confirmation was open.
       if (a.settled || a.stopReason) return CANCELLED_DENY;
       return r;

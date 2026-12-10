@@ -552,7 +552,7 @@ test("tierN.services in persistent mode: tools of other services are denied by t
   }));
   const h = harness({ live, tierServices: { 1: ["vault"] } });
   await h.say("ışık açık mı");
-  assert.deepEqual(decision, { behavior: "deny", message: "This tool is not available in this mode.", toolUseID: "tu1" });
+  assert.deepEqual(decision, { behavior: "deny", message: "This tool is not available in this mode.", toolUseID: "tu1", reason: "tier_service" });
   assert.deepEqual(h.of("tool").map((f) => f.status), ["denied"]);
 
   let allowed: unknown;

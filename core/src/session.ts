@@ -40,9 +40,11 @@ import {
   SessionClosedError,
   type AttemptHandle,
   type AttemptOutcome,
+  type GateCallOptions,
   type PermissionCallback,
   type PermissionDecision,
   type ProviderSession,
+  type ToolCallOrigin,
 } from "./model-provider.js";
 import {
   ConfirmBroker,
@@ -385,7 +387,14 @@ type GateLevel = PermissionLevel | "deny";
 /** `authorize` result; `gate`: the write gate raised the call to `confirm` (never learned from). */
 type AuthorizeResult =
   | { allowed: true; level: GateLevel; gate?: GateRaise; remember?: RememberOffer }
-  | { allowed: false; reason: DenyReason; level: GateLevel; gate?: GateRaise };
+  | {
+      allowed: false;
+      reason: DenyReason;
+      level: GateLevel;
+      gate?: GateRaise;
+      /** The open card was closed by a cancel, not by the user's "no" (the model still hears `declined`). */
+      cancelled?: true;
+    };
 
 export class Session {
   private turn: ActiveTurn | null = null;
@@ -1055,10 +1064,11 @@ export class Session {
    * Decision 11): only when the client has speech on (the turn has a stream)
    * and the home is not in quiet hours. The card itself is unchanged.
    */
-  private speakConfirm(turn: ActiveTurn, identity: ToolIdentity, input: Record<string, unknown>, offer?: RememberOffer): void {
+  private speakConfirm(turn: ActiveTurn, identity: ToolIdentity, input: Record<string, unknown>, offer?: RememberOffer, own?: string): void {
     if (!turn.speech || turn.abort.signal.aborted) return;
     if (safe(() => this.deps.notifications?.quietNow() ?? false, false)) return;
-    turn.speech.say(spokenConfirmSummary(identity, input, offer ? { spoken: offer.spoken, target: offer.target.name } : undefined));
+    // A tool's own text (docs/11 D4/D8) is already a spoken question.
+    turn.speech.say(own ?? spokenConfirmSummary(identity, input, offer ? { spoken: offer.spoken, target: offer.target.name } : undefined));
   }
 
   /** End of the turn's text: the rest is spoken (nothing after a cancel). */
@@ -1568,7 +1578,7 @@ export class Session {
         model: o.model,
         resume: o.resume,
         signal: turn.abort.signal,
-        canUseTool: this.gate(turn),
+        canUseTool: this.gate(turn, undefined, o.tier),
         escalatable: o.escalatable,
         // Keep the pre-turn session intact in case the turn is escalated.
         forkSession: o.escalatable,
@@ -1755,7 +1765,7 @@ export class Session {
       handle = session.runAttempt({
         text: o.text,
         model: o.model,
-        canUseTool: this.gate(turn, this.deps.tierServices?.[o.tier]),
+        canUseTool: this.gate(turn, this.deps.tierServices?.[o.tier], o.tier),
         signal: turn.abort.signal,
         turnId: turn.id,
         callbacks: {
@@ -1868,17 +1878,24 @@ export class Session {
    * (persistent mode, router.yaml `tierN.services`): tools of any other
    * service are denied ("not available in this mode") without asking.
    */
-  gate(turn: ActiveTurn, services?: readonly string[]): PermissionCallback & { readonly turnId: string } {
+  gate(turn: ActiveTurn, services?: readonly string[], tier?: ModelTier): PermissionCallback & { readonly turnId: string } {
     // `turnId`: a per-turn gate tells the gateway which turn its calls belong to
     // (legacy runner; `GatewayGate.turnId`), for turn dev-notes such as `unknown_tool`.
-    const gate: PermissionCallback = async (toolName, input, opts): Promise<PermissionDecision> => {
+    // `origin`: who makes the calls, for the PC action log (docs/11 D9).
+    const origin: ToolCallOrigin = {
+      device: this.info.device,
+      sessionId: this.info.sessionId,
+      turnId: turn.id,
+      ...(tier !== undefined ? { tier } : {}),
+    };
+    const gate = async (toolName: string, input: Record<string, unknown>, opts: GateCallOptions): Promise<PermissionDecision> => {
       this.countToolCall(turn, toolName);
       // Order: tier service, then the repeated-error stop (before `authorize`, so a blocked call never opens a card).
       let r = services && !this.inTierServices(toolName, services)
         ? this.denyOutsideTier(turn, toolName, input)
         : turn.repeats.isBlocked(toolName, input)
           ? this.denyRepeated(turn, toolName, input)
-          : await this.authorize(turn, toolName, input, opts.signal);
+          : await this.authorize(turn, toolName, input, opts.signal, opts.confirm ? "confirm" : undefined, undefined, opts.summary);
       // Parallel calls: the class may have been blocked while this call waited in `authorize`
       // (live-context read, confirm card); it is still not sent.
       if (r.allowed && turn.repeats.isBlocked(toolName, input)) r = this.denyRepeated(turn, toolName, input);
@@ -1888,9 +1905,15 @@ export class Session {
       if (r.allowed && r.remember) (turn.remembers ??= new Map()).set(opts.toolUseID, r.remember);
       return r.allowed
         ? { behavior: "allow", updatedInput: input, toolUseID: opts.toolUseID }
-        : { behavior: "deny", message: DENY_MESSAGES[r.reason], toolUseID: opts.toolUseID };
+        : {
+            behavior: "deny",
+            message: DENY_MESSAGES[r.reason],
+            toolUseID: opts.toolUseID,
+            // A card closed by a cancel is no user decision (docs/11 D9 logs only real answers).
+            reason: "cancelled" in r && r.cancelled ? "cancelled" : r.reason,
+          };
     };
-    return Object.assign(gate, { turnId: turn.id });
+    return Object.assign(gate, { turnId: turn.id, origin });
   }
 
   private inTierServices(toolName: string, services: readonly string[]): boolean {
@@ -1935,7 +1958,8 @@ export class Session {
    * direct calls. `minLevel` (router.yaml rule `permission`) can only raise
    * the services.yaml level, never lower it; nor can the write gate
    * (`writeGate`, docs/14), which runs last. `provenance`: tier 0's hint
-   * that the target came from the user's words.
+   * that the target came from the user's words. `summary`: the tool's own
+   * confirmation text (docs/11 D4), shown and spoken instead of the generated one.
    */
   private async authorize(
     turn: ActiveTurn,
@@ -1944,6 +1968,7 @@ export class Session {
     signal: AbortSignal,
     minLevel?: PermissionLevel,
     provenance?: TargetProvenanceHint,
+    summary?: string,
   ): Promise<AuthorizeResult> {
     const decision = this.deps.policy.levelFor(toolName, input);
     const { identity } = decision;
@@ -2014,7 +2039,7 @@ export class Session {
     // confirm
     const offer = gate === "unknown_target" ? await this.rememberOffer(turn, identity, input, signal) : undefined;
     if (turn.abort.signal.aborted || signal.aborted) return deny("cancelled");
-    const { request, result } = this.broker.open(id, tool, summarizeToolCall(identity, input, gate));
+    const { request, result } = this.broker.open(id, tool, summarizeToolCall(identity, input, gate, summary));
     if (offer) this.offers.set(request.requestId, offer);
     const onAbort = () => this.broker.resolve(request.requestId, false, "cancel");
     signal.addEventListener("abort", onAbort, { once: true });
@@ -2028,7 +2053,7 @@ export class Session {
       expiresAt: request.expiresAt,
       ...(offer ? { remember: { spoken: offer.spoken, target: offer.target.name } } : {}),
     });
-    this.speakConfirm(turn, identity, input, offer);
+    this.speakConfirm(turn, identity, input, offer, summary !== undefined && summary.trim() !== "" ? request.summary : undefined);
     const res = await result;
     this.offers.delete(request.requestId);
     signal.removeEventListener("abort", onAbort);
@@ -2036,7 +2061,8 @@ export class Session {
       const allowed = allow(res.by, request.requestId);
       return offer?.accepted && allowed.allowed ? { ...allowed, remember: offer } : allowed;
     }
-    return deny(res.by === "timeout" ? "timeout" : "declined", res.by, request.requestId);
+    const denied = deny(res.by === "timeout" ? "timeout" : "declined", res.by, request.requestId);
+    return res.by === "cancel" && !denied.allowed ? { ...denied, cancelled: true } : denied;
   }
 
   /**

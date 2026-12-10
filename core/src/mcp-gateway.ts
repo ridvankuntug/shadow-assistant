@@ -26,7 +26,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { CatalogEntry, DevNotes, TurnNotes } from "./dev-notes.js";
 import { DirectUnavailableError, untilAborted, type RemoteMcpClient } from "./mcp-direct.js";
-import type { PermissionCallback } from "./model-provider.js";
+import type { PermissionCallback, ToolCallOrigin } from "./model-provider.js";
 import { LIVE_CONTEXT_TOOL } from "./router-config.js";
 
 /** One tool as the gateway offers it. */
@@ -43,6 +43,41 @@ export interface GatewayToolResult {
   isError: boolean;
 }
 
+/** What a local tool's `prepare`, `handler` and `notRun` get besides the arguments. */
+export interface LocalCallContext {
+  /** Who made the call (the Core gate's `origin`; empty when the gate has none). */
+  origin: ToolCallOrigin;
+  toolUseID: string;
+  /** The call's cancel signal (set by the gateway; absent when a handler is called directly). */
+  signal?: AbortSignal;
+  /**
+   * Whether the turn the call is bound to is still the running one (set by the gateway). A handler
+   * that waits before an irreversible step checks it, with `signal`, right before that step
+   * (docs/11 D4 "turn still current").
+   */
+  isCurrent?: () => boolean;
+  /** Once `prepare` returned a plan (so for `handler` and a later `notRun`): its `data` (docs/11 D4: the resolved target). */
+  prepared?: unknown;
+}
+
+/** A `prepare` answer that lets the call go on to the gate (docs/11 D4). */
+export interface LocalCallPlan {
+  /** The confirmation text (Turkish, names the target) the gate uses instead of its own if it asks. */
+  summary?: string;
+  /** Ask even when the tool's level would not (docs/11 D8 fullscreen). Never lowers a level. */
+  confirm?: boolean;
+  /** Handed to the handler as `ctx.prepared`, so it runs what was checked (and confirmed). */
+  data?: unknown;
+}
+
+/**
+ * Why a call that reached the gateway was not run, told to the tool
+ * (`LocalTool.notRun`): `unavailable` = the availability hook refused it (before
+ * `prepare` or after the gate), `declined` / `timeout` = the user's answer to
+ * the confirmation, `denied` = anything else (cancelled, read-only, tier, turn over).
+ */
+export type LocalNotRunReason = "unavailable" | "declined" | "timeout" | "denied";
+
 /** A Core-side tool (vault, memory): zod-validated arguments, text result. */
 export interface LocalTool {
   name: string;
@@ -50,13 +85,19 @@ export interface LocalTool {
   shape: z.ZodRawShape;
   annotations?: Record<string, unknown>;
   /**
-   * Optional step before the gate (docs/11 D4 `prepare`, only its refusal part so far): runs after
-   * the arguments are validated and the availability check passed. A result ends the call there,
-   * without a confirmation (a refused PC permission row must never turn into a "shall I?" card);
-   * undefined goes on to the gate. A throw ends the call with the tool's "failed" text.
+   * Optional step before the gate (docs/11 D4 `prepare`): runs after the arguments are validated
+   * and the availability check passed. A `{text, isError}` result ends the call there, without a
+   * confirmation (a refused PC permission row must never turn into a "shall I?" card); a `{plan}`
+   * or undefined goes on to the gate. A throw ends the call with the tool's "failed" text.
    */
-  prepare?(args: Record<string, unknown>): Promise<{ text: string; isError: boolean } | undefined>;
-  handler(args: Record<string, unknown>): Promise<{ text: string; isError: boolean }>;
+  prepare?(args: Record<string, unknown>, ctx: LocalCallContext): Promise<{ text: string; isError: boolean } | { plan: LocalCallPlan } | undefined>;
+  handler(args: Record<string, unknown>, ctx: LocalCallContext): Promise<{ text: string; isError: boolean }>;
+  /**
+   * Optional: told once when the call ends without reaching `prepare`'s refusal or the handler
+   * (see LocalNotRunReason). Not told when `prepare` itself ended the call. Must not throw (a
+   * throw is swallowed).
+   */
+  notRun?(args: Record<string, unknown>, ctx: LocalCallContext, reason: LocalNotRunReason): void;
 }
 
 export type GatewaySource =
@@ -82,6 +123,8 @@ export interface BoundGate {
   isCurrent(): boolean;
   /** The Core turn id of that turn, if known (only for turn dev-notes). */
   turnId?: string;
+  /** Who makes the calls of that turn (the Core gate's `origin`), for local tools' logs (docs/11 D9). */
+  origin?: ToolCallOrigin;
 }
 
 /**
@@ -502,9 +545,15 @@ export class McpGateway {
     //    turn's gate, nor a call made between turns attach to the next one.
     const bound: BoundGate | undefined = turnGate.bindTurn
       ? turnGate.bindTurn()
-      : { gate: turnGate, isCurrent: () => true, ...(turnGate.turnId !== undefined ? { turnId: turnGate.turnId } : {}) };
+      : {
+          gate: turnGate,
+          isCurrent: () => true,
+          ...(turnGate.turnId !== undefined ? { turnId: turnGate.turnId } : {}),
+          ...(turnGate.origin ? { origin: turnGate.origin } : {}),
+        };
     if (!bound) return text(GATEWAY_MESSAGES.noTurn, true);
     const { gate } = bound;
+    const toolUseID = ctx.toolUseID ?? `gw-${randomUUID()}`;
     const src = this.sources.get(service);
     if (!src) return text(GATEWAY_MESSAGES.unknownService(service), true);
     const signal = ctx.signal;
@@ -533,35 +582,74 @@ export class McpGateway {
       if (!known) return this.unknownTool(service, tool, bound.turnId);
       if (!bound.isCurrent()) return text(GATEWAY_MESSAGES.noTurn, true);
     }
+    // Local tools: who called (docs/11 D9) and, from here on, a report of every way the call can end unrun.
+    const lctx: LocalCallContext = { origin: bound.origin ?? {}, toolUseID, signal, isCurrent: () => bound.isCurrent() };
+    const notRun = (reason: LocalNotRunReason): void => {
+      if (!local?.notRun) return;
+      try {
+        local.notRun(localArgs, lctx, reason);
+      } catch {
+        // a broken reporter must never affect the call
+      }
+    };
     // A known tool that cannot run now (PC state, T13.2): refused before any confirmation.
     const refusedBefore = this.o.availability?.unavailable(service, tool);
-    if (refusedBefore) return text(refusedBefore, true);
-    // A local tool's own check before any confirmation (docs/11 D4: the PC permission row).
+    if (refusedBefore) {
+      notRun("unavailable");
+      return text(refusedBefore, true);
+    }
+    // A local tool's own checks before any confirmation (docs/11 D4: target, PC state, permission row).
+    let plan: LocalCallPlan | undefined;
     if (local?.prepare) {
-      let early: { text: string; isError: boolean } | undefined;
+      let early: Awaited<ReturnType<NonNullable<LocalTool["prepare"]>>>;
       try {
-        early = await local.prepare(localArgs);
+        early = await local.prepare(localArgs, lctx);
       } catch (err) {
         this.o.log?.("warn", `[shadow-core] gateway: prepare failed for ${service}/${tool}: ${(err as Error)?.name ?? "error"}`);
         return text(GATEWAY_MESSAGES.failed(tool), true);
       }
-      if (early) return text(early.text, early.isError);
-      if (signal.aborted) return text(GATEWAY_MESSAGES.cancelled, true);
-      if (!bound.isCurrent()) return text(GATEWAY_MESSAGES.noTurn, true);
+      if (early && "text" in early) return text(early.text, early.isError);
+      plan = early?.plan;
+      if (plan?.data !== undefined) lctx.prepared = plan.data;
+      if (signal.aborted) {
+        notRun("denied");
+        return text(GATEWAY_MESSAGES.cancelled, true);
+      }
+      if (!bound.isCurrent()) {
+        notRun("denied");
+        return text(GATEWAY_MESSAGES.noTurn, true);
+      }
     }
 
     // 2) The Core's permission gate (confirm, cancel, read-only, tier services…).
     let decision;
     try {
-      decision = await gate(qualifiedToolName(service, tool), input, { signal, toolUseID: ctx.toolUseID ?? `gw-${randomUUID()}` });
+      decision = await gate(qualifiedToolName(service, tool), input, {
+        signal,
+        toolUseID,
+        ...(plan?.summary !== undefined ? { summary: plan.summary } : {}),
+        ...(plan?.confirm ? { confirm: true } : {}),
+      });
     } catch (err) {
       this.o.log?.("warn", `[shadow-core] gateway: gate failed for ${service}/${tool}: ${(err as Error)?.message ?? String(err)}`);
+      notRun("denied");
       return text(GATEWAY_MESSAGES.gateFailed, true);
     }
-    if (decision.behavior !== "allow") return text(decision.message, true);
-    if (signal.aborted) return text(GATEWAY_MESSAGES.cancelled, true);
+    if (decision.behavior !== "allow") {
+      // A call cancelled meanwhile is never the user's answer, whatever the gate said.
+      const answered = !signal.aborted && bound.isCurrent();
+      notRun(answered && (decision.reason === "declined" || decision.reason === "timeout") ? decision.reason : "denied");
+      return text(decision.message, true);
+    }
+    if (signal.aborted) {
+      notRun("denied");
+      return text(GATEWAY_MESSAGES.cancelled, true);
+    }
     // The turn may have ended while the gate (a confirmation) was open.
-    if (!bound.isCurrent()) return text(GATEWAY_MESSAGES.noTurn, true);
+    if (!bound.isCurrent()) {
+      notRun("denied");
+      return text(GATEWAY_MESSAGES.noTurn, true);
+    }
     // An approval given near the end of the caller's limit: the caller would
     // time the call out (the model sees a failure) while the service may still
     // run it, inviting a second attempt. A remote call may need a reconnect plus
@@ -571,17 +659,21 @@ export class McpGateway {
       const need = local ? 0 : 2 * ((src as Extract<GatewaySource, { kind: "remote" }>).timeoutMs ?? DEFAULT_REMOTE_TIMEOUT_MS);
       if (deadline - this.now() <= need) {
         this.o.log?.("warn", `[shadow-core] gateway: ${service}/${tool} approved too late for its time limit; not forwarded`);
+        notRun("denied");
         return text(GATEWAY_MESSAGES.tooLate, true);
       }
     }
     if (decision.updatedInput) input = decision.updatedInput;
     // The state may have changed while the confirmation was open.
     const refusedAfter = this.o.availability?.unavailable(service, tool);
-    if (refusedAfter) return text(refusedAfter, true);
+    if (refusedAfter) {
+      notRun("unavailable");
+      return text(refusedAfter, true);
+    }
 
     // 3) Forward, ended early when the call cannot get its answer any more (T13.2).
     const interrupt = this.o.availability?.interruptions(service);
-    if (!interrupt) return this.forward(service, tool, input, src, local, signal);
+    if (!interrupt) return this.forward(service, tool, input, src, local, lctx, signal);
     try {
       return await new Promise<GatewayToolResult>((resolve) => {
         // A cancelled turn stays "cancelled" even if the PC drops before the forward settles.
@@ -589,7 +681,7 @@ export class McpGateway {
         if (interrupt.signal.aborted) return onInterrupt();
         interrupt.signal.addEventListener("abort", onInterrupt, { once: true });
         // The forward's own signal aborts too, so a remote call stops waiting on the service.
-        this.forward(service, tool, input, src, local, AbortSignal.any([signal, interrupt.signal])).then(
+        this.forward(service, tool, input, src, local, lctx, AbortSignal.any([signal, interrupt.signal])).then(
           (r) => resolve(interrupt.signal.aborted && !signal.aborted ? text(interrupt.message, true) : r),
           () => resolve(text(GATEWAY_MESSAGES.failed(tool), true)),
         );
@@ -606,13 +698,14 @@ export class McpGateway {
     input: Record<string, unknown>,
     src: GatewaySource,
     local: LocalTool | undefined,
+    lctx: LocalCallContext,
     signal: AbortSignal,
   ): Promise<GatewayToolResult> {
     if (local) {
       const parsed = z.object(local.shape).safeParse(input);
       if (!parsed.success) return text(GATEWAY_MESSAGES.invalidArgs(tool, zodSummary(parsed.error)), true);
       try {
-        const r = await local.handler(parsed.data as Record<string, unknown>);
+        const r = await local.handler(parsed.data as Record<string, unknown>, lctx);
         return text(r.text, r.isError);
       } catch {
         return text(GATEWAY_MESSAGES.failed(tool), true);

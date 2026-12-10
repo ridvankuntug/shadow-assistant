@@ -21,14 +21,43 @@ export type { TurnCallbacks, TurnResult };
 /** The gate's answer for one tool call. */
 export type PermissionDecision =
   | { behavior: "allow"; updatedInput?: Record<string, unknown>; toolUseID?: string }
-  | { behavior: "deny"; message: string; toolUseID?: string };
+  | {
+      behavior: "deny";
+      message: string;
+      toolUseID?: string;
+      /** Why (the Core gate's deny reason, e.g. `declined`, `timeout`); absent when unknown. For logs, not for the model. */
+      reason?: string;
+    };
 
-/** The Core's permission gate for one tool call (provider-neutral). */
-export type PermissionCallback = (
-  toolName: string,
-  input: Record<string, unknown>,
-  ctx: { signal: AbortSignal; toolUseID: string },
-) => Promise<PermissionDecision>;
+/**
+ * Who made a tool call (docs/11 D9 action log): the Core gate of a turn sets it;
+ * the gateway hands it to local tools. Every field may be missing (a gate that
+ * is not the Core's, tests).
+ */
+export interface ToolCallOrigin {
+  device?: string;
+  sessionId?: string;
+  turnId?: string;
+  tier?: number;
+}
+
+/** Per-call options of the gate. */
+export interface GateCallOptions {
+  signal: AbortSignal;
+  toolUseID: string;
+  /**
+   * The confirmation text to show and speak if the gate asks (docs/11 D4: a
+   * local tool's `prepare` names the resolved target); absent = the gate's own.
+   */
+  summary?: string;
+  /** Ask even when the tool's level would not (docs/11 D8 fullscreen). Never lowers a level. */
+  confirm?: boolean;
+}
+
+/** The Core's permission gate for one tool call (provider-neutral). `origin`: see ToolCallOrigin. */
+export type PermissionCallback = ((toolName: string, input: Record<string, unknown>, ctx: GateCallOptions) => Promise<PermissionDecision>) & {
+  readonly origin?: ToolCallOrigin;
+};
 
 /**
  * How an attempt ended.
