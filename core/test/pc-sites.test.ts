@@ -1,6 +1,7 @@
 /**
  * T32 (old T17.6): sites and searches on the PC (pc/sites.ts; docs/11 D5 "Sites", D6);
- * T35 (old T17.9): `pc_watch` (Prime Video / HBO Max / Anizium search pages, all off).
+ * T35 (old T17.9): `pc_watch` (Prime Video / HBO Max / Anizium search pages), verified and
+ * switched on 2026-12-10 with YouTube Music; the off path is tested with test tables.
  * Host checks, the alias catalogue, the DNS existence check (an injected lookup: nothing
  * here touches the network), the per-turn row limit, disabled search services, the D8
  * lock rule and the D9 log without query texts. The gate and the agent channel are fakes.
@@ -255,6 +256,10 @@ test("a host resolving to a private, Tailscale or mapped address is refused, als
   assert.ok(idn.ok && idn.ref.label === "bücher.de (xn--bcher-kva.de)" && idn.target === "xn--bcher-kva.de");
 });
 
+/** The real table with the given services switched off (the "not verified yet" path; all real ones are on). */
+const withDisabled = (...ids: string[]): Record<string, SearchService> =>
+  Object.fromEntries(Object.entries(SEARCH_SERVICES).map(([id, svc]) => [id, ids.includes(id) ? { ...svc, enabled: false } : svc]));
+
 test("searches: enabled services resolve to their row with the query as target; a disabled one is refused", () => {
   assert.deepEqual(resolveSearch("web", "  hava\n durumu  "), {
     ok: true,
@@ -265,8 +270,16 @@ test("searches: enabled services resolve to their row with the query as target; 
   const yt = resolveSearch("youtube", "lofi");
   assert.ok(yt.ok && yt.ref.action === "media_search" && yt.ref.id === "youtube");
   assert.deepEqual(yt.ok && yt.params, { service: "youtube" });
-  assert.equal(SEARCH_SERVICES.youtube_music.enabled, false, "docs/11 D6: YouTube Music waits for verification");
-  assert.deepEqual(resolveSearch("youtube_music", "lofi"), { ok: false, decision: "unavailable", text: SITES_TEXT.serviceOff });
+  assert.ok(searchServiceOn(SEARCH_SERVICES.youtube_music), "docs/11 D6: YouTube Music verified 2026-12-10");
+  assert.deepEqual(resolveSearch("youtube_music", "lofi"), {
+    ok: true,
+    ref: { action: "media_search", kind: "search", id: "youtube-music", label: "YouTube Music araması" },
+    target: "lofi",
+    params: { service: "youtube_music" },
+    summary: "YouTube Music araması sayfası açılsın mı?",
+  });
+  // The "not verified yet" path (a disabled service): refused before any row.
+  assert.deepEqual(resolveSearch("youtube_music", "lofi", withDisabled("youtube_music")), { ok: false, decision: "unavailable", text: SITES_TEXT.serviceOff });
   assert.deepEqual(resolveSearch("web", " \t "), { ok: false, decision: "not_found", text: SITES_TEXT.badQuery });
 });
 
@@ -347,8 +360,20 @@ test("searches through the flow: web and YouTube send the service id and the que
   assert.ok(!JSON.stringify(rows).includes("gizli"), "no search text in the permission list");
 });
 
-test("a YouTube grant does not carry over to YouTube Music; YouTube Music is refused before any row or request", async () => {
+test("a YouTube grant does not carry over to YouTube Music: its own row, created off; nothing sent", async () => {
   const s = await setup();
+  await s.allow("pc_youtube", { query: "a", service: "youtube" });
+  const r = await s.call("pc_youtube", { query: "a", service: "youtube_music" });
+  assert.equal(textOf(r), PC_TOOLS_TEXT.notAllowed(true));
+  assert.deepEqual(s.channel.sent, []);
+  assert.deepEqual((await s.store.list()).rows.map((x) => [x.label, x.enabled]).sort(), [
+    ["YouTube Music araması", false],
+    ["YouTube araması", true],
+  ]);
+});
+
+test("a disabled (not verified) YouTube Music is refused before any row or request", async () => {
+  const s = await setup({ services: withDisabled("youtube_music") });
   await s.allow("pc_youtube", { query: "a", service: "youtube" });
   const r = await s.call("pc_youtube", { query: "a", service: "youtube_music" });
   assert.equal(textOf(r), SITES_TEXT.serviceOff);
@@ -384,47 +409,51 @@ test("docs/11 D8: sites and searches are refused while the PC is locked (no row,
 
 // ------------------------------------------------------------------ series and films (T35, pc_watch)
 
-/** The real table with the given services switched on (as after a passed verification evening). */
-const withEnabled = (...ids: string[]): Record<string, SearchService> =>
-  Object.fromEntries(Object.entries(SEARCH_SERVICES).map(([id, svc]) => [id, ids.includes(id) ? { ...svc, enabled: true } : svc]));
-
-test("pc_watch services: one row id each, all off; HBO Max and Anizium have no template yet", () => {
+test("pc_watch services: one row id each, all on (verified 2026-12-10), each with a template", () => {
   assert.deepEqual([...WATCH_SERVICES], ["prime_video", "hbo_max", "anizium"]);
   assert.deepEqual(
     WATCH_SERVICES.map((id) => [id, SEARCH_SERVICES[id].action, SEARCH_SERVICES[id].rowId, SEARCH_SERVICES[id].enabled, SEARCH_SERVICES[id].hasTemplate]),
     [
-      ["prime_video", "media_search", "prime-video", false, true],
-      ["hbo_max", "media_search", "hbo-max", false, false],
-      ["anizium", "media_search", "anizium", false, false],
+      ["prime_video", "media_search", "prime-video", true, true],
+      ["hbo_max", "media_search", "hbo-max", true, true],
+      ["anizium", "media_search", "anizium", true, true],
     ],
   );
+  for (const [id, rowId, label] of [
+    ["prime_video", "prime-video", "Prime Video araması"],
+    ["hbo_max", "hbo-max", "HBO Max araması"],
+    ["anizium", "anizium", "Anizium araması"],
+  ] as const) {
+    assert.deepEqual(resolveSearch(id, "  Şahsiyet 2. sezon\t3. bölüm "), {
+      ok: true,
+      ref: { action: "media_search", kind: "search", id: rowId, label },
+      target: "Şahsiyet 2. sezon 3. bölüm",
+      params: { service: id },
+      summary: `${label} sayfası açılsın mı?`,
+    });
+  }
+});
+
+test("a disabled service, or one without a template even if enabled by mistake, is off; an unknown id is off too", () => {
+  const disabled = withDisabled("prime_video", "hbo_max", "anizium");
+  const noTemplate: Record<string, SearchService> = {
+    ...SEARCH_SERVICES,
+    // A test-only stand-in for a future service whose search address is not known yet.
+    hbo_max: { ...SEARCH_SERVICES.hbo_max, enabled: true, hasTemplate: false },
+  };
+  assert.equal(searchServiceOn(disabled.prime_video as SearchService), false);
+  assert.equal(searchServiceOn(noTemplate.hbo_max as SearchService), false);
   for (const id of WATCH_SERVICES) {
-    assert.equal(searchServiceOn(SEARCH_SERVICES[id]), false, id);
-    assert.deepEqual(resolveSearch(id, "dizi 2. sezon 3. bölüm"), { ok: false, decision: "unavailable", text: SITES_TEXT.serviceOff }, id);
+    assert.deepEqual(resolveSearch(id, "dizi", disabled), { ok: false, decision: "unavailable", text: SITES_TEXT.serviceOff }, id);
   }
-});
-
-test("a service without a template stays off even if enabled by mistake; an unknown id is off too", () => {
-  const services = withEnabled("prime_video", "hbo_max", "anizium");
-  assert.equal(searchServiceOn(services.hbo_max as SearchService), false);
-  for (const id of ["hbo_max", "anizium"]) {
-    assert.deepEqual(resolveSearch(id, "dizi", services), { ok: false, decision: "unavailable", text: SITES_TEXT.serviceOff }, id);
-  }
+  assert.deepEqual(resolveSearch("hbo_max", "dizi", noTemplate), { ok: false, decision: "unavailable", text: SITES_TEXT.serviceOff });
   for (const id of ["vimeo", "constructor", "__proto__", "toString", ""]) {
-    assert.deepEqual(resolveSearch(id, "dizi", services), { ok: false, decision: "unavailable", text: SITES_TEXT.serviceOff }, id);
+    assert.deepEqual(resolveSearch(id, "dizi"), { ok: false, decision: "unavailable", text: SITES_TEXT.serviceOff }, id);
   }
-  // Prime Video has the (unverified) candidate template: switched on, it resolves to its own row.
-  assert.deepEqual(resolveSearch("prime_video", "  Dizi 2. sezon\t3. bölüm ", services), {
-    ok: true,
-    ref: { action: "media_search", kind: "search", id: "prime-video", label: "Prime Video araması" },
-    target: "Dizi 2. sezon 3. bölüm",
-    params: { service: "prime_video" },
-    summary: "Prime Video araması sayfası açılsın mı?",
-  });
 });
 
-test("pc_watch: every service is refused as not verified; no row, nothing sent, the query in no log", async () => {
-  const s = await setup();
+test("pc_watch with a disabled (not verified) table: every service refused; no row, nothing sent, the query in no log", async () => {
+  const s = await setup({ services: withDisabled(...WATCH_SERVICES) });
   for (const service of WATCH_SERVICES) {
     const r = await s.call("pc_watch", { query: "gizli dizi 2. sezon 3. bölüm", service });
     assert.equal(r.isError, true, service);
@@ -443,7 +472,7 @@ test("pc_watch: every service is refused as not verified; no row, nothing sent, 
 });
 
 test("pc_watch: a service the tool does not name (web, youtube) is refused, never resolved to that row", async () => {
-  const s = await setup({ services: withEnabled("prime_video") });
+  const s = await setup();
   for (const service of ["web", "youtube", "youtube_music", "netflix"]) {
     const r = await s.call("pc_watch", { query: "x", service });
     assert.equal(r.isError, true, service);
@@ -452,14 +481,8 @@ test("pc_watch: a service the tool does not name (web, youtube) is refused, neve
   assert.deepEqual(s.channel.sent, []);
 });
 
-test("pc_watch switched on (test table): one row per service, a Prime grant does not cover HBO Max; the query only in target", async () => {
-  const services: Record<string, SearchService> = {
-    ...withEnabled("prime_video"),
-    // A test-only stand-in for a future verified HBO Max / Anizium template.
-    hbo_max: { ...SEARCH_SERVICES.hbo_max, enabled: true, hasTemplate: true },
-    anizium: { ...SEARCH_SERVICES.anizium, enabled: true, hasTemplate: true },
-  };
-  const s = await setup({ services });
+test("pc_watch: one row per service, a Prime grant does not cover HBO Max; the query only in target", async () => {
+  const s = await setup();
   const prime = await s.allow("pc_watch", { query: "gizli dizi bir", service: "prime_video" });
   assert.deepEqual([prime.action, prime.label], ["media_search", "Prime Video araması"]);
   const r = await s.call("pc_watch", { query: "gizli dizi 2. sezon 3. bölüm", service: "prime_video" });
@@ -491,13 +514,13 @@ test("pc_watch switched on (test table): one row per service, a Prime grant does
 });
 
 test("pc_watch while the PC is locked: refused, no row, nothing sent (docs/11 D8)", async () => {
-  const s = await setup({ state: report({ locked: true }), services: withEnabled("prime_video") });
+  const s = await setup({ state: report({ locked: true }) });
   const r = await s.call("pc_watch", { query: "dizi", service: "prime_video" });
   assert.equal(textOf(r), PC_TOOLS_TEXT.desktopLocked);
   assert.deepEqual((await s.store.list()).rows, []);
   assert.deepEqual(s.channel.sent, []);
   assert.deepEqual(s.sink.records.map((x) => x.decision), ["locked"]);
-  // With the real (all off) table, a locked PC still answers "not verified" first: the target is resolved first.
-  const off = await setup({ state: report({ locked: true }) });
+  // With a disabled (not verified) service, a locked PC still answers "not verified" first: the target is resolved first.
+  const off = await setup({ state: report({ locked: true }), services: withDisabled("anizium") });
   assert.equal(textOf(await off.call("pc_watch", { query: "dizi", service: "anizium" })), SITES_TEXT.serviceOff);
 });

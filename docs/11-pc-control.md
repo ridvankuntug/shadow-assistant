@@ -471,18 +471,21 @@ query is URL-encoded into a fixed template owned by the tray.
 |---|---|---|
 | Web search | `https://www.google.com/search?q=<q>` | Known stable. |
 | YouTube | `https://www.youtube.com/results?search_query=<q>` | Known stable. |
-| YouTube Music | `https://music.youtube.com/search?q=<q>` | **Verify** (expected to work; check signed in). |
-| Prime Video | `https://www.primevideo.com/search/?phrase=<q>` (form seen in the wild) | **Verify**: domain for a Turkish account, parameter name, whether TR catalogue is shown. |
-| HBO Max (Turkey) | Expected under `play.hbomax.com` with a search route | **Verify**: domain, search route; not assumed. |
-| Anizium (user request, T35) | None known; site `https://anizium.co/` | **Verify**: search address found on the PC (never guessed or taken from the web). |
+| YouTube Music | `https://music.youtube.com/search?q=<q>` | Verified 2026-12-10, enabled. |
+| Prime Video | `https://www.primevideo.com/search?phrase=<q>` (no slash after `search`; the earlier candidate `/search/?phrase=` was wrong) | Verified 2026-12-10, enabled. |
+| HBO Max (Turkey) | `https://www.hbomax.com/search/result?q=<q>` (site `www.hbomax.com`) | Verified 2026-12-10, enabled. |
+| Anizium (user request, T35) | `https://anizium.co/search?value=<q>` (site `https://anizium.co/`) | Verified 2026-12-10, enabled. |
 
-T35 state (2026-12-10): `pc_watch` is in the code with Prime Video, HBO Max and
-Anizium **disabled** on both sides (Core `SEARCH_SERVICES`, tray
-`PcSites.SearchTemplates`). Prime Video carries the candidate above as an
-unverified template; HBO Max and Anizium have none (`hasTemplate: false` in the
-Core, a null prefix in the tray): even if enabled by mistake they stay off
-(Core "arama adresi henüz doğrulanmadı", tray `unsupported`). Anizium is not in
-the D5 site alias catalogue either (its domain is checked on the same evening).
+T35 state (2026-12-10, after the verification evening): YouTube Music, Prime
+Video, HBO Max and Anizium are **enabled** on both sides (Core
+`SEARCH_SERVICES`, tray `PcSites.SearchTemplates`) with the templates above,
+checked in the browser with the query appended URL-encoded (`%20` spaces and
+Turkish characters). The off path stays for any later service: a disabled
+service, or one without a template (`hasTemplate: false` in the Core, a null
+prefix in the tray), is refused (Core "arama adresi henüz doğrulanmadı", tray
+`unsupported`). Anizium is not in the D5 site alias catalogue (`anizium.co`
+was confirmed as its domain; an alias entry is a separate change, see the
+checklist).
 
 What is **not** known and must not be assumed:
 
@@ -531,49 +534,59 @@ ids).
 
 **Prime Video** (`prime_video`, row `search:prime-video`; candidate template
 `https://www.primevideo.com/search/?phrase=`)
-- [ ] 1. Open the candidate with a known title. Results from the Turkish
+- [x] 1. Open the candidate with a known title. Results from the Turkish
   catalogue? If not, search on the site and note the pattern in the address
   bar (domain, path, parameter name).
 - [ ] 2. Open a series, copy an episode's share link: does it open the
   episode, the season or the series page? Does it start playing?
 - [ ] 3. Restart the browser and repeat 1-2: is the session kept?
-- Sonuç / tarih: –
+- Sonuç / tarih: 2026-12-10, step 1 passed with
+  `https://www.primevideo.com/search?phrase=` (the candidate with
+  `/search/?phrase=` was wrong); `%20` and Turkish characters work. Steps 2-3
+  not checked (they do not block the search page). Enabled on both sides.
 - If it passes: `prime_video` enabled on both sides (template changed if the
   pattern differs).
 
 **HBO Max (Turkey)** (`hbo_max`, row `search:hbo-max`; no template yet)
-- [ ] 1. First find the search address: search on the site, note the pattern
+- [x] 1. First find the search address: search on the site, note the pattern
   in the address bar (domain, path, parameter name). Then open that pattern
   with a known title: results from the Turkish catalogue?
 - [ ] 2. Episode share link: episode, season or series page? Starts playing?
 - [ ] 3. Restart the browser and repeat: is the session kept?
-- [ ] 4. Does the D5 alias catalogue's opening address `www.hbomax.com`
+- [x] 4. Does the D5 alias catalogue's opening address `www.hbomax.com`
   ("hbo max", "hbo") open the Turkish service (or a redirect / another
   country's page)? If not, note the right host for the catalogue.
-- Sonuç / tarih: –
+- Sonuç / tarih: 2026-12-10, step 1 passed with
+  `https://www.hbomax.com/search/result?q=`; `%20` and Turkish characters
+  work. Step 4: `www.hbomax.com` confirmed as the opening host (catalogue
+  unchanged). Steps 2-3 not checked. Enabled on both sides.
 - If it passes: `hbo_max` template added (tray prefix, Core `hasTemplate:
   true`) and enabled on both sides.
 
 **Anizium** (`anizium`, row `search:anizium`; site `https://anizium.co/`, no
 template yet)
-- [ ] 1. First find the search address: search on the site, note the pattern
+- [x] 1. First find the search address: search on the site, note the pattern
   in the address bar (domain, path, parameter name; a search that has no own
   address cannot be a template). Then open that pattern with a known title:
   results shown?
 - [ ] 2. Episode share link: episode, season or series page? Starts playing?
 - [ ] 3. Restart the browser and repeat: is the session kept?
-- [ ] 4. Is `anizium.co` the site's real domain (for a later alias catalogue
+- [x] 4. Is `anizium.co` the site's real domain (for a later alias catalogue
   entry, a separate change)?
-- Sonuç / tarih: –
+- Sonuç / tarih: 2026-12-10, step 1 passed with
+  `https://anizium.co/search?value=`; `%20` and Turkish characters work.
+  Step 4: `anizium.co` confirmed (no alias entry added; separate change).
+  Steps 2-3 not checked. Enabled on both sides.
 - If it passes: `anizium` template added (tray prefix, Core `hasTemplate:
   true`) and enabled on both sides.
 
 **YouTube Music** (`youtube_music`, row `search:youtube-music`; template
 `https://music.youtube.com/search?q=`, disabled since T32)
-- [ ] 1. Open the template with a known song, signed in: results shown?
+- [x] 1. Open the template with a known song, signed in: results shown?
 - [ ] 2. A song's share link: does it open the song, does it start playing?
 - [ ] 3. Restart the browser and repeat: is the session kept?
-- Sonuç / tarih: –
+- Sonuç / tarih: 2026-12-10, step 1 passed with the template above; `%20`
+  and Turkish characters work. Steps 2-3 not checked. Enabled on both sides.
 - If it passes: `youtube_music` enabled on both sides.
 
 ### D7. Tier 0 (no model) and learning
@@ -727,9 +740,10 @@ user decides.
 
 - Steam `rungameid`, Epic launch URI format, Battle.net `--exec` / `battlenet://`
   behaviour and WoW product codes (T17.7).
-- YouTube Music, Prime Video, HBO Max and Anizium search templates; the
-  `www.hbomax.com` opening address; any episode deep link; TR catalogue
-  behaviour (T17.9, checklist under D6).
+- Any episode deep link and the browser session after a restart for YouTube
+  Music, Prime Video, HBO Max and Anizium (D6 checklist steps 2-3; the search
+  templates and the `www.hbomax.com` opening address were verified on
+  2026-12-10).
 - Media keys via `SendInput` while locked and while a fullscreen game has focus;
   Core Audio volume while locked (T17.4).
 - `SetSuspendState` may hibernate instead of sleep when hibernation is on;
@@ -791,7 +805,7 @@ The open tasks carry their v0.2 plan number: T17.3 → T16, T17.4–T17.11 → T
   starts World of Warcraft through Battle.net.
 - [ ] **T17.8 — Power.** (v0.2 plan: T34) Sleep / shut down / restart with confirmation, "Shadow
   da kapanacak", delayed execution, `submitted` log. Acceptance: scenario 10.
-- [~] **T17.9 — Series and films.** (v0.2 plan: T35) The D6 verification evening, then Prime
+- [x] **T17.9 — Series and films.** (v0.2 plan: T35) The D6 verification evening, then Prime
   Video / HBO Max search (and episode links only if verified).
 - [ ] **T17.10 — Tier-0 PC rules.** (v0.2 plan: T36) D7 table, `‹hedef›` slot. Acceptance:
   scenario 8 path (typed) without a model call; off row answers without a model.
@@ -886,3 +900,15 @@ The open tasks carry their v0.2 plan number: T17.3 → T16, T17.4–T17.11 → T
   `unsupported` as not implemented); service (`PcCommandRules`) and tray accept
   `anizium` in the `pc_watch` enum, so the live PC needs a new service release
   as well as a new tray and Core.
+- 2026-12-10: T17.9 / v0.2 T35 closed after the D6 verification evening
+  (in the browser, with the user): YouTube Music, Prime Video, HBO Max and
+  Anizium search templates verified (step 1; `%20` and Turkish characters)
+  and **enabled** on both sides. Prime Video's template is
+  `https://www.primevideo.com/search?phrase=` (the candidate
+  `/search/?phrase=` was wrong); HBO Max `https://www.hbomax.com/search/result?q=`
+  (the D6 table's `play.hbomax.com` guess corrected; `www.hbomax.com` confirmed
+  as the alias catalogue host); Anizium `https://anizium.co/search?value=`
+  (domain confirmed, no alias entry added). Episode links and session after a
+  browser restart (steps 2-3) not checked: episode links stay out. The off path
+  (disabled or no template) stays and is tested with test tables; the tray
+  executor takes an optional template table for that test.

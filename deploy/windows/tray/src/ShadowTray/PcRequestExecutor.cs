@@ -254,6 +254,7 @@ public sealed class PcRequestExecutor
 
     private readonly IWorkstationLock _lock;
     private readonly IUrlOpener? _urls;
+    private readonly IReadOnlyDictionary<string, SearchTemplate> _searchTemplates;
     private readonly Func<bool> _isLocked;
     private readonly Action<string> _log;
     private readonly TimeProvider _time;
@@ -263,10 +264,14 @@ public sealed class PcRequestExecutor
 
     /// <param name="isLocked">Whether the session is locked now (<see cref="PcStateMonitor.Current"/>).</param>
     /// <param name="urls">Opens sites and search pages; null = those actions answer <c>unsupported</c>.</param>
-    public PcRequestExecutor(IWorkstationLock workstationLock, Func<bool> isLocked, Action<string> log, TimeProvider? time = null, IUrlOpener? urls = null)
+    /// <param name="searchTemplates">The search template table; null = <see cref="PcSites.SearchTemplates"/>
+    /// (tests pass one with a disabled service, since every real one is enabled).</param>
+    public PcRequestExecutor(IWorkstationLock workstationLock, Func<bool> isLocked, Action<string> log, TimeProvider? time = null, IUrlOpener? urls = null,
+        IReadOnlyDictionary<string, SearchTemplate>? searchTemplates = null)
     {
         _lock = workstationLock ?? throw new ArgumentNullException(nameof(workstationLock));
         _urls = urls;
+        _searchTemplates = searchTemplates ?? PcSites.SearchTemplates;
         _isLocked = isLocked ?? throw new ArgumentNullException(nameof(isLocked));
         _log = log ?? throw new ArgumentNullException(nameof(log));
         _time = time ?? TimeProvider.System;
@@ -393,7 +398,7 @@ public sealed class PcRequestExecutor
         {
             // pc_web_search has its one service; pc_youtube / pc_watch name it (checked against the enum above).
             var service = what == "pc_web_search" ? "web" : r.Params!.Value.GetProperty("service").GetString()!;
-            url = PcSites.SearchUrl(service, r.Target, out var problem);
+            url = PcSites.SearchUrl(_searchTemplates, service, r.Target, out var problem);
             switch (problem)
             {
                 case PcSites.SearchProblem.Disabled:

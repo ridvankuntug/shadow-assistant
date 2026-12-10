@@ -228,7 +228,12 @@ public sealed class PcRequestExecutorTests
 
     private readonly FakeOpener _opener = new();
 
-    private PcRequestExecutor SiteExecutor() => new(_lock, () => _locked, _log.Enqueue, _time, _opener);
+    private PcRequestExecutor SiteExecutor(IReadOnlyDictionary<string, SearchTemplate>? templates = null) =>
+        new(_lock, () => _locked, _log.Enqueue, _time, _opener, templates);
+
+    /// <summary>The real table with <paramref name="services"/> switched off (the "not verified yet" path).</summary>
+    private static Dictionary<string, SearchTemplate> WithDisabled(params string[] services) =>
+        PcSites.SearchTemplates.ToDictionary(kv => kv.Key, kv => services.Contains(kv.Key) ? kv.Value with { Enabled = false } : kv.Value, StringComparer.Ordinal);
 
     [Theory]
     [InlineData("example.org", "https://example.org/")]
@@ -296,8 +301,7 @@ public sealed class PcRequestExecutorTests
     [Fact]
     public async Task A_disabled_template_is_unsupported_and_nothing_opens()
     {
-        Assert.False(PcSites.SearchTemplates["youtube_music"].Enabled);
-        var answer = await SiteExecutor().ExecuteAsync(Run("pc_youtube", "song", """{"service":"youtube_music"}"""));
+        var answer = await SiteExecutor(WithDisabled("youtube_music")).ExecuteAsync(Run("pc_youtube", "song", """{"service":"youtube_music"}"""));
         Assert.Equal(new PipePcResponse("r-1", false, "unsupported"), answer);
         Assert.Empty(_opener.Opened);
     }
@@ -308,11 +312,11 @@ public sealed class PcRequestExecutorTests
         Assert.Equal(
             ["anizium", "hbo_max", "prime_video", "web", "youtube", "youtube_music"],
             PcSites.SearchTemplates.Keys.Order(StringComparer.Ordinal));
-        Assert.True(PcSites.SearchTemplates["web"].Enabled);
-        Assert.True(PcSites.SearchTemplates["youtube"].Enabled);
-        foreach (var (_, t) in PcSites.SearchTemplates)
+        foreach (var (service, t) in PcSites.SearchTemplates)
         {
-            if (t.Prefix is null) continue; // no search address known yet (always disabled)
+            // docs/11 D6: every service in the table was verified (web/youtube with T32, the rest 2026-12-10).
+            Assert.True(t.Enabled, service);
+            Assert.NotNull(t.Prefix);
             Assert.StartsWith("https://", t.Prefix);
             Assert.EndsWith("=", t.Prefix);
         }
@@ -322,19 +326,33 @@ public sealed class PcRequestExecutorTests
         Assert.Equal(PcSites.SearchProblem.EmptyQuery, problem);
     }
 
-    [Fact]
-    public void Series_and_film_services_are_all_disabled_and_HBO_Max_and_Anizium_have_no_template()
+    [Theory]
+    // docs/11 D6 verification checklist: templates verified in the browser on 2026-12-10.
+    [InlineData("prime_video", "şahsiyet", "https://www.primevideo.com/search?phrase=%C5%9Fahsiyet")]
+    [InlineData("prime_video", "the boys", "https://www.primevideo.com/search?phrase=the%20boys")]
+    [InlineData("hbo_max", "şahsiyet", "https://www.hbomax.com/search/result?q=%C5%9Fahsiyet")]
+    [InlineData("hbo_max", "the boys", "https://www.hbomax.com/search/result?q=the%20boys")]
+    [InlineData("anizium", "şahsiyet", "https://anizium.co/search?value=%C5%9Fahsiyet")]
+    [InlineData("anizium", "the boys", "https://anizium.co/search?value=the%20boys")]
+    [InlineData("youtube_music", "şahsiyet", "https://music.youtube.com/search?q=%C5%9Fahsiyet")]
+    [InlineData("youtube_music", "the boys", "https://music.youtube.com/search?q=the%20boys")]
+    public void Verified_services_build_their_search_url(string service, string query, string expected)
     {
-        // docs/11 D6: switched on only after the verification evening, together with the Core's SEARCH_SERVICES.
-        foreach (var service in new[] { "prime_video", "hbo_max", "anizium" })
-        {
-            Assert.False(PcSites.SearchTemplates[service].Enabled, service);
-            Assert.Null(PcSites.SearchUrl(service, "dizi", out var problem));
-            Assert.Equal(PcSites.SearchProblem.Disabled, problem);
-        }
-        Assert.Equal("https://www.primevideo.com/search/?phrase=", PcSites.SearchTemplates["prime_video"].Prefix);
-        Assert.Null(PcSites.SearchTemplates["hbo_max"].Prefix);
-        Assert.Null(PcSites.SearchTemplates["anizium"].Prefix);
+        Assert.Equal(expected, PcSites.SearchUrl(service, query, out var problem));
+        Assert.Equal(PcSites.SearchProblem.None, problem);
+    }
+
+    [Theory]
+    [InlineData("pc_watch", "prime_video", "https://www.primevideo.com/search?phrase=%C5%9Fahsiyet%202.%20sezon%203.%20b%C3%B6l%C3%BCm")]
+    [InlineData("pc_watch", "hbo_max", "https://www.hbomax.com/search/result?q=%C5%9Fahsiyet%202.%20sezon%203.%20b%C3%B6l%C3%BCm")]
+    [InlineData("pc_watch", "anizium", "https://anizium.co/search?value=%C5%9Fahsiyet%202.%20sezon%203.%20b%C3%B6l%C3%BCm")]
+    [InlineData("pc_youtube", "youtube_music", "https://music.youtube.com/search?q=%C5%9Fahsiyet%202.%20sezon%203.%20b%C3%B6l%C3%BCm")]
+    public async Task A_verified_service_opens_its_search_page(string action, string service, string expected)
+    {
+        var answer = await SiteExecutor().ExecuteAsync(Run(action, "şahsiyet 2. sezon 3. bölüm", $$"""{"service":"{{service}}"}"""));
+        Assert.Equal(new PipePcResponse("r-1", true, "done"), answer);
+        Assert.Equal([expected], _opener.Opened);
+        Assert.DoesNotContain(_log, l => l.Contains("sezon", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -360,7 +378,7 @@ public sealed class PcRequestExecutorTests
     [InlineData("anizium")]
     public async Task Pc_watch_is_unsupported_while_its_service_is_disabled_and_nothing_opens(string service)
     {
-        var answer = await SiteExecutor().ExecuteAsync(Run("pc_watch", "dizi 2. sezon 3. bölüm", $$"""{"service":"{{service}}"}"""));
+        var answer = await SiteExecutor(WithDisabled(service)).ExecuteAsync(Run("pc_watch", "dizi 2. sezon 3. bölüm", $$"""{"service":"{{service}}"}"""));
         Assert.Equal(new PipePcResponse("r-1", false, "unsupported"), answer);
         Assert.Empty(_opener.Opened);
         Assert.DoesNotContain(_log, l => l.Contains("dizi", StringComparison.Ordinal));

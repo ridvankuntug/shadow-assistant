@@ -49,22 +49,20 @@ public static partial class PcSites
     /// <summary>
     /// docs/11 D6. <c>prime_video</c>, <c>hbo_max</c>, <c>anizium</c> (T35, <c>pc_watch</c>; their ids
     /// are in the <c>pc_watch</c> enum of <see cref="PcRequestRules"/> and of the service's
-    /// <c>PcCommandRules</c>) stay disabled until the D6 verification checklist passed; then the
-    /// flag (and a found prefix) is set here and in the Core's <c>SEARCH_SERVICES</c> together.
+    /// <c>PcCommandRules</c>) and <c>youtube_music</c> were verified in the browser on 2026-12-10
+    /// (D6 verification checklist) and are enabled. A service is only enabled after that check;
+    /// the flag (and the prefix) is set here and in the Core's <c>SEARCH_SERVICES</c> together.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, SearchTemplate> SearchTemplates = new Dictionary<string, SearchTemplate>(StringComparer.Ordinal)
     {
         ["web"] = new("https://www.google.com/search?q=", Enabled: true),
         ["youtube"] = new("https://www.youtube.com/results?search_query=", Enabled: true),
-        // docs/11 D6 "Verify" (signed in, Turkish catalogue): off until the verification evening.
-        ["youtube_music"] = new("https://music.youtube.com/search?q=", Enabled: false),
-        // T35. Prime Video: the D6 candidate ("form seen in the wild"), NOT verified: domain for a
-        // Turkish account, parameter name, Turkish catalogue.
-        ["prime_video"] = new("https://www.primevideo.com/search/?phrase=", Enabled: false),
-        // HBO Max (Turkey): no search address known yet (domain and route not assumed). Not verified.
-        ["hbo_max"] = new(null, Enabled: false),
-        // Anizium: no search address known yet; found on the verification evening, never guessed. Not verified.
-        ["anizium"] = new(null, Enabled: false),
+        // docs/11 D6 verification checklist: verified in the browser on 2026-12-10 (T35), incl.
+        // %20 spaces and Turkish characters in the query.
+        ["youtube_music"] = new("https://music.youtube.com/search?q=", Enabled: true),
+        ["prime_video"] = new("https://www.primevideo.com/search?phrase=", Enabled: true),
+        ["hbo_max"] = new("https://www.hbomax.com/search/result?q=", Enabled: true),
+        ["anizium"] = new("https://anizium.co/search?value=", Enabled: true),
     };
 
     /// <summary>Private-use or special names (docs/11 D5), the same list as the Core's.</summary>

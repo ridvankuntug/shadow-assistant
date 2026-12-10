@@ -31,8 +31,9 @@
  * refused here ("henüz doğrulanmadı"), so nothing reaches the tray and no row is
  * added. A service the tray has no URL template for (`hasTemplate: false`: its
  * search address is not known yet) is refused the same way even if `enabled` were
- * set by mistake. YouTube Music, Prime Video, HBO Max and Anizium are disabled
- * until the D6 verification evening (T35; docs/11 D6 "Verification checklist").
+ * set by mistake. YouTube Music, Prime Video, HBO Max and Anizium were switched on
+ * after the D6 verification evening of 2026-12-10 (T35; docs/11 D6 "Verification
+ * checklist"); the off path stays for any service added later.
  *
  * **Series and films** (`pc_watch`, T35): only the service's search page with the
  * user's text ("‹dizi› ‹sezon› ‹bölüm›"). No episode or title address is ever built
@@ -338,14 +339,11 @@ export function searchServiceOn(svc: SearchService): boolean {
 export const SEARCH_SERVICES = {
   web: { action: "web_search", rowId: "web", label: "Google araması", enabled: true, hasTemplate: true },
   youtube: { action: "media_search", rowId: "youtube", label: "YouTube araması", enabled: true, hasTemplate: true },
-  // docs/11 D6 "Verify": enabled after the verification evening (T35 / old T17.9).
-  youtube_music: { action: "media_search", rowId: "youtube-music", label: "YouTube Music araması", enabled: false, hasTemplate: true },
-  // T35 (pc_watch). Prime Video: the tray has the D6 candidate template, not verified.
-  prime_video: { action: "media_search", rowId: "prime-video", label: "Prime Video araması", enabled: false, hasTemplate: true },
-  // HBO Max (Turkey): no search address known yet (D6 "Verify": domain and route not assumed).
-  hbo_max: { action: "media_search", rowId: "hbo-max", label: "HBO Max araması", enabled: false, hasTemplate: false },
-  // Anizium (user request): no search address known yet; found on the verification evening, never guessed.
-  anizium: { action: "media_search", rowId: "anizium", label: "Anizium araması", enabled: false, hasTemplate: false },
+  // docs/11 D6 "Verification checklist" (T35): the four below were verified on the PC on 2026-12-10.
+  youtube_music: { action: "media_search", rowId: "youtube-music", label: "YouTube Music araması", enabled: true, hasTemplate: true },
+  prime_video: { action: "media_search", rowId: "prime-video", label: "Prime Video araması", enabled: true, hasTemplate: true },
+  hbo_max: { action: "media_search", rowId: "hbo-max", label: "HBO Max araması", enabled: true, hasTemplate: true },
+  anizium: { action: "media_search", rowId: "anizium", label: "Anizium araması", enabled: true, hasTemplate: true },
 } as const satisfies Record<string, SearchService>;
 
 export type SearchServiceId = keyof typeof SEARCH_SERVICES;
