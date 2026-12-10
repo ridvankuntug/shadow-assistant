@@ -17,6 +17,7 @@ import {
   turnNoteKey,
   type DevNotes,
   type NoteStatus,
+  type TurnCommand,
   type TurnNoteInput,
   type TurnNotes,
 } from "./dev-notes.js";
@@ -253,7 +254,10 @@ export interface SessionDeps {
   maintenance?: SessionMaintenance;
   /** Pattern learning (T7.w.2, docs/08); absent = nothing observed, learned outcomes not counted. */
   learning?: SessionLearning;
-  /** Turn dev-notes (T7.w.3, `dev-notes/turns.json`); absent = none recorded. Never holds text, arguments or results. */
+  /**
+   * Turn dev-notes (T7.w.3, `dev-notes/turns.json`); absent = none recorded. Never holds
+   * arguments or results; of the user's text only a clipped copy of the turn's command (T69).
+   */
   turnNotes?: Pick<TurnNotes, "record">;
   /** Model tool calls per turn from which a `wandering` note is recorded; default DEFAULT_WANDER_CALLS. */
   wanderCalls?: number;
@@ -1157,14 +1161,14 @@ export class Session {
           const result = await client.callTool(plan.service, tool, args, turn.abort.signal);
           this.toolFinished(id, full, result.isError);
           // A result that arrives after the user cancelled the turn is not a tool error (T7.w.10k).
-          if (result.isError && !turn.abort.signal.aborted) this.noteToolError(plan.service, tool, result.text, "error", id);
+          if (result.isError && !turn.abort.signal.aborted) this.noteToolError(plan.service, tool, result.text, "error", turn);
           return { status: "ok", result };
         } catch (err) {
           if (turn.abort.signal.aborted) return { status: "denied", reason: "cancelled" };
           this.toolFinished(id, full, true);
           const message = (err as Error).message;
           // A thrown call is a transport failure: `unreachable` unless its message says more (e.g. a timeout).
-          this.noteToolError(plan.service, tool, message, "unreachable", id);
+          this.noteToolError(plan.service, tool, message, "unreachable", turn);
           this.deps.logger.warn(`[shadow-core] direct ${plan.service}/${tool} failed: ${message}`);
           return { status: "unavailable", message };
         }
@@ -1175,7 +1179,7 @@ export class Session {
       });
     }
     if (turn.abort.signal.aborted) outcome = { kind: "cancelled" };
-    if (decision.source === "learned" && decision.learnedId !== undefined) this.reportLearned(decision.learnedId, outcome, id);
+    if (decision.source === "learned" && decision.learnedId !== undefined) this.reportLearned(decision.learnedId, outcome, turn);
 
     const usage = (o: UsageOutcome): UsageRecord => ({
       turnId: id,
@@ -1195,7 +1199,7 @@ export class Session {
     if (outcome.kind === "fallback") {
       if (UNRESOLVED_NAME_FALLBACKS.has(outcome.reason) && plan.name !== undefined) turn.utterance.unresolvedName = plan.name;
       // The spoken name matched no entity (static or learned rule): a missing HA alias, most likely (T7.w.10i).
-      if (outcome.reason === "name_not_found" && plan.name !== undefined) this.note({ kind: "unknown_name", name: plan.name, turnId: id });
+      if (outcome.reason === "name_not_found" && plan.name !== undefined) this.note({ kind: "unknown_name", name: plan.name, turnId: id }, turn);
       void this.slog.append({ kind: "route", id, tier: 0, rule: plan.rule, fallback: outcome.reason });
       this.recordUsage(usage("fallback"));
       return false;
@@ -1221,7 +1225,7 @@ export class Session {
    * Counts one run of an active learned rule (off the turn path): a success,
    * a fallback of the rule's own (toward suspension) or neutral.
    */
-  private reportLearned(id: string, outcome: DirectOutcome, turnId: string): void {
+  private reportLearned(id: string, outcome: DirectOutcome, turn: ActiveTurn): void {
     const store = this.deps.learning?.store;
     if (!store) return;
     let p: Promise<unknown> | undefined;
@@ -1230,7 +1234,7 @@ export class Session {
       const reason = outcome.reason;
       p = store.recordOutcome(id, "failure", reason).then((r) => {
         // The reason is the fallback's enum value (LEARNED_FAILURES), never a message.
-        if (r.suspended) this.note({ kind: "rule_suspended", ruleId: id, reason, turnId });
+        if (r.suspended) this.note({ kind: "rule_suspended", ruleId: id, reason, turnId: turn.id }, turn);
       });
     }
     if (p) this.track(p);
@@ -1238,12 +1242,16 @@ export class Session {
 
   // ------------------------------------------------------------ turn dev-notes (T7.w.3)
 
-  /** Records one turn dev-note. Never throws; fire and forget (TurnNotes coalesces the writes). */
-  private note(input: TurnNoteInput): void {
+  /**
+   * Records one turn dev-note with the turn's command (T69: TurnNotes keeps a
+   * clipped copy; never logged). Never throws; fire and forget (TurnNotes
+   * coalesces the writes).
+   */
+  private note(input: TurnNoteInput, turn: ActiveTurn): void {
     const notes = this.deps.turnNotes;
     if (!notes) return;
     try {
-      void notes.record(input).catch(() => {});
+      void notes.record({ ...input, command: turnCommand(turn) }).catch(() => {});
     } catch {
       // a broken recorder must never affect the turn
     }
@@ -1261,14 +1269,14 @@ export class Session {
     if (!isError || !turn.allowedUseIds.has(toolUseId) || turn.abort.signal.aborted || !name) return;
     const { identity } = this.deps.policy.levelFor(name);
     if (identity.service === undefined) return;
-    this.noteToolError(identity.service, identity.tool, errorText, "error", turn.id);
+    this.noteToolError(identity.service, identity.tool, errorText, "error", turn);
   }
 
   /** One failed tool call as a `tool_error` note; the text is only classified, never stored or logged. */
-  private noteToolError(service: string, tool: string, text: string | undefined, fallback: "error" | "unreachable", turnId: string): void {
+  private noteToolError(service: string, tool: string, text: string | undefined, fallback: "error" | "unreachable", turn: ActiveTurn): void {
     const verdict = classifyToolError(text, fallback);
     if (verdict === "cancelled") return;
-    this.note({ kind: "tool_error", service, tool, errorClass: verdict, turnId });
+    this.note({ kind: "tool_error", service, tool, errorClass: verdict, turnId: turn.id }, turn);
   }
 
   /** One model tool call reached the gate: counted for `wandering`. */
@@ -1289,7 +1297,7 @@ export class Session {
       ...(decision.rule !== undefined ? { routeRule: decision.rule } : {}),
       tools: [...turn.toolNames],
       turnId: turn.id,
-    });
+    }, turn);
   }
 
   // ------------------------------------------------------------ pattern learning (T7.w.2)
@@ -1880,7 +1888,8 @@ export class Session {
    */
   gate(turn: ActiveTurn, services?: readonly string[], tier?: ModelTier): PermissionCallback & { readonly turnId: string } {
     // `turnId`: a per-turn gate tells the gateway which turn its calls belong to
-    // (legacy runner; `GatewayGate.turnId`), for turn dev-notes such as `unknown_tool`.
+    // (legacy runner; `GatewayGate.turnId`), for turn dev-notes such as `unknown_tool`;
+    // `turnCommand`: that turn's command, copied into such a note (T69; never logged).
     // `origin`: who makes the calls, for the PC action log (docs/11 D9).
     const origin: ToolCallOrigin = {
       device: this.info.device,
@@ -1913,7 +1922,7 @@ export class Session {
             reason: "cancelled" in r && r.cancelled ? "cancelled" : r.reason,
           };
     };
-    return Object.assign(gate, { turnId: turn.id, origin });
+    return Object.assign(gate, { turnId: turn.id, origin, turnCommand: turnCommand(turn) });
   }
 
   private inTierServices(toolName: string, services: readonly string[]): boolean {
@@ -1935,7 +1944,7 @@ export class Session {
       tool: identity.tool,
       ...(identity.service !== undefined ? { service: identity.service } : {}),
       turnId: id,
-    });
+    }, turn);
     return { allowed: false, reason: "tier_service", level: "deny" };
   }
 
@@ -2030,7 +2039,7 @@ export class Session {
     if (turn.abort.signal.aborted || signal.aborted) return deny("cancelled");
     if (level === "deny") {
       // Tool name only (the SDK's own guard denies most built-ins before they get here).
-      this.note({ kind: "missing_capability", reason: "builtin", tool, turnId: id });
+      this.note({ kind: "missing_capability", reason: "builtin", tool, turnId: id }, turn);
       return deny("builtin");
     }
     if (this.deps.policy.options.readOnly && level !== "read") return deny("read_only");
@@ -2410,6 +2419,13 @@ interface NoteLike {
   firstSeen: string;
   lastSeen: string;
   status?: NoteStatus;
+  /** Turn notes only (T69). */
+  commands?: readonly { text: string; at: string }[];
+}
+
+/** A turn's command as a turn dev-note takes it (T69): the raw text and the turn start. */
+function turnCommand(turn: ActiveTurn): TurnCommand {
+  return { text: turn.utterance.text, at: turn.startedAt };
 }
 
 function noteItem(itemId: string, n: NoteLike): DevItem {
@@ -2422,6 +2438,7 @@ function noteItem(itemId: string, n: NoteLike): DevItem {
     count: n.count,
     firstSeen: n.firstSeen,
     lastSeen: n.lastSeen,
+    ...(n.commands && n.commands.length > 0 ? { commands: n.commands.map((c) => ({ text: c.text, at: c.at })) } : {}),
   };
 }
 

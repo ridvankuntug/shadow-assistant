@@ -11,6 +11,7 @@ import {
   devErrorText,
   devKindText,
   devNoteMetaText,
+  devCommandText,
   devPatternText,
   devRuleDetails,
   devStatusText,
@@ -151,6 +152,13 @@ describe("dev note meta text", () => {
   it("shows status and count, and the last-seen part only when present", () => {
     expect(devNoteMetaText("open", 3, "")).toBe("açık · 3 kez");
     expect(devNoteMetaText("fixed", 1, "12:30")).toBe("düzeltildi · 1 kez · son: 12:30");
+  });
+});
+
+describe("dev command text (T69)", () => {
+  it("names the newest command, the older ones, and the time only when known", () => {
+    expect(devCommandText("salonu aç", "10 Ara 20:00", true)).toBe("son komut: “salonu aç” (10 Ara 20:00)");
+    expect(devCommandText("salonu aç", "", false)).toBe("önceki: “salonu aç”");
   });
 });
 

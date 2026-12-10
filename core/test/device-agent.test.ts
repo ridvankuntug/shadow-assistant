@@ -941,9 +941,12 @@ test("gate dispatcher bindTurn carries the attempt's turn id; tool result error 
   f.reply = () => {};
   const agent = makeAgent(f);
   const dispatch = f.buildArgs?.gate as GatewayGate;
-  const h = agent.runAttempt(attempt("a", { turnId: "turn-7" }));
+  // T69: the gate's turn command goes with it (only for the gateway's turn dev-notes).
+  const command = { text: "salonu kontrol et", at: 1_700_000_000_000 };
+  const h = agent.runAttempt(attempt("a", { turnId: "turn-7", canUseTool: Object.assign<PermissionCallback, { turnCommand: typeof command }>(async (_n, input) => ({ behavior: "allow", updatedInput: input }), { turnCommand: command }) }));
   await tick();
   assert.equal(dispatch.bindTurn?.()?.turnId, "turn-7");
+  assert.deepEqual(dispatch.bindTurn?.()?.turnCommand, command);
   await agent.interrupt();
   await h.settled;
   const h2 = agent.runAttempt(attempt("b"));
@@ -951,6 +954,7 @@ test("gate dispatcher bindTurn carries the attempt's turn id; tool result error 
   const bound = dispatch.bindTurn?.();
   assert.ok(bound);
   assert.equal("turnId" in bound, false, "no turn id given → none bound");
+  assert.equal("turnCommand" in bound, false, "no turn command given → none bound");
   await agent.interrupt();
   await h2.settled;
   agent.close();

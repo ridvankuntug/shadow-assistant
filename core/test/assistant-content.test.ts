@@ -82,7 +82,14 @@ const TOOLS: DevNotesFile = {
 const TURNS: TurnNotesFile = {
   version: 1,
   notes: [
-    { kind: "tool_error", service: "ha", tool: "HassTurnOn", errorClass: "timeout", message: "araç zaman aşımına uğradı", count: 4, firstSeen: iso(at(2026, 12, 5)), lastSeen: iso(at(2026, 12, 8)), lastTurnId: "t42" },
+    {
+      kind: "tool_error", service: "ha", tool: "HassTurnOn", errorClass: "timeout", message: "araç zaman aşımına uğradı", count: 4, firstSeen: iso(at(2026, 12, 5)), lastSeen: iso(at(2026, 12, 8)), lastTurnId: "t42",
+      // T69: newest first; only the newest goes into the file.
+      commands: [
+        { text: "salon | [[ışığı]] aç", at: iso(at(2026, 12, 8, 11, 59)) },
+        { text: "eski komut", at: iso(at(2026, 12, 7)) },
+      ],
+    },
     { kind: "unknown_name", name: "gizli oda adı", message: "bilinmeyen ad", count: 1, firstSeen: iso(at(2026, 12, 6)), lastSeen: iso(at(2026, 12, 6)) },
   ],
 };
@@ -139,7 +146,20 @@ test("renderDevNotes: open first, newest first; no spoken name, no turn id; pipe
   assert.match(tools, /\| düzeltildi \| araç kayboldu/);
   const turns = md.slice(md.indexOf("## Turlar"));
   assert.ok(turns.indexOf("HassTurnOn") < turns.indexOf("bilinmeyen ad"), "newest first");
-  assert.match(turns, /\| açık \| araç zaman aşımına uğradı \| ha \/ HassTurnOn \/ timeout \| 4 \| 2026-12-05 12:00 \| 2026-12-08 12:00 \|/);
+  assert.match(turns, /\| Durum \| Not \| Konu \| Sayı \| İlk \| Son \| Son komut \|\n\|---\|---\|---\|---\|---\|---\|---\|\n/);
+  // T69: the newest triggering command, escaped plain text with its time; `-` for a note without one (pre-T69).
+  assert.match(
+    turns,
+    /\| açık \| araç zaman aşımına uğradı \| ha \/ HassTurnOn \/ timeout \| 4 \| 2026-12-05 12:00 \| 2026-12-08 12:00 \| "salon \\\| \\\[\\\[ışığı\\\]\\\] aç" \(2026-12-08 11:59\) \|\n/,
+  );
+  assert.doesNotMatch(md, /eski komut/, "only the newest command");
+  assert.match(turns, /\| bilinmeyen ad \| - \| 1 \| 2026-12-06 12:00 \| 2026-12-06 12:00 \| - \|\n/);
+  // A stored command is escaped, never cut again: 120 code points with an emoji (121 UTF-16 units) stay whole.
+  const edge = `${"a".repeat(118)}😀b`;
+  const withEmoji = renderDevNotes(TOOLS, { version: 1, notes: [{ ...TURNS.notes[0]!, commands: [{ text: edge, at: iso(at(2026, 12, 8)) }] }] });
+  assert.ok(withEmoji.includes(`"${edge}"`), "the whole command, no extra cut");
+  // The tools table has no command column.
+  assert.match(tools, /\| Durum \| Not \| Konu \| Sayı \| İlk \| Son \|\n\|---\|---\|---\|---\|---\|---\|\n/);
   assert.match(renderDevNotes({ version: 1, catalog: {}, notes: [] }, { version: 1, notes: [] }), /Not yok\.\n\n## Turlar\n\nNot yok\.\n$/);
 });
 

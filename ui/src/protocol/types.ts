@@ -253,6 +253,8 @@ export type DevRuleInfo = {
  * `suspended`, notes `open` | `ignored` | `fixed`; unknown values are shown as-is.
  * `firstSeen` / `lastSeen` are ISO 8601 strings.
  */
+/** One triggering user command of a turn note (T69): clipped copy and turn start (ISO 8601). */
+export type DevCommand = { text: string; at: string };
 export type DevItem = {
   itemId: string;
   type: DevItemType;
@@ -263,6 +265,8 @@ export type DevItem = {
   firstSeen: string;
   lastSeen: string;
   rule?: DevRuleInfo;
+  /** Turn notes only (T69): the last (at most 3) triggering commands, newest first. */
+  commands?: DevCommand[];
 };
 export type DevMessage = { type: "dev"; id: string; items: DevItem[]; open: number; canManage: boolean };
 /** Badge count change, broadcast to every authenticated socket. */
@@ -564,6 +568,19 @@ function toDevRule(v: unknown): DevRuleInfo | null {
  * `rule` (the user must see how far it generalizes before adding it); a
  * malformed `rule` drops the item.
  */
+/** Most commands kept per item (the Core sends at most this many, T69). */
+const MAX_DEV_COMMANDS = 3;
+
+/** The valid `{text, at}` entries of a `commands` list (others dropped), or null if none is left. */
+function toDevCommands(v: unknown): DevCommand[] | null {
+  if (!Array.isArray(v)) return null;
+  const out = v
+    .filter((c): c is Obj => isObj(c) && str(c, "text") && (c.text as string) !== "" && str(c, "at") && !Number.isNaN(Date.parse(c.at as string)))
+    .slice(0, MAX_DEV_COMMANDS)
+    .map((c) => ({ text: c.text as string, at: c.at as string }));
+  return out.length > 0 ? out : null;
+}
+
 function toDevItem(v: unknown): DevItem | null {
   if (!isObj(v) || !str(v, "itemId") || !v.itemId || !oneOf(v, "type", DEV_ITEM_TYPES)) return null;
   for (const k of ["kind", "status", "message", "firstSeen", "lastSeen"]) if (!str(v, k)) return null;
@@ -583,6 +600,9 @@ function toDevItem(v: unknown): DevItem | null {
     if (!rule) return null;
     item.rule = rule;
   }
+  // Optional and display only: a malformed list is dropped, the item kept.
+  const commands = item.type === "note" ? toDevCommands(v.commands) : null;
+  if (commands) item.commands = commands;
   return item;
 }
 

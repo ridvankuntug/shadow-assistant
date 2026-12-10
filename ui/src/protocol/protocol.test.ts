@@ -349,6 +349,39 @@ describe("parseServerMessage protocol additions (speech_stream, memory, usage_li
     expect(parseServerMessage(JSON.stringify({ type: "dev_count", open: 3, extra: 1 }))).toEqual({ type: "dev_count", open: 3 });
   });
 
+  it("dev: a note's commands (T69) are optional; malformed entries are dropped, the item kept; at most 3", () => {
+    const base = { kind: "wandering", status: "open", message: "m", count: 1, firstSeen: "2026-12-10T20:00:00.000Z", lastSeen: "2026-12-10T20:00:00.000Z" };
+    const c = (text: string) => ({ text, at: "2026-12-10T20:00:00.000Z" });
+    const msg = parseServerMessage(
+      JSON.stringify({
+        type: "dev",
+        id: "d",
+        open: 0,
+        canManage: false,
+        items: [
+          { ...base, itemId: "n-1", type: "note", commands: [c("salonu aç"), { text: 5, at: "x" }, { text: "zamansız" }, { text: "boş tarih", at: "" }, { text: "kötü tarih", at: "dün" }, null, { ...c(""), extra: 1 }, c("iki"), c("üç"), c("dört")] },
+          { ...base, itemId: "n-2", type: "note", commands: "salonu aç" },
+          { ...base, itemId: "n-3", type: "note", commands: [{ text: 1 }] },
+          { ...base, itemId: "n-4", type: "note" },
+          { ...base, itemId: "r-1", type: "rule", rule: { tokens: ["<ad>"], tool: "t", domains: [], observations: 1 }, commands: [c("kurala değil")] },
+        ],
+      }),
+    );
+    expect(msg).toEqual({
+      type: "dev",
+      id: "d",
+      open: 0,
+      canManage: false,
+      items: [
+        { ...base, itemId: "n-1", type: "note", commands: [c("salonu aç"), c("iki"), c("üç")] },
+        { ...base, itemId: "n-2", type: "note" },
+        { ...base, itemId: "n-3", type: "note" },
+        { ...base, itemId: "n-4", type: "note" },
+        { ...base, itemId: "r-1", type: "rule", rule: { tokens: ["<ad>"], tool: "t", domains: [], observations: 1 } },
+      ],
+    });
+  });
+
   it("notifications: keeps known fields only (no key), drops malformed items; unknown urgency reads as normal; speak only when true", () => {
     const msg = parseServerMessage(
       JSON.stringify({

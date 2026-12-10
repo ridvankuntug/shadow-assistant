@@ -15,6 +15,7 @@
  *   and runs inside the gateway's tool call, so the decision stays in the Core.
  */
 import type { TurnCallbacks, TurnResult } from "./agent.js";
+import type { TurnCommand } from "./dev-notes.js";
 
 export type { TurnCallbacks, TurnResult };
 
@@ -54,9 +55,14 @@ export interface GateCallOptions {
   confirm?: boolean;
 }
 
-/** The Core's permission gate for one tool call (provider-neutral). `origin`: see ToolCallOrigin. */
+/**
+ * The Core's permission gate for one tool call (provider-neutral). `origin`: see ToolCallOrigin.
+ * `turnCommand` (T69): the command of the gate's turn, only for the gateway's turn dev-notes
+ * (copied clipped into the note); never logged, never part of `origin`.
+ */
 export type PermissionCallback = ((toolName: string, input: Record<string, unknown>, ctx: GateCallOptions) => Promise<PermissionDecision>) & {
   readonly origin?: ToolCallOrigin;
+  readonly turnCommand?: TurnCommand;
 };
 
 /**

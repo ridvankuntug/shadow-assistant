@@ -641,6 +641,8 @@ export class DeviceAgent implements ProviderSession {
           isCurrent: () => this.inflight === a && !a.settled && !a.stopReason,
           // The Core turn of the attempt, for the gateway's turn dev-notes (`unknown_tool`, T7.w.10j).
           ...(a.req.turnId !== undefined ? { turnId: a.req.turnId } : {}),
+          // That turn's command, only for those notes (T69; never logged).
+          ...(a.req.canUseTool.turnCommand !== undefined ? { turnCommand: a.req.canUseTool.turnCommand } : {}),
           // Who made the call (device, session, turn, tier), for the PC action log (docs/11 D9).
           ...(a.req.canUseTool.origin ? { origin: a.req.canUseTool.origin } : {}),
         };

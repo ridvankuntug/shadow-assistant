@@ -526,8 +526,24 @@ writers on one file, a schema migration, and nothing gained.
 | `unknown_name` | a tier-0 rule (static or learned) found no entity for the spoken name (`name_not_found`) and the turn fell back to the model (T7.w.10i); message: "bilinmeyen ad: … HA'da bu ada takma ad eklenebilir" | kind + spoken name (normalized) |
 
 Each note: key fields, a short Turkish `message`, `count`, `firstSeen`,
-`lastSeen`, `lastTurnId`, and the Development-tab state `status?` (`ignored` /
-`fixed`; absent = open) with `statusAt`.
+`lastSeen`, `lastTurnId`, `commands?` (T69, below), and the Development-tab
+state `status?` (`ignored` / `fixed`; absent = open) with `statusAt`.
+
+- **Triggering commands (T69).** A note keeps a copy of the user command of the
+  last 3 turns that produced it: `commands: [{ text, at }]`, newest first, at most
+  3 (`MAX_NOTE_COMMANDS`). `text` is the turn's raw text (`clipCommand`: NFC,
+  control characters and whitespace runs become one space, trimmed, at most 120
+  code points with "…" when cut, `MAX_COMMAND_CHARS`); `at` is the turn start
+  (ISO). A copy, not a link: `lastTurnId` points into the conversation log, which
+  may be deleted. The same command again (several occurrences in one turn) is
+  kept once. The session hands the command to every note it records; the gateway
+  gets it from the gate the call came through (`PermissionCallback.turnCommand`,
+  set by `Session.gate`; `BoundGate.turnCommand` from the persistent dispatcher),
+  like the turn id. Optional field, version stays 1: older notes have none and
+  show none; on read a malformed list is dropped (the note kept) and entries are
+  clipped again. Shown as `"…" (YYYY-MM-DD HH:MM)` in the "Son komut" column of
+  `Gelistirme-Notlari.md` (newest only) and as "son komut: “…” (zaman)" plus
+  "önceki: …" lines in the Development tab (`DevItem.commands`, docs/02).
 
 - **Where each kind is recorded (T7.w.3b):** `builtin` and `tier_service` in the
   session gate. In production the SDK guard (`gatewayToolGuard`, gateway-sdk.ts)
@@ -573,15 +589,22 @@ Each note: key fields, a short Turkish `message`, `count`, `firstSeen`,
   classified from its text like any other.
 - **Privacy rule (same as `tools.json`, enforced by a test):** only enum values,
   tool and service names from the catalog, tier, route source / static rule id,
-  learned rule id, counts, times and the opaque `lastTurnId`. Never user text,
-  arguments, results, entity or room names, error messages, URLs or tokens.
+  learned rule id, counts, times and the opaque `lastTurnId`. Never arguments,
+  results, entity or room names, error messages, URLs or tokens, and no user text
+  except the two approved exceptions below.
   One approved exception (T7.w.10i): an `unknown_name` note keeps the spoken name
   (NFC, Turkish lower case, whitespace collapsed, at most 64 characters, letters,
   digits, spaces, `'`, `.`, `-` only; anything else is not recorded), since that
   name is what the developer adds as an HA alias. It stays in the local
   `turns.json`; the `dev` item carries only the fixed message and nothing logs it.
   `lastTurnId` points into the local conversation log, which already holds the
-  text, so the developer can look the turn up without the note copying it.
+  text. Second approved exception (T69, user 2026-12-10): the clipped
+  `commands` copy above, so the note stays readable after the log is deleted.
+  It is shown in the Development tab and in `Gelistirme-Notlari.md`, so it can
+  reach the vault's private git repository (the same path as the "not al"
+  notes). Command texts are never logged (logger, stdout, action log) and never
+  forwarded over the development Core's write link (`DevNoteOp` carries key
+  fields only; a `dev_note` op with a `command` field is refused).
 - Every occurrence counts (the one-hour `touchMs` stays for `tools.json`, where the
   same list is seen every minute). These events are rare; writes are coalesced
   (at most one per few seconds, flushed on shutdown). Cap 500 notes, least

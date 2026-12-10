@@ -257,6 +257,25 @@ test("dev_list: an unknown_name note shows the fixed message only; the spoken na
   assert.equal(note.itemId.startsWith("n-"), true);
 });
 
+test("dev_list: a turn note carries its last (up to 3) triggering commands, newest first; a note without any has none (T69)", async () => {
+  const h = await harness();
+  const at = (m: number) => Date.parse("2026-12-10T20:00:00Z") + m * 60_000;
+  for (const [i, text] of ["bir", "iki", "üç", "dört"].entries()) {
+    await h.turnNotes.record({ kind: "missing_capability", reason: "builtin", tool: "Bash", turnId: `t${i}`, command: { text: `${text} komut`, at: at(i) } });
+  }
+  await h.turnNotes.record({ kind: "tool_error", service: "home-assistant", tool: "intent__HassTurnOn", errorClass: "error" });
+  await h.toolNotes.recordCatalog("home-assistant", [{ name: "media__HassMediaPause", classified: false, level: "confirm" }]);
+  const v = await h.list();
+  const byKind = (k: string) => v.items.find((i) => i.kind === k) as DevItem;
+  assert.deepEqual(byKind("missing_capability").commands, [
+    { text: "dört komut", at: new Date(at(3)).toISOString() },
+    { text: "üç komut", at: new Date(at(2)).toISOString() },
+    { text: "iki komut", at: new Date(at(1)).toISOString() },
+  ]);
+  assert.equal("commands" in byKind("tool_error"), false);
+  assert.equal("commands" in byKind("new_tool"), false);
+});
+
 test("dev_list with the tab disabled is bad_request; canManage follows CORE_DEV_DEVICES and the token's device", async () => {
   const off = await harness({ withTab: false });
   assert.equal(errorCode(await off.ask({ type: "dev_list" })), "bad_request");

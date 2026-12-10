@@ -7,9 +7,12 @@ import { after, test } from "node:test";
 import {
   capNotes,
   classifyToolError,
+  clipCommand,
   DEV_NOTES_FILE,
   DevNotes,
   INVALID_NAME,
+  MAX_COMMAND_CHARS,
+  MAX_NOTE_COMMANDS,
   MAX_NOTES,
   MAX_SPOKEN_NAME,
   MAX_UNKNOWN_NAME_NOTES,
@@ -21,6 +24,7 @@ import {
   turnNoteKey,
   TurnNotes,
   type CatalogEntry,
+  type DevNoteOp,
   type TurnNotesFile,
 } from "../src/dev-notes.js";
 
@@ -575,4 +579,113 @@ test("privacy: an unknown_name note keeps the normalized name and nothing else o
   for (const leaked of [SECRET, TEXT, "ışığını", "lütfen"]) assert.ok(!raw.includes(leaked), `turns.json must not contain ${leaked}`);
   const note = (JSON.parse(raw) as TurnNotesFile).notes[0];
   assert.deepEqual(Object.keys(note ?? {}).sort(), ["count", "firstSeen", "kind", "lastSeen", "lastTurnId", "message", "name"]);
+});
+
+// ---------------------------------------------------------------------------
+// T69: the triggering commands of a turn note
+
+test("clipCommand: one line, at most MAX_COMMAND_CHARS code points with \"…\", empty -> undefined", () => {
+  assert.equal(MAX_COMMAND_CHARS, 120);
+  assert.equal(clipCommand("  salon\n\tışığını \u0000 aç  "), "salon ışığını aç");
+  assert.equal(clipCommand("a".repeat(120)), "a".repeat(120));
+  const long = clipCommand("b".repeat(121));
+  assert.equal(long, `${"b".repeat(119)}…`);
+  assert.equal([...(long ?? "")].length, 120);
+  // Code points, not UTF-16 units: an emoji is never cut in half.
+  assert.equal(clipCommand("😀".repeat(130)), `${"😀".repeat(119)}…`);
+  for (const v of ["", "   \n", undefined, 42, null, {}]) assert.equal(clipCommand(v), undefined);
+});
+
+test("commands: newest first, at most MAX_NOTE_COMMANDS, the same command once; `at` is the turn start", async () => {
+  const dir = join(base, `d${++n}`);
+  let now = T0;
+  const turns = new TurnNotes({ dir, now: () => now, coalesceMs: 0 });
+  const rec = (text: string, at: number, turnId: string) =>
+    turns.record({ kind: "missing_capability", reason: "builtin", tool: "Bash", turnId, command: { text, at } });
+  await rec("birinci komut", T0 - 5_000, "t1");
+  // Same turn, same command (a second occurrence in that turn): counted, but the command is kept once.
+  await rec("birinci komut", T0 - 5_000, "t1");
+  now += 60_000;
+  await rec("ikinci komut", now - 1_000, "t2");
+  await rec("üçüncü komut", now, "t3");
+  await rec(`dördüncü ${"x".repeat(200)}`, now + 1, "t4");
+  const note = (await turns.read()).notes[0];
+  assert.equal(note?.count, 5);
+  assert.equal(MAX_NOTE_COMMANDS, 3);
+  assert.deepEqual(
+    note?.commands?.map((c) => c.text),
+    [`dördüncü ${"x".repeat(MAX_COMMAND_CHARS - 1 - "dördüncü ".length)}…`, "üçüncü komut", "ikinci komut"],
+  );
+  assert.equal(note?.commands?.[2]?.at, new Date(T0 + 60_000 - 1_000).toISOString());
+  // Two devices' turns interleaved (A, B, then A again): A is kept once, the newer turn (B) first.
+  const mixed = new TurnNotes({ dir: join(base, `d${++n}`), now: () => T0, coalesceMs: 0 });
+  const recMixed = (text: string, at: number) => mixed.record({ kind: "tool_error", service: "ha", tool: "x", errorClass: "timeout", command: { text, at } });
+  await recMixed("A komutu", T0 - 2_000);
+  await recMixed("B komutu", T0 - 1_000);
+  await recMixed("A komutu", T0 - 2_000);
+  assert.deepEqual((await mixed.read()).notes[0]?.commands?.map((c) => c.text), ["B komutu", "A komutu"]);
+  // A record without a command (e.g. over the development link) leaves the list as it is.
+  await turns.record({ kind: "missing_capability", reason: "builtin", tool: "Bash" });
+  assert.equal((await turns.read()).notes[0]?.commands?.length, 3);
+  // An empty or invalid command adds nothing; a missing / invalid time falls back to the record time.
+  await turns.record({ kind: "tool_error", service: "ha", tool: "x", errorClass: "timeout", command: { text: "  \n ", at: T0 } });
+  await turns.record({ kind: "tool_error", service: "ha", tool: "x", errorClass: "timeout", command: { text: 7 as never, at: T0 } });
+  assert.equal((await turns.read()).notes.find((x) => x.kind === "tool_error")?.commands, undefined);
+  await turns.record({ kind: "tool_error", service: "ha", tool: "x", errorClass: "timeout", command: { text: "zaman", at: Number.NaN } });
+  assert.deepEqual((await turns.read()).notes.find((x) => x.kind === "tool_error")?.commands, [{ text: "zaman", at: new Date(now).toISOString() }]);
+});
+
+test("commands: a turns.json without them (pre-T69) loads and gains them; a malformed list is dropped, the note kept", async () => {
+  const dir = join(base, `d${++n}`);
+  mkdirSync(dir, { recursive: true });
+  const old = { kind: "missing_capability", reason: "builtin", tool: "Bash", message: "m", count: 2, firstSeen: "2026-11-01T00:00:00.000Z", lastSeen: "2026-11-02T00:00:00.000Z", lastTurnId: "t9" };
+  const broken = { kind: "wandering", tier: 1, routeSource: "default", tools: ["a"], trigger: "calls", message: "m", count: 1, firstSeen: "2026-11-01T00:00:00.000Z", lastSeen: "2026-11-01T00:00:00.000Z", commands: "salon" };
+  const mixed = {
+    kind: "tool_error", service: "ha", tool: "t", errorClass: "timeout", message: "m", count: 1, firstSeen: "2026-11-01T00:00:00.000Z", lastSeen: "2026-11-03T00:00:00.000Z",
+    commands: [
+      { text: "geçerli", at: "2026-11-03T00:00:00.000Z" },
+      { text: 5, at: "2026-11-02T00:00:00.000Z" },
+      { text: "tarihsiz" },
+      { text: "kötü tarih", at: "dün" },
+      null,
+      { text: `uzun ${"y".repeat(300)}`, at: "2026-11-02T00:00:00.000Z" },
+      { text: "üçüncü", at: "2026-11-01T00:00:00.000Z" },
+      { text: "fazla", at: "2026-11-01T00:00:00.000Z" },
+    ],
+  };
+  const empty = { ...mixed, tool: "u", commands: [] };
+  writeFileSync(join(dir, TURN_NOTES_FILE), JSON.stringify({ version: 1, notes: [old, broken, mixed, empty] }));
+  const turns = new TurnNotes({ dir, now: () => T0, coalesceMs: 0 });
+  const f = await turns.read();
+  assert.equal(f.notes.length, 4, "no note is dropped for its commands");
+  assert.equal(f.notes[0]?.commands, undefined);
+  assert.equal("commands" in (f.notes[1] ?? {}), false);
+  assert.deepEqual(f.notes[2]?.commands?.map((c) => c.text), ["geçerli", `uzun ${"y".repeat(MAX_COMMAND_CHARS - 1 - "uzun ".length)}…`, "üçüncü"]);
+  assert.equal("commands" in (f.notes[3] ?? {}), false);
+  // The old note gains its first command on the next occurrence.
+  await turns.record({ kind: "missing_capability", reason: "builtin", tool: "Bash", turnId: "t10", command: { text: "dosyayı oku", at: T0 } });
+  const again = (await turns.read()).notes.find((x) => x.kind === "missing_capability");
+  assert.equal(again?.count, 3);
+  assert.deepEqual(again?.commands, [{ text: "dosyayı oku", at: new Date(T0).toISOString() }]);
+});
+
+test("commands: never forwarded over the development link and never logged", async () => {
+  const dir = join(base, `d${++n}`);
+  const TEXT = "gizli-komut-metni-69";
+  const ops: DevNoteOp[] = [];
+  const logs: string[] = [];
+  const turns = new TurnNotes({ dir, now: () => T0, coalesceMs: 0, forward: (op) => ops.push(op), log: (m) => logs.push(m) });
+  await turns.record({ kind: "missing_capability", reason: "builtin", tool: "Bash", turnId: "t1", command: { text: TEXT, at: T0 } });
+  assert.equal(ops.length, 1);
+  assert.ok(!JSON.stringify(ops).includes(TEXT), "the dev_note op must not carry the command");
+  // Role dev: shown in memory (its own Development tab), never written.
+  assert.equal((await turns.read()).notes[0]?.commands?.[0]?.text, TEXT);
+  assert.equal(existsSync(join(dir, TURN_NOTES_FILE)), false);
+  // A failing write logs, but never the command.
+  const blocked = join(base, `d${++n}`);
+  writeFileSync(blocked, "a file where the directory should be");
+  const failing = new TurnNotes({ dir: join(blocked, "sub"), now: () => T0, coalesceMs: 0, log: (m) => logs.push(m) });
+  await failing.record({ kind: "missing_capability", reason: "builtin", tool: "Bash", command: { text: TEXT, at: T0 } });
+  assert.ok(logs.length > 0, "the failed write is logged");
+  assert.ok(logs.every((m) => !m.includes(TEXT)), "no log line holds the command");
 });

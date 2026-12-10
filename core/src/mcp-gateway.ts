@@ -24,7 +24,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { CatalogEntry, DevNotes, TurnNotes } from "./dev-notes.js";
+import type { CatalogEntry, DevNotes, TurnCommand, TurnNotes } from "./dev-notes.js";
 import { DirectUnavailableError, untilAborted, type RemoteMcpClient } from "./mcp-direct.js";
 import type { PermissionCallback, ToolCallOrigin } from "./model-provider.js";
 import { LIVE_CONTEXT_TOOL } from "./router-config.js";
@@ -123,6 +123,8 @@ export interface BoundGate {
   isCurrent(): boolean;
   /** The Core turn id of that turn, if known (only for turn dev-notes). */
   turnId?: string;
+  /** That turn's command, if known (only copied into turn dev-notes, T69; never logged). */
+  turnCommand?: TurnCommand;
   /** Who makes the calls of that turn (the Core gate's `origin`), for local tools' logs (docs/11 D9). */
   origin?: ToolCallOrigin;
 }
@@ -549,6 +551,7 @@ export class McpGateway {
           gate: turnGate,
           isCurrent: () => true,
           ...(turnGate.turnId !== undefined ? { turnId: turnGate.turnId } : {}),
+          ...(turnGate.turnCommand !== undefined ? { turnCommand: turnGate.turnCommand } : {}),
           ...(turnGate.origin ? { origin: turnGate.origin } : {}),
         };
     if (!bound) return text(GATEWAY_MESSAGES.noTurn, true);
@@ -564,7 +567,7 @@ export class McpGateway {
     let localArgs: Record<string, unknown> = {};
     if (src.kind === "local") {
       local = src.tools.find((t) => t.name === tool);
-      if (!local) return this.unknownTool(service, tool, bound.turnId);
+      if (!local) return this.unknownTool(service, tool, bound);
       const parsed = z.object(local.shape).safeParse(input);
       if (!parsed.success) return text(GATEWAY_MESSAGES.invalidArgs(tool, zodSummary(parsed.error)), true);
       localArgs = parsed.data as Record<string, unknown>;
@@ -579,7 +582,7 @@ export class McpGateway {
           return text(GATEWAY_MESSAGES.unavailable(service), true);
         }
       }
-      if (!known) return this.unknownTool(service, tool, bound.turnId);
+      if (!known) return this.unknownTool(service, tool, bound);
       if (!bound.isCurrent()) return text(GATEWAY_MESSAGES.noTurn, true);
     }
     // Local tools: who called (docs/11 D9) and, from here on, a report of every way the call can end unrun.
@@ -734,12 +737,21 @@ export class McpGateway {
   /**
    * A tool the service does not offer: refused before the gate and noted. The
    * name is the model's own; TurnNotes stores it only if it looks like an
-   * identifier. `turnId`: the turn the call was bound to, if known. Never throws.
+   * identifier. `bound`: the turn the call was bound to (its id and, T69, its
+   * command for the note; neither is logged). Never throws.
    */
-  private unknownTool(service: string, tool: string, turnId: string | undefined): GatewayToolResult {
+  private unknownTool(service: string, tool: string, bound: Pick<BoundGate, "turnId" | "turnCommand">): GatewayToolResult {
+    const { turnId, turnCommand } = bound;
     try {
       void this.o.turnNotes
-        ?.record({ kind: "missing_capability", reason: "unknown_tool", service, tool, ...(turnId !== undefined ? { turnId } : {}) })
+        ?.record({
+          kind: "missing_capability",
+          reason: "unknown_tool",
+          service,
+          tool,
+          ...(turnId !== undefined ? { turnId } : {}),
+          ...(turnCommand !== undefined ? { command: turnCommand } : {}),
+        })
         .catch(() => {});
     } catch {
       // a broken recorder must never affect the call

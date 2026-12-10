@@ -22,7 +22,7 @@
  * `turns.json` (writers: the session and the gateway's call path, T7.w.3b):
  *
  *   { "version": 1, "notes": [ { kind, …key fields, message, count, firstSeen, lastSeen,
- *                                 lastTurnId?, status?, statusAt? } ] }
+ *                                 lastTurnId?, commands?, status?, statusAt? } ] }
  *
  *   - `missing_capability` key: reason + service + tool
  *   - `wandering`          key: tier + route source/rule + sorted unique tool names (max 5)
@@ -34,6 +34,13 @@
  *   Every occurrence counts; writes are coalesced (at most one per `coalesceMs`,
  *   `flush()` on shutdown).
  *
+ *   `commands` (T69): the user commands of the last MAX_NOTE_COMMANDS turns that
+ *   produced the note, newest first, each `{ text, at }` (`clipCommand`: one
+ *   line, at most MAX_COMMAND_CHARS characters, "…" if clipped; `at` = turn
+ *   start, ISO). A copy, not a link: it survives a deleted conversation log.
+ *   Optional: notes written before T69 have none, and a malformed list is
+ *   dropped on read (the note is kept).
+ *
  * Both files share the counting logic (`observeNote`: find by key, bump
  * `count` / `lastSeen`; `capNotes`: keep the MAX_NOTES most recently seen) and
  * the file handling (`CountedNotesFile`: quarantine on corruption, serialized
@@ -42,8 +49,9 @@
  * an `ignored` note keeps counting.
  *
  * Privacy: only enum values, tool / service / rule names, tier, counts, times
- * and the opaque turn id are stored. Never user text, arguments, results,
- * entity or room names, error messages, URLs or tokens. TurnNotes copies the
+ * and the opaque turn id are stored. Never arguments, results, entity or room
+ * names, error messages, URLs or tokens, and no user text except the two
+ * approved exceptions below. TurnNotes copies the
  * whitelisted fields of its input one by one (never spreads it), and names it
  * cannot trust (a tool name the model made up) must look like an identifier.
  * One exception, approved for T7.w.10i: an `unknown_name` note keeps the name
@@ -51,6 +59,12 @@
  * that name is exactly what the developer has to add as an HA alias. It stays
  * in this local file: the Development tab item carries only the fixed message,
  * and nothing here logs it. Error texts are only classified, never stored.
+ * The second, approved for T69 (user, 2026-12-10): a turn note keeps a clipped
+ * copy of the triggering commands (`commands`), so the developer can see what
+ * was asked; they are shown in the Development tab and in
+ * `Gelistirme-Notlari.md` (the vault's private git repository, like the "not
+ * al" notes). Command texts are never logged and never forwarded over the
+ * development Core's write link (`DevNoteOp` carries key fields only).
  *
  * Role dev (docs/13 §7.7, T21.2): with `forward` set, both files are read from
  * the mirror and never written (no write, no quarantine); every change is
@@ -334,7 +348,7 @@ export type DevNoteOp =
   | { op: "status"; file: "tools" | "turns"; key: string; status: NoteStatus };
 
 /** The key fields of a turn note on the write link (docs/02 "Development Core link"). */
-export type TurnNoteWire = Omit<TurnNote, keyof CountedNote | "lastTurnId" | "message">;
+export type TurnNoteWire = Omit<TurnNote, keyof CountedNote | "lastTurnId" | "message" | "commands">;
 
 /** Options of a write that comes over the development Core's link (T21.3). */
 export interface NoteWriteOptions {
@@ -508,7 +522,28 @@ export type LegacyToolErrorClass = "unavailable";
 export type NoteTier = 0 | 1 | 2 | 3;
 
 /** What a caller reports. Only these fields are read; anything else on the object is ignored. */
-export type TurnNoteInput =
+export type TurnNoteInput = TurnNoteInputFields & {
+  /**
+   * The user command of the turn (T69), copied clipped into the note's
+   * `commands`. Never logged, never forwarded (DevNoteOp).
+   */
+  command?: TurnCommand;
+};
+
+/** The user command of a turn as the caller hands it over: raw text and turn start (epoch ms). */
+export interface TurnCommand {
+  text: string;
+  at: number;
+}
+
+/** A stored copy of one triggering command (T69): clipped text (`clipCommand`) and ISO time. */
+export interface NoteCommand {
+  text: string;
+  at: string;
+}
+
+/** The key fields a caller reports, by kind. */
+export type TurnNoteInputFields =
   | { kind: "missing_capability"; reason: MissingReason; tool: string; service?: string; turnId?: string }
   | {
       kind: "wandering";
@@ -546,6 +581,8 @@ export interface TurnNote extends CountedNote {
   message: string;
   /** Opaque id of the last turn that produced this note (points into the local conversation log). */
   lastTurnId?: string;
+  /** The last MAX_NOTE_COMMANDS triggering commands, newest first (T69; module comment). */
+  commands?: NoteCommand[];
 }
 
 export interface TurnNotesFile {
@@ -589,6 +626,64 @@ const ERROR_MESSAGES: Record<ToolErrorClass, string> = {
 const WANDER_MESSAGE = "tur dağıldı: çok fazla araç çağrısı";
 const SUSPENDED_MESSAGE = "öğrenilen kural askıya alındı";
 const UNKNOWN_NAME_MESSAGE = "bilinmeyen ad: hızlı yol bu adı bulamadı; HA'da bu ada takma ad eklenebilir";
+
+/** Triggering commands a turn note keeps (T69). */
+export const MAX_NOTE_COMMANDS = 3;
+/** Longest stored command copy, in characters (code points), "…" included (T69). */
+export const MAX_COMMAND_CHARS = 120;
+
+/**
+ * The stored form of a command text (T69): NFC, control characters and runs
+ * of whitespace become one space, trimmed; longer than MAX_COMMAND_CHARS
+ * code points is cut and ends in "…" (the total stays within the limit).
+ * Undefined for a non-string or a text that is empty after this.
+ */
+export function clipCommand(v: unknown): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const t = v.normalize("NFC").replace(/[\p{Cc}\s]+/gu, " ").trim();
+  if (t === "") return undefined;
+  const cps = [...t];
+  return cps.length > MAX_COMMAND_CHARS ? `${cps.slice(0, MAX_COMMAND_CHARS - 1).join("").trimEnd()}…` : t;
+}
+
+/** A command as stored: clipped text, `at` as ISO (the record time if missing or invalid). */
+function noteCommand(c: TurnCommand | undefined, nowMs: number): NoteCommand | undefined {
+  if (typeof c !== "object" || c === null) return undefined;
+  const text = clipCommand(c.text);
+  if (text === undefined) return undefined;
+  const at = typeof c.at === "number" && Number.isFinite(c.at) && c.at > 0 ? c.at : nowMs;
+  return { text, at: new Date(at).toISOString() };
+}
+
+/**
+ * `list` with `c` added (T69): the same command (text and time: one turn,
+ * several occurrences, possibly interleaved with another device's turns) is
+ * kept once; newest turn start first (ISO strings of one format sort as
+ * times; ties keep the newer record first); at most MAX_NOTE_COMMANDS.
+ */
+function addCommand(list: readonly NoteCommand[] | undefined, c: NoteCommand): NoteCommand[] {
+  const rest = (list ?? []).filter((x) => !(x.text === c.text && x.at === c.at));
+  return [c, ...rest].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0)).slice(0, MAX_NOTE_COMMANDS);
+}
+
+/**
+ * The `commands` of a note read from the file (T69): entries with a string
+ * `text` (clipped again) and a parsable `at`, at most MAX_NOTE_COMMANDS;
+ * undefined if none is left (an old note, or a malformed list).
+ */
+function readCommands(v: unknown): NoteCommand[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out: NoteCommand[] = [];
+  for (const c of v) {
+    if (out.length >= MAX_NOTE_COMMANDS) break;
+    if (typeof c !== "object" || c === null) continue;
+    const text = clipCommand((c as NoteCommand).text);
+    const at = (c as NoteCommand).at;
+    if (text === undefined || typeof at !== "string" || Number.isNaN(Date.parse(at))) continue;
+    out.push({ text, at });
+  }
+  return out.length > 0 ? out : undefined;
+}
 
 /** Longest spoken name an `unknown_name` note keeps (a longer one is not recorded). */
 export const MAX_SPOKEN_NAME = 64;
@@ -715,7 +810,7 @@ export function turnNoteKey(
  * fields only. Returns undefined for an input that is not a known kind or has
  * an invalid enum value (a programming error; nothing is recorded).
  */
-export function normalizeTurnInput(input: TurnNoteInput): Omit<TurnNote, keyof CountedNote | "lastTurnId"> | undefined {
+export function normalizeTurnInput(input: TurnNoteInput): Omit<TurnNote, keyof CountedNote | "lastTurnId" | "commands"> | undefined {
   switch (input.kind) {
     case "missing_capability": {
       if (!MISSING_REASONS.has(input.reason)) return undefined;
@@ -809,7 +904,9 @@ export class TurnNotes {
     if (!fields) return Promise.resolve();
     const turnId = typeof input.turnId === "string" && TURN_ID_RE.test(input.turnId) ? input.turnId : undefined;
     return this.store.update((data) => {
-      const r = observeNote<TurnNote>(data.notes, turnNoteKey, turnNoteKey(fields), this.now(), (stamp) => ({
+      const nowMs = this.now();
+      const command = noteCommand(input.command, nowMs);
+      const r = observeNote<TurnNote>(data.notes, turnNoteKey, turnNoteKey(fields), nowMs, (stamp) => ({
         ...fields,
         count: 1,
         firstSeen: stamp,
@@ -818,9 +915,11 @@ export class TurnNotes {
       }));
       if (!r.created && fields.trigger !== undefined) r.note.trigger = fields.trigger;
       if (turnId !== undefined) r.note.lastTurnId = turnId;
+      if (command !== undefined) r.note.commands = addCommand(r.note.commands, command);
       if (fields.kind === "unknown_name") capKind(data.notes, "unknown_name", MAX_UNKNOWN_NAME_NOTES);
       capNotes(data.notes, MAX_NOTES);
-      // The key fields only (DevNoteOp): no message (the Pi builds it), no turn id (it points into this Core's log).
+      // The key fields only (DevNoteOp): no message (the Pi builds it), no turn id (it points into this
+      // Core's log), no command (`fields` never has it: T69 keeps command texts off the link).
       const wire: Partial<typeof fields> = { ...fields };
       delete wire.message;
       this.forward?.({ op: "turn", note: wire as TurnNoteWire });
@@ -859,5 +958,12 @@ function validateTurnsFile(v: unknown): TurnNotesFile | undefined {
   const notes = (o.notes as unknown[]).filter(
     (n): n is TurnNote => isCountedNote(n) && typeof (n as TurnNote).kind === "string" && TURN_KINDS.has((n as TurnNote).kind),
   );
+  // T69: `commands` is optional (older files have none); a malformed list is dropped, the note kept.
+  for (const n of notes) {
+    if (!("commands" in n)) continue;
+    const commands = readCommands(n.commands);
+    if (commands) n.commands = commands;
+    else delete n.commands;
+  }
   return { version: 1, notes };
 }

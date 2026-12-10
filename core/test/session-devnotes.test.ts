@@ -12,8 +12,10 @@
  * - `rule_suspended`: a learned rule suspended after fallbacks in a row;
  * - `unknown_name`: a tier-0 rule (static or learned) found no entity for the
  *   spoken name and fell back to the model (T7.w.10i);
- * - `lastTurnId` is the turn's id; no text, argument, result or error message
- *   reaches the file.
+ * - `lastTurnId` is the turn's id; no argument, result or error message
+ *   reaches the file;
+ * - `commands` (T69): a clipped copy of the turn's own command, the only user
+ *   text in the file, and never in a log line.
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -228,6 +230,7 @@ function harness(o: { live?: FakeLive; tierServices?: Record<number, string[]>; 
   const notes = new TurnNotes({ dir: join(dir, "dev-notes"), coalesceMs: 60_000 });
   const frames: ServerFrame[] = [];
   const waiters: Array<() => void> = [];
+  const logs: string[] = [];
   const ha = new MockHa();
   const agent = new MockAgent();
   const session = new Session(
@@ -239,7 +242,7 @@ function harness(o: { live?: FakeLive; tierServices?: Record<number, string[]>; 
       stt: { transcribe: async () => ({ text: "" }) },
       tts: { synthesize: async () => ({ mime: "audio/wav", data: Buffer.from("RIFF") }), voices: async () => ({ default: "v", voices: ["v"] }) },
       log: new ConversationLog(dir),
-      logger: { info: () => {}, warn: () => {} },
+      logger: { info: (m) => logs.push(m), warn: (m) => logs.push(m) },
       confirmTimeoutMs: 5_000,
       direct: ha,
       learning: { store, policy, minObservations: config.learning.minObservations },
@@ -261,6 +264,7 @@ function harness(o: { live?: FakeLive; tierServices?: Record<number, string[]>; 
     ha,
     agent,
     frames,
+    logs,
     say: (text: string) => session.handle({ type: "user_text", id: `t${++turn}`, text }),
     waitFor: (pred: (f: ServerFrame) => boolean, ms = 2000) =>
       new Promise<ServerFrame>((res, rej) => {
@@ -360,6 +364,15 @@ test("missing_capability: McpGateway.call() notes a tool name it does not list, 
   // A known tool is not a note.
   await gateway.call("home-assistant", "homeassistant__GetLiveContext", {}, gate, { signal });
   assert.equal((await notes.read()).notes.length, 3);
+  // T69: a gate bound to a turn (persistent dispatcher) hands over the turn's command too.
+  const at = Date.parse("2026-12-10T20:00:00Z");
+  const bindGate: GatewayGate = Object.assign(gate, {
+    bindTurn: () => ({ gate, isCurrent: () => true, turnId: "t7", turnCommand: { text: "gizli  odayı\naç", at } }),
+  });
+  await gateway.call("home-assistant", "intent__HassMadeUp", {}, bindGate, { signal });
+  const made = (await notes.read()).notes.find((n) => n.tool === "intent__HassMadeUp");
+  assert.equal(made?.lastTurnId, "t7");
+  assert.deepEqual(made?.commands, [{ text: "gizli odayı aç", at: new Date(at).toISOString() }]);
   gateway.close();
 });
 
@@ -374,7 +387,38 @@ test("unknown_tool through the legacy per-turn gate (Session.gate) carries the t
   const r = await gateway.call("home-assistant", "intent__HassMadeUp", {}, gate, { signal: new AbortController().signal });
   assert.equal(r.isError, true);
   assert.deepEqual((await notes.read()).notes.map((n) => [n.reason, n.tool, n.lastTurnId]), [["unknown_tool", "intent__HassMadeUp", "t1"]]);
+  // T69: and the turn's command.
+  assert.deepEqual((await notes.read()).notes[0]?.commands?.map((c) => c.text), ["salonu kontrol et"]);
   gateway.close();
+});
+
+// ------------------------------------------------------------------ commands (T69)
+
+test("commands: every note keeps its turn's command (clipped, turn start), newest first, at most 3, once per turn", async () => {
+  const h = harness();
+  const long = `dosyayı oku ${"ve sonra bunu da yap ".repeat(10)}`;
+  const texts = ["dosyayı oku", "şu dosyayı\n  oku", "yine oku", long];
+  const before = Date.now();
+  for (const t of texts) {
+    // Two denied built-in calls in one turn: counted twice, the command kept once.
+    h.agent.queue.push({ uses: [{ full: "Bash", args: { command: "ls" } }, { full: "Bash", args: { command: "pwd" } }] });
+    await h.say(t);
+  }
+  const notes = await h.settledNotes();
+  const n = notes.find((x) => x.kind === "missing_capability");
+  assert.equal(n?.count, 8);
+  const cmds = n?.commands ?? [];
+  assert.equal(cmds.length, 3);
+  assert.equal(cmds[0]?.text, `${[...long.replace(/\s+/gu, " ").trim()].slice(0, 119).join("").trimEnd()}…`);
+  assert.ok([...(cmds[0]?.text ?? "")].length <= 120);
+  assert.deepEqual(cmds.slice(1).map((c) => c.text), ["yine oku", "şu dosyayı oku"]);
+  for (const c of cmds) {
+    const at = Date.parse(c.at);
+    assert.ok(at >= before && at <= Date.now(), "the turn start");
+  }
+  assert.ok(Date.parse(cmds[0]?.at ?? "") >= Date.parse(cmds[1]?.at ?? ""));
+  // Not in any log line.
+  for (const t of ["dosyayı", "yine oku", "ve sonra"]) assert.ok(h.logs.every((m) => !m.includes(t)), `no log line holds "${t}"`);
 });
 
 // ------------------------------------------------------------------ wandering
@@ -628,8 +672,17 @@ test("privacy: no user text, argument, result, entity name or error message reac
   const notes = await h.settledNotes();
   assert.deepEqual([...new Set(notes.map((n) => n.kind))].sort(), ["missing_capability", "tool_error", "wandering"]);
   await h.notes.flush();
-  const file = readFileSync(h.notes.file, "utf8");
+  // T69: the turn's own command is the one user text kept (`commands`); nothing else anywhere in the file.
+  const parsed = JSON.parse(readFileSync(h.notes.file, "utf8")) as { notes: TurnNote[] };
+  const said = new Set([`gizlioda lambasını aç ${SECRET}`, "salon ışığını aç"]);
+  for (const n of parsed.notes) for (const c of n.commands ?? []) assert.ok(said.has(c.text), `a command is the user's own text: ${c.text}`);
+  assert.ok(parsed.notes.some((n) => n.commands?.some((c) => c.text.includes(SECRET))), "the command copy is kept");
+  const file = JSON.stringify(parsed.notes.map((n) => ({ ...n, commands: undefined })));
   for (const leaked of [SECRET, "Gizlioda", "gizlioda", "echo", "Salon", "salon", "Error calling", "10.0.0"]) {
-    assert.equal(file.includes(leaked), false, `turns.json must not contain ${leaked}`);
+    assert.equal(file.includes(leaked), false, `turns.json must not contain ${leaked} outside \`commands\``);
+  }
+  // No log line holds the command (nor the argument / error that carried the same text).
+  for (const leaked of [SECRET, "gizlioda lambasını", "salon ışığını aç"]) {
+    assert.ok(h.logs.every((m) => !m.includes(leaked)), `no log line holds ${leaked}`);
   }
 });

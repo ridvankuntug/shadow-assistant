@@ -449,6 +449,12 @@ export interface DevRuleInfo {
   observations: number;
 }
 
+/** One triggering user command of a turn note (T69): clipped copy (≤ 120 characters) and turn start (ISO 8601). */
+export interface DevCommand {
+  text: string;
+  at: string;
+}
+
 /** One Development item. Display only: the fields of the files, nothing more. */
 export interface DevItem {
   /** Opaque id; send it back as `dev_action.itemId`. */
@@ -470,6 +476,11 @@ export interface DevItem {
   lastSeen: string;
   /** Only for `type: "rule"`. */
   rule?: DevRuleInfo;
+  /**
+   * Turn notes only (T69): the last (at most 3) commands that produced the note,
+   * newest first. Absent on notes recorded before T69 and on other items.
+   */
+  commands?: DevCommand[];
 }
 
 export interface DevFrame {

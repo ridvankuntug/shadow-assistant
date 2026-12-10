@@ -25,7 +25,9 @@
  * to be noted; `Hafiza.md` holds counts and times only, never entry texts;
  * `Gelistirme-Notlari.md` holds the dev-notes' whitelisted fields only, and
  * leaves out the spoken name of an `unknown_name` note and the turn ids (those
- * stay in the local file, dev-notes.ts). The daily summary (counts, notification
+ * stay in the local file, dev-notes.ts); a turn note's last triggering command
+ * (T69: the clipped copy dev-notes.ts keeps; user-approved, 2026-12-10) is
+ * shown, as escaped plain text. The daily summary (counts, notification
  * titles, the day's "not al" notes) stays out of git. No model call anywhere.
  *
  * When it runs (index.ts): only where the vault sync runs (Pi, CORE_VAULT_SYNC
@@ -37,7 +39,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { dayStamp, type StoredEntry } from "./conversation-log.js";
-import type { DevNote, DevNotesFile, NoteStatus, TurnNote, TurnNotesFile } from "./dev-notes.js";
+import { MAX_COMMAND_CHARS, type DevNote, type DevNotesFile, type NoteStatus, type TurnNote, type TurnNotesFile } from "./dev-notes.js";
 import type { MemorySnapshot } from "./memory/store.js";
 import { MEMORY_BUDGETS, TOPIC_TITLES, warningKey, type MemoryEntry, type MemoryLocation, type MemoryState } from "./memory/types.js";
 import type { NotificationItem } from "./notifications.js";
@@ -194,17 +196,32 @@ function turnSubject(n: TurnNote): string {
   }
 }
 
-function table<N extends DevNote | TurnNote>(lines: string[], notes: readonly N[], subject: (n: N) => string): void {
+/**
+ * A turn note's newest triggering command (T69) as `"…" (YYYY-MM-DD HH:MM)`,
+ * escaped plain text (`inlineText`); `-` for a note without one (older notes).
+ */
+function lastCommand(n: TurnNote): string {
+  const c = n.commands?.[0];
+  if (!c) return "-";
+  // Escaped, not cut again: the stored text is already clipped to MAX_COMMAND_CHARS code points
+  // (dev-notes.ts), and `oneLine` counts UTF-16 units, so a lower limit could split a surrogate pair.
+  return `"${inlineText(c.text, MAX_COMMAND_CHARS * 2)}" (${isoMinute(c.at)})`;
+}
+
+function table<N extends DevNote | TurnNote>(lines: string[], notes: readonly N[], subject: (n: N) => string, extra?: { title: string; value: (n: N) => string }): void {
   if (notes.length === 0) {
     lines.push("Not yok.", "");
     return;
   }
   const keyed = notes.map((n) => ({ n, key: `${n.kind}\u0000${subject(n)}` }));
   keyed.sort((a, b) => byStatusThenRecent(a.n, b.n, a.key, b.key));
-  lines.push("| Durum | Not | Konu | Sayı | İlk | Son |", "|---|---|---|---|---|---|");
+  lines.push(
+    `| Durum | Not | Konu | Sayı | İlk | Son |${extra ? ` ${extra.title} |` : ""}`,
+    `|---|---|---|---|---|---|${extra ? "---|" : ""}`,
+  );
   for (const { n } of keyed.slice(0, MAX_DEV_NOTE_ROWS)) {
     lines.push(
-      `| ${STATUS_TEXT[n.status ?? "open"]} | ${cell(n.message)} | ${cell(subject(n))} | ${n.count} | ${isoMinute(n.firstSeen)} | ${isoMinute(n.lastSeen)} |`,
+      `| ${STATUS_TEXT[n.status ?? "open"]} | ${cell(n.message)} | ${cell(subject(n))} | ${n.count} | ${isoMinute(n.firstSeen)} | ${isoMinute(n.lastSeen)} |${extra ? ` ${extra.value(n)} |` : ""}`,
     );
   }
   if (keyed.length > MAX_DEV_NOTE_ROWS) lines.push("", `(${keyed.length - MAX_DEV_NOTE_ROWS} eski not gösterilmedi)`);
@@ -216,7 +233,7 @@ export function renderDevNotes(tools: DevNotesFile, turns: TurnNotesFile): strin
   const lines = ["# Geliştirme notları", "", GENERATED, "", "## Araç listeleri", ""];
   table(lines, tools.notes, (n) => [n.service, n.tool, n.level].filter(Boolean).join(" / "));
   lines.push("## Turlar", "");
-  table(lines, turns.notes, turnSubject);
+  table(lines, turns.notes, turnSubject, { title: "Son komut", value: lastCommand });
   return `${lines.join("\n").trimEnd()}\n`;
 }
 

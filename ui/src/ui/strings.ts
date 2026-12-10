@@ -418,6 +418,14 @@ export function devNoteMetaText(status: string, count: number, seen: string): st
   return `${devStatusText(status)} · ${count} kez${seen ? ` · son: ${seen}` : ""}`;
 }
 
+/**
+ * A command that produced a dev-note (T69): `son komut: “…” (zaman)` for the
+ * newest, `önceki: “…” (zaman)` for the older ones; no time part without one.
+ */
+export function devCommandText(text: string, when: string, newest: boolean): string {
+  return `${newest ? "son komut" : "önceki"}: “${text}”${when ? ` (${when})` : ""}`;
+}
+
 /** Why the last Development request failed (`timeout` / `connection` are local codes). */
 export function devErrorText(code: string, message?: string | null): string {
   switch (code) {

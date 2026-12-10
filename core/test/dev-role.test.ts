@@ -268,6 +268,8 @@ test("dev_note: catalog, turn and status ops through the dev-notes stores; new n
     { op: "turn", note: { kind: "rule_suspended", ruleId: "r 1", reason: "too_many_failures" } },
     { op: "turn", note: { kind: "wandering", trigger: "calls", tier: 2, routeSource: "default", tools: ["ok", "not ok"] } },
     { op: "turn", note: { kind: "missing_capability", reason: "unknown_tool", tool: "x" }, turnId: "t-1" },
+    // T69: a command text never comes over the link (it would be the development Core's user text).
+    { op: "turn", note: { kind: "missing_capability", reason: "unknown_tool", tool: "x", command: { text: "salonu aç", at: 1 } } },
     { op: "status", file: "other", key: "k", status: "fixed" },
     { op: "status", file: "tools", key: "k", status: "open" },
     { op: "delete" },

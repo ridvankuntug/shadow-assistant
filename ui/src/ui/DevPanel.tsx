@@ -10,6 +10,7 @@ import {
   DEV_TITLE,
   DEV_UI,
   devActionLabel,
+  devCommandText,
   devConfirmText,
   devErrorText,
   devKindText,
@@ -40,7 +41,8 @@ const seenText = (iso: string) => {
 
 /**
  * "Geliştirme": learned rule candidates (pattern, action, domains, number
- * range, observations — how far the rule generalizes) and dev-notes by kind,
+ * range, observations — how far the rule generalizes) and dev-notes by kind
+ * (a turn note with its last triggering commands, T69),
  * with "Kuralı ekle" (asks "Bu kural etkinleşsin mi?" first), "Yeniden aç" on
  * a suspended rule and "Kaldır" on an active one (both ask first, T7.w.8),
  * "Yok say" and "Düzeltildi". Display only: never a notification or a sound.
@@ -171,6 +173,13 @@ export function DevPanel({ dev, connected, onRefresh, onAction, onClose }: Props
                   <span className="history-meta">
                     {devNoteMetaText(n.status, n.count, seenText(n.lastSeen))}
                   </span>
+                  {n.commands && n.commands.length > 0 && (
+                    <ul className="dev-details">
+                      {n.commands.map((c, i) => (
+                        <li key={`${c.at}|${i}`}>{devCommandText(c.text, seenText(c.at), i === 0)}</li>
+                      ))}
+                    </ul>
+                  )}
                   {actionButtons(n)}
                 </li>
               ))}
