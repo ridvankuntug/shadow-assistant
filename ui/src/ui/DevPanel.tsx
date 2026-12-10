@@ -10,6 +10,7 @@ import {
   DEV_TITLE,
   DEV_UI,
   devActionLabel,
+  devChangesTitle,
   devCommandText,
   devConfirmText,
   devErrorText,
@@ -42,7 +43,8 @@ const seenText = (iso: string) => {
 /**
  * "Geliştirme": learned rule candidates (pattern, action, domains, number
  * range, observations — how far the rule generalizes) and dev-notes by kind
- * (a turn note with its last triggering commands, T69),
+ * (a turn note with its last triggering commands, T69; added / removed tools of
+ * one service and day as one note with collapsed name lists, T27),
  * with "Kuralı ekle" (asks "Bu kural etkinleşsin mi?" first), "Yeniden aç" on
  * a suspended rule and "Kaldır" on an active one (both ask first, T7.w.8),
  * "Yok say" and "Düzeltildi". Display only: never a notification or a sound.
@@ -180,6 +182,21 @@ export function DevPanel({ dev, connected, onRefresh, onAction, onClose }: Props
                       ))}
                     </ul>
                   )}
+                  {n.changes &&
+                    (["added", "removed"] as const).map((which) => {
+                      const names = n.changes?.[which] ?? [];
+                      if (names.length === 0) return null;
+                      return (
+                        <details key={which} className="dev-changes">
+                          <summary>{devChangesTitle(which, names.length)}</summary>
+                          <ul>
+                            {names.map((t) => (
+                              <li key={t}>{t}</li>
+                            ))}
+                          </ul>
+                        </details>
+                      );
+                    })}
                   {actionButtons(n)}
                 </li>
               ))}

@@ -414,6 +414,32 @@ test("notes: ignore and fixed from any device (idempotent), status stored; add_r
   assert.equal((await h.list()).open, 2);
 });
 
+test("T27: added / removed tools are one tool_changes item per service and day (names in `changes`); an action applies to every member", async () => {
+  const h = await harness({ device: "android" });
+  const e = (name: string, classified = true) => ({ name, classified, level: classified ? "read" : "confirm" });
+  await h.toolNotes.recordCatalog("home-assistant", [e("a"), e("old")]);
+  await h.toolNotes.recordCatalog("home-assistant", [e("a"), e("z__new"), e("b__new", false)]);
+  const v = await h.list();
+  const kinds = v.items.map((i) => i.kind).sort();
+  assert.deepEqual(kinds, ["new_tool", "tool_changes"], "no per-tool added / removed rows");
+  const g = v.items.find((i) => i.kind === "tool_changes") as DevItem;
+  assert.match(g.message, /^home-assistant: 2 araç eklendi, 1 araç kayboldu \(\d{4}-\d{2}-\d{2}\)$/);
+  assert.deepEqual(g.changes, { added: ["b__new", "z__new"], removed: ["old"] });
+  assert.deepEqual([g.status, g.count], ["open", 3]);
+  assert.equal(v.open, 2, "one open group + one new_tool note");
+
+  const r = (await h.ask({ type: "dev_action", itemId: g.itemId, action: "fixed" })) as Extract<ServerFrame, { type: "dev" }>;
+  assert.equal(r.items.find((i) => i.itemId === g.itemId)?.status, "fixed");
+  assert.equal(r.open, 1);
+  const stored = (await h.toolNotes.read()).notes.filter((n) => n.kind === "tool_added" || n.kind === "tool_removed");
+  assert.equal(stored.length, 3, "the file keeps one note per tool");
+  assert.ok(stored.every((n) => n.status === "fixed"));
+  assert.equal((await h.toolNotes.read()).notes.find((n) => n.kind === "new_tool")?.status, undefined, "other notes untouched");
+  // Idempotent; a note action that is not a note action is still refused.
+  assert.equal((await h.ask({ type: "dev_action", itemId: g.itemId, action: "fixed" })).type, "dev");
+  assert.equal(errorCode(await h.ask({ type: "dev_action", itemId: g.itemId, action: "add_rule" })), "not_allowed");
+});
+
 test("ignore and fixed work for a device outside CORE_DEV_DEVICES", async () => {
   const h = await harness({ managers: [], device: "android" });
   const id = await candidate(h);

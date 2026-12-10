@@ -14,7 +14,10 @@
  *   Note kinds (one note per kind + service + tool; repeats only bump `count`
  *   and `lastSeen`, at most once per `touchMs`, so the file does not grow):
  *   - `new_tool`       "new tool: classify" — listed, but no services.yaml rule names it
- *                      (it runs at `confirm` until classified)
+ *                      (it runs at `confirm` until classified). Closed by itself (T27):
+ *                      a list in which a rule classifies the tool marks an open note
+ *                      `fixed` (with the new `level`); an ignored note is left as is,
+ *                      and the note opens again if the tool loses its rule
  *   - `tool_added`     appeared since the previous list (not on the first list)
  *   - `tool_removed`   was in the previous list, gone now (a rename shows as removed + added)
  *   - `rule_unmatched` an exact services.yaml rule names a tool the service does not list
@@ -76,6 +79,7 @@
  */
 import { join } from "node:path";
 import { readJsonOrQuarantine, writeFileAtomic } from "./atomic-file.js";
+import { dayStamp } from "./conversation-log.js";
 
 // ---------------------------------------------------------------------------
 // Shared counted-notes helper
@@ -453,10 +457,21 @@ export class DevNotes {
       }
     };
 
+    // A listed tool a rule now classifies closes its open "new tool: classify" note (T27).
+    const closeClassified = (tool: string, level: string) => {
+      const note = data.notes.find((n) => n.kind === "new_tool" && n.service === service && n.tool === tool);
+      if (!note || note.status !== undefined) return;
+      note.status = "fixed";
+      note.statusAt = new Date(nowMs).toISOString();
+      note.level = level;
+      dirty = true;
+    };
+
     const names = new Set(tools.map((t) => t.name));
     const previous = data.catalog[service];
     for (const t of tools) {
       if (!t.classified) observe("new_tool", t.name, t.level);
+      else closeClassified(t.name, t.level);
       if (previous && !previous.includes(t.name)) observe("tool_added", t.name, t.level);
     }
     for (const old of previous ?? []) if (!names.has(old)) observe("tool_removed", old);
@@ -470,6 +485,97 @@ export class DevNotes {
     if (capNotes(data.notes, MAX_NOTES)) dirty = true;
     return dirty;
   }
+}
+
+/**
+ * `tool_added` / `tool_removed` notes shown together (T27, user 2026-12-11): one
+ * row per service and day instead of one per tool, e.g. "home-assistant: 51
+ * araç eklendi, 1 araç kayboldu (2026-12-10)", the tool names as a detail list.
+ * Display only: `tools.json` keeps one note per tool (old files read as before),
+ * and a status set on a group is set on each of its notes.
+ */
+export interface ToolChangeGroup {
+  /** `toolChangeGroupKey(service, day)`. */
+  key: string;
+  service: string;
+  /** Core-host local day of the notes' `lastSeen` (the latest change), `YYYY-MM-DD`; `?` if unparsable. */
+  day: string;
+  /** Tool names, sorted. */
+  added: string[];
+  removed: string[];
+  /** The member notes (each keeps its own key and status). */
+  notes: DevNote[];
+  /** Open (absent) if any member is open; else `ignored` if any is; else `fixed`. */
+  status?: NoteStatus;
+  /** Sum of the members' counts. */
+  count: number;
+  /** Earliest `firstSeen` / latest `lastSeen` of the members. */
+  firstSeen: string;
+  lastSeen: string;
+  /** "<service>: N araç eklendi, M araç kayboldu (<day>)". */
+  message: string;
+}
+
+const TOOL_CHANGE_KINDS: ReadonlySet<string> = new Set<DevNoteKind>(["tool_added", "tool_removed"]);
+
+/** Identity of a ToolChangeGroup (never equal to a `toolNoteKey`: `tool_changes` is no note kind). */
+export function toolChangeGroupKey(service: string, day: string): string {
+  return JSON.stringify(["tool_changes", service, day]);
+}
+
+function localDay(iso: string): string {
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? "?" : dayStamp(new Date(ms));
+}
+
+/**
+ * Splits tools.json notes into ToolChangeGroups (`tool_added` / `tool_removed`,
+ * per service + local day of `lastSeen`, newest day first) and the other notes
+ * (unchanged, in their order).
+ */
+export function groupToolChanges(notes: readonly DevNote[]): { groups: ToolChangeGroup[]; others: DevNote[] } {
+  const byKey = new Map<string, ToolChangeGroup>();
+  const others: DevNote[] = [];
+  for (const n of notes) {
+    if (!TOOL_CHANGE_KINDS.has(n.kind)) {
+      others.push(n);
+      continue;
+    }
+    const day = localDay(n.lastSeen);
+    const key = toolChangeGroupKey(n.service, day);
+    let g = byKey.get(key);
+    if (!g) {
+      g = { key, service: n.service, day, added: [], removed: [], notes: [], count: 0, firstSeen: n.firstSeen, lastSeen: n.lastSeen, message: "" };
+      byKey.set(key, g);
+    }
+    g.notes.push(n);
+    (n.kind === "tool_added" ? g.added : g.removed).push(n.tool);
+    g.count += n.count;
+    if (Date.parse(n.firstSeen) < Date.parse(g.firstSeen)) g.firstSeen = n.firstSeen;
+    if (Date.parse(n.lastSeen) > Date.parse(g.lastSeen)) g.lastSeen = n.lastSeen;
+  }
+  const groups = [...byKey.values()];
+  for (const g of groups) {
+    g.added.sort();
+    g.removed.sort();
+    const statuses = g.notes.map((n) => n.status);
+    const status = statuses.includes(undefined) ? undefined : statuses.includes("ignored") ? "ignored" : "fixed";
+    if (status !== undefined) g.status = status;
+    const parts = [
+      ...(g.added.length > 0 ? [`${g.added.length} araç eklendi`] : []),
+      ...(g.removed.length > 0 ? [`${g.removed.length} araç kayboldu`] : []),
+    ];
+    g.message = `${g.service}: ${parts.join(", ")} (${g.day})`;
+  }
+  // Newest day first (an unparsable `?` day last), then by service.
+  const dayRank = (d: string) => (d === "?" ? "" : d);
+  groups.sort((a, b) => {
+    const da = dayRank(a.day);
+    const db = dayRank(b.day);
+    if (da !== db) return da < db ? 1 : -1;
+    return a.service < b.service ? -1 : a.service > b.service ? 1 : 0;
+  });
+  return { groups, others };
 }
 
 function validateToolsFile(v: unknown): DevNotesFile | undefined {

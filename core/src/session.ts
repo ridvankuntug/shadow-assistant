@@ -13,10 +13,12 @@ import type { ConversationLog, SessionLog } from "./conversation-log.js";
 import { piRefused, type DevWriteSink } from "./dev-writes.js";
 import {
   classifyToolError,
+  groupToolChanges,
   toolNoteKey,
   turnNoteKey,
   type DevNotes,
   type NoteStatus,
+  type ToolChangeGroup,
   type TurnCommand,
   type TurnNoteInput,
   type TurnNotes,
@@ -2454,6 +2456,24 @@ function noteItem(itemId: string, n: NoteLike): DevItem {
   };
 }
 
+/**
+ * The `tool_added` / `tool_removed` notes of one service and day as one item (T27, kind
+ * `tool_changes`): the tool names in `changes`; an action on it applies to every member note.
+ */
+function toolChangesItem(g: ToolChangeGroup): DevItem {
+  return {
+    itemId: noteItemId("t", g.key),
+    type: "note",
+    kind: "tool_changes",
+    status: g.status ?? "open",
+    message: g.message,
+    count: g.count,
+    firstSeen: g.firstSeen,
+    lastSeen: g.lastSeen,
+    changes: { added: [...g.added], removed: [...g.removed] },
+  };
+}
+
 function ruleItem(r: LearnedRuleRecord): DevItem {
   return {
     itemId: ruleItemId(r.id),
@@ -2649,9 +2669,21 @@ export class DevelopmentTab {
   private async findNote(itemId: string): Promise<{ set: (s: NoteStatus) => Promise<boolean> } | undefined> {
     if (itemId.startsWith("t-") && this.o.toolNotes) {
       const src = this.o.toolNotes;
-      for (const n of (await src.read()).notes) {
+      const notes = (await src.read()).notes;
+      for (const n of notes) {
         const key = toolNoteKey(n);
         if (noteItemId("t", key) === itemId) return { set: (s) => src.setStatus(key, s) };
+      }
+      // A `tool_changes` item (T27): the status goes to each of its notes, as they are now.
+      for (const g of groupToolChanges(notes).groups) {
+        if (noteItemId("t", g.key) !== itemId) continue;
+        return {
+          set: async (s) => {
+            let found = false;
+            for (const n of g.notes) if (await src.setStatus(toolNoteKey(n), s)) found = true;
+            return found;
+          },
+        };
       }
     }
     if (itemId.startsWith("n-") && this.o.turnNotes) {
@@ -2672,8 +2704,11 @@ export class DevelopmentTab {
       this.o.haUrgency ? this.o.haUrgency.suggestions() : Promise.resolve([]),
     ]);
     const ruleItems = rules.filter((r) => LISTED_RULE_STATUSES.has(r.status)).map(ruleItem);
+    // Added / removed tools: one item per service and day (T27), not one per tool.
+    const toolGroups = groupToolChanges(tools);
     const noteItems = [
-      ...tools.map((n) => noteItem(noteItemId("t", toolNoteKey(n)), n)),
+      ...toolGroups.others.map((n) => noteItem(noteItemId("t", toolNoteKey(n)), n)),
+      ...toolGroups.groups.map(toolChangesItem),
       ...turns.map((n) => noteItem(noteItemId("n", turnNoteKey(n)), n)),
       ...urgency.map(urgencyItem),
     ].sort((a, b) => Date.parse(b.lastSeen) - Date.parse(a.lastSeen));

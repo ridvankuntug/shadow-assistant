@@ -80,3 +80,40 @@ describe("DevPanel triggering commands (T69)", () => {
     expect(html).not.toContain("son komut");
   });
 });
+
+describe("DevPanel tool list changes (T27)", () => {
+  const group: DevItem = {
+    itemId: "t-1",
+    type: "note",
+    kind: "tool_changes",
+    status: "open",
+    message: "home-assistant: 2 araç eklendi, 1 araç kayboldu (2026-12-10)",
+    count: 3,
+    firstSeen: "2026-12-10T19:00:00.000Z",
+    lastSeen: "2026-12-10T20:00:00.000Z",
+    changes: { added: ["automation__get_config", "config__<x>"], removed: ["assist_satellite__HassBroadcast"] },
+  };
+  const render = (items: DevView["items"]) =>
+    renderToStaticMarkup(
+      createElement(DevPanel, { dev: { ...dev, items }, connected: true, onRefresh: () => {}, onAction: () => {}, onClose: () => {} }),
+    );
+
+  it("one row with the summary text and collapsed added / removed lists", () => {
+    const html = render([group]);
+    expect(html).toContain("Araç listesi değişti");
+    expect(html).toContain("home-assistant: 2 araç eklendi, 1 araç kayboldu (2026-12-10)");
+    expect(html).toContain("<summary>Eklenen araçlar (2)</summary>");
+    expect(html).toContain("<summary>Kaybolan araçlar (1)</summary>");
+    expect(html).not.toContain("<details open");
+    // Names are text, never markup.
+    expect(html).toContain("<li>config__&lt;x&gt;</li>");
+    expect(html.indexOf("Eklenen araçlar")).toBeLessThan(html.indexOf("Kaybolan araçlar"));
+    expect(html).toContain(">Düzeltildi</button>");
+  });
+
+  it("an empty side has no list", () => {
+    const html = render([{ ...group, changes: { added: ["a"], removed: [] } }]);
+    expect(html).toContain("Eklenen araçlar (1)");
+    expect(html).not.toContain("Kaybolan araçlar");
+  });
+});

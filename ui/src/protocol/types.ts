@@ -255,6 +255,8 @@ export type DevRuleInfo = {
  */
 /** One triggering user command of a turn note (T69): clipped copy and turn start (ISO 8601). */
 export type DevCommand = { text: string; at: string };
+/** The tools of a `tool_changes` note (T27): added and removed tool names of one service and day. */
+export type DevToolChanges = { added: string[]; removed: string[] };
 export type DevItem = {
   itemId: string;
   type: DevItemType;
@@ -267,6 +269,8 @@ export type DevItem = {
   rule?: DevRuleInfo;
   /** Turn notes only (T69): the last (at most 3) triggering commands, newest first. */
   commands?: DevCommand[];
+  /** `tool_changes` notes only (T27): the tool names, shown as a collapsed list. */
+  changes?: DevToolChanges;
 };
 export type DevMessage = { type: "dev"; id: string; items: DevItem[]; open: number; canManage: boolean };
 /** Badge count change, broadcast to every authenticated socket. */
@@ -581,6 +585,21 @@ function toDevCommands(v: unknown): DevCommand[] | null {
   return out.length > 0 ? out : null;
 }
 
+/** Most tool names kept per `changes` list (a Core sends at most its note cap, 500). */
+const MAX_DEV_CHANGE_TOOLS = 500;
+
+/** The string names of a `changes` list (others dropped). */
+function toolNames(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((t): t is string => typeof t === "string" && t !== "").slice(0, MAX_DEV_CHANGE_TOOLS) : [];
+}
+
+/** A note's `changes` (T27) with valid names only, or null if not an object or no name is left. */
+function toDevChanges(v: unknown): DevToolChanges | null {
+  if (!isObj(v)) return null;
+  const out = { added: toolNames(v.added), removed: toolNames(v.removed) };
+  return out.added.length > 0 || out.removed.length > 0 ? out : null;
+}
+
 function toDevItem(v: unknown): DevItem | null {
   if (!isObj(v) || !str(v, "itemId") || !v.itemId || !oneOf(v, "type", DEV_ITEM_TYPES)) return null;
   for (const k of ["kind", "status", "message", "firstSeen", "lastSeen"]) if (!str(v, k)) return null;
@@ -603,6 +622,8 @@ function toDevItem(v: unknown): DevItem | null {
   // Optional and display only: a malformed list is dropped, the item kept.
   const commands = item.type === "note" ? toDevCommands(v.commands) : null;
   if (commands) item.commands = commands;
+  const changes = item.type === "note" ? toDevChanges(v.changes) : null;
+  if (changes) item.changes = changes;
   return item;
 }
 

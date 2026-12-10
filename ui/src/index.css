@@ -1122,6 +1122,21 @@ input {
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
+/* Added / removed tool names of a "tool_changes" note (T27), collapsed. */
+.dev-changes {
+  margin: var(--space-2xs) 0 var(--space-xs);
+  font-size: var(--font-sm);
+  color: var(--muted);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.dev-changes summary {
+  cursor: pointer;
+}
+.dev-changes ul {
+  margin: var(--space-2xs) 0 0;
+  padding-left: var(--space-lg);
+}
 .dev-confirm .hint {
   flex-basis: 100%;
   margin: 0;

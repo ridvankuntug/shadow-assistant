@@ -10,6 +10,7 @@ import {
   clipCommand,
   DEV_NOTES_FILE,
   DevNotes,
+  groupToolChanges,
   INVALID_NAME,
   MAX_COMMAND_CHARS,
   MAX_NOTE_COMMANDS,
@@ -19,6 +20,7 @@ import {
   MAX_WANDER_TOOLS,
   normalizeSpokenName,
   observeNote,
+  toolChangeGroupKey,
   toolNoteKey,
   TURN_NOTES_FILE,
   turnNoteKey,
@@ -141,6 +143,86 @@ test("tools.json: status ignored keeps counting; fixed reopens on the next obser
   const gone = f.notes.find((x) => x.tool === "gone");
   assert.equal(gone?.status, "ignored");
   assert.equal(gone?.count, 2);
+});
+
+test("T27: a list in which a rule classifies a tool closes its open new_tool note (fixed); ignored stays; reopens if unclassified again", async () => {
+  const dir = join(base, `d${++n}`);
+  let now = Date.parse("2026-12-10T10:00:00Z");
+  const ops: DevNoteOp[] = [];
+  const notes = new DevNotes({ dir, now: () => now, touchMs: 60_000 });
+  await notes.recordCatalog("ha", [entry("a", false, "confirm"), entry("b", false, "confirm"), entry("c", false, "confirm")]);
+  assert.equal(await notes.setStatus(toolNoteKey({ kind: "new_tool", service: "ha", tool: "b" }), "ignored"), true);
+
+  // The rules now classify a and b (services.yaml changed, Core restarted); c is still unclassified.
+  now += 1_000;
+  await notes.recordCatalog("ha", [entry("a", true, "read"), entry("b", true, "deny"), entry("c", false, "confirm")]);
+  let f = await notes.read();
+  const note = (tool: string) => f.notes.find((x) => x.kind === "new_tool" && x.tool === tool);
+  assert.deepEqual([note("a")?.status, note("a")?.statusAt, note("a")?.level], ["fixed", new Date(now).toISOString(), "read"]);
+  assert.equal(note("a")?.count, 1, "closing is not an observation");
+  assert.equal(note("b")?.status, "ignored", "an ignored note is left as the user set it");
+  assert.equal(note("c")?.status, undefined);
+  // Other services' notes are not touched.
+  await notes.recordCatalog("other", [entry("a", false, "confirm")]);
+  await notes.recordCatalog("ha", [entry("a", true, "read"), entry("b", true, "deny"), entry("c", false, "confirm")]);
+  f = await notes.read();
+  assert.equal(f.notes.find((x) => x.service === "other" && x.tool === "a")?.status, undefined);
+  // The same list again changes nothing (statusAt kept, no write needed).
+  const before = JSON.stringify(f);
+  await notes.recordCatalog("ha", [entry("a", true, "read"), entry("b", true, "deny"), entry("c", false, "confirm")]);
+  assert.equal(JSON.stringify(await notes.read()), before);
+
+  // The rule is removed again: the note opens again on the next list.
+  now += 1_000;
+  await notes.recordCatalog("ha", [entry("a", false, "confirm"), entry("b", true, "deny"), entry("c", false, "confirm")]);
+  f = await notes.read();
+  assert.equal(note("a")?.status, undefined);
+
+  // Role dev: the close is applied in memory and forwarded as the catalog op (the Pi applies the same rule).
+  const devDir = join(base, `d${++n}`);
+  const dev = new DevNotes({ dir: devDir, now: () => now, forward: (op) => ops.push(op) });
+  await dev.recordCatalog("ha", [entry("z", false, "confirm")]);
+  await dev.recordCatalog("ha", [entry("z", true, "write")]);
+  assert.equal((await dev.read()).notes.find((x) => x.tool === "z")?.status, "fixed");
+  assert.deepEqual(ops.map((o) => o.op), ["catalog", "catalog"]);
+  assert.equal(existsSync(join(devDir, DEV_NOTES_FILE)), false);
+});
+
+test("T27: groupToolChanges: tool_added / tool_removed per service and local day; others untouched; status open > ignored > fixed", () => {
+  const at = (d: string) => new Date(`${d}T12:00:00`).toISOString();
+  const mk = (kind: "tool_added" | "tool_removed" | "new_tool", service: string, tool: string, day: string, status?: "ignored" | "fixed") => ({
+    kind,
+    service,
+    tool,
+    message: "m",
+    count: 2,
+    firstSeen: at("2026-12-01"),
+    lastSeen: at(day),
+    ...(status ? { status, statusAt: at(day) } : {}),
+  });
+  const notes = [
+    mk("tool_added", "ha", "b", "2026-12-10"),
+    mk("new_tool", "ha", "b", "2026-12-10"),
+    mk("tool_added", "ha", "a", "2026-12-10", "fixed"),
+    mk("tool_removed", "ha", "old", "2026-12-10", "ignored"),
+    mk("tool_added", "ha", "x", "2026-12-09", "fixed"),
+    mk("tool_removed", "ha", "y", "2026-12-09", "ignored"),
+    mk("tool_added", "pc", "p", "2026-12-10", "fixed"),
+    { ...mk("tool_added", "ha", "bad", "2026-12-10"), lastSeen: "not a time" },
+  ];
+  const { groups, others } = groupToolChanges(notes);
+  assert.deepEqual(others.map((o) => o.kind), ["new_tool"]);
+  assert.deepEqual(
+    groups.map((g) => [g.key, g.status, g.added, g.removed, g.count, g.message]),
+    [
+      [toolChangeGroupKey("ha", "2026-12-10"), undefined, ["a", "b"], ["old"], 6, "ha: 2 araç eklendi, 1 araç kayboldu (2026-12-10)"],
+      [toolChangeGroupKey("pc", "2026-12-10"), "fixed", ["p"], [], 2, "pc: 1 araç eklendi (2026-12-10)"],
+      [toolChangeGroupKey("ha", "2026-12-09"), "ignored", ["x"], ["y"], 4, "ha: 1 araç eklendi, 1 araç kayboldu (2026-12-09)"],
+      [toolChangeGroupKey("ha", "?"), undefined, ["bad"], [], 2, "ha: 1 araç eklendi (?)"],
+    ],
+  );
+  assert.equal(groups[0]?.notes.length, 3);
+  assert.notEqual(toolChangeGroupKey("ha", "x"), toolNoteKey({ kind: "tool_added", service: "ha", tool: "x" }));
 });
 
 test("observeNote / capNotes: touchMs, every-occurrence mode, cap keeps the most recently seen", () => {

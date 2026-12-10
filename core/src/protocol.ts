@@ -461,7 +461,7 @@ export interface DevItem {
   itemId: string;
   type: DevItemType;
   /**
-   * Note kind (e.g. `new_tool`, `wandering`, `unknown_name`) or, for rules, `learned_rule`.
+   * Note kind (e.g. `new_tool`, `tool_changes`, `wandering`, `unknown_name`) or, for rules, `learned_rule`.
    * `ha_urgency` (T7.w.11.10): an HA alert urgency suggestion (`status: "open"`); actions
    * `accept` ("Kabul") and `ignore` ("Yok say").
    */
@@ -481,6 +481,17 @@ export interface DevItem {
    * newest first. Absent on notes recorded before T69 and on other items.
    */
   commands?: DevCommand[];
+  /**
+   * `tool_changes` notes only (T27): the tool names added and removed on that
+   * service and day, each sorted. Absent on other items.
+   */
+  changes?: DevToolChanges;
+}
+
+/** The tools of one `tool_changes` item (T27). */
+export interface DevToolChanges {
+  added: string[];
+  removed: string[];
 }
 
 export interface DevFrame {

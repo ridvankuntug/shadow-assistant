@@ -382,6 +382,38 @@ describe("parseServerMessage protocol additions (speech_stream, memory, usage_li
     });
   });
 
+  it("dev: a note's tool changes (T27) are optional; non-string names dropped; an empty or malformed list dropped, the item kept", () => {
+    const base = { kind: "tool_changes", status: "open", message: "m", count: 1, firstSeen: "2026-12-10T20:00:00.000Z", lastSeen: "2026-12-10T20:00:00.000Z" };
+    const msg = parseServerMessage(
+      JSON.stringify({
+        type: "dev",
+        id: "d",
+        open: 0,
+        canManage: false,
+        items: [
+          { ...base, itemId: "t-1", type: "note", changes: { added: ["a", 5, "", null, "b"], removed: ["c"], extra: 1 } },
+          { ...base, itemId: "t-2", type: "note", changes: { added: "a" } },
+          { ...base, itemId: "t-3", type: "note", changes: { added: [], removed: [] } },
+          { ...base, itemId: "t-4", type: "note", changes: ["a"] },
+          { ...base, itemId: "r-1", type: "rule", rule: { tokens: ["<ad>"], tool: "t", domains: [], observations: 1 }, changes: { added: ["a"] } },
+        ],
+      }),
+    );
+    expect(msg).toEqual({
+      type: "dev",
+      id: "d",
+      open: 0,
+      canManage: false,
+      items: [
+        { ...base, itemId: "t-1", type: "note", changes: { added: ["a", "b"], removed: ["c"] } },
+        { ...base, itemId: "t-2", type: "note" },
+        { ...base, itemId: "t-3", type: "note" },
+        { ...base, itemId: "t-4", type: "note" },
+        { ...base, itemId: "r-1", type: "rule", rule: { tokens: ["<ad>"], tool: "t", domains: [], observations: 1 } },
+      ],
+    });
+  });
+
   it("notifications: keeps known fields only (no key), drops malformed items; unknown urgency reads as normal; speak only when true", () => {
     const msg = parseServerMessage(
       JSON.stringify({

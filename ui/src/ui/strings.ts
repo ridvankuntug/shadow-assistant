@@ -336,6 +336,7 @@ const DEV_KIND: Record<string, string> = {
   new_tool: "Yeni araç",
   tool_added: "Araç eklendi",
   tool_removed: "Araç kaldırıldı",
+  tool_changes: "Araç listesi değişti",
   rule_unmatched: "Kurala uymayan araç",
   missing_capability: "Eksik yetenek",
   wandering: "Uzayan tur",
@@ -424,6 +425,11 @@ export function devNoteMetaText(status: string, count: number, seen: string): st
  */
 export function devCommandText(text: string, when: string, newest: boolean): string {
   return `${newest ? "son komut" : "önceki"}: “${text}”${when ? ` (${when})` : ""}`;
+}
+
+/** Collapsed list title of a `tool_changes` note (T27): "Eklenen araçlar (51)" / "Kaybolan araçlar (1)". */
+export function devChangesTitle(which: "added" | "removed", count: number): string {
+  return `${which === "added" ? "Eklenen araçlar" : "Kaybolan araçlar"} (${count})`;
 }
 
 /** Why the last Development request failed (`timeout` / `connection` are local codes). */

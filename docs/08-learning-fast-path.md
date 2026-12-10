@@ -545,6 +545,30 @@ state `status?` (`ignored` / `fixed`; absent = open) with `statusAt`.
   `Gelistirme-Notlari.md` (newest only) and as "son komut: “…” (zaman)" plus
   "önceki: …" lines in the Development tab (`DevItem.commands`, docs/02).
 
+- **`tools.json` after T27 (user, 2026-12-11: "Evet, kendiliğinden kapansın.
+  İlerisi için de geçerli").** File and kinds unchanged (version 1; old files read
+  as before).
+  - *A classified tool closes its note.* `DevNotes.apply()` (each fresh tool list,
+    `McpGateway.recordCatalog`) marks an open `new_tool` note `fixed` (with
+    `statusAt` and the tool's new `level`) when the list's policy classification
+    says a `services.yaml` rule now names the tool. Chosen moment: the catalog
+    comparison is the only place where the tool list and the rules meet, and it
+    runs on the first list after every start (`services.yaml` is read at start)
+    and on each periodic refresh, so it is deterministic and needs no extra
+    trigger; the role-dev path applies the same rule (the forwarded `catalog` op
+    is applied by the same code on the Pi). An `ignored` note is left as the user
+    set it; closing is not an observation (`count` unchanged); if the rule goes
+    away, the next list reopens the note (`observeNote`'s reopen-after-fixed).
+  - *Added / removed tools shown per service and day.* `groupToolChanges()`
+    groups `tool_added` / `tool_removed` notes by service and the Core-local day
+    of `lastSeen` (the latest change). Display only: `Gelistirme-Notlari.md`
+    shows one table row per group ("home-assistant: 51 araç eklendi, 1 araç
+    kayboldu (2026-12-10)", subject = service) and the tool names in a list
+    under the table; the Development tab shows one `tool_changes` item per group
+    with the names in `DevItem.changes` (collapsed lists in the UI, docs/02). An
+    action on the item sets the status of every member note; the badge counts a
+    group once.
+
 - **Where each kind is recorded (T7.w.3b):** `builtin` and `tier_service` in the
   session gate. In production the SDK guard (`gatewayToolGuard`, gateway-sdk.ts)
   denies every non-gateway name before the Core gate sees it, so a `builtin` note

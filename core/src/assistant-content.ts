@@ -39,7 +39,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { dayStamp, type StoredEntry } from "./conversation-log.js";
-import { MAX_COMMAND_CHARS, type DevNote, type DevNotesFile, type NoteStatus, type TurnNote, type TurnNotesFile } from "./dev-notes.js";
+import { groupToolChanges, MAX_COMMAND_CHARS, type DevNote, type DevNotesFile, type NoteStatus, type TurnNote, type TurnNotesFile } from "./dev-notes.js";
 import type { MemorySnapshot } from "./memory/store.js";
 import { MEMORY_BUDGETS, TOPIC_TITLES, warningKey, type MemoryEntry, type MemoryLocation, type MemoryState } from "./memory/types.js";
 import type { NotificationItem } from "./notifications.js";
@@ -208,32 +208,82 @@ function lastCommand(n: TurnNote): string {
   return `"${inlineText(c.text, MAX_COMMAND_CHARS * 2)}" (${isoMinute(c.at)})`;
 }
 
-function table<N extends DevNote | TurnNote>(lines: string[], notes: readonly N[], subject: (n: N) => string, extra?: { title: string; value: (n: N) => string }): void {
-  if (notes.length === 0) {
+/** One row of a dev-notes table: a note, or a group of added / removed tools (T27). */
+interface NoteRow {
+  kind: string;
+  status?: NoteStatus;
+  message: string;
+  subject: string;
+  count: number;
+  firstSeen: string;
+  lastSeen: string;
+  /** The extra column's value (only with `extraTitle`). */
+  extra?: string;
+}
+
+function table(lines: string[], rows: readonly NoteRow[], extraTitle?: string): void {
+  if (rows.length === 0) {
     lines.push("Not yok.", "");
     return;
   }
-  const keyed = notes.map((n) => ({ n, key: `${n.kind}\u0000${subject(n)}` }));
+  const keyed = rows.map((n) => ({ n, key: `${n.kind}\u0000${n.subject}` }));
   keyed.sort((a, b) => byStatusThenRecent(a.n, b.n, a.key, b.key));
   lines.push(
-    `| Durum | Not | Konu | Sayı | İlk | Son |${extra ? ` ${extra.title} |` : ""}`,
-    `|---|---|---|---|---|---|${extra ? "---|" : ""}`,
+    `| Durum | Not | Konu | Sayı | İlk | Son |${extraTitle ? ` ${extraTitle} |` : ""}`,
+    `|---|---|---|---|---|---|${extraTitle ? "---|" : ""}`,
   );
   for (const { n } of keyed.slice(0, MAX_DEV_NOTE_ROWS)) {
     lines.push(
-      `| ${STATUS_TEXT[n.status ?? "open"]} | ${cell(n.message)} | ${cell(subject(n))} | ${n.count} | ${isoMinute(n.firstSeen)} | ${isoMinute(n.lastSeen)} |${extra ? ` ${extra.value(n)} |` : ""}`,
+      `| ${STATUS_TEXT[n.status ?? "open"]} | ${cell(n.message)} | ${cell(n.subject)} | ${n.count} | ${isoMinute(n.firstSeen)} | ${isoMinute(n.lastSeen)} |${extraTitle ? ` ${n.extra ?? "-"} |` : ""}`,
     );
   }
   if (keyed.length > MAX_DEV_NOTE_ROWS) lines.push("", `(${keyed.length - MAX_DEV_NOTE_ROWS} eski not gösterilmedi)`);
   lines.push("");
 }
 
-/** `Gelistirme-Notlari.md`: both dev-notes files, open first, newest first. */
+const noteRow = <N extends DevNote | TurnNote>(n: N, subject: string, extra?: string): NoteRow => ({
+  kind: n.kind,
+  ...(n.status !== undefined ? { status: n.status } : {}),
+  message: n.message,
+  subject,
+  count: n.count,
+  firstSeen: n.firstSeen,
+  lastSeen: n.lastSeen,
+  ...(extra !== undefined ? { extra } : {}),
+});
+
+/**
+ * `Gelistirme-Notlari.md`: both dev-notes files, open first, newest first. Added /
+ * removed tools are one row per service and day (T27, `groupToolChanges`), their
+ * names in a list under the table.
+ */
 export function renderDevNotes(tools: DevNotesFile, turns: TurnNotesFile): string {
   const lines = ["# Geliştirme notları", "", GENERATED, "", "## Araç listeleri", ""];
-  table(lines, tools.notes, (n) => [n.service, n.tool, n.level].filter(Boolean).join(" / "));
+  const { groups, others } = groupToolChanges(tools.notes);
+  table(lines, [
+    ...others.map((n) => noteRow(n, [n.service, n.tool, n.level].filter(Boolean).join(" / "))),
+    ...groups.map((g) => ({
+      kind: "tool_changes",
+      ...(g.status !== undefined ? { status: g.status } : {}),
+      message: g.message,
+      subject: g.service,
+      count: g.count,
+      firstSeen: g.firstSeen,
+      lastSeen: g.lastSeen,
+    })),
+  ]);
+  if (groups.length > 0) {
+    lines.push("### Eklenen ve kaybolan araçlar", "");
+    for (const g of groups.slice(0, MAX_DEV_NOTE_ROWS)) {
+      lines.push(`- ${inlineText(g.message)}`);
+      if (g.added.length > 0) lines.push(`  - eklendi: ${g.added.map((t) => inlineText(t)).join(", ")}`);
+      if (g.removed.length > 0) lines.push(`  - kayboldu: ${g.removed.map((t) => inlineText(t)).join(", ")}`);
+    }
+    if (groups.length > MAX_DEV_NOTE_ROWS) lines.push("", `(${groups.length - MAX_DEV_NOTE_ROWS} eski gün gösterilmedi)`);
+    lines.push("");
+  }
   lines.push("## Turlar", "");
-  table(lines, turns.notes, turnSubject, { title: "Son komut", value: lastCommand });
+  table(lines, turns.notes.map((n) => noteRow(n, turnSubject(n), lastCommand(n))), "Son komut");
   return `${lines.join("\n").trimEnd()}\n`;
 }
 

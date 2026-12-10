@@ -299,12 +299,13 @@ actions, never a push or a sound.
 |---|---|
 | `itemId` | Opaque id; send it back as `dev_action.itemId`. |
 | `type` | `rule` (learned rule) or `note` (dev-note). |
-| `kind` | Note kind (`new_tool`, `tool_added`, `tool_removed`, `rule_unmatched`, `missing_capability`, `wandering`, `tool_error`, `rule_suspended`, `unknown_name`, `ha_urgency`) or `learned_rule`. Clients show unknown kinds as-is. |
+| `kind` | Note kind (`new_tool`, `tool_changes`, `rule_unmatched`, `missing_capability`, `wandering`, `tool_error`, `rule_suspended`, `unknown_name`, `ha_urgency`) or `learned_rule`. Clients show unknown kinds as-is. `tool_changes` (T27): the `tool_added` / `tool_removed` notes of one service and Core-local day as one item (message e.g. "home-assistant: 51 araç eklendi, 1 araç kayboldu (2026-12-10)"); its `status` is `open` if any member is open, else `ignored` if any is, else `fixed`; `count` is the members' sum; `ignore` / `fixed` on it sets every member note. A Core before T27 sends `tool_added` / `tool_removed` items, one per tool. |
 | `status` | Rules: `candidate`, `active`, `suspended`. Notes: `open`, `ignored`, `fixed`. Clients show unknown values as-is. |
 | `count`, `firstSeen`, `lastSeen` | Occurrences / observations and ISO 8601 times, as stored. |
 | `rule` | Only on rules: pattern `tokens` (slots `<ad>` device name, `<sayi>` number), `tool`, `domains`, optional `numberRange` (not sent today: the rule file keeps no range), `observations`. |
 | `commands` | Optional, turn notes only (T69): the last (at most 3) user commands that produced the note, newest first, each `{"text","at"}` (a clipped copy of at most 120 characters; `at` = turn start, ISO 8601). Absent on older notes and on other items; clients drop malformed entries. |
-| `open` | Badge count: rule candidates + suspended rules + open notes. |
+| `changes` | Optional, `tool_changes` items only (T27): `{"added": [...], "removed": [...]}`, the tool names, each list sorted. Clients drop non-string names and an object with no name left. |
+| `open` | Badge count: rule candidates + suspended rules + open notes (a `tool_changes` item counts once). |
 | `canManage` | Whether this device may use `add_rule` and `remove_rule`. |
 
 Items are display only: they carry the fields of the files, never user text
@@ -1030,7 +1031,8 @@ The model never talks to a service directly. The Core runs one MCP gateway
   Each fresh list is recorded in `<SHADOW_DATA_DIR>/dev-notes/tools.json`: new
   unclassified tools, added/removed tools (a rename shows as both) and exact
   `services.yaml` rules whose tool is no longer listed — one entry each, with a
-  counter and last-seen time.
+  counter and last-seen time. A list in which a rule classifies a tool closes
+  its open "new tool: classify" entry (`fixed`, T27).
 
 ## Device state (T11)
 

@@ -100,6 +100,44 @@ function item(createdAt: number, title: string, extra: Partial<NotificationItem>
 
 // ---------------------------------------------------------------- renders
 
+test("renderDevNotes (T27): added / removed tools are one row per service and day, names listed below", () => {
+  const n = (kind: "tool_added" | "tool_removed", service: string, tool: string, day: number, extra: Partial<DevNotesFile["notes"][number]> = {}) => ({
+    kind,
+    service,
+    tool,
+    message: kind === "tool_added" ? "araç eklendi" : "araç kayboldu (adı değişmiş olabilir)",
+    count: 1,
+    firstSeen: iso(at(2026, 12, day)),
+    lastSeen: iso(at(2026, 12, day)),
+    ...extra,
+  });
+  const file: DevNotesFile = {
+    version: 1,
+    catalog: {},
+    notes: [
+      n("tool_added", "home-assistant", "config__create_area", 10, { level: "confirm" }),
+      n("tool_added", "home-assistant", "automation__get_config", 10, { level: "read" }),
+      n("tool_removed", "home-assistant", "assist_satellite__HassBroadcast", 10),
+      n("tool_added", "home-assistant", "todo__get_items", 9, { status: "fixed", statusAt: iso(at(2026, 12, 9, 13)) }),
+      n("tool_added", "other", "x__y", 10, { status: "ignored", statusAt: iso(at(2026, 12, 10, 13)) }),
+    ],
+  };
+  const md = renderDevNotes(file, { version: 1, notes: [] });
+  const tools = md.slice(md.indexOf("## Araç listeleri"), md.indexOf("## Turlar"));
+  // One row per service + day, open first; no per-tool rows.
+  const rows = tools.split("\n").filter((l) => l.startsWith("| ") && !l.startsWith("| Durum"));
+  assert.deepEqual(rows, [
+    "| açık | home-assistant: 2 araç eklendi, 1 araç kayboldu (2026-12-10) | home-assistant | 3 | 2026-12-10 12:00 | 2026-12-10 12:00 |",
+    "| yok sayıldı | other: 1 araç eklendi (2026-12-10) | other | 1 | 2026-12-10 12:00 | 2026-12-10 12:00 |",
+    "| düzeltildi | home-assistant: 1 araç eklendi (2026-12-09) | home-assistant | 1 | 2026-12-09 12:00 | 2026-12-09 12:00 |",
+  ]);
+  // The names, sorted, newest day first.
+  assert.match(
+    tools,
+    /### Eklenen ve kaybolan araçlar\n\n- home-assistant: 2 araç eklendi, 1 araç kayboldu \(2026-12-10\)\n {2}- eklendi: automation\\_\\_get\\_config, config\\_\\_create\\_area\n {2}- kayboldu: assist\\_satellite\\_\\_HassBroadcast\n- other: 1 araç eklendi \(2026-12-10\)\n {2}- eklendi: x\\_\\_y\n- home-assistant: 1 araç eklendi \(2026-12-09\)\n {2}- eklendi: todo\\_\\_get\\_items\n/,
+  );
+});
+
 test("renderNotes: only memory_note entries, grouped by place, deterministic", async () => {
   const snap = await (await memoryWith()).snapshot();
   const md = renderNotes(snap);
@@ -143,7 +181,9 @@ test("renderDevNotes: open first, newest first; no spoken name, no turn id; pipe
   assert.match(md, /Old\\\|Pipe/);
   const tools = md.slice(md.indexOf("## Araç listeleri"), md.indexOf("## Turlar"));
   assert.ok(tools.indexOf("HassX") < tools.indexOf("Old"), "open before fixed");
-  assert.match(tools, /\| düzeltildi \| araç kayboldu/);
+  // T27: a removed tool is shown in its service + day row, its name in the list below the table.
+  assert.match(tools, /\| düzeltildi \| ha: 1 araç kayboldu \(2026-12-03\) \| ha \|/);
+  assert.match(tools, /\n- ha: 1 araç kayboldu \(2026-12-03\)\n {2}- kayboldu: Old\\\|Pipe\n/);
   const turns = md.slice(md.indexOf("## Turlar"));
   assert.ok(turns.indexOf("HassTurnOn") < turns.indexOf("bilinmeyen ad"), "newest first");
   assert.match(turns, /\| Durum \| Not \| Konu \| Sayı \| İlk \| Son \| Son komut \|\n\|---\|---\|---\|---\|---\|---\|---\|\n/);
