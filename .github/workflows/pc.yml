@@ -12,7 +12,10 @@ name: PC
 # public key must be committed as deploy/windows/pc-release.pub. Without either, a release
 # run builds, tests and keeps the package as a run artifact, then fails: never an unsigned
 # release, never one signed with a key the PC updater (T12.5) would not trust.
-# See docs/05 §8 "Release packages (T12.4)".
+# The executables are Authenticode-signed with the development certificate before they are
+# packed (T12.7, job "Code-sign and pack"; secrets PC_CODESIGN_PFX and PC_CODESIGN_PASSWORD;
+# without them they stay unsigned, with a warning). See docs/05 §8 "Release packages (T12.4)"
+# and "Development code signing (T12.7e)".
 
 on:
   push:
@@ -22,6 +25,7 @@ on:
       - "!deploy/windows/**/*.md"
       - "VERSION"
       - ".github/scripts/pc-package.ps1"
+      - ".github/scripts/pc-codesign.ps1"
       - ".github/workflows/pc.yml"
   workflow_dispatch:
 
@@ -80,11 +84,12 @@ jobs:
         working-directory: deploy/windows/tray
         run: dotnet test ShadowTray.slnx -c Release
 
-  # Builds and packs what is released, after the tests passed, on a fresh runner: only the
-  # service's and tray's own NuGet restore runs here (no npm, no test packages). It never
-  # sees the signing key and has no write access.
+  # Builds what is released, after the tests passed, on a fresh runner: only the service's
+  # and tray's own NuGet restore runs here (no npm, no test packages). It never sees a
+  # signing key and has no write access: NuGet build code runs here, so the code signing
+  # key goes to the next job, which runs no NuGet or npm code.
   package:
-    name: Package
+    name: Build
     needs: test
     runs-on: windows-2025
     timeout-minutes: 30
@@ -92,8 +97,6 @@ jobs:
       release: ${{ steps.version.outputs.release }}
       version: ${{ steps.version.outputs.version }}
     env:
-      # Secrets cannot be used in `if:` directly; this is only "set or not".
-      HAS_SIGNING_KEY: ${{ secrets.PC_RELEASE_SIGNING_KEY != '' }}
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
       DOTNET_NOLOGO: "1"
     defaults:
@@ -138,10 +141,57 @@ jobs:
           dotnet publish deploy/windows/agent/src/ShadowAgent/ShadowAgent.csproj -c Release -o "$pub/service" "-p:ShadowVersion=$VERSION_FULL"
           dotnet publish deploy/windows/tray/src/ShadowTray/ShadowTray.csproj -c Release -o "$pub/tray" "-p:ShadowVersion=$VERSION_FULL"
 
+      # Unsigned; the next job signs and packs them.
+      - uses: actions/upload-artifact@v6
+        with:
+          name: pc-publish
+          path: ${{ runner.temp }}/publish/
+          if-no-files-found: error
+          retention-days: 1
+
+  # Code-signs our own executables and DLLs (Authenticode, development certificate, T12.7)
+  # and packs them, so the package's SHA256SUMS covers the signed files. A fresh Windows
+  # runner that runs only this repository's scripts and the Windows SDK's signtool (no
+  # NuGet, no npm, no .NET build): the only job with the code signing key; read-only.
+  # Without the PC_CODESIGN_* secrets the files are packed unsigned (a warning).
+  codesign:
+    name: Code-sign and pack
+    needs: package
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      # Secrets cannot be used in `if:` directly; this is only "set or not".
+      HAS_SIGNING_KEY: ${{ secrets.PC_RELEASE_SIGNING_KEY != '' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: pc-publish
+          path: ${{ runner.temp }}/publish
+
+      # The secrets only in this step's environment; pc-codesign.ps1 writes the PFX to
+      # RUNNER_TEMP, imports it, signs by thumbprint (no password on a command line) and
+      # removes PFX, certificate and key in a finally block.
+      - name: Code-sign the executables
+        shell: pwsh
+        env:
+          PC_CODESIGN_PFX: ${{ secrets.PC_CODESIGN_PFX }}
+          PC_CODESIGN_PASSWORD: ${{ secrets.PC_CODESIGN_PASSWORD }}
+        run: |
+          & ./.github/scripts/pc-codesign.ps1 -ServiceDir "$env:RUNNER_TEMP/publish/service" `
+            -TrayDir "$env:RUNNER_TEMP/publish/tray" -CertFile deploy/windows/pc-codesign-dev.cer
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
       - name: Assemble, check and pack
         shell: pwsh
         env:
-          VERSION_FULL: ${{ steps.version.outputs.version }}
+          VERSION_FULL: ${{ needs.package.outputs.version }}
         run: |
           & ./.github/scripts/pc-package.ps1 -Version $env:VERSION_FULL `
             -ServiceDir "$env:RUNNER_TEMP/publish/service" -TrayDir "$env:RUNNER_TEMP/publish/tray" `
@@ -159,7 +209,7 @@ jobs:
       # run artifact (for a manual install) and the run fails here, before Sign. The Sign job
       # checks both again; this only stops early with a clear message.
       - name: Release prerequisites
-        if: steps.version.outputs.release == 'true'
+        if: needs.package.outputs.release == 'true'
         run: |
           if [ "$HAS_SIGNING_KEY" != "true" ]; then
             echo "::error::A release needs the PC_RELEASE_SIGNING_KEY secret (docs/05 §8 \"Release packages\"); the package is only kept as the run artifact pc-package"
@@ -174,7 +224,7 @@ jobs:
   # with the key; read-only. Checks out only the committed public key, to compare.
   sign:
     name: Sign
-    needs: package
+    needs: [package, codesign]
     if: needs.package.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10

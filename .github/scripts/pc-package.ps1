@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     Assembles, checks and zips the PC release package (service + tray) and writes SHA256SUMS.
-    Used by .github/workflows/pc.yml (job "Package"); docs/05 section 8 "Release packages (T12.4)".
+    Used by .github/workflows/pc.yml (job "Code-sign and pack"); docs/05 section 8 "Release packages (T12.4)".
 
 .DESCRIPTION
     Package shadow-pc-<version>.zip, one top-level folder shadow-pc-<version>\:

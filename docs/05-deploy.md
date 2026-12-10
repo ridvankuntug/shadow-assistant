@@ -2183,6 +2183,76 @@ sha256sum -c SHA256SUMS
 
 Both must answer `Verified OK` and `shadow-pc-<X.Y>.<n>.zip: OK`.
 
+### Development code signing (T12.7e)
+
+A trial until a real code signing certificate (SignPath) replaces it: the
+workflow's job "Code-sign and pack" signs our own files (`ShadowAgent.exe`,
+`ShadowAgent.dll`, `ShadowTray.exe`, `ShadowTray.dll`, `Shadow.Pipe.dll`;
+third-party DLLs are left as they are) with Authenticode (SHA-256, DigiCert
+timestamp) before they are packed, so `SHA256SUMS` covers the signed files.
+The certificate is self-signed; only a PC that trusts it (below) sees the
+signature as valid. The updater and `install-pc.ps1` do not check Authenticode
+signatures; nothing about installing or updating changes. Without the secrets
+`PC_CODESIGN_PFX` and `PC_CODESIGN_PASSWORD` the files are packed unsigned and
+the run shows a warning; with them, a missing committed
+`deploy/windows/pc-codesign-dev.cer` or a PFX that is not that certificate
+fails the run. The job runs only the repository's scripts and signtool (the
+build with NuGet code runs in the job before it); the PFX is written to the
+runner's temporary folder, imported into the runner user's store, used by
+thumbprint (the password is never on a command line) and removed with its key
+afterwards.
+
+**[USER ACTION] Create the certificate, once** (normal PowerShell, no
+elevation; it asks twice for a password for the PFX):
+
+```powershell
+cd <repo>\deploy\windows
+.\new-dev-codesign-cert.ps1
+```
+
+It writes `pc-codesign-dev.pfx` and `pc-codesign-dev.pfx.base64` to
+`%USERPROFILE%\.shadow-assistant-signing\pc-codesign\` (`-OutDir` for another
+folder; one inside the repository is refused), the public certificate to
+`deploy\windows\pc-codesign-dev.cer`, removes the certificate from your
+certificate store and shows the thumbprint. Then, from the repository folder:
+
+```powershell
+Get-Content "$env:USERPROFILE\.shadow-assistant-signing\pc-codesign\pc-codesign-dev.pfx.base64" -Raw | gh secret set PC_CODESIGN_PFX
+gh secret set PC_CODESIGN_PASSWORD      # asks for the password
+git add deploy/windows/pc-codesign-dev.cer
+git commit -m "chore(deploy): PC development code signing certificate"
+```
+
+(Git Bash: `gh secret set PC_CODESIGN_PFX < ~/.shadow-assistant-signing/pc-codesign/pc-codesign-dev.pfx.base64`.)
+Keep the PFX offline like `pc-release.key`; the `.base64` file can be deleted
+once the secret is set.
+
+**[USER ACTION] Trust it on this PC** (elevated PowerShell):
+
+```powershell
+cd <repo>\deploy\windows
+.\trust-dev-codesign-cert.ps1
+```
+
+It checks that `pc-codesign-dev.cer` is a code signing only certificate and not
+a certification authority, adds it to LocalMachine `Root` and
+`TrustedPublisher` and shows the thumbprint. Check a signed release file:
+`Get-AuthenticodeSignature "$env:ProgramFiles\ShadowAssistant\current\ShadowAgent.exe"`
+(`Valid`, signer `CN=Shadow Assistant Dev Code Signing`).
+
+**Undo:** `.\trust-dev-codesign-cert.ps1 -Remove` (elevated) takes it out of
+both stores; `gh secret delete PC_CODESIGN_PFX` and
+`gh secret delete PC_CODESIGN_PASSWORD` stop the signing (later releases are
+unsigned again); delete the PFX folder.
+
+**Risk:** the certificate sits in this PC's trusted root store and its private
+key is the CI secret `PC_CODESIGN_PFX` (plus the offline PFX). Whoever gets
+both the secret and the password can sign code this PC then trusts as
+coming from a trusted publisher. It is limited to code signing (its only
+enhanced key usage; not a CA, so it cannot issue other certificates) and
+expires after 5 years. Remove it (`-Remove`) when it is not needed, and at once
+if the secret may have leaked.
+
 ### Automatic updates (T12.5)
 
 `deploy/windows/update-pc.ps1` (packed into every release, installed as

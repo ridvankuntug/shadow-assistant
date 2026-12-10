@@ -1338,6 +1338,54 @@ else {
     Write-Output "skip install-pc -WhatIf end to end: $agentPublish or $trayPublish is not published"
 }
 
+# ------------------------------------------------------------------ development code signing (T12.7)
+# Parse checks and the paths that need no certificate: nothing here creates a certificate,
+# touches a certificate store or runs signtool.
+
+Test 'code signing scripts parse' {
+    foreach ($f in @((Join-Path $PSScriptRoot 'new-dev-codesign-cert.ps1'), (Join-Path $PSScriptRoot 'trust-dev-codesign-cert.ps1'),
+            (Join-Path $PSScriptRoot 'update-launcher.ps1'), (Join-Path $repoRoot '.github\scripts\pc-codesign.ps1'))) {
+        $tokens = $null
+        $errors = $null
+        [void][Management.Automation.Language.Parser]::ParseFile($f, [ref]$tokens, [ref]$errors)
+        Assert (@($errors).Count -eq 0) "$f`: $(@($errors) -join '; ')"
+    }
+}
+
+# Runs pc-codesign.ps1 in a child PowerShell with the given PC_CODESIGN_* values; @(exit code, output).
+function Invoke-Codesign([string] $Pfx, [string] $Password, [string] $CertFile, [string] $Dir) {
+    $saved = @($env:PC_CODESIGN_PFX, $env:PC_CODESIGN_PASSWORD)
+    $env:PC_CODESIGN_PFX = $Pfx
+    $env:PC_CODESIGN_PASSWORD = $Password
+    try {
+        $ps = (Get-Process -Id $PID).Path
+        $out = & $ps -NoProfile -NonInteractive -File (Join-Path $repoRoot '.github\scripts\pc-codesign.ps1') -ServiceDir (Join-Path $Dir 'service') -TrayDir (Join-Path $Dir 'tray') -CertFile $CertFile 2>&1 | Out-String
+        return @($LASTEXITCODE, $out)
+    }
+    finally { $env:PC_CODESIGN_PFX = $saved[0]; $env:PC_CODESIGN_PASSWORD = $saved[1] }
+}
+
+Test 'pc-codesign: no secrets: unsigned with a warning, exit 0; one secret or no committed certificate: exit 1' {
+    $d = New-TempDir
+    try {
+        foreach ($f in @('service\ShadowAgent.exe', 'service\ShadowAgent.dll', 'service\Shadow.Pipe.dll', 'tray\ShadowTray.exe', 'tray\ShadowTray.dll', 'tray\Shadow.Pipe.dll')) {
+            $p = Join-Path $d $f
+            New-Item -ItemType Directory -Path (Split-Path -Parent $p) -Force | Out-Null
+            [IO.File]::WriteAllText($p, 'fake')
+        }
+        $before = (Get-FileHash -LiteralPath (Join-Path $d 'service\ShadowAgent.exe')).Hash
+        $missingCer = Join-Path $d 'pc-codesign-dev.cer'
+        $r = Invoke-Codesign '' '' $missingCer $d
+        Assert ($r[0] -eq 0 -and $r[1] -match '::warning::.*not code-signed') "no secrets: $($r[0]) $($r[1])"
+        Assert ((Get-FileHash -LiteralPath (Join-Path $d 'service\ShadowAgent.exe')).Hash -eq $before) 'file changed without secrets'
+        $r = Invoke-Codesign 'AAAA' '' $missingCer $d
+        Assert ($r[0] -eq 1 -and $r[1] -match '::error::Only one of') "one secret: $($r[0]) $($r[1])"
+        $r = Invoke-Codesign 'AAAA' 'pw' $missingCer $d
+        Assert ($r[0] -eq 1 -and $r[1] -match '::error::.*is not committed') "no certificate: $($r[0]) $($r[1])"
+    }
+    finally { Remove-TestDir $d }
+}
+
 Remove-TestDir $work
 if ($script:failed) { Write-Output "$script:failed test(s) failed"; exit 1 }
 Write-Output 'all passed'
