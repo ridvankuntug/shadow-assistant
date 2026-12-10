@@ -387,7 +387,7 @@ input:focus-visible {
   }
 }
 
-/* CSS-only orb: loading placeholder and no-WebGL fallback. */
+/* Hexagon placeholder (SVG): loading placeholder and no-WebGL fallback, same shape as the scene. */
 .orb-fallback {
   position: absolute;
   left: 50%;
@@ -395,14 +395,19 @@ input:focus-visible {
   width: min(52vw, 52vh, 320px);
   aspect-ratio: 1;
   translate: -50% -50%;
-  border-radius: 50%;
-  border: 2px solid color-mix(in srgb, var(--accent) 70%, transparent);
-  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 22%, transparent) 0%, transparent 62%);
-  box-shadow:
-    0 0 40px color-mix(in srgb, var(--accent) 35%, transparent),
-    inset 0 0 30px color-mix(in srgb, var(--accent) 30%, transparent);
+  overflow: visible;
+  filter: drop-shadow(0 0 16px color-mix(in srgb, var(--accent) 35%, transparent));
   animation: breathe 3.2s ease-in-out infinite;
-  transition: border-color 600ms ease;
+}
+.orb-fallback-body {
+  fill: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.orb-fallback-edge {
+  fill: none;
+  stroke: color-mix(in srgb, var(--accent) 70%, transparent);
+  stroke-width: 1.2;
+  stroke-linejoin: round;
+  transition: stroke 600ms ease;
 }
 .phase-thinking .orb-fallback {
   animation-duration: 1.2s;

@@ -20,9 +20,16 @@ function hasWebGL(): boolean {
   return webglCache;
 }
 
-/** CSS-only orb used while the scene loads and when WebGL is unavailable. */
+/** Hexagon (pointy top, like the reactor scene) used while the scene loads and when WebGL is unavailable. */
+const HEX_POINTS = "50,4 89.84,27 89.84,73 50,96 10.16,73 10.16,27";
+
 function FallbackOrb() {
-  return <div className="orb-fallback" aria-hidden="true" />;
+  return (
+    <svg className="orb-fallback" viewBox="0 0 100 100" aria-hidden="true">
+      <polygon className="orb-fallback-body" points={HEX_POINTS} />
+      <polygon className="orb-fallback-edge" points={HEX_POINTS} />
+    </svg>
+  );
 }
 
 class SceneBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
