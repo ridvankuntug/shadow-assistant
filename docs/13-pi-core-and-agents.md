@@ -333,6 +333,13 @@ service states only, exactly what `GET /health` already gives a loopback
 caller; no titles, no texts. The service keeps the last one and hands it to
 every tray that attaches (3.3).
 
+Built (T67): one line per services.yaml entry, `unknown` with `checkedAt:0`
+before the first health round (as `/health`). "A value changes" ignores
+`checkedAt` (it moves every round), so nothing is sent while statuses, details
+and counts stay the same; no periodic frame. The service marks the kept frame
+`stale` when the channel goes down and it stays stale until the Core sends a
+new one (right after the next welcome).
+
 ### 1.9 Other frames on the channel
 
 | Frame | Direction | Section |
@@ -2173,3 +2180,14 @@ that uses it.
   change for the move (the Pi's home address passes the same private-IPv4
   gate; the away name stays TLS with system CAs); the "Yerel ağ izni" text
   now gives the home addresses as the reason, not Tailscale (T46).
+- 2026-12-10: T67 built (1.8, 3.2): the Core sends `core_status` on `/agent`
+  after `agent_welcome` (never before it) and on every change of the health
+  monitor's shown status, the Development and PC permission badge counts and
+  the unread notification count / flag (`core/src/core-status.ts`); a
+  connection never gets the same content twice in a row. The service checks it
+  against the pipe schema, keeps the last one and sends it to the tray after
+  `link` at attach and on change; a channel drop sends it again with
+  `stale:true`. whisper-svc / tts-svc are reported exactly as the Core checks
+  them; until the 5.2 forwarder (T15.2) is in, a Pi whose `WHISPER_SVC_URL` /
+  `TTS_SVC_URL` still point at its own loopback shows them `down`, and the tray
+  stays yellow for that reason (named in its menu) instead of "bilinmiyor".

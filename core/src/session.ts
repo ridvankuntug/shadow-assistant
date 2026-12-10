@@ -2801,8 +2801,21 @@ export class NotificationCenter {
   /** Cancels the scheduled retry read; undefined when none is scheduled. */
   private cancelRetry: (() => void) | undefined;
   private closed = false;
+  /** Listeners of the `healthInbox()` fields (the tray's `core_status`, docs/13 §1.8). */
+  private readonly inboxListeners = new Set<() => void>();
+  /** `healthInbox()` as last announced to `inboxListeners`. */
+  private announcedInbox = "0:false";
 
   constructor(private readonly o: NotificationCenterOptions) {}
+
+  /**
+   * Called after a store call on the chain changed the unread count or the
+   * `unavailable` flag (the fields of `healthInbox()`). Returns the unsubscribe function.
+   */
+  subscribeInbox(listener: () => void): () => void {
+    this.inboxListeners.add(listener);
+    return () => this.inboxListeners.delete(listener);
+  }
 
   /**
    * The wire form of `item`, with `titlePrefix` in front of its title (not twice). An item of
@@ -3149,8 +3162,19 @@ export class NotificationCenter {
       // An unreadable file is logged by the store, once per spell (when it becomes unreadable and when it recovers).
       if (err instanceof NotificationsUnavailableError) this.lastUnavailable = true;
       else this.o.logger.warn(`[shadow-core] notifications failed: ${(err as Error)?.name ?? "error"}`);
-    }).then(() => this.syncRetry());
+    }).then(() => {
+      this.syncRetry();
+      this.announceInbox();
+    });
     return run;
+  }
+
+  /** Tells the inbox listeners when `healthInbox()` changed since the last announcement. */
+  private announceInbox(): void {
+    const now = `${this.lastUnread}:${this.lastUnavailable}`;
+    if (now === this.announcedInbox) return;
+    this.announcedInbox = now;
+    for (const l of [...this.inboxListeners]) safe(l, undefined);
   }
 }
 

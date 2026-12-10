@@ -26,6 +26,7 @@ import { ClaudeLoginMonitor, credentialsFile, fileCheckOff } from "./claude-logi
 import { ServiceProducer } from "./service-producer.js";
 import { AuthGate } from "./auth-gate.js";
 import { createHaAlerts } from "./ha-producer.js";
+import { coreStatusServices, CoreStatusSource } from "./core-status.js";
 import { buildHealthTargets, followPcState, HealthMonitor, publicServiceHealth } from "./health.js";
 import { learnPolicy, learnTargetFilter } from "./learn/extract.js";
 import { loadListenerConfig } from "./listeners.js";
@@ -590,6 +591,29 @@ export async function main(): Promise<void> {
   // The mirror's Pi side (docs/13 §7.4, T13.6): served over /agent only.
   const mirrorRoots = resolveMirrorRoots({ dataDir: cfg.dataDir, vaultDir: cfg.vaultDir, companion: env.SHADOW_ASSISTANT_DIR });
   if (agentConfig.config) for (const w of mirrorRoots.warnings) logger.warn(`[shadow-core] ${w}`);
+  // GET /health `inbox` (loopback only) and `core_status.inbox`: the Development badge count and unread
+  // notifications, no titles. `notificationsUnavailable`: the file could not be read, `notifications` is then
+  // not a real count (T7.w.12). `pc`: PC permission rows not yet seen on the İzinler page (T17.2).
+  const healthInbox = () => ({ dev: devTab?.open ?? 0, ...notificationCenter.healthInbox(), pc: pcPermissions.unseen });
+  // The tray's status (docs/13 §1.8, T67): the numbers of loopback GET /health, sent over /agent after the
+  // welcome and on every change (the triggers of `services`, `dev_count`, `pc_permissions_count` and the unread count).
+  const coreStatus = agentConfig.config
+    ? new CoreStatusSource(
+        {
+          version: coreVersion,
+          services: () => coreStatusServices(cfg.services.services, monitor.snapshot()),
+          inbox: healthInbox,
+        },
+        logger,
+      )
+    : undefined;
+  if (coreStatus) {
+    const changed = () => coreStatus.changed();
+    monitor.subscribe(changed);
+    devTab.subscribe(changed);
+    pcPermissions.subscribe(changed);
+    notificationCenter.subscribeInbox(changed);
+  }
   const agentChannel = agentConfig.config
     ? new AgentChannel({
         config: agentConfig.config,
@@ -599,6 +623,7 @@ export async function main(): Promise<void> {
         // docs/13 §7.7: the development Core starts with SHADOW_ROLE=dev (parsed in loadConfig).
         role: cfg.role,
         mirror: new MirrorProvider({ roots: mirrorRoots.roots }),
+        ...(coreStatus ? { status: coreStatus } : {}),
       })
     : undefined;
   pcChannel.current = agentChannel;
@@ -669,10 +694,8 @@ export async function main(): Promise<void> {
       ),
     // Name, flag, status and short detail code only: no URL or token leaves through /health.
     health: () => ({ services: publicServiceHealth(cfg.services.services, monitor.snapshot()) }),
-    // Loopback requests only (the tray): the Development badge count and unread notifications, no titles.
-    // `notificationsUnavailable`: the file could not be read, `notifications` is then not a real count (T7.w.12).
-    // `pc`: PC permission rows not yet seen on the İzinler page (T17.2).
-    inbox: () => ({ dev: devTab?.open ?? 0, ...notificationCenter.healthInbox(), pc: pcPermissions.unseen }),
+    // Loopback requests only (the development Core's tray, scripts); the Pi's tray gets the same over /agent.
+    inbox: healthInbox,
     devCount: devTab,
     pcPermissionsCount: pcPermissions,
     features: [

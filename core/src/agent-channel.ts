@@ -33,6 +33,11 @@
  * first (drop, `agent_bye`, replacement 4409, shutdown). Nothing is retried
  * or queued (§1.5); `interrupted` and `timeout` are produced here only.
  *
+ * Core status (docs/13 §1.8, T67): with a `status` source, the current
+ * `core_status` frame goes out right after `agent_welcome` and then on every
+ * change the source announces (core-status.ts), to the active connection only.
+ * A connection never gets the same content (ignoring `checkedAt`) twice in a row.
+ *
  * Mirror (docs/13 §7.4, T13.6): `mirror_list_request` and `mirror_get` are
  * answered by the MirrorSource (mirror.ts) with `mirror_list` / `mirror_chunk`,
  * or with `error` and a `mirror_*` code. Answers are async and matched by
@@ -43,6 +48,7 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import type { RawData, WebSocket } from "ws";
+import { coreStatusKey, type CoreStatusFrame, type CoreStatusView } from "./core-status.js";
 import { MirrorError, type MirrorChunk, type MirrorErrorCode, type MirrorFileEntry, type MirrorSource } from "./mirror.js";
 import type { AgentStateReport, PcDesktopState, PcStateTracker } from "./pc-state.js";
 import { versionBaseDiffers } from "./version.js";
@@ -189,6 +195,7 @@ export type AgentServerFrame =
   | { type: "ping"; n: number }
   | { type: "agent_mode_ack"; requestId: string }
   | { type: "pc_request"; requestId: string; op: PcRequestOp; action?: string; target?: string; params?: Record<string, unknown> }
+  | CoreStatusFrame
   | { type: "mirror_list"; requestId: string; root: string; files: MirrorFileEntry[] }
   | ({ type: "mirror_chunk"; requestId: string } & MirrorChunk)
   | { type: "error"; requestId?: string; code: "unauthorized" | "bad_request" | "internal" | MirrorErrorCode; message: string };
@@ -297,6 +304,8 @@ export interface AgentChannelOptions {
   role: "prod" | "dev";
   /** Answers the mirror frames (docs/13 §7.4); absent: every mirror request gets `mirror_root_unavailable`. */
   mirror?: MirrorSource;
+  /** The `core_status` source (docs/13 §1.8); absent: no `core_status` is sent. */
+  status?: CoreStatusView;
   helloTimeoutMs?: number;
   pingIntervalMs?: number;
   pongTimeoutMs?: number;
@@ -315,6 +324,14 @@ interface Connection {
   info: AgentInfo;
   /** Open `pc_request`s of this connection by requestId; only this connection's answers match them. */
   pending: Map<string, (response: PcResponse) => void>;
+  /**
+   * `agent_welcome` has been sent: `core_status` may follow. Set after the welcome, so a change
+   * announced during the handshake (the hello's report changes the PC state, and with it the health
+   * of PC-hosted services) never reaches the agent before its welcome.
+   */
+  welcomed: boolean;
+  /** `coreStatusKey` of the last `core_status` sent on this connection. */
+  statusSent?: string;
 }
 
 /** Ends every open request of `conn` with `interrupted` (docs/13 §1.5): the command may have run. */
@@ -335,8 +352,13 @@ export class AgentChannel {
   private closing = false;
   /** Upgraded sockets without a valid hello yet (MAX_PENDING_AGENTS). */
   private pendingCount = 0;
+  private readonly unsubscribeStatus: (() => void) | undefined;
 
-  constructor(private readonly opts: AgentChannelOptions) {}
+  constructor(private readonly opts: AgentChannelOptions) {
+    this.unsubscribeStatus = opts.status?.subscribe((frame) => {
+      if (this.active?.welcomed) this.sendStatus(this.active, frame);
+    });
+  }
 
   /** The configured source rule (checked by server.ts before the upgrade). */
   sourceAllowed(remoteAddress: string | undefined): boolean {
@@ -457,6 +479,7 @@ export class AgentChannel {
           ws,
           info: { ...(hello.version ? { version: hello.version } : {}), capabilities: hello.capabilities, connectedAt: Date.now() },
           pending: new Map(),
+          welcomed: false,
         };
         const previous = this.active;
         this.active = conn;
@@ -475,6 +498,9 @@ export class AgentChannel {
           role: this.opts.role,
           ...(versionBaseDiffers(this.opts.version, hello.version) ? { warnings: ["version_base"] as ["version_base"] } : {}),
         });
+        // docs/13 §1.8: the tray's status right after the welcome.
+        conn.welcomed = true;
+        if (this.opts.status) this.sendStatus(conn, this.currentStatus());
         pingTimer = setInterval(() => {
           sent += 1;
           send({ type: "ping", n: sent });
@@ -563,6 +589,7 @@ export class AgentChannel {
   /** Server shutdown: no new agents; the current one is closed (1001). The PC state is left as is. */
   close(): void {
     this.closing = true;
+    this.unsubscribeStatus?.();
     const current = this.active;
     this.active = null;
     if (current) {
@@ -640,6 +667,25 @@ export class AgentChannel {
       this.opts.logger.warn(`[shadow-core] agent: ${frame.type} failed: ${err instanceof Error ? err.name : "unknown error"}`);
       send({ type: "error", requestId, code: "mirror_failed", message: "mirror request failed" });
     }
+  }
+
+  /** The status source's current frame, or undefined when it cannot be built (logged; the next change sends it). */
+  private currentStatus(): CoreStatusFrame | undefined {
+    try {
+      return this.opts.status?.current();
+    } catch (err) {
+      this.opts.logger.warn(`[shadow-core] agent: core_status not built: ${err instanceof Error ? err.name : "unknown error"}`);
+      return undefined;
+    }
+  }
+
+  /** Sends `frame` on `conn` unless it carries what that connection already has. */
+  private sendStatus(conn: Connection, frame: CoreStatusFrame | undefined): void {
+    if (!frame || conn.ws.readyState !== conn.ws.OPEN) return;
+    const key = coreStatusKey(frame);
+    if (key === conn.statusSent) return;
+    conn.statusSent = key;
+    conn.ws.send(JSON.stringify(frame));
   }
 
   private get pongTimeoutMs(): number {
