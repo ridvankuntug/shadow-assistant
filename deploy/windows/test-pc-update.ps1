@@ -1033,9 +1033,8 @@ Test 'install-pc: newest pc-v<X.Y>.<n>, verified, install-agent with absolute pa
         Assert ($global:PcInstall.Acl -contains "$launcher|$(Format-AclGrants (Get-PcUpdateLauncherGrants))") "launcher ACL: $($global:PcInstall.Acl -join '; ')"
         Assert ($t.Principal.UserId -eq 'SYSTEM' -and [string]$t.Principal.RunLevel -eq 'Highest') "principal $($t.Principal.UserId) $($t.Principal.RunLevel)"
         $kinds = @($t.Triggers | ForEach-Object { $_.CimClass.CimClassName })
-        Assert (($kinds -contains 'MSFT_TaskDailyTrigger') -and ($kinds -contains 'MSFT_TaskBootTrigger') -and $kinds.Count -eq 2) "triggers $($kinds -join ',')"
-        $boot = @($t.Triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskBootTrigger' })[0]
-        Assert ($boot.Delay -eq 'PT10M') "boot delay $($boot.Delay)"
+        Assert (($kinds -contains 'MSFT_TaskDailyTrigger') -and $kinds.Count -eq 1) "triggers $($kinds -join ',')"
+        Assert ([bool]$t.Settings.StartWhenAvailable) 'start when available'
         Assert ([string]$t.Settings.MultipleInstances -eq 'IgnoreNew') 'multiple instances'
 
         # The updater installed this way finds no newer release and reaches it through current.

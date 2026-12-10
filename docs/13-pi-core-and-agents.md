@@ -1009,7 +1009,8 @@ product they update.
   (service, tray, updater) and a `current` directory junction. The service's
   registered image path and the tray's start entry point at `current\…`.
 - **Updater:** a separate executable run by a scheduled task as `SYSTEM`, daily
-  and 10 min after start-up. Not the service itself: a service cannot replace
+  (a missed run starts once the PC is on; no start-up trigger since T12.7f,
+  Norton blocked it as a start-up item). Not the service itself: a service cannot replace
   its own running executable, and the service account stays without write
   rights to `Program Files` (8.3).
   1. Ask GitHub Releases for the newest `pc-v<X.Y>.<n>` with the installed
@@ -1092,7 +1093,7 @@ differs from or adds to the "First install" item above:
   release with the updater's code, then runs the package's `install-agent.ps1`
   and `install-core-task.ps1`, installs the key under `updater\` and registers
   the updater task. A missing or unusable key stops it before any download.
-- The updater task (SYSTEM, daily and 10 min after start-up) runs
+- The updater task (SYSTEM, daily; no start-up trigger, T12.7f) runs
   `powershell.exe -File <install root>\update-launcher.ps1`
   (`Get-PcUpdaterTaskArguments`; T12.7: no `-EncodedCommand`, which antivirus
   products flag): the updater of `current`, else of the newest release folder,

@@ -2351,7 +2351,8 @@ writes the public key to `%ProgramData%\ShadowAssistant\updater\pc-release.pub`
 `%ProgramFiles%\ShadowAssistant\update-launcher.ps1` (Administrators and
 SYSTEM write, users read; ACL and content checked), registers the task
 `\ShadowAssistant\Shadow Assistant PC update` (SYSTEM, daily at 04:00 plus up
-to an hour, and 10 minutes after start-up; it runs `powershell.exe -File` on
+to an hour; a missed run starts once the PC is on, and there is no start-up
+trigger because Norton blocked it as a start-up item, T12.7f; it runs `powershell.exe -File` on
 that launcher, which starts `current`'s `update-pc.ps1 -Scheduled`, else the
 newest release's) and runs the package's
 `scripts\install-core-task.ps1 -Force -RepoRoot <this clone>` (the tray's

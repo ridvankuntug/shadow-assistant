@@ -6,7 +6,7 @@
 .DESCRIPTION
     Installed with every release as releases\<version>\scripts\update-pc.ps1 and run as SYSTEM
     by the scheduled task "\ShadowAssistant\Shadow Assistant PC update" (install-pc.ps1, T12.6:
-    daily and 10 minutes after start-up) through the "current" junction, so each release brings
+    daily; a missed run starts when the PC is on) through the "current" junction, so each release brings
     its own updater. User steps: docs/05 section 8 "Automatic updates (T12.5)".
 
         update-pc.ps1 -Check       show what would be installed; changes nothing

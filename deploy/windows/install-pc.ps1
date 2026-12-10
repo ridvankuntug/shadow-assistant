@@ -44,8 +44,8 @@
          <install root>\update-launcher.ps1, set its ACL (Administrators and SYSTEM full, users
          read) and check its ACL and content; a link there is refused. Then register the
          scheduled task "\ShadowAssistant\Shadow Assistant PC update" (replacing one there,
-         also an older one with an -EncodedCommand): SYSTEM, daily and 10 minutes after
-         start-up, powershell.exe -File <install root>\update-launcher.ps1 (current's updater,
+         also an older one with an -EncodedCommand): SYSTEM, daily (a missed run starts when the PC
+         is next on; no start-up trigger, T12.7f), powershell.exe -File <install root>\update-launcher.ps1 (current's updater,
          else the newest release's). Re-running this with -Version <installed X.Y.Z>
          -NoCoreTask re-registers the task and rewrites the launcher.
      10. Run the package's scripts\install-core-task.ps1 -Force with -RepoRoot <this repository>
@@ -321,13 +321,13 @@ function New-UpdaterTask {
     $action = New-ScheduledTaskAction -Execute $exe -Argument (Get-PcUpdaterTaskArguments $InstallRoot) -WorkingDirectory $env:SystemRoot
     $daily = New-ScheduledTaskTrigger -Daily -At '04:00'
     $daily.RandomDelay = 'PT1H'
-    $boot = New-ScheduledTaskTrigger -AtStartup
-    $boot.Delay = 'PT10M'
+    # No start-up trigger (T12.7f): Norton's Behavioral Protection blocked the launcher as a
+    # start-up item. StartWhenAvailable still runs a missed daily run once the PC is on.
     $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
         -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew
     $description = 'Shadow Assistant PC updater (update-pc.ps1 -Scheduled). Installed by deploy/windows/install-pc.ps1.'
-    return New-ScheduledTask -Action $action -Trigger @($daily, $boot) -Principal $principal -Settings $settings -Description $description
+    return New-ScheduledTask -Action $action -Trigger @($daily) -Principal $principal -Settings $settings -Description $description
 }
 
 # ------------------------------------------------------------------ steps 4 and 5
@@ -503,7 +503,7 @@ try {
         }
     }
     $task = New-UpdaterTask
-    Write-Output "Updater task : $UpdaterTaskPath$UpdaterTaskName (SYSTEM, daily 04:00 + up to 1 h, and 10 min after start-up)"
+    Write-Output "Updater task : $UpdaterTaskPath$UpdaterTaskName (SYSTEM, daily 04:00 + up to 1 h; a missed run starts when the PC is on)"
     if ($PSCmdlet.ShouldProcess("$UpdaterTaskPath$UpdaterTaskName", 'Register scheduled task (SYSTEM, update-launcher.ps1 -> update-pc.ps1 -Scheduled)')) {
         & $hooks.RegisterTask $UpdaterTaskName $UpdaterTaskPath $task
         Write-Output "Registered $UpdaterTaskPath$UpdaterTaskName."
