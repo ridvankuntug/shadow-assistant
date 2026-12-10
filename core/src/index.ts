@@ -48,6 +48,7 @@ import { PC_DIR, PcPermissionStore, pcPermissionView } from "./pc/permissions.js
 import { PcStateTracker } from "./pc-state.js";
 import { combineAvailability, pcToolAvailability } from "./pc/tool-availability.js";
 import { pcService } from "./pc/tools.js";
+import { trackPcLastSeen } from "./pc/status-tool.js";
 import { wakeService, wakeToolAvailability } from "./pc/wake-tool.js";
 import { loadWakeConfig, WakeClient } from "./wake.js";
 import { checkRouterServices } from "./router-config.js";
@@ -278,7 +279,15 @@ export async function main(): Promise<void> {
   // The PC state (docs/13 §2.1): the single source for its consumers (T13.2-T13.4); `off` until an agent says hello.
   const pcState = new PcStateTracker();
   // The `pc_wake` tool follows the PC state, so it exists only with /agent (without it the state is always `off`).
-  const wakeToolService = agentConfig.config ? wakeService({ wake: wakeClient, state: () => pcState.state }) : undefined;
+  // It also carries `pc_status` (T68.1): "is the PC on?" from the channel, shown in every state.
+  const pcLastSeen = trackPcLastSeen(pcState);
+  const wakeToolService = agentConfig.config
+    ? wakeService({
+        wake: wakeClient,
+        state: () => pcState.state,
+        status: { snapshot: () => pcState.snapshot(), agent: () => pcChannel.current?.agent() ?? null, lastSeen: pcLastSeen.get },
+      })
+    : undefined;
   const policy = new PermissionPolicy(
     [
       ...cfg.services.services,

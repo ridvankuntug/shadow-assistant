@@ -14,7 +14,7 @@
  * |---------------------------------------------|-----|------------|------|-----|
  * | `pc_sleep`, `pc_shutdown`, `pc_restart`     |  -  |     x      |  x   |  -  |
  * | `pc_lock`                                   |  -  |     x      |  x   |  -  |
- * | every other tool (`pc_find`, `pc_status`…)  |  -  |     -      |  x   |  -  |
+ * | every other tool (`pc_find`…)               |  -  |     -      |  x   |  -  |
  *
  * A call that is running when the PC leaves the channel (state `off` or
  * `dev`) ends at once with the "interrupted" text: the command may have run
@@ -23,7 +23,8 @@
  * channel is still up; the service answers for itself).
  *
  * Only the `shadow-pc` service is affected; every other service is always
- * available.
+ * available. `pc_status` is not here: it lives on `shadow-wake` and is shown in
+ * every state (T68.1, pc/status-tool.ts).
  */
 import type { ToolAvailability } from "../mcp-gateway.js";
 import type { PcStateName, PcStateTracker } from "../pc-state.js";

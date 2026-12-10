@@ -23,11 +23,16 @@
  * text; a state change announces `shadow-wake` again (`wakeToolAvailability`),
  * so a live session lists it anew before its next turn (the same mechanism as
  * the PC tools, T13.2).
+ *
+ * The service also carries the read-only `pc_status` (T68.1, pc/status-tool.ts):
+ * it too must work while the PC is `off`, and the table above is only for
+ * `pc_wake` — `pc_status` is shown in every state.
  */
 import type { GatewaySource, LocalTool, ToolAvailability } from "../mcp-gateway.js";
 import type { PcStateName, PcStateTracker } from "../pc-state.js";
 import type { ServiceDef } from "../services.js";
 import { wakeMessage, type WakeResult } from "../wake.js";
+import { PC_STATUS_TOOL, pcStatusTool, type PcStatusToolOptions } from "./status-tool.js";
 
 /** The reserved name of the wake tool service (services.ts RESERVED_SERVICE_NAMES). */
 export const WAKE_SERVICE = "shadow-wake";
@@ -79,6 +84,8 @@ export interface WakeToolOptions {
   wake: WakeRequester;
   /** The PC state, read when the tool is listed (description) and called. */
   state: () => PcStateName;
+  /** With it the service also lists `pc_status` (T68.1). */
+  status?: PcStatusToolOptions;
 }
 
 export function wakeTool(o: WakeToolOptions): LocalTool {
@@ -95,32 +102,37 @@ export function wakeTool(o: WakeToolOptions): LocalTool {
   };
 }
 
-/** The permission entry: one code-fixed `write` tool; an unknown name falls to `confirm`. */
+/** The permission entry: code-fixed `pc_wake` write, `pc_status` read; an unknown name falls to `confirm`. */
 export function wakeServiceDef(): ServiceDef {
   return {
     name: WAKE_SERVICE,
     kind: "pc",
     enabled: true,
     permission: "confirm",
-    tools: [{ pattern: WAKE_TOOL, level: "write" }],
+    tools: [
+      { pattern: WAKE_TOOL, level: "write" },
+      { pattern: PC_STATUS_TOOL, level: "read" },
+    ],
     confirmInputs: {},
   };
 }
 
 /** The built-in `shadow-wake` gateway source and its permission entry (index.ts adds both when /agent is configured). */
 export function wakeService(o: WakeToolOptions): { source: GatewaySource; def: ServiceDef } {
-  return { source: { kind: "local", service: WAKE_SERVICE, tools: [wakeTool(o)] }, def: wakeServiceDef() };
+  const tools = [wakeTool(o), ...(o.status ? [pcStatusTool(o.status)] : [])];
+  return { source: { kind: "local", service: WAKE_SERVICE, tools }, def: wakeServiceDef() };
 }
 
 /**
- * Availability of `shadow-wake`: hidden and refused while the PC is on, and
+ * Availability of `pc_wake`: hidden and refused while the PC is on, and
  * announced on every change of the state name (visibility or wording may
  * change). Never interrupted: a wake does not depend on the agent channel.
+ * Other tools of the service (`pc_status`) are always available.
  */
 export function wakeToolAvailability(tracker: Pick<PcStateTracker, "state" | "subscribe">): ToolAvailability {
   return {
-    unavailable(service) {
-      if (service !== WAKE_SERVICE) return null;
+    unavailable(service, tool) {
+      if (service !== WAKE_SERVICE || tool !== WAKE_TOOL) return null;
       return wakeToolVisible(tracker.state) ? null : WAKE_TOOL_TEXT.alreadyOn;
     },
     subscribe(listener) {

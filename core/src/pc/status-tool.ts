@@ -1,0 +1,132 @@
+/**
+ * The `pc_status` model tool (T68.1): answers "bilgisayar açık mı?" from what
+ * the Core already knows of the agent channel (pc-state.ts) — no network probe.
+ *
+ * It rides on the built-in `shadow-wake` service (pc/wake-tool.ts), not on
+ * `shadow-pc`: the `shadow-pc` tools are hidden while the PC is `off` / `dev`
+ * and their calls are cut off when the channel goes (T13.2), while this tool
+ * must be askable exactly then. `wakeToolAvailability` answers only for
+ * `pc_wake`, so `pc_status` is shown in every state. Level `read` (code-fixed
+ * in `wakeServiceDef`): no confirmation, allowed in read-only mode.
+ *
+ * What it can tell (docs/13 §2.1):
+ *
+ * | state        | summary for the model                                          |
+ * |--------------|----------------------------------------------------------------|
+ * | `full`       | on, agent connected (+ locked / fullscreen / game mode)        |
+ * | `no_session` | on, agent connected, nobody signed in (or no tray)             |
+ * | `dev`        | development mode: most likely on, agent not on this Core       |
+ * | `off`        | off or asleep — cannot tell which; or on without a running agent |
+ */
+import type { LocalTool } from "../mcp-gateway.js";
+import type { PcSnapshot, PcStateName, PcStateTracker } from "../pc-state.js";
+
+export const PC_STATUS_TOOL = "pc_status";
+
+/** What the tool reads of the connected agent (`AgentChannel.agent()`). */
+export interface PcAgentView {
+  version?: string;
+  /** Epoch ms of the welcome. */
+  connectedAt: number;
+}
+
+export interface PcStatusToolOptions {
+  snapshot: () => PcSnapshot;
+  /** The authenticated agent, or null. */
+  agent: () => PcAgentView | null;
+  /** Epoch ms the channel was last up (see `trackPcLastSeen`), or null if never since the Core started. */
+  lastSeen: () => number | null;
+  now?: () => number;
+}
+
+const connected = (s: PcStateName) => s === "full" || s === "no_session";
+
+/**
+ * Remembers when the agent channel was last up: the moment the state leaves
+ * `no_session` / `full` (for `dev` the switch, just before the channel closes). In memory only, like the PC state (a Core restart forgets it).
+ */
+export function trackPcLastSeen(
+  tracker: Pick<PcStateTracker, "state" | "subscribe">,
+  now: () => number = Date.now,
+): { get(): number | null; dispose(): void } {
+  let last: number | null = null;
+  let prev = tracker.state;
+  const dispose = tracker.subscribe((snap) => {
+    if (connected(prev) && !connected(snap.state)) last = now();
+    prev = snap.state;
+  });
+  return { get: () => last, dispose };
+}
+
+export const PC_STATUS_TEXT = {
+  description:
+    "Bilgisayarın (Windows PC) şu anki durumunu okur: açık mı, Shadow ajanı bağlı mı, son görülme zamanı, ajan sürümü, " +
+    "kilitli / tam ekran / oyun kipi / geliştirme kipi. 'Bilgisayar açık mı?', 'PC ne durumda?' için. Yan etkisi yok; " +
+    "ağ yoklaması yapmaz, yalnız çekirdeğin ajan kanalından bildiklerini söyler. Uyku ile kapalıyı ayırt edemez.",
+  on: "açık (Shadow ajanı bağlı)",
+  offOrAsleep:
+    "kapalı veya uykuda olabilir (ajan bağlı değil; açık ama ajan çalışmıyor da olabilir). " +
+    "Uykuda mı kapalı mı olduğu buradan ayırt edilemez.",
+  dev: "geliştirme kipinde (büyük olasılıkla açık; ajan geliştirme çekirdeğine geçiyor ya da geçti)",
+  tail: "Answer the user from this; do not claim more than it says (no network check was made).",
+} as const;
+
+/** "2026-12-10 14:03 (5 dakika önce)" in the Core's local time. */
+export function formatSeen(at: number, now: number): string {
+  const d = new Date(at);
+  const p = (n: number) => String(n).padStart(2, "0");
+  const abs = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  const min = Math.floor(Math.max(0, now - at) / 60_000);
+  const rel =
+    min < 1 ? "az önce" : min < 60 ? `${min} dakika önce` : min < 1440 ? `${Math.floor(min / 60)} saat önce` : `${Math.floor(min / 1440)} gün önce`;
+  return `${abs} (${rel})`;
+}
+
+const yesNo = (b: boolean) => (b ? "evet" : "hayır");
+
+/** The tool's answer for one moment. Never an error: "not connected" is an answer too. */
+export function pcStatusText(o: PcStatusToolOptions): string {
+  const now = (o.now ?? Date.now)();
+  const snap = o.snapshot();
+  const agent = connected(snap.state) ? o.agent() : null;
+  const lines: string[] = [];
+  if (connected(snap.state)) {
+    lines.push(`Bilgisayar: ${PC_STATUS_TEXT.on}.`);
+    lines.push(agent ? `Ajan kanalı: bağlı (bağlantı: ${formatSeen(agent.connectedAt, now)}).` : "Ajan kanalı: bağlı.");
+    if (agent?.version) lines.push(`Ajan sürümü: ${agent.version}.`);
+    if (snap.state === "no_session") {
+      lines.push("Oturum: açık değil (Windows'ta oturum açılmamış ya da tepsi uygulaması çalışmıyor).");
+    } else if (snap.pc) {
+      lines.push(`Kilitli: ${yesNo(snap.pc.locked)}. Tam ekran: ${yesNo(snap.pc.fullscreen)}. Oyun kipi: ${yesNo(snap.pc.gameMode)}.`);
+    }
+    lines.push("Geliştirme kipi: hayır.");
+  } else {
+    lines.push(`Bilgisayar: ${snap.state === "dev" ? PC_STATUS_TEXT.dev : PC_STATUS_TEXT.offOrAsleep}.`);
+    const seen = o.lastSeen();
+    // `enterDev()` comes before the service closes the channel (after its ack): for that short
+    // while the agent is still there, so say so instead of "not connected".
+    const leaving = snap.state === "dev" ? o.agent() : null;
+    lines.push(
+      leaving
+        ? `Ajan kanalı: bağlı, geliştirme kipine geçerken kapanmak üzere.${leaving.version ? ` Ajan sürümü: ${leaving.version}.` : ""}`
+        : seen === null
+        ? "Ajan kanalı: bağlı değil; çekirdek başladığından beri hiç bağlanmadı (son görülme bilinmiyor)."
+        : `Ajan kanalı: bağlı değil. Son görülme: ${formatSeen(seen, now)}.`,
+    );
+    lines.push(`Geliştirme kipi: ${yesNo(snap.state === "dev")}.`);
+  }
+  lines.push(PC_STATUS_TEXT.tail);
+  return lines.join("\n");
+}
+
+export function pcStatusTool(o: PcStatusToolOptions): LocalTool {
+  return {
+    name: PC_STATUS_TOOL,
+    description: PC_STATUS_TEXT.description,
+    shape: {},
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    async handler() {
+      return { text: pcStatusText(o), isError: false };
+    },
+  };
+}
