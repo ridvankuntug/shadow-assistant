@@ -169,3 +169,44 @@ test("level is code-fixed: pc_wake write, an unknown tool confirm; services.yaml
     (err: unknown) => err instanceof ServicesConfigError && err.problems.some((p) => p.includes("'shadow-wake'") && p.includes("reserved")),
   );
 });
+
+// T68.3: the handler itself checks the agent channel before asking wake-svc.
+function handlerSetup(agent: { connectedAt: number } | null) {
+  const tracker = new PcStateTracker();
+  const wake = new FakeWake();
+  const svc = wakeService({
+    wake,
+    state: () => tracker.state,
+    status: { snapshot: () => tracker.snapshot(), agent: () => agent, lastSeen: () => null },
+  });
+  const tool = svc.source.kind === "local" ? svc.source.tools.find((t) => t.name === WAKE_TOOL) : undefined;
+  assert.ok(tool);
+  return { tracker, wake, run: () => tool.handler({}) };
+}
+
+test("T68.3: agent connected (a call racing the change past the gate): 'zaten açık', wake-svc is not asked", async () => {
+  for (const report of [NO_SESSION, FULL]) {
+    const s = handlerSetup({ connectedAt: 1 });
+    s.tracker.report(report);
+    assert.deepEqual(await s.run(), { text: WAKE_TOOL_TEXT.agentConnected, isError: false });
+    assert.match(WAKE_TOOL_TEXT.agentConnected, /zaten açık \(Shadow ajanı bağlı\)/);
+    assert.deepEqual(s.wake.calls, []);
+  }
+});
+
+test("T68.3: dev with the agent still there (channel closing): 'zaten açık', nothing sent", async () => {
+  const s = handlerSetup({ connectedAt: 1 });
+  s.tracker.enterDev();
+  assert.deepEqual(await s.run(), { text: WAKE_TOOL_TEXT.agentConnected, isError: false });
+  assert.deepEqual(s.wake.calls, []);
+});
+
+test("T68.3: not connected (off, dev without the agent): sends as before", async () => {
+  const off = handlerSetup(null);
+  assert.deepEqual(await off.run(), wakeToolText({ result: "sent", waitS: 240 }));
+  assert.deepEqual(off.wake.calls, ["tool"]);
+  const dev = handlerSetup(null);
+  dev.tracker.enterDev();
+  assert.deepEqual(await dev.run(), wakeToolText({ result: "sent", waitS: 240 }));
+  assert.deepEqual(dev.wake.calls, ["tool"]);
+});

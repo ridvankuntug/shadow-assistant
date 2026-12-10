@@ -39,7 +39,8 @@ export interface PcStatusToolOptions {
   now?: () => number;
 }
 
-const connected = (s: PcStateName) => s === "full" || s === "no_session";
+/** Whether the state means the agent channel is up (`pc_wake` reads it too, T68.3). */
+export const pcConnected = (s: PcStateName) => s === "full" || s === "no_session";
 
 /**
  * Remembers when the agent channel was last up: the moment the state leaves
@@ -52,7 +53,7 @@ export function trackPcLastSeen(
   let last: number | null = null;
   let prev = tracker.state;
   const dispose = tracker.subscribe((snap) => {
-    if (connected(prev) && !connected(snap.state)) last = now();
+    if (pcConnected(prev) && !pcConnected(snap.state)) last = now();
     prev = snap.state;
   });
   return { get: () => last, dispose };
@@ -88,9 +89,9 @@ const yesNo = (b: boolean) => (b ? "evet" : "hayır");
 export function pcStatusText(o: PcStatusToolOptions): string {
   const now = (o.now ?? Date.now)();
   const snap = o.snapshot();
-  const agent = connected(snap.state) ? o.agent() : null;
+  const agent = pcConnected(snap.state) ? o.agent() : null;
   const lines: string[] = [];
-  if (connected(snap.state)) {
+  if (pcConnected(snap.state)) {
     lines.push(`Bilgisayar: ${PC_STATUS_TEXT.on}.`);
     lines.push(agent ? `Ajan kanalı: bağlı (bağlantı: ${formatSeen(agent.connectedAt, now)}).` : "Ajan kanalı: bağlı.");
     if (agent?.version) lines.push(`Ajan sürümü: ${agent.version}.`);

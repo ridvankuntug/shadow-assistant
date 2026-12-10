@@ -398,6 +398,7 @@ Locked, fullscreen and game mode are **not** states; they are `pc_state` inside
 | `pc_lock` | hidden | shown; answers "zaten kilitli" | shown | hidden |
 | Desktop tools (all other `shadow-pc` tools, `pc_find`) | hidden | hidden | shown (D8 rules for locked / fullscreen) | hidden |
 | `pc_status` (read-only, on `shadow-wake`; T68.1) | shown: "kapalı veya uykuda olabilir" + last seen | shown | shown (+ locked / fullscreen / game mode) | shown: development mode |
+| `pc_wake` (on `shadow-wake`; T65.1) | shown: offers waking | hidden | hidden | shown, not offered; with the agent still connected (channel closing) answers "zaten açık" without sending (T68.3) |
 | Tier-0 PC rule that still matches | "Bilgisayar kapalı." | desktop: "Bilgisayarda oturum açık değil."; power runs | runs | "Bilgisayar geliştirme kipinde." |
 | PC speech (whisper-svc / tts-svc through the agent), for every client | none | yes, if the T7 backend runs without a session | yes | none |
 | Phone speech | Android recognizer if T40.1 is done, else "sesli komut kullanılamıyor" (K5) | through the PC | through the PC | as `off` |

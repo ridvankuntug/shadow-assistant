@@ -27,12 +27,18 @@
  * The service also carries the read-only `pc_status` (T68.1, pc/status-tool.ts):
  * it too must work while the PC is `off`, and the table above is only for
  * `pc_wake` — `pc_status` is shown in every state.
+ *
+ * Before sending, the handler checks the agent channel (T68.3) as `pc_status`
+ * does: connected (`no_session` / `full`, a call racing the change) or `dev`
+ * with the agent still there (closing on the switch) means the PC is on, so it
+ * answers "zaten açık" and asks wake-svc nothing. In `dev` without the agent
+ * (or without `status` to read it) it cannot tell, so it sends as before.
  */
 import type { GatewaySource, LocalTool, ToolAvailability } from "../mcp-gateway.js";
 import type { PcStateName, PcStateTracker } from "../pc-state.js";
 import type { ServiceDef } from "../services.js";
 import { wakeMessage, type WakeResult } from "../wake.js";
-import { PC_STATUS_TOOL, pcStatusTool, type PcStatusToolOptions } from "./status-tool.js";
+import { PC_STATUS_TOOL, pcConnected, pcStatusTool, type PcStatusToolOptions } from "./status-tool.js";
 
 /** The reserved name of the wake tool service (services.ts RESERVED_SERVICE_NAMES). */
 export const WAKE_SERVICE = "shadow-wake";
@@ -67,6 +73,9 @@ export function wakeToolDescription(state: PcStateName): string {
 export const WAKE_TOOL_TEXT = {
   /** Refusal while the PC is on (the tool is hidden then; this is for a call that races the change). */
   alreadyOn: "Bilgisayar zaten açık; uyandırmaya gerek yok. Tell the user; do not retry.",
+  /** The handler's answer while the agent channel is up (T68.3): not an error, nothing was sent. */
+  agentConnected:
+    "Bilgisayar zaten açık (Shadow ajanı bağlı); uyandırma isteği gönderilmedi. Tell the user; do not retry.",
   tail: "Tell the user this; do not call the tool again for the same request and do not use another tool instead.",
 } as const;
 
@@ -88,6 +97,17 @@ export interface WakeToolOptions {
   status?: PcStatusToolOptions;
 }
 
+/**
+ * Whether the agent channel is up right now (T68.3), like `pc_status` reads it:
+ * a connected state, or `dev` while the agent is still there before the channel
+ * closes. Unsure (no `status`, or `dev` without the agent) is "no": send as before.
+ */
+function agentConnected(o: WakeToolOptions): boolean {
+  const state = o.state();
+  if (pcConnected(state)) return true;
+  return state === "dev" && o.status !== undefined && o.status.agent() !== null;
+}
+
 export function wakeTool(o: WakeToolOptions): LocalTool {
   return {
     name: WAKE_TOOL,
@@ -97,6 +117,7 @@ export function wakeTool(o: WakeToolOptions): LocalTool {
     shape: {},
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     async handler() {
+      if (agentConnected(o)) return { text: WAKE_TOOL_TEXT.agentConnected, isError: false };
       return wakeToolText(await o.wake.wake("tool"));
     },
   };
