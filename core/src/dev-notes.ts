@@ -360,7 +360,11 @@ export interface NoteWriteOptions {
   origin?: "dev";
 }
 
-export type DevNoteForward = (op: DevNoteOp) => void;
+/**
+ * Hands one op to the Pi. May return a promise that settles once the write is
+ * settled (forwarded or dropped; never rejects); `setStatusAll` waits for it.
+ */
+export type DevNoteForward = (op: DevNoteOp) => void | Promise<unknown>;
 
 export interface DevNotesOptions {
   /** `<SHADOW_DATA_DIR>/dev-notes`. */
@@ -420,6 +424,27 @@ export class DevNotes {
       if (r.changed) this.forward?.({ op: "status", file: "tools", key, status });
       return r.changed;
     });
+    return found;
+  }
+
+  /**
+   * `setStatus` for several notes (a `tool_changes` group, T27), one after the
+   * other. Role dev: waits for each forwarded op to settle before the next, so
+   * a large group never fills the write link's pending limit (dropped `busy`).
+   * Resolves whether any key was found. Never rejects.
+   */
+  async setStatusAll(keys: readonly string[], status: NoteStatus): Promise<boolean> {
+    let found = false;
+    for (const key of keys) {
+      let sent: void | Promise<unknown> = undefined;
+      await this.store.update((data) => {
+        const r = setNoteStatus(data.notes, toolNoteKey, key, status, this.now());
+        if (r.found) found = true;
+        if (r.changed) sent = this.forward?.({ op: "status", file: "tools", key, status });
+        return r.changed;
+      });
+      await Promise.resolve(sent).catch(() => undefined);
+    }
     return found;
   }
 

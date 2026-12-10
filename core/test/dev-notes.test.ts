@@ -188,6 +188,45 @@ test("T27: a list in which a rule classifies a tool closes its open new_tool not
   assert.equal(existsSync(join(devDir, DEV_NOTES_FILE)), false);
 });
 
+test("T27: setStatusAll waits for each forwarded status op (at most one pending), skips unchanged notes, reports found", async () => {
+  const dir = join(base, `d${++n}`);
+  const ops: DevNoteOp[] = [];
+  let pending = 0;
+  let maxPending = 0;
+  const notes = new DevNotes({
+    dir,
+    forward: (op) => {
+      ops.push(op);
+      pending++;
+      maxPending = Math.max(maxPending, pending);
+      return new Promise((res) => setTimeout(() => res(pending--), 2));
+    },
+  });
+  const names = Array.from({ length: 40 }, (_, i) => `t${i}`);
+  await notes.recordCatalog("ha", names.map((x) => entry(x)));
+  await notes.recordCatalog("ha", [...names, "extra"].map((x) => entry(x)));
+  ops.length = 0;
+  const keys = names.map((x) => toolNoteKey({ kind: "new_tool", service: "ha", tool: x }));
+  // These tools were classified: no new_tool notes; the tool_added note is the only one.
+  assert.equal(await notes.setStatusAll(keys, "fixed"), false);
+  const addedKey = toolNoteKey({ kind: "tool_added", service: "ha", tool: "extra" });
+  assert.equal(await notes.setStatusAll([addedKey, ...keys], "ignored"), true);
+  assert.equal(await notes.setStatusAll([addedKey], "ignored"), true, "already set: found, no op");
+  assert.deepEqual(ops, [{ op: "status", file: "tools", key: addedKey, status: "ignored" }]);
+
+  // Many changing notes: forwarded one at a time.
+  const bulk = new DevNotes({ dir: join(base, `d${++n}`), forward: (op) => { ops.push(op); pending++; maxPending = Math.max(maxPending, pending); return new Promise((res) => setTimeout(() => res(pending--), 1)); } });
+  await bulk.recordCatalog("ha", names.map((x) => entry(x, false, "confirm")));
+  // The catalog op of the list above is not waited for by recordCatalog: let it settle first.
+  while (pending > 0) await new Promise((res) => setTimeout(res, 2));
+  ops.length = 0;
+  maxPending = 0;
+  assert.equal(await bulk.setStatusAll(keys, "fixed"), true);
+  assert.equal(ops.length, 40);
+  assert.equal(maxPending, 1);
+  assert.ok((await bulk.read()).notes.every((x) => x.status === "fixed"));
+});
+
 test("T27: groupToolChanges: tool_added / tool_removed per service and local day; others untouched; status open > ignored > fixed", () => {
   const at = (d: string) => new Date(`${d}T12:00:00`).toISOString();
   const mk = (kind: "tool_added" | "tool_removed" | "new_tool", service: string, tool: string, day: string, status?: "ignored" | "fixed") => ({

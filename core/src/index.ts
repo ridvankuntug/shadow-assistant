@@ -316,7 +316,8 @@ export async function main(): Promise<void> {
   let devTab: DevelopmentTab | undefined = undefined;
   const devNotesDir = join(cfg.dataDir, "dev-notes");
   // Role dev: read from the mirror, changes forwarded to the Pi as `dev_note` (never written here).
-  const devNoteForward = devWrites ? (op: DevNoteOp) => void devWrites.forward("dev_note", op) : undefined;
+  // Returns the settle promise (never rejects) so a group status change can wait for each write (T27).
+  const devNoteForward = devWrites ? (op: DevNoteOp) => devWrites.forward("dev_note", op).catch(() => undefined) : undefined;
   const toolNotes = new DevNotes({ dir: devNotesDir, log: (m) => logger.warn(m), ...(devNoteForward ? { forward: devNoteForward } : {}) });
   const turnNotes = new TurnNotes({ dir: devNotesDir, log: (m) => logger.warn(m), ...(devNoteForward ? { forward: devNoteForward } : {}) });
   const recordTurnNote: Pick<TurnNotes, "record"> = {

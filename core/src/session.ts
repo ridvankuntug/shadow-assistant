@@ -2375,7 +2375,7 @@ export function memoryFrame(id: string, snap: MemorySnapshot): MemoryFrame {
 export interface DevelopmentSources {
   rules?: Pick<LearnedRuleStore, "list" | "activate" | "reject" | "remove">;
   /** `dev-notes/tools.json` (MCP gateway's tool lists). */
-  toolNotes?: Pick<DevNotes, "read" | "setStatus">;
+  toolNotes?: Pick<DevNotes, "read" | "setStatus" | "setStatusAll">;
   /** `dev-notes/turns.json` (T7.w.3). */
   turnNotes?: Pick<TurnNotes, "read" | "setStatus">;
   /** HA alert urgency suggestions (T7.w.11.10): `kind: "ha_urgency"` items with `accept` / `ignore`. */
@@ -2677,13 +2677,7 @@ export class DevelopmentTab {
       // A `tool_changes` item (T27): the status goes to each of its notes, as they are now.
       for (const g of groupToolChanges(notes).groups) {
         if (noteItemId("t", g.key) !== itemId) continue;
-        return {
-          set: async (s) => {
-            let found = false;
-            for (const n of g.notes) if (await src.setStatus(toolNoteKey(n), s)) found = true;
-            return found;
-          },
-        };
+        return { set: (s) => src.setStatusAll(g.notes.map(toolNoteKey), s) };
       }
     }
     if (itemId.startsWith("n-") && this.o.turnNotes) {
