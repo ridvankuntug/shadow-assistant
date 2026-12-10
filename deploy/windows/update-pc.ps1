@@ -32,9 +32,13 @@
          is installed.
       5. Sets the 8.3 ACL of the installation root, unpacks into releases\<version>\ (service,
          tray, scripts\), clears health.json, stops the service (it says goodbye to the Core),
-         points "current" at the new release and starts the service.
+         points "current" at the new release and starts the service. When starting it fails
+         (e.g. "access denied" while the antivirus still scans the new, unsigned executable), it
+         is tried again after 5, 10, 20, 40 and 60 s (6 attempts, at most 135 s of waiting);
+         only when every attempt fails does step 7 follow.
       6. Health check: within 60 s the service runs and health.json holds the new version and
-         started:true. The Pi need not be reachable.
+         started:true. The Pi need not be reachable. A service that started but fails the health
+         check is not started again: step 7 follows at once.
       7. On failure: the version goes into updater\failed (never tried again), "current" goes
          back, the service is started and must report the previous version; an event-log entry
          (Application, source ShadowAgent, warning 1101).
@@ -53,7 +57,7 @@
     Tests only: a folder laid out like the GitHub releases (pc-release-common.ps1).
 .PARAMETER Platform
     Tests only: replaces the service, event log, ACL and process calls (a hashtable of script
-    blocks; see $hooks below).
+    blocks; see $hooks below), including the wait between service start attempts (Sleep).
 .PARAMETER HealthTimeoutSeconds
     Tests only: instead of 60.
 
@@ -86,6 +90,12 @@ $KeepReleases = 3          # current + two previous (docs/13 6.4)
 $EventUpdated = 1100
 $EventRolledBack = 1101
 $EventFailed = 1102
+# Waits before attempts 2..6 to start the service on the new release (step 5). Right after an
+# update the antivirus may still be scanning the new, unsigned executable (observed: up to about
+# 50 s) and the service control manager then refuses the start ("access denied", event 7000);
+# a later attempt succeeds. 135 s in all, far below the task's 2 h execution time limit
+# (install-pc.ps1) together with the download and the 60 s health check.
+$StartRetryDelays = @(5, 10, 20, 40, 60)
 
 # ------------------------------------------------------------------ options
 
@@ -128,6 +138,7 @@ $hooks = @{
     ServiceStatus   = { $s = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue; if ($s) { [string]$s.Status } else { $null } }
     StopService     = { Stop-Service -Name $ServiceName; (Get-Service -Name $ServiceName).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)) }
     StartService    = { Start-Service -Name $ServiceName }
+    Sleep           = { param([int] $Seconds) Start-Sleep -Seconds $Seconds }
     WriteEvent      = { param([string] $Type, [int] $Id, [string] $Message) [Diagnostics.EventLog]::WriteEntry($ServiceName, $Message, [Diagnostics.EventLogEntryType]$Type, $Id) }
     TrayProcessesIn = { param([string[]] $Folders) Get-TrayProcessesIn $Folders }
     AclProblem      = { param([string] $Path, [object[]] $Grants) Get-AclMismatch (Get-Acl -LiteralPath $Path) $Grants }
@@ -372,9 +383,26 @@ function Stop-AgentService {
     if ($status -and $status -ne 'Stopped') { & $hooks.StopService }
 }
 
-function Start-AgentService {
-    try { & $hooks.StartService; return $true }
-    catch { Write-Log "starting the service failed: $($_.Exception.Message)"; return $false }
+# $RetryDelays: seconds to wait before each further attempt when starting fails (only a failing
+# start is tried again; whether the started service is healthy is Wait-Healthy's job). Any start
+# error counts, not only "access denied": the message is localised and an error that persists
+# only costs the waits before the usual rollback.
+function Start-AgentService([int[]] $RetryDelays = @()) {
+    $attempts = $RetryDelays.Count + 1
+    for ($i = 1; $i -le $attempts; $i++) {
+        try { & $hooks.StartService; return $true }
+        catch {
+            $why = $_.Exception.Message
+            if ($i -eq $attempts) {
+                $n = if ($attempts -gt 1) { " (attempt $i/$attempts)" } else { '' }
+                Write-Log "starting the service failed$n`: $why"
+                return $false
+            }
+            $wait = $RetryDelays[$i - 1]
+            Write-Log "starting the service failed (attempt $i/$attempts), retrying in $wait s: $why"
+            & $hooks.Sleep $wait
+        }
+    }
 }
 
 # ------------------------------------------------------------------ rollback and recovery
@@ -488,7 +516,9 @@ function Install-Release([string] $Zip, [string] $Version) {
 
 function Invoke-Updater {
     if (-not (& $hooks.IsElevated)) {
-        Write-Log 'run this from an elevated PowerShell (Run as administrator); the scheduled task runs it as SYSTEM'
+        # Not Write-Log: the log folder is Administrators and SYSTEM only, so an unelevated run
+        # would add a "log file not written: access denied" line to this message.
+        Write-Host 'update-pc: run this from an elevated PowerShell (Run as administrator); the scheduled task runs it as SYSTEM'
         Exit-Run 2
     }
     Initialize-StateFolder
@@ -592,7 +622,7 @@ function Invoke-Updater {
         Write-Log "switching current failed: $($_.Exception.Message)"
         Invoke-Rollback $target $curDir
     }
-    if (-not (Start-AgentService) -or -not (Wait-Healthy $target)) {
+    if (-not (Start-AgentService $StartRetryDelays) -or -not (Wait-Healthy $target)) {
         Invoke-Rollback $target $curDir
     }
     Remove-Item -LiteralPath $pendingFile -Force

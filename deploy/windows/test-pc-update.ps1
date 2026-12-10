@@ -261,7 +261,7 @@ function Get-CurrentName($M) {
 
 # The fake service and the rest of the platform. $global:PcTestSvc holds its state.
 function New-FakePlatform($M, [string[]] $FailVersions = @(), [hashtable] $TrayFolders = @{}) {
-    $global:PcTestSvc = @{ Status = 'Running'; Fail = $FailVersions; Events = New-Object Collections.Generic.List[string]; Stops = 0; Starts = 0; Machine = $M; Trays = $TrayFolders; Acl = New-Object Collections.Generic.List[string] }
+    $global:PcTestSvc = @{ Status = 'Running'; Fail = $FailVersions; Events = New-Object Collections.Generic.List[string]; Stops = 0; Starts = 0; Machine = $M; Trays = $TrayFolders; Acl = New-Object Collections.Generic.List[string]; Sleeps = New-Object Collections.Generic.List[int] }
     return @{
         IsElevated      = { $true }
         ServiceStatus   = { $global:PcTestSvc.Status }
@@ -273,6 +273,7 @@ function New-FakePlatform($M, [string[]] $FailVersions = @(), [hashtable] $TrayF
             if ($global:PcTestSvc.Fail -notcontains $name) { Write-Health $global:PcTestSvc.Machine $name }
         }
         WriteEvent      = { param($Type, $Id, $Message) $global:PcTestSvc.Events.Add("$Type $Id $Message") }
+        Sleep           = { param([int] $Seconds) $global:PcTestSvc.Sleeps.Add($Seconds) }
         TrayProcessesIn = { param([string[]] $Folders) foreach ($f in $Folders) { if ($global:PcTestSvc.Trays.ContainsKey((Split-Path -Leaf $f))) { $global:PcTestSvc.Trays[(Split-Path -Leaf $f)] } } }
         AclProblem      = { param($Path, $Grants) $null }
         SetFolderAcl    = { param($Path, $Grants) $global:PcTestSvc.Acl.Add("$Path|$(Format-AclGrants $Grants)") }
@@ -459,6 +460,8 @@ Test 'health check times out: rolled back, version in failed, event, previous re
         Assert ((Get-CurrentName $m) -eq '0.2.5') "current $(Get-CurrentName $m)"
         Assert (([IO.File]::ReadAllText((Join-Path $m.State 'failed'))).Trim() -eq '0.2.7') 'not in failed'
         Assert ($global:PcTestSvc.Status -eq 'Running' -and $global:PcTestSvc.Starts -eq 2) "service $($global:PcTestSvc.Status), starts $($global:PcTestSvc.Starts)"
+        # The service started and failed the health check: no further start attempt, no wait.
+        Assert ($global:PcTestSvc.Sleeps.Count -eq 0 -and $r.Out -notmatch 'retrying') "waited $($global:PcTestSvc.Sleeps -join ','): $($r.Out)"
         Assert ([IO.File]::ReadAllText($m.Health) -match '"0.2.5"') 'previous release not healthy'
         Assert (@($global:PcTestSvc.Events | Where-Object { $_ -like 'Warning 1101 *0.2.7*' }).Count -eq 1) ($global:PcTestSvc.Events -join '|')
         Assert (-not (Test-Path -LiteralPath (Join-Path $m.State 'pending'))) 'pending left'
@@ -468,6 +471,61 @@ Test 'health check times out: rolled back, version in failed, event, previous re
         # Never tried again.
         $r = Invoke-Updater $m 'Now' $p
         Assert ($r.Code -eq 0 -and $r.Out -match 'skipped: 0.2.7 failed before' -and $r.Out -match 'up to date') $r.Out
+    }
+    finally { Remove-TestDir $m.Dir }
+}
+
+# The fake start of the new release (current = 0.2.7) is refused $Times times, as Windows does
+# while the antivirus still scans a new executable; the previous release always starts.
+function Set-RefusedStarts($P, [int] $Times) {
+    $global:PcTestRefuse = $Times
+    $global:PcTestStart = $P.StartService
+    $P.StartService = {
+        if ((Get-CurrentName $global:PcTestSvc.Machine) -eq '0.2.7' -and $global:PcTestRefuse -gt 0) {
+            $global:PcTestRefuse--; $global:PcTestSvc.Starts++
+            throw 'Access is denied (test)'
+        }
+        & $global:PcTestStart
+    }
+}
+
+Test 'service start refused right after the switch: tried again with growing waits, the last attempt starts it' {
+    $m = New-Machine
+    try {
+        Publish-Release $m.Source '0.2.7'
+        Write-ReleaseList $m.Source @('0.2.7')
+        $p = New-FakePlatform $m
+        Set-RefusedStarts $p 5
+        $r = Invoke-Updater $m 'Now' $p
+        Assert ($r.Code -eq 0 -and $r.Out -match 'updated: the service runs 0\.2\.7') "exit $($r.Code): $($r.Out)"
+        Assert ((Get-CurrentName $m) -eq '0.2.7' -and $global:PcTestSvc.Starts -eq 6) "current $(Get-CurrentName $m), starts $($global:PcTestSvc.Starts)"
+        Assert (($global:PcTestSvc.Sleeps -join ',') -eq '5,10,20,40,60') "waits $($global:PcTestSvc.Sleeps -join ',')"
+        for ($i = 1; $i -le 5; $i++) {
+            Assert ($r.Out -match "starting the service failed \(attempt $i/6\), retrying in $($global:PcTestSvc.Sleeps[$i - 1]) s: Access is denied") "attempt $i not logged: $($r.Out)"
+        }
+        Assert ((Get-Content -LiteralPath (Join-Path $m.Data 'logs\updater.log') -Raw) -match 'attempt 5/6\), retrying in 60 s') 'attempts not in updater.log'
+        Assert (-not (Test-Path -LiteralPath (Join-Path $m.State 'failed'))) 'recorded as failed'
+        Assert (-not (Test-Path -LiteralPath (Join-Path $m.State 'pending'))) 'pending left'
+        Assert (@($global:PcTestSvc.Events | Where-Object { $_ -like 'Information 1100 *' }).Count -eq 1) ($global:PcTestSvc.Events -join '|')
+    }
+    finally { Remove-TestDir $m.Dir }
+}
+
+Test 'service start refused on every attempt: rolled back after the last, version in failed' {
+    $m = New-Machine
+    try {
+        Publish-Release $m.Source '0.2.7'
+        Write-ReleaseList $m.Source @('0.2.7')
+        $p = New-FakePlatform $m
+        Set-RefusedStarts $p 6
+        $r = Invoke-Updater $m 'Now' $p
+        Assert ($r.Code -eq 1 -and $r.Out -match 'starting the service failed \(attempt 6/6\): Access is denied' -and $r.Out -match 'rolled back') "exit $($r.Code): $($r.Out)"
+        Assert (($global:PcTestSvc.Sleeps -join ',') -eq '5,10,20,40,60') "waits $($global:PcTestSvc.Sleeps -join ',')"
+        # 6 refused starts of 0.2.7, then one start (not retried) of 0.2.5.
+        Assert ((Get-CurrentName $m) -eq '0.2.5' -and $global:PcTestSvc.Starts -eq 7 -and $global:PcTestSvc.Status -eq 'Running') "current $(Get-CurrentName $m), starts $($global:PcTestSvc.Starts), service $($global:PcTestSvc.Status)"
+        Assert (([IO.File]::ReadAllText((Join-Path $m.State 'failed'))).Trim() -eq '0.2.7') 'not in failed'
+        Assert (@($global:PcTestSvc.Events | Where-Object { $_ -like 'Warning 1101 *0.2.7*' }).Count -eq 1) ($global:PcTestSvc.Events -join '|')
+        Assert (-not (Test-Path -LiteralPath (Join-Path $m.State 'pending'))) 'pending left'
     }
     finally { Remove-TestDir $m.Dir }
 }
@@ -834,7 +892,8 @@ Test 'wrong use: no mode, two modes, test options without SHADOW_UPDATE_TEST, no
         $p = New-FakePlatform $m
         $p.IsElevated = { $false }
         $r = Invoke-Updater $m 'Now' $p
-        Assert ($r.Code -eq 2 -and $r.Out -match 'elevated') $r.Out
+        Assert ($r.Code -eq 2 -and $r.Out -match 'elevated' -and $r.Out -notmatch 'log file not written') $r.Out
+        Assert (-not (Test-Path -LiteralPath (Join-Path $m.Data 'logs\updater.log'))) 'not elevated: written to the log'
     }
     finally { Remove-TestDir $m.Dir }
 }

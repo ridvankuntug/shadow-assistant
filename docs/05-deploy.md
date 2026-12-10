@@ -2190,9 +2190,16 @@ Both must answer `Verified OK` and `shadow-pc-<X.Y>.<n>.zip: OK`.
 `pc-v<X.Y>.<n>` of the installed `X.Y`, after verifying `SHA256SUMS.sig` with
 `%ProgramData%\ShadowAssistant\updater\pc-release.pub` (Administrators and
 SYSTEM only; never taken from a package) and the package's SHA-256. It switches
-`current`, waits up to 60 s for the service to write
+`current` and starts the service. When Windows refuses that start (seen right
+after an update: "access denied", System log event 7000, while the antivirus
+still scans the new, unsigned executable), it tries again after 5, 10, 20, 40
+and 60 s (6 attempts, at most 135 s of waiting; each logged as `starting the
+service failed (attempt n/6), retrying in X s`). Once the service has started,
+the updater waits up to 60 s for it to write
 `%ProgramData%\ShadowAssistant\agent\health.json` with the new version, and
-rolls back otherwise (the version goes into `updater\failed`, event 1101).
+rolls back otherwise (the version goes into `updater\failed`, event 1101). A
+start refused on all 6 attempts is rolled back the same way; a service that
+starts but fails the health check is not started again.
 Modes, full behaviour and exit codes: `Get-Help .\update-pc.ps1 -Full`. Log:
 `%ProgramData%\ShadowAssistant\logs\updater.log`. The scheduled task and the
 first install come from `install-pc.ps1` (below).
