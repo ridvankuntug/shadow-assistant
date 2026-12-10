@@ -860,10 +860,12 @@ in the frame (a change of them alone sends nothing).
 Clients treat an unknown `state` as `off` and ignore unknown fields; clients
 that do not know the frame ignore it (protocol stays 1). Without the feature
 (an older Core, or the agent channel not configured) a client shows no PC band.
-The wake offer next to "Bilgisayar kapalı" (T22.2): the Android app shows a
-**Bilgisayarı uyandır** button in the band for `off` only (not for `dev`) and
-runs its own wake flow, which ends when the state becomes `full` or
-`no_session` (docs/13 §2.4, docs/03 `wakePc` / `setPcState`).
+The wake offer next to "Bilgisayar kapalı" (T22.2, T65.2): the UI shows a
+**Bilgisayarı uyandır** button in the band for `off` only (not for `dev`) on
+every client whose Core lists feature `pc_wake`; it sends `pc_wake` to the Core
+(*Waking the PC* below), and the band follows the `pc` frames until the state
+becomes `full` or `no_session` (docs/13 §2.4). The Android app no longer runs a
+native wake flow (T65.2).
 
 ## Waking the PC
 
