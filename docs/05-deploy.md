@@ -455,6 +455,30 @@ Without the scripts, the same remote can be defined in plain rclone:
 Python 3.10+ file using only the standard library: nothing to install besides
 `python3` (and `curl` for the checks).
 
+> **Current setup (T65, v0.2): the phone no longer calls wake-svc.** Clients
+> and the assistant ask the **Core** (the `pc_wake` tool and the client wake
+> request, authenticated by the device token); the Core calls wake-svc on
+> loopback (`CORE_WAKE_URL=http://127.0.0.1:8704` in `core.env`). wake-svc
+> therefore listens on `127.0.0.1` only (`WAKE_BIND=127.0.0.1`) and sends the
+> magic packet from the LAN address (`WAKE_SOURCE_ADDR=<box-lan-ip>`; without
+> it the packet would leave from loopback and never reach the PC). There is no
+> ufw rule for 8704 and no `tailscale serve` entry on 8443; the phone has no
+> wake address or wake token any more. The LAN/tailnet steps below (step 7,
+> "HTTPS addresses through Tailscale", "Home addresses") describe the older
+> direct setup and are kept for reference. To move an existing box over:
+>
+> ```sh
+> sudo cp -p /etc/shadow-assistant/wake-svc.env{,.bak}; sudo cp -p /etc/shadow-assistant/core.env{,.bak}
+> # wake-svc.env: WAKE_BIND=127.0.0.1 and WAKE_SOURCE_ADDR=<box-lan-ip>
+> # core.env:     CORE_WAKE_URL=http://127.0.0.1:8704
+> sudo tailscale serve --https=8443 off
+> sudo ufw delete allow from <lan-cidr> to any port 8704 proto tcp   # the rule as it was added
+> sudo systemctl restart wake-svc shadow-core
+> ```
+>
+> Undo: restore the two `.bak` files, add the ufw rule and the 8443 `serve`
+> entry again, restart both services.
+
 Rules that do not change:
 
 - It listens on the box's **LAN address only**. It is **never** added to the
@@ -558,7 +582,8 @@ the home LAN range.
    `status=243/CREDENTIALS`. The unit keeps retrying every 15 s; fix the
    cause, then `sudo systemctl restart wake-svc`.
 
-7. **[USER ACTION]** If a firewall is active on the box, open the port
+7. **[USER ACTION]** (Older direct setup only; skip with the T65 loopback
+   setup above.) If a firewall is active on the box, open the port
    (default `8704/tcp`) for the LAN and the tailnet only, e.g. with ufw:
 
    ```sh
@@ -592,6 +617,9 @@ with the PC shut down (docs/12, D3). Optional: `systemd-analyze security
 wake-svc` rates the unit's sandbox.
 
 ### HTTPS addresses through Tailscale (recommended; required by the Android app)
+
+Since T65 only the Core entry (443) is needed; the wake-svc entry on 8443 is
+not used any more (see "Current setup" at the top of this section).
 
 Away from home the Android app talks to the Core over `wss://` and to
 wake-svc over `https://`; it has no built-in address (android/README.md,

@@ -750,6 +750,9 @@ merged; not decided, a user decision:
   wake-svc). Saves the 8443 entry only; the phone still needs the wake token,
   `WakeAddress` accepts no path today, and the home address stays separate
   (different port on the LAN). Little gain.
+- **Implemented (T65, 2026-12):** option C. The Core calls wake-svc on
+  loopback; the phone has no wake address or token; the 8443 `serve` entry
+  and the LAN port were closed (docs/05 section 5, "Current setup").
 - *C. Wake through the Core* (a client frame or `POST` on the Core,
   authenticated by the device token; the Core asks wake-svc on loopback or
   sends the magic packet itself). One address pair and one secret; fits T22.2

@@ -70,7 +70,7 @@ see "Deploy" below):
 | `WAKE_BIND` | yes | The box's LAN IPv4 address to listen on, e.g. `192.0.2.10`. `0.0.0.0`, `::`, empty, host names and IPv6 are refused. |
 | `WAKE_BROADCASTS` | yes | Comma list of IPv4 broadcast addresses, e.g. `192.0.2.255` (the LAN's subnet-directed broadcast); `255.255.255.255` may be added. At most 8. |
 | `WAKE_PORT` | no (`8704`) | TCP port to listen on (1–65535). |
-| `WAKE_SOURCE_ADDR` | no (= `WAKE_BIND`) | Address the UDP socket is bound to (the LAN interface's own address). |
+| `WAKE_SOURCE_ADDR` | no (= `WAKE_BIND`) | Address the UDP socket is bound to (the LAN interface's own address). **Required when `WAKE_BIND=127.0.0.1`** (the T65 setup where only the Core on the same box calls wake-svc), or the packet leaves from loopback. |
 | `WAKE_TOKEN_FILE` | no | Path of the token file. If unset, `$CREDENTIALS_DIRECTORY/wake-token` is used (systemd `LoadCredential=wake-token:<file>`). |
 
 The token is read **only from a file**; a `WAKE_TOKEN` variable is refused
