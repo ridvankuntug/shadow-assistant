@@ -379,27 +379,22 @@ function Select-PcRelease([string[]] $Versions, [string] $Series, [int] $Current
 
 # ---------------------------------------------------------------- the updater's scheduled task
 
-# The arguments of powershell.exe for the updater's scheduled task (install-pc.ps1 registers
-# it). Not the bare current\scripts\update-pc.ps1: a run killed between removing and creating
-# the "current" junction leaves no "current", and the next run must still reach an updater to
-# roll that run back (its pending file). So: current's updater, else the one in the newest
-# release folder (each was verified with the release). -EncodedCommand: no quoting rules
-# between the task, powershell.exe and paths with spaces. $UpdaterArguments are fixed text
-# from the caller (never user input).
-function Get-PcUpdaterTaskArguments([string] $InstallRoot, [string] $UpdaterArguments = '-Scheduled') {
-    $root = [IO.Path]::GetFullPath($InstallRoot).TrimEnd('\').Replace("'", "''")
-    $script = @"
-`$root = '$root'
-`$u = Join-Path `$root 'current\scripts\update-pc.ps1'
-if (-not (Test-Path -LiteralPath `$u -PathType Leaf)) {
-    `$u = Get-ChildItem -LiteralPath (Join-Path `$root 'releases') -Directory -ErrorAction SilentlyContinue |
-        Where-Object { `$_.Name -match '^\d+\.\d+(\.\d+)?$' -and -not (`$_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and (Test-Path -LiteralPath (Join-Path `$_.FullName 'scripts\update-pc.ps1') -PathType Leaf) } |
-        Sort-Object { [version]`$_.Name } -Descending | Select-Object -First 1 | ForEach-Object { Join-Path `$_.FullName 'scripts\update-pc.ps1' }
+# The updater's scheduled task runs update-launcher.ps1 (deploy\windows\, the one source of its
+# text) from the installation root; install-pc.ps1 copies it there from the repository (the same
+# trust root as pc-release.pub) and registers the task. The launcher picks current's updater,
+# else the newest release's (see the file). A plain -File: no base64 -EncodedCommand (antivirus
+# products flag encoded PowerShell in SYSTEM tasks; T12.7), and the command line can be read.
+$PcUpdateLauncherName = 'update-launcher.ps1'
+
+# Administrators and SYSTEM may change the launcher; users may read it (it holds no secret).
+function Get-PcUpdateLauncherGrants {
+    return @((New-AclGrant $AdminsSid FullControl), (New-AclGrant $SystemSid FullControl), (New-AclGrant $UsersSid ReadAndExecute))
 }
-if (-not `$u) { Write-Output 'update-pc: no updater found under $root'; exit 3 }
-& `$u $UpdaterArguments
-exit `$LASTEXITCODE
-"@
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
-    return "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded"
+
+# The arguments of powershell.exe for the updater's scheduled task (install-pc.ps1 registers
+# it): the launcher in $InstallRoot, quoted (the root has spaces: C:\Program Files\...).
+function Get-PcUpdaterTaskArguments([string] $InstallRoot) {
+    $launcher = Join-Path ([IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')) $PcUpdateLauncherName
+    if ($launcher.Contains('"')) { throw "The installation root must not contain a double quote: $InstallRoot" }
+    return "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$launcher`""
 }

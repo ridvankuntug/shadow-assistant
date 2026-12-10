@@ -2223,9 +2223,14 @@ one release), downloads and verifies it with the updater's own code, then:
 runs the package's `scripts\install-agent.ps1` (service and tray, absolute
 paths), copies the package's `scripts\` into `releases\<version>\scripts\`,
 writes the public key to `%ProgramData%\ShadowAssistant\updater\pc-release.pub`
-(Administrators and SYSTEM only), registers the task
+(Administrators and SYSTEM only), copies the repository's
+`deploy/windows/update-launcher.ps1` to
+`%ProgramFiles%\ShadowAssistant\update-launcher.ps1` (Administrators and
+SYSTEM write, users read; ACL and content checked), registers the task
 `\ShadowAssistant\Shadow Assistant PC update` (SYSTEM, daily at 04:00 plus up
-to an hour, and 10 minutes after start-up) and runs the package's
+to an hour, and 10 minutes after start-up; it runs `powershell.exe -File` on
+that launcher, which starts `current`'s `update-pc.ps1 -Scheduled`, else the
+newest release's) and runs the package's
 `scripts\install-core-task.ps1 -Force -RepoRoot <this clone>` (the tray's
 sign-in task). It holds the updater's lock while it runs and stops if an
 interrupted update left `updater\pending`. An existing
@@ -2292,6 +2297,13 @@ A release that failed its health check is listed in
 it, delete its line (or the file) from an elevated editor:
 `notepad "$env:ProgramData\ShadowAssistant\updater\failed"`. A new `X.Y`
 series is never installed by the updater: run `install-pc.ps1 -Version X.Y`.
+
+**Re-register the updater task** (e.g. one registered before T12.7 with an
+`-EncodedCommand`, or one an antivirus removed): from an elevated PowerShell,
+`.\install-pc.ps1 -Version <installed X.Y.Z> -NoCoreTask` (the installed
+version is the folder `current` points to:
+`(Get-Item "$env:ProgramFiles\ShadowAssistant\current").Target`).
+It keeps the installed files, rewrites the launcher and replaces the task.
 
 **Remove:** `uninstall-agent.ps1` also removes the updater task (section
 "Remove" above). The folder `%ProgramData%\ShadowAssistant\updater\` (key,

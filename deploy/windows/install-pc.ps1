@@ -40,9 +40,14 @@
          needs; install-agent.ps1 copies only the service and the tray).
       8. Write the public key to updater\pc-release.pub (Administrators and SYSTEM only), where
          the updater reads it.
-      9. Register the scheduled task "\ShadowAssistant\Shadow Assistant PC update": SYSTEM,
-         daily and 10 minutes after start-up, powershell.exe with the command line of
-         Get-PcUpdaterTaskArguments (current's updater, else the newest release's).
+      9. Copy deploy\windows\update-launcher.ps1 (next to this script, not from the package) to
+         <install root>\update-launcher.ps1, set its ACL (Administrators and SYSTEM full, users
+         read) and check its ACL and content; a link there is refused. Then register the
+         scheduled task "\ShadowAssistant\Shadow Assistant PC update" (replacing one there,
+         also an older one with an -EncodedCommand): SYSTEM, daily and 10 minutes after
+         start-up, powershell.exe -File <install root>\update-launcher.ps1 (current's updater,
+         else the newest release's). Re-running this with -Version <installed X.Y.Z>
+         -NoCoreTask re-registers the task and rewrites the launcher.
      10. Run the package's scripts\install-core-task.ps1 -Force with -RepoRoot <this repository>
          and -TrayPath <install root>\current\ShadowTray.exe (the tray's sign-in task, for the
          account running this script). Not with -NoCoreTask.
@@ -308,8 +313,9 @@ $keyBytes = [IO.File]::ReadAllBytes($PublicKey)
 # ------------------------------------------------------------------ the updater's task
 
 # The task object (not registered here). Its command line is Get-PcUpdaterTaskArguments: the
-# updater of "current", else of the newest release folder, so a run killed half-way through
-# switching "current" still reaches an updater that finishes it.
+# launcher in the install root (update-launcher.ps1), which runs the updater of "current", else
+# of the newest release folder, so a run killed half-way through switching "current" still
+# reaches an updater that finishes it.
 function New-UpdaterTask {
     $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $action = New-ScheduledTaskAction -Execute $exe -Argument (Get-PcUpdaterTaskArguments $InstallRoot) -WorkingDirectory $env:SystemRoot
@@ -479,10 +485,26 @@ try {
         & $hooks.SetFileAcl $installedKey $adminOnly
     }
 
-    # -------------------------------------------------------------- 9. updater task
+    # -------------------------------------------------------------- 9. launcher, updater task
+    # The launcher comes from this repository, like the public key: packages published before it
+    # existed have none, and the task must not depend on what a package brings. The updater
+    # does not rewrite it (only this script does), so a SYSTEM run never changes what the task
+    # starts next time.
+    $launcherSource = Join-Path $PSScriptRoot $PcUpdateLauncherName
+    $launcher = Join-Path $InstallRoot $PcUpdateLauncherName
+    if (-not (Test-Path -LiteralPath $launcherSource -PathType Leaf)) { throw "$launcherSource is missing; the updater task is not registered." }
+    $launcherBytes = [IO.File]::ReadAllBytes($launcherSource)
+    if ($PSCmdlet.ShouldProcess($launcher, "Write the updater task's launcher from $launcherSource (Administrators and SYSTEM write, users read)")) {
+        if (Test-ReparsePoint $launcher) { throw "$launcher is a link; refusing (remove it after checking it). The updater task is not registered." }
+        Write-FileAtomic $launcher $launcherBytes
+        & $hooks.SetFileAcl $launcher (Get-PcUpdateLauncherGrants)
+        if ((Get-PcFileSha256 $launcher) -ne (Get-PcFileSha256 $launcherSource)) {
+            throw "$launcher does not hold what was written; the updater task is not registered."
+        }
+    }
     $task = New-UpdaterTask
     Write-Output "Updater task : $UpdaterTaskPath$UpdaterTaskName (SYSTEM, daily 04:00 + up to 1 h, and 10 min after start-up)"
-    if ($PSCmdlet.ShouldProcess("$UpdaterTaskPath$UpdaterTaskName", 'Register scheduled task (SYSTEM, update-pc.ps1 -Scheduled)')) {
+    if ($PSCmdlet.ShouldProcess("$UpdaterTaskPath$UpdaterTaskName", 'Register scheduled task (SYSTEM, update-launcher.ps1 -> update-pc.ps1 -Scheduled)')) {
         & $hooks.RegisterTask $UpdaterTaskName $UpdaterTaskPath $task
         Write-Output "Registered $UpdaterTaskPath$UpdaterTaskName."
     }

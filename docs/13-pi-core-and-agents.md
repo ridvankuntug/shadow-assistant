@@ -1088,9 +1088,16 @@ differs from or adds to the "First install" item above:
   and `install-core-task.ps1`, installs the key under `updater\` and registers
   the updater task. A missing or unusable key stops it before any download.
 - The updater task (SYSTEM, daily and 10 min after start-up) runs
-  `powershell.exe -EncodedCommand` (`Get-PcUpdaterTaskArguments`): the updater
-  of `current`, else of the newest release folder, so a run killed while
-  `current` is being switched still reaches an updater.
+  `powershell.exe -File <install root>\update-launcher.ps1`
+  (`Get-PcUpdaterTaskArguments`; T12.7: no `-EncodedCommand`, which antivirus
+  products flag): the updater of `current`, else of the newest release folder,
+  so a run killed while `current` is being switched still reaches an updater.
+  `install-pc.ps1` copies the launcher from the repository
+  (`deploy/windows/update-launcher.ps1`, the one source of its text; not in
+  the package), sets its ACL (Administrators and SYSTEM write, users read) and
+  checks ACL and content. The updater never rewrites it: a SYSTEM run does not
+  change what the task starts; a changed launcher is installed by running
+  `install-pc.ps1` again.
 - It holds the updater's lock and refuses while `updater\pending` exists.
   `uninstall-agent.ps1` removes the updater task.
 - It writes the owner and ACL of the data root and `updater\` whole before

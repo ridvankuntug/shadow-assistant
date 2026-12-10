@@ -15,7 +15,8 @@
       - removes the PC updater's scheduled task "\ShadowAssistant\Shadow Assistant PC update"
         (install-pc.ps1).
     Only when asked:
-      -RemoveFiles  the "current" junction and releases\ under Program Files\ShadowAssistant,
+      -RemoveFiles  the "current" junction, releases\ and the updater task's launcher
+                    update-launcher.ps1 (install-pc.ps1) under Program Files\ShadowAssistant,
                     the installed tray included: exit the tray first (a running exe cannot
                     be deleted) and point its sign-in task elsewhere or remove it
                     (uninstall-core-task.ps1). The folder itself is kept while anything else
@@ -100,6 +101,10 @@ if ($RemoveFiles) {
     if ((Test-Path -LiteralPath $current) -and $PSCmdlet.ShouldProcess($current, 'Remove junction')) { Remove-Junction $current }
     if ((Test-Path -LiteralPath $releases) -and $PSCmdlet.ShouldProcess($releases, 'Remove releases')) {
         Remove-Item -LiteralPath $releases -Recurse -Force
+    }
+    $launcher = Join-Path $InstallRoot 'update-launcher.ps1'
+    if ((Test-Path -LiteralPath $launcher) -and $PSCmdlet.ShouldProcess($launcher, 'Remove the updater task''s launcher')) {
+        Remove-Item -LiteralPath $launcher -Force
     }
     if ((Test-Path -LiteralPath $InstallRoot) -and -not (Get-ChildItem -LiteralPath $InstallRoot -Force) -and
         $PSCmdlet.ShouldProcess($InstallRoot, 'Remove empty folder')) {

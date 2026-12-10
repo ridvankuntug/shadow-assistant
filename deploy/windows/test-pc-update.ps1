@@ -777,30 +777,33 @@ function Invoke-Launcher([string] $Exe, [string] $Arguments) {
     return $text
 }
 
-Test 'task launcher: current''s updater, else the newest release''s (no "current" after a killed switch)' {
+Test 'task launcher: current''s updater, else the newest release''s (no "current" after a killed switch), -Scheduled, no encoded command' {
     $m = New-Machine '0.2.5'
     try {
-        foreach ($v in @('0.2.5', '0.2.7')) {
+        # Stub updaters that name themselves: the real one would run against the real roots
+        # with -Scheduled. That update-pc.ps1 takes -Scheduled is checked on the real file.
+        Assert ((Get-Command (Join-Path $PSScriptRoot 'update-pc.ps1')).Parameters.ContainsKey('Scheduled')) 'update-pc.ps1 has no -Scheduled'
+        foreach ($v in @('0.2.5', '0.2.7', '0.2.10')) {
             $sd = Join-Path $m.Releases "$v\scripts"
             New-Item -ItemType Directory -Path $sd -Force | Out-Null
-            foreach ($s in @('agent-common.ps1', 'pc-release-common.ps1', 'update-pc.ps1')) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $s) -Destination $sd }
+            [IO.File]::WriteAllText((Join-Path $sd 'update-pc.ps1'), "Write-Output `"ran-$v `$args`"`nexit 7`n")
         }
-        # A marker in 0.2.7's copy shows which updater ran.
-        Add-Content -LiteralPath (Join-Path $m.Releases '0.2.7\scripts\update-pc.ps1') -Value '# launcher-test'
-        [IO.File]::WriteAllText((Join-Path $m.Releases '0.2.7\scripts\agent-common.ps1'), ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'agent-common.ps1')) + "`nWrite-Host 'from-0.2.7'`n"))
-        $extra = "-Check -InstallRoot '$($m.Install)' -DataRoot '$($m.Data)' -Source '$($m.Source)'"
-        $launch = Get-PcUpdaterTaskArguments $m.Install $extra
-        Assert ($launch.StartsWith('-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ')) $launch
+        # A link named like a newer release is never followed.
+        New-Item -ItemType Junction -Path (Join-Path $m.Releases '0.2.99') -Target (Join-Path $m.Releases '0.2.7') | Out-Null
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'update-launcher.ps1') -Destination $m.Install
+        $launch = Get-PcUpdaterTaskArguments $m.Install
+        Assert ($launch -ceq "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$(Join-Path $m.Install 'update-launcher.ps1')`"") $launch
+        Assert ($launch -notmatch 'Encoded') $launch
         $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
         $out = Invoke-Launcher $ps $launch
-        # Not elevated: the updater itself answers (exit 2), so it was found and run.
-        Assert ($LASTEXITCODE -eq 2 -and $out -match 'elevated' -and $out -notmatch 'from-0.2.7') "with current: $LASTEXITCODE $out"
+        Assert ($LASTEXITCODE -eq 7 -and $out -match 'ran-0\.2\.5 -Scheduled') "with current: $LASTEXITCODE $out"
         [IO.Directory]::Delete($m.Current, $false)
         $out = Invoke-Launcher $ps $launch
-        Assert ($LASTEXITCODE -eq 2 -and $out -match 'from-0.2.7') "without current: $LASTEXITCODE $out"
-        Remove-Item -LiteralPath (Join-Path $m.Releases '0.2.5\scripts'), (Join-Path $m.Releases '0.2.7\scripts') -Recurse -Force
+        Assert ($LASTEXITCODE -eq 7 -and $out -match 'ran-0\.2\.10 -Scheduled') "without current: $LASTEXITCODE $out"
+        [IO.Directory]::Delete((Join-Path $m.Releases '0.2.99'), $false)
+        foreach ($v in @('0.2.5', '0.2.7', '0.2.10')) { Remove-Item -LiteralPath (Join-Path $m.Releases "$v\scripts") -Recurse -Force }
         $out = Invoke-Launcher $ps $launch
-        Assert ($LASTEXITCODE -eq 3) "no updater: $LASTEXITCODE $out"
+        Assert ($LASTEXITCODE -eq 3 -and $out -match 'no updater found') "no updater: $LASTEXITCODE $out"
     }
     finally { Remove-TestDir $m.Dir }
 }
@@ -1024,6 +1027,10 @@ Test 'install-pc: newest pc-v<X.Y>.<n>, verified, install-agent with absolute pa
         Assert ($global:PcInstall.TaskName -eq '\ShadowAssistant\Shadow Assistant PC update') $global:PcInstall.TaskName
         Assert ($t.Actions[0].Execute -like '*\System32\WindowsPowerShell\v1.0\powershell.exe') $t.Actions[0].Execute
         Assert ($t.Actions[0].Arguments -ceq (Get-PcUpdaterTaskArguments $m.Install)) 'task arguments are not Get-PcUpdaterTaskArguments'
+        Assert ($t.Actions[0].Arguments -notmatch 'Encoded') $t.Actions[0].Arguments
+        $launcher = Join-Path $m.Install 'update-launcher.ps1'
+        Assert ((Get-PcFileSha256 $launcher) -eq (Get-PcFileSha256 (Join-Path $PSScriptRoot 'update-launcher.ps1'))) 'launcher not the repository''s'
+        Assert ($global:PcInstall.Acl -contains "$launcher|$(Format-AclGrants (Get-PcUpdateLauncherGrants))") "launcher ACL: $($global:PcInstall.Acl -join '; ')"
         Assert ($t.Principal.UserId -eq 'SYSTEM' -and [string]$t.Principal.RunLevel -eq 'Highest') "principal $($t.Principal.UserId) $($t.Principal.RunLevel)"
         $kinds = @($t.Triggers | ForEach-Object { $_.CimClass.CimClassName })
         Assert (($kinds -contains 'MSFT_TaskDailyTrigger') -and ($kinds -contains 'MSFT_TaskBootTrigger') -and $kinds.Count -eq 2) "triggers $($kinds -join ',')"
@@ -1036,6 +1043,12 @@ Test 'install-pc: newest pc-v<X.Y>.<n>, verified, install-agent with absolute pa
         $r = Invoke-InstallPc $m $p @{ Version = '0.2.5'; NoCoreTask = $true }
         Assert ($null -eq $r.Error -and $global:PcInstall.Agent.PublishDir -like '*\shadow-pc-0.2.5\service') "exact version: $($r.Error) $($global:PcInstall.Agent.PublishDir)"
         Assert (($global:PcInstall.Calls -join ',') -eq 'private-dir,agent,task') "-NoCoreTask: $($global:PcInstall.Calls -join ',')"
+        # Re-running rewrites a changed launcher (e.g. one left by hand) and registers the task again.
+        [IO.File]::WriteAllText($launcher, 'changed')
+        $global:PcInstall.Calls.Clear()
+        $r = Invoke-InstallPc $m $p @{ Version = '0.2.5'; NoCoreTask = $true }
+        Assert ($null -eq $r.Error -and ($global:PcInstall.Calls -join ',') -eq 'private-dir,agent,task') "re-run: $($r.Error) $($global:PcInstall.Calls -join ',')"
+        Assert ((Get-PcFileSha256 $launcher) -eq (Get-PcFileSha256 (Join-Path $PSScriptRoot 'update-launcher.ps1'))) 'launcher not rewritten'
     }
     finally { Remove-TestDir $m.Dir }
 }
