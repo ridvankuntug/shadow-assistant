@@ -68,7 +68,10 @@ const fragment = /* glsl */ `
 
   void main() {
     vec2 p = (vUv * 2.0 - 1.0) * uZoom;
-    float r = length(p);
+    // Hexagon instead of circle: distance to a pointy-top hexagon (apothem
+    // metric), scaled so the hexagon's mean radius matches the old circle.
+    vec2 q = abs(p);
+    float r = max(q.x, 0.5 * q.x + 0.8660254 * q.y) / 0.93;
     float a = atan(p.y, p.x);
     // Turbulence sampled on the unit circle stays continuous across the seam.
     vec2 ring = vec2(cos(a), sin(a));
