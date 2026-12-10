@@ -5,10 +5,10 @@ using System.Drawing.Imaging;
 namespace ShadowTray;
 
 /// <summary>
-/// Coloured "R1 reactor" icons (nested hexagons) drawn at start-up (no icon
-/// files in the repo); each colour also with a dark pause mark on a solid
-/// centre plate for game mode (whisper-svc paused), and each of those also
-/// with a notification dot (unread notifications; docs/08 "Tray").
+/// Coloured "V1" icons (bold hexagon outline around a solid hexagon core)
+/// drawn at start-up (no icon files in the repo); each colour also with a dark
+/// pause mark on an enlarged core for game mode (whisper-svc paused), and each
+/// of those also with a notification dot (unread notifications; docs/08 "Tray").
 /// </summary>
 public sealed class TrayIcons : IDisposable
 {
@@ -29,15 +29,13 @@ public sealed class TrayIcons : IDisposable
 
     public Icon this[TrayColour colour, bool gameMode = false, bool notificationDot = false] => _icons[(colour, gameMode, notificationDot)];
 
-    // R1 "reactor" mark, designed on a 32-unit view box (centre 16,16) and
-    // scaled to the icon size: three hexagon outlines (outer edge, thin middle
-    // line, inner core) and a small filled hexagon in the centre, all in the
-    // state colour, pointy end up. Radii and stroke widths are view-box units.
+    // V1 mark, designed on a 32-unit view box (centre 16,16) and scaled to the
+    // icon size: a bold hexagon outline and a solid hexagon core, both fully
+    // opaque in the state colour, pointy end up. Radii and stroke widths are
+    // view-box units (radius = centre to vertex).
     private const float ViewBox = 32f;
-    private const float OuterRadius = 13.6f, OuterStroke = 2.2f;
-    private const float MiddleRadius = 9.6f, MiddleStroke = 0.75f, MiddleOpacity = 0.75f;
-    private const float InnerRadius = 5.6f, InnerStroke = 1.9f;
-    private const float CoreRadius = 1.7f;
+    private const float OuterRadius = 13.4f, OuterStroke = 3.0f;
+    private const float CoreRadius = 6.4f;
     private static readonly float Sin60 = (float)Math.Sin(Math.PI / 3);
 
     /// <summary>Vertices of a hexagon with a vertex at the top: angle a = 0, 60, …, 300 degrees, point (cx + r·sin a, cy − r·cos a).</summary>
@@ -52,16 +50,15 @@ public sealed class TrayIcons : IDisposable
         return points;
     }
 
-    /// <summary>Stroke width in whole pixels, at least one (at 16 px the middle line would otherwise be ~0.4 px and blur away).</summary>
-    internal static int StrokePx(float viewBoxWidth, float scale) => Math.Max(1, (int)Math.Round(viewBoxWidth * scale));
+    /// <summary>Outer stroke width in whole pixels, at least two so the edge stays bold at 16 px (3.0 units × 0.5 = 1.5 px).</summary>
+    internal static int StrokePx(float viewBoxWidth, float scale) => Math.Max(2, (int)Math.Round(viewBoxWidth * scale, MidpointRounding.AwayFromZero));
 
     /// <summary>
     /// Snaps a hexagon's half-width (centre to its vertical sides) so that a
     /// stroke of <paramref name="strokePx"/> whole pixels covers whole pixel
     /// columns: odd widths centre on a pixel (x.5), even widths on a pixel edge.
     /// The icon centre is size/2, a pixel edge for the even sizes Windows uses.
-    /// Without this a 1 px side straddles two columns and smears into a 2 px
-    /// half-tone, which at 16 px merges the three rings into one blur.
+    /// Without this a side straddles two columns and smears into half-tones.
     /// </summary>
     internal static float SnapHalfWidth(float halfWidth, int strokePx)
     {
@@ -70,17 +67,22 @@ public sealed class TrayIcons : IDisposable
     }
 
     /// <summary>
-    /// Radii (centre to vertex, pixels) of the outer, middle and inner rings
-    /// for an icon scaled by <paramref name="k"/>: the design radii, with the
-    /// vertical sides pixel-snapped and pushed apart so at least one clear
-    /// pixel column stays between neighbouring rings.
+    /// Geometry in pixels for an icon scaled by <paramref name="k"/>:
+    /// the outer outline's radius (centre to vertex) and the half-widths of the
+    /// solid core and of the slightly larger game-mode core. Every vertical
+    /// side lies on a pixel edge, and at least one clear pixel column stays
+    /// between the outline and the core.
     /// </summary>
-    internal static (float Outer, float Middle, float Inner) RingRadii(float k, int outerPx, int middlePx, int innerPx)
+    internal static (float OuterRadius, int CoreHalfWidth, int GameCoreHalfWidth) Geometry(float k, int outerPx)
     {
-        var inner = SnapHalfWidth(InnerRadius * Sin60 * k, innerPx);
-        var middle = Math.Max(SnapHalfWidth(MiddleRadius * Sin60 * k, middlePx), inner + (innerPx + middlePx) / 2f + 1);
-        var outer = Math.Max(SnapHalfWidth(OuterRadius * Sin60 * k, outerPx), middle + (middlePx + outerPx) / 2f + 1);
-        return (outer / Sin60, middle / Sin60, inner / Sin60);
+        var outer = SnapHalfWidth(OuterRadius * Sin60 * k, outerPx);
+        // Widest core that still leaves one clear column inside the outline
+        // (outer - outerPx/2 is a whole number: see SnapHalfWidth).
+        var maxCore = Math.Max(1, (int)(outer - outerPx / 2f) - 1);
+        var core = Math.Clamp((int)MathF.Round(CoreRadius * Sin60 * k, MidpointRounding.AwayFromZero), 1, maxCore);
+        // Game mode: up to two columns wider each side, so the dark pause bars
+        // keep a visible rim of state colour around them on a dark taskbar.
+        return (outer / Sin60, core, Math.Min(core + 2, maxCore));
     }
 
     private static void StrokeHexagon(Graphics g, Color colour, float c, float r, int widthPx)
@@ -90,7 +92,7 @@ public sealed class TrayIcons : IDisposable
     }
 
     // Kept under its old name so the constructor stays unchanged; it now draws
-    // the R1 reactor rather than a filled circle.
+    // the V1 hexagon rather than a filled circle.
     private static Icon Circle(int size, Color fill, bool pauseMark, bool dot)
     {
         using var bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
@@ -103,36 +105,31 @@ public sealed class TrayIcons : IDisposable
             g.Clear(Color.Transparent);
             var k = size / ViewBox;
             var c = size / 2f;
-            int outerPx = StrokePx(OuterStroke, k), middlePx = StrokePx(MiddleStroke, k), innerPx = StrokePx(InnerStroke, k);
-            var (outerR, middleR, innerR) = RingRadii(k, outerPx, middlePx, innerPx);
+            var outerPx = StrokePx(OuterStroke, k);
+            var (outerR, coreHalf, gameCoreHalf) = Geometry(k, outerPx);
             StrokeHexagon(g, fill, c, outerR, outerPx);
             using var brush = new SolidBrush(fill);
+            var coreR = (pauseMark ? gameCoreHalf : coreHalf) / Sin60;
+            g.FillPolygon(brush, Hexagon(c, c, coreR));
             if (pauseMark)
             {
-                // Game mode: the inner core gives way to a solid plate in the
-                // state colour (out to the middle ring) with the two dark
-                // "paused" bars on it, as on the old filled circle. Dark bars
-                // straight on the hollow reactor would vanish on a dark
-                // taskbar; the plate keeps them visible on any taskbar and
-                // makes the paused icon clearly different from the normal one.
-                g.FillPolygon(brush, Hexagon(c, c, middleR + middlePx / 2f / Sin60));
+                // Game mode: two dark "paused" bars on the (slightly larger)
+                // solid core. The core keeps them visible on a dark taskbar.
                 using var bars = new SolidBrush(Color.FromArgb(220, 20, 20, 20));
                 // Whole-pixel bars, centred on the (pixel-edge) centre: the gap
-                // and height are even so both bars start on a pixel edge
-                // (16 px: 2 px bars, 2 px gap, 6 px tall).
+                // is even so both bars start on a pixel edge (16 px: 2 px bars,
+                // 2 px gap). Their half-height is the core's half-height at
+                // the bars' outer columns (slanted top/bottom edges), rounded
+                // to the nearest pixel: at 16 px that lets the outer corners
+                // overshoot the edge by ~0.1 px, inside its anti-aliased edge
+                // pixel, and keeps the bars 6 px tall instead of 4 (rounding
+                // down). 20/24/32 px round down anyway.
                 var w = Math.Max(2, (int)Math.Round(size * 0.1f));
                 var gap = 2 * Math.Max(1, (int)Math.Round(size * 0.05f));
-                var h = 2 * (int)Math.Round(size * 0.2f);
-                var top = c - h / 2f;
-                g.FillRectangle(bars, c - gap / 2f - w, top, w, h);
-                g.FillRectangle(bars, c + gap / 2f, top, w, h);
-            }
-            else
-            {
-                StrokeHexagon(g, Color.FromArgb((int)Math.Round(255 * MiddleOpacity), fill), c, middleR, middlePx);
-                StrokeHexagon(g, fill, c, innerR, innerPx);
-                // At least ~2x2 px so the centre light does not vanish at 16 px.
-                g.FillPolygon(brush, Hexagon(c, c, Math.Max(CoreRadius * k, 1.25f)));
+                var reach = gap / 2f + w;
+                var halfH = Math.Max(1, (int)MathF.Round(coreR - reach / MathF.Sqrt(3), MidpointRounding.AwayFromZero));
+                g.FillRectangle(bars, c - reach, c - halfH, w, 2 * halfH);
+                g.FillRectangle(bars, c + gap / 2f, c - halfH, w, 2 * halfH);
             }
             if (dot)
             {
