@@ -9,6 +9,17 @@ and the notification producers ([`09-notification-producers.md`](09-notification
 Examples use generic names; nothing here or in the implementation may hold
 hosts, addresses, tokens or account names.
 
+> **v0.2 (T13/T14/T23, vault plan T24.2):** the Core no longer runs on the PC. It runs
+> on the always-on Linux box (docs/13). On the PC only the Windows service `ShadowAgent`
+> and the tray `ShadowTray` remain; the service dials the Core over the **agent
+> channel** `/agent` (docs/13 §1, frames §5.2) and passes desktop requests to the tray
+> over a local pipe. The sections "Core without a session" and "Transport and
+> authentication" below (loopback `/pc`, token file in the user profile) describe the
+> v0.1 design and are kept for history; the action catalogue (D2), the permission list
+> (D3), the request flow (D4, with `/agent` in place of `/pc`) and target resolution
+> (D5–D8) still apply. PC tools are hidden while the PC is off (T13.2); `pc_status`
+> (T68.1) and `pc_wake` (T65) stay visible.
+
 ## Problem
 
 Shadow controls the home through Home Assistant but cannot touch the PC it runs
@@ -101,6 +112,8 @@ and tier 0 needs the same matcher).
 
 #### Core without a session (user decision 2026-11-13, vault plan T21.4)
 
+*v0.1 design; superseded in v0.2 by the Core on the Linux box and the agent channel (see the note at the top).*
+
 The Core will later run as a scheduled task that starts **without a user
 sign-in** (no automatic sign-in). Consequences, all part of this design:
 
@@ -123,6 +136,8 @@ Today the tray still starts the Core; the design below works the same in both
 set-ups, because the connection goes from `pc-svc` to the Core.
 
 #### Transport and authentication: `pc-svc` dials the Core
+
+*v0.1 design; in v0.2 the service dials `/agent` on the Core (docs/13 §1), not a loopback `/pc`.*
 
 - The Core opens a second WebSocket endpoint **`/pc`** on its existing port,
   separate from the client endpoint `/ws`, so the client protocol of docs/02
