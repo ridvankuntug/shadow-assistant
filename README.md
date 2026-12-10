@@ -7,6 +7,13 @@ Claude Agent SDK) and to Home Assistant (via MCP), a single **UI** that runs
 both in the browser and inside an Android WebView, and small local speech
 services for Turkish speech-to-text and text-to-speech.
 
+Where things run (v0.2): the Core runs on an always-on Linux box (e.g. a
+Raspberry Pi) and serves the UI; on the Windows PC only a small service
+(`ShadowAgent`) and a tray app (`ShadowTray`) run, and the service dials the
+Core over the agent channel. Waking the PC goes through the Core to
+`wake-svc` on the same box. See [docs/13](docs/13-pi-core-and-agents.md) and
+[docs/05](docs/05-deploy.md).
+
 > Status: early skeleton. Components are being built milestone by milestone
 > (see [docs/](docs/)).
 
@@ -19,6 +26,9 @@ services for Turkish speech-to-text and text-to-speech.
 | `services/whisper-svc/` | Python, faster-whisper | Turkish speech-to-text |
 | `services/tts-svc/` | Piper | Text-to-speech |
 | `android/` | Kotlin + WebView | Thin Android shell around the UI |
+| `services/wake-svc/` | Python (standard library) | Wake-on-LAN for the PC, called by the Core on the Linux box |
+| `deploy/windows/` | .NET (service + tray), PowerShell | PC agent `ShadowAgent`, tray `ShadowTray`, installer and updater |
+| `deploy/linux/` | systemd, shell | Core install and updates on the Linux box, backups |
 
 ## Repository layout
 
