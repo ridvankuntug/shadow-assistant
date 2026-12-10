@@ -11,6 +11,16 @@ Examples use placeholders (`<pc-mac>`, `<lan-broadcast>`, `<wake-host>`,
 `<wake-port>`); nothing here or in the implementation may hold real hosts,
 addresses, MACs, tokens or account names.
 
+> **v0.2 (vault plan T24.1):** the Core runs on the always-on Linux box (docs/13), not on
+> the PC, so D4 (a Core on the PC before sign-in) and the questions tied to it — Q4
+> (Claude login before sign-in), Q6 (running from OneDrive), Q7 (password for the
+> sign-in-less task) — no longer apply. Waking goes through the Core since T65: the phone
+> and the assistant ask the Core, which calls wake-svc on loopback; the phone has no
+> wake address or token, and D2's native wake button and the direct LAN/Tailscale wake
+> addresses are history (docs/05 section 5, "Current setup"). D3 (Home Assistant
+> wake failures) is moot: waking no longer goes through Home Assistant. D1 (wake-svc),
+> D5, D6 and the tests still describe the service itself.
+
 ## Problem
 
 1. When the PC is off, the phone shows "Çekirdeğe ulaşılamıyor" and nothing
@@ -301,6 +311,8 @@ been off, which sender (HA or wake-svc), woke yes/no. Candidates per pattern:
 
 ### D4. T21.4: the Core runs before sign-in
 
+*Superseded in v0.2: the Core runs on the Linux box (see the note at the top).*
+
 #### Two tasks instead of one
 
 | Task | Trigger | Runs as | Action |
@@ -560,10 +572,10 @@ user decides.
 | Q1 | The box's LAN address goes into the public repo's NSC (like the PC's address already does). OK, or HTTPS through Tailscale instead (then at home the phone needs Tailscale on too)? | ~~Cleartext LAN address in the NSC, same as the Core.~~ **Changed 2026-11-16 (user decision):** HTTPS through Tailscale for both the Core and wake-svc (`tailscale serve` on the box); no LAN address in the NSC or anywhere in the repository; the phone keeps Tailscale on at home too. See the progress log. |
 | Q2 | wake-svc as a systemd unit or a Docker container (host network)? | systemd unit (`DynamicUser`). |
 | Q3 | Connect the always-on box by cable? (Both it and the HA box send from Wi-Fi today.) | Yes, if D3 points at Wi-Fi; otherwise optional. |
-| Q4 | If Claude login fails before sign-in: long-lived `setup-token` in `.env`, or model-less until sign-in? | Decide after the test; lean: model-less (no new long-lived secret). |
+| Q4 | If Claude login fails before sign-in: long-lived `setup-token` in `.env`, or model-less until sign-in? | Decide after the test; lean: model-less (no new long-lived secret). *No longer applies (v0.2: Core on the Linux box).* |
 | Q5 | Should the phone tell "PC on but Core down" apart from "PC off" (needs a second probe)? | No, single timeout message. |
-| Q6 | Keep running the Core from the OneDrive folder, or deploy a local copy? | Keep, with "Always keep on this device"; move only if the boot test fails. |
-| Q7 | If the account has no usable password (passwordless Microsoft account): set one, or stay with sign-in start? | Set a password (or a local account) for the task. |
+| Q6 | Keep running the Core from the OneDrive folder, or deploy a local copy? | Keep, with "Always keep on this device"; move only if the boot test fails. *No longer applies (v0.2: Core on the Linux box).* |
+| Q7 | If the account has no usable password (passwordless Microsoft account): set one, or stay with sign-in start? | Set a password (or a local account) for the task. *No longer applies (v0.2: Core on the Linux box).* |
 | Q8 | Fast Startup off (helps WoL and the startup trigger)? | Off. |
 | Q9 | Waking timeout on the phone | 4 min, adjusted after measuring a cold boot. |
 
