@@ -187,7 +187,7 @@ must not be able to lower a level). The **row** is the permission-list key
 | Tool | Parameters | Level | Row (action · target) | Notes |
 |---|---|---|---|---|
 | `pc_find` | `query` (≤ 64 chars), `kind?` (`app`\|`game`\|`site`) | read | none | Candidates (names only, ≤ 5) for asking back; never creates rows. |
-| `pc_status` | – | read | none | Locked / fullscreen / game mode, for the model's answer. |
+| `pc_status` | – | read | none | Is the PC on (agent connected) or off/asleep, last seen, agent version, locked / fullscreen / game mode. Lives in `shadow-wake` (T68.1), not `shadow-pc`: it stays visible while the PC is off. |
 | `pc_open_app` | `app` (name) | write | `open_app · app:<id>` | Through `ShellLauncher` (`shell:AppsFolder\<id>`). |
 | `pc_close_app` | `app` | write | `close_app · app:<id>` | Graceful `WM_CLOSE` to the app's top-level windows; Win32 apps with a known exe only. |
 | `pc_force_close_app` | `app` | **confirm** | `force_close_app · app:<id>` | Terminates the app's processes. Separate row from `close_app`. |
