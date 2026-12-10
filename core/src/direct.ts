@@ -15,6 +15,10 @@
  * HassLightSet with `brightness`. Sensor rules read the live context and
  * summarise it with a template.
  *
+ * A switch call with `domain: [light]` that HA answers "not found" is made
+ * once more with `domain: [switch]` (T70, switch-retry.ts; same rule as the
+ * model path), through `call` again without a provenance hint.
+ *
  * Learned rules (T7.w.2) run through the same code; their plan carries a
  * `targetFilter` (safety layer 3, docs/08), and so do static turn-on / off
  * rules (only lights and `device_class: outlet` switches, T7.w.10 / T7.w.12,
@@ -46,6 +50,7 @@ import {
 } from "./live-context.js";
 import { aliasVariants } from "./turkish.js";
 import type { DirectToolResult } from "./mcp-direct.js";
+import { isNotFoundError, withSwitchRetry } from "./switch-retry.js";
 
 export type DenyReason = "read_only" | "declined" | "timeout" | "cancelled" | "builtin";
 
@@ -85,6 +90,8 @@ export interface DirectOptions {
   fallbackOnError: boolean;
   /** Confirmed names (docs/14 Decision 6); absent = HA names only, no sweep. */
   names?: DirectNames;
+  /** Told before the light → switch retry of `tool` (T70), for the log; never gets the arguments. */
+  onSwitchRetry?: (tool: string) => void;
 }
 
 export async function runDirectPlan(plan: DirectPlan, call: GatedCall, opts: DirectOptions): Promise<DirectOutcome> {
@@ -138,11 +145,21 @@ export async function runDirectPlan(plan: DirectPlan, call: GatedCall, opts: Dir
 
   // The target is the entity the user's spoken name resolved to (provenance rule 1), or the
   // one the user confirmed for these words earlier (rule 2).
-  const act = await call(plan.tool, directCallArgs(plan, res), { provenance: res.nameId !== undefined ? "mapping" : "user" });
+  // Light → switch retry (T70, switch-retry.ts): the retry carries no provenance hint, so the write
+  // gate checks the switch target in full (a non-outlet switch asks, docs/14 Decision 14) — tier 0
+  // resolved a light, not that switch.
+  const { result: act, switched } = await withSwitchRetry(
+    plan.tool,
+    directCallArgs(plan, res),
+    (args, retry) => call(plan.tool, args, retry ? undefined : { provenance: res.nameId !== undefined ? "mapping" : "user" }),
+    (r) => r.status === "ok" && r.result.isError && r.result.protocolError !== true && isNotFoundError(r.result.text),
+    () => opts.onSwitchRetry?.(plan.tool),
+  );
   if (act.status === "denied") return denied(act.reason);
   if (act.status === "unavailable") return { kind: "reply", text: m.unavailable, status: "error" };
   if (act.result.isError) return failOr("tool_error", m.failed);
-  if (res.nameId !== undefined) void opts.names?.recordUse(res.nameId);
+  // A confirmed name counts a use only when its own target was switched.
+  if (res.nameId !== undefined && !switched) void opts.names?.recordUse(res.nameId);
   const vars: Record<string, string> = { ad: res.label };
   if (plan.brightness !== undefined) vars.seviye = String(plan.brightness);
   return { kind: "reply", text: fillTemplate(plan.reply, vars), status: "done" };

@@ -71,6 +71,11 @@ export class RepeatGuard {
     this.pending.set(toolUseId, argumentClass(tool, input));
   }
 
+  /** Drops a noted call whose result will not be its own (a later gate pass for the same id, T70). */
+  forget(toolUseId: string): void {
+    this.pending.delete(toolUseId);
+  }
+
   /**
    * Feeds back the result of a call. Only an `isError` result of a noted call
    * counts, once per `toolUseId`. Returns whether this result blocked its

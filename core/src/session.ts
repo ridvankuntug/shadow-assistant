@@ -24,6 +24,7 @@ import {
 import type { DeviceRegistry } from "./device-registry.js";
 import type { PcPermissionStore } from "./pc/permissions.js";
 import { wakeMessage, type WakeResult } from "./wake.js";
+import { RETRY_DOMAIN } from "./switch-retry.js";
 import { runDirectPlan, type DenyReason, type DirectOutcome, type GatedCall, type TargetProvenanceHint } from "./direct.js";
 import { checkTurn, extractPattern, type LearnPolicy, type ObservedCall } from "./learn/extract.js";
 import type { LearnedRuleRecord, LearnedRuleStore } from "./learn/store.js";
@@ -1176,6 +1177,8 @@ export class Session {
       outcome = await runDirectPlan(plan, call, {
         fallbackOnError: decision.fallbackOnError === true,
         ...(this.deps.names ? { names: this.deps.names } : {}),
+        onSwitchRetry: (tool) =>
+          this.deps.logger.info(`[shadow-core] direct ${plan.service}/${tool} domain light not found; retrying once with domain ${RETRY_DOMAIN}`),
       });
     }
     if (turn.abort.signal.aborted) outcome = { kind: "cancelled" };
@@ -1899,6 +1902,12 @@ export class Session {
     };
     const gate = async (toolName: string, input: Record<string, unknown>, opts: GateCallOptions): Promise<PermissionDecision> => {
       this.countToolCall(turn, toolName);
+      // A second gate pass for the same tool use id (the light → switch retry, T70) replaces the first
+      // one's decision: its allow, pending repeat-guard entry and "Evet, hep bu" offer must not apply to
+      // the result the retry returns.
+      turn.allowedUseIds.delete(opts.toolUseID);
+      turn.repeats.forget(opts.toolUseID);
+      turn.remembers?.delete(opts.toolUseID);
       // Order: tier service, then the repeated-error stop (before `authorize`, so a blocked call never opens a card).
       let r = services && !this.inTierServices(toolName, services)
         ? this.denyOutsideTier(turn, toolName, input)

@@ -28,6 +28,7 @@ import type { CatalogEntry, DevNotes, TurnCommand, TurnNotes } from "./dev-notes
 import { DirectUnavailableError, untilAborted, type RemoteMcpClient } from "./mcp-direct.js";
 import type { PermissionCallback, ToolCallOrigin } from "./model-provider.js";
 import { LIVE_CONTEXT_TOOL } from "./router-config.js";
+import { isNotFoundError, RETRY_DOMAIN, switchRetryArgs, withSwitchRetry } from "./switch-retry.js";
 
 /** One tool as the gateway offers it. */
 export interface GatewayTool {
@@ -192,6 +193,14 @@ export const GATEWAY_MESSAGES = {
   failed: (t: string) => `The tool '${t}' failed.`,
   rejected: (t: string) => `The service did not accept the call to '${t}' (unknown tool or invalid arguments).`,
 } as const;
+
+/**
+ * Results that carry the remote service's own tool-level "not found" error
+ * (set in `forward`, read by the light → switch retry in `call`). A marker on
+ * the result object rather than a text check, so a gate denial or a Core
+ * message can never look like HA's "not found".
+ */
+const remoteNotFound = new WeakSet<GatewayToolResult>();
 
 export const DEFAULT_LIST_TTL_MS = 60_000;
 export const DEFAULT_WARM_RETRY_MS = 30_000;
@@ -531,8 +540,50 @@ export class McpGateway {
   /**
    * One model tool call: known tool → gate → forward. Never throws; every
    * failure is a tool result with `isError: true`.
+   *
+   * Light → switch retry (T70, `switch-retry.ts`): an on/off intent with
+   * `domain` exactly `light` that HA answered "not found" is made once more
+   * with `domain: ["switch"]`, as a whole new pass (same tool use id) through
+   * `callOnce` — so through the gate again with the switch arguments: a
+   * switch may need a confirmation the light did not (docs/14 Decision 14),
+   * and a confirmed light call does not approve it. The retry gets what is
+   * left of the caller's time limit.
    */
   async call(
+    service: string,
+    tool: string,
+    args: Record<string, unknown>,
+    turnGate: GatewayGate,
+    ctx: { signal: AbortSignal; toolUseID?: string; timeoutMs?: number },
+  ): Promise<GatewayToolResult> {
+    if (!switchRetryArgs(tool, args ?? {})) return this.callOnce(service, tool, args, turnGate, ctx);
+    // Both passes belong to the turn running now: bound once, so a late "not found" never lets the
+    // retry run under a turn that started meanwhile (it is refused once this turn is over).
+    const bound = bindGate(turnGate);
+    if (!bound) return text(GATEWAY_MESSAGES.noTurn, true);
+    const pinned: GatewayGate = Object.assign((name: string, input: Record<string, unknown>, o: Parameters<PermissionCallback>[2]) => bound.gate(name, input, o), {
+      bindTurn: () => (bound.isCurrent() ? bound : undefined),
+    });
+    const deadline = ctx.timeoutMs !== undefined ? this.now() + ctx.timeoutMs : undefined;
+    // One id for both passes: the SDK pairs its one result with it.
+    const toolUseID = ctx.toolUseID ?? `gw-${randomUUID()}`;
+    const { result } = await withSwitchRetry(
+      tool,
+      args,
+      (a, retry) =>
+        this.callOnce(service, tool, a, pinned, {
+          signal: ctx.signal,
+          toolUseID,
+          ...(deadline !== undefined ? { timeoutMs: retry ? Math.max(0, deadline - this.now()) : (ctx.timeoutMs as number) } : {}),
+        }),
+      (r) => remoteNotFound.has(r),
+      () => this.o.log?.("info", `[shadow-core] gateway: ${service}/${tool} domain light not found; retrying once with domain ${RETRY_DOMAIN}`),
+    );
+    return result;
+  }
+
+  /** `call` without the light → switch retry. */
+  private async callOnce(
     service: string,
     tool: string,
     args: Record<string, unknown>,
@@ -545,15 +596,7 @@ export class McpGateway {
     // 0) Bind the call to the turn running now, before any wait: a list refresh
     //    below must not let a late call of an ended turn run under the next
     //    turn's gate, nor a call made between turns attach to the next one.
-    const bound: BoundGate | undefined = turnGate.bindTurn
-      ? turnGate.bindTurn()
-      : {
-          gate: turnGate,
-          isCurrent: () => true,
-          ...(turnGate.turnId !== undefined ? { turnId: turnGate.turnId } : {}),
-          ...(turnGate.turnCommand !== undefined ? { turnCommand: turnGate.turnCommand } : {}),
-          ...(turnGate.origin ? { origin: turnGate.origin } : {}),
-        };
+    const bound = bindGate(turnGate);
     if (!bound) return text(GATEWAY_MESSAGES.noTurn, true);
     const { gate } = bound;
     const toolUseID = ctx.toolUseID ?? `gw-${randomUUID()}`;
@@ -724,7 +767,9 @@ export class McpGateway {
       }
       // A tool-level error (HA: "Error calling tool: …", e.g. an unknown entity) helps the
       // model correct itself, so it is kept, minus anything that could name the service.
-      return text(r.isError ? redactEndpoints(r.text, remote.secrets) : r.text, r.isError);
+      const out = text(r.isError ? redactEndpoints(r.text, remote.secrets) : r.text, r.isError);
+      if (r.isError && isNotFoundError(r.text)) remoteNotFound.add(out);
+      return out;
     } catch (err) {
       if (signal.aborted) return text(GATEWAY_MESSAGES.cancelled, true);
       // Details (which may name the host) go to the Core log only.
@@ -758,6 +803,19 @@ export class McpGateway {
     }
     return text(GATEWAY_MESSAGES.unknownTool(tool), true);
   }
+}
+
+/** The turn a call belongs to (`GatewayGate.bindTurn`); a per-turn gate is always current. */
+function bindGate(turnGate: GatewayGate): BoundGate | undefined {
+  return turnGate.bindTurn
+    ? turnGate.bindTurn()
+    : {
+        gate: turnGate,
+        isCurrent: () => true,
+        ...(turnGate.turnId !== undefined ? { turnId: turnGate.turnId } : {}),
+        ...(turnGate.turnCommand !== undefined ? { turnCommand: turnGate.turnCommand } : {}),
+        ...(turnGate.origin ? { origin: turnGate.origin } : {}),
+      };
 }
 
 function zodSummary(err: z.ZodError): string {

@@ -257,6 +257,37 @@ not to answer these records and to answer the request after them. That way
 | permission denied in read-only mode, confirmation declined or timed out | Always `read_only` / `declined`; never handed to a model, so the model cannot retry the action. |
 | turn cancelled | `assistant_done` with empty text. |
 
+**Light → switch retry (T70).** A relay that drives a lamp (e.g. a Sonoff) is
+often in HA's `switch` domain, so "yatak odası ışığını kapat" reached HA as
+`intent__HassTurnOff {name, domain: [light]}` and came back "not found". When
+`intent__HassTurnOn` / `intent__HassTurnOff` is called with `domain` exactly
+`light` (string or one-element list) and HA answers with a tool error that
+`classifyToolError` puts in `not_found` *and* that is one of HA's
+target-matching failures (`MatchFailedError`, `no_valid_targets`, "no entity
+…", "Entity … not found", "unknown entity"; not "Service … not found", "No
+such file", "No target specified"), the same call is made once more with
+`domain: [switch]`. One rule in `core/src/switch-retry.ts`, used by tier 0
+(`runDirectPlan`) and by the model path (`McpGateway.call`); deterministic, not
+a model instruction.
+
+- Never retried: `light__HassLightSet` (brightness means nothing on a switch),
+  any other domain, other errors, unknown error texts, JSON-RPC (protocol)
+  errors, denials, transport failures. One retry at most.
+- The retry is a new call through the full permission gate with the switch
+  arguments; the light call's decision does not carry over. A switch without
+  plug evidence always asks (docs/14 Decision 14), so the user may see a
+  second card after approving a first one for the light. Tier 0 sends the
+  retry without a provenance hint: it resolved a light, not that switch, so
+  the write gate checks the switch in full. On the model path both passes use
+  the same tool use id and the turn bound at the start of the call (a turn
+  that ended meanwhile gets no retry); the session's gate lets the second pass
+  replace the first one's per-id state (allow, pending repeat-guard entry,
+  "Evet, hep bu" offer), so a declined retry is not counted as a failure of
+  the approved light call. The retry gets only what is left of the call's time limit.
+- Result: the switch call's, unless it is "not found" too; then the light
+  call's error. Logged as `… domain light not found; retrying once with domain
+  switch` (tool and domain only, no arguments).
+
 **Why `fallback` is the default.** Tier 0 only matches exact names, aliases,
 keyword forms and area matches. Spoken names often differ from HA names: "the
 lamp next to the sofa", a nickname, or two lamps in one room. In those cases the
