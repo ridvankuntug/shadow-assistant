@@ -52,7 +52,8 @@ import { aliasVariants } from "./turkish.js";
 import type { DirectToolResult } from "./mcp-direct.js";
 import { isNotFoundError, withSwitchRetry } from "./switch-retry.js";
 
-export type DenyReason = "read_only" | "declined" | "timeout" | "cancelled" | "builtin";
+/** `tool_off`: a services.yaml `deny` rule turned the tool off (T27). */
+export type DenyReason = "read_only" | "declined" | "timeout" | "cancelled" | "builtin" | "tool_off";
 
 export type GatedCallResult =
   | { status: "ok"; result: DirectToolResult }
@@ -100,7 +101,9 @@ export async function runDirectPlan(plan: DirectPlan, call: GatedCall, opts: Dir
     opts.fallbackOnError ? { kind: "fallback", reason } : { kind: "reply", text, status: "error" };
   const denied = (reason: DenyReason): DirectOutcome => {
     if (reason === "cancelled") return { kind: "cancelled" };
-    return { kind: "reply", text: reason === "read_only" ? m.read_only : m.declined, status: "denied" };
+    // A turned-off tool is no "no" of the user: "Bunu yapamadım." rather than "Tamam, yapmıyorum.".
+    const text = reason === "read_only" ? m.read_only : reason === "tool_off" ? m.failed : m.declined;
+    return { kind: "reply", text, status: "denied" };
   };
 
   // 1) live context (read)

@@ -982,6 +982,7 @@ Every tool call the model attempts goes through the gate
 | `read` | Runs. |
 | `write` | Runs; recorded in the conversation log and the Core log. |
 | `confirm` | Waits for the user (see above). |
+| `deny` | Tool rules only (T27): the tool is turned off. Every call is refused without asking, whatever the arguments; the model is told the tool is off (gate reason `tool_off`, no dev-note). |
 | unknown tool/service | Treated as `confirm`. |
 | unclassified tool of a mirrored MCP service (no rule names it) | `confirm`, whatever the service default; noted in dev-notes ("new tool: classify"). |
 | built-in tools (Bash, Read, Write, WebFetch, …) | Always denied; they are also removed from the model's tool list. |
@@ -992,6 +993,16 @@ a call to `confirm` when an argument (e.g. `domain`, `device_class`) has a liste
 value — used for locks, alarms and garage doors that generic intents like
 `HassTurnOn`/`HassTurnOff` can also drive. `CORE_READ_ONLY=1` denies every
 non-`read` tool without asking (smoke tests).
+
+Home Assistant's tools (HA 2026.12, T27; user rule 2026-12-10), named one by
+one in `services.yaml` so a future tool is never freed by a pattern:
+
+| Level | Tools |
+|---|---|
+| `read` | `GetLiveContext`, `GetDateTime`, `todo__get_items`, and the reading tools: `automation__get_config` / `list_automations`, `blueprint__get_blueprint` / `list_blueprints`, `config__get_*` (area, config entries, core config, device, entity, floor, flows in progress, label), `config__search_integrations`, `energy__get_preferences`, `hassio__get_apps`, `history__get_history` / `search_statistics`, `homeassistant__render_template` / `search_actions`, `repairs__get_issues`, `scene__get_config` / `list_scenes`, `script__get_config` / `list_scripts`, `search__search`, `system_health__get_system_info`, `trace__get_trace` / `list_traces` |
+| `write` | `intent__HassTurnOn` / `HassTurnOff` / `HassCancelAllTimers`, `light__*`, `fan__*`, `todo__HassList*` |
+| `confirm` | log reading (`hassio__get_logs`, `system_log__get_entries`), `homeassistant__call_action`, `config__create_*` (area, floor, label), `config__update_*_settings` (area, device, entity, floor, label), scripts (`script__*`), `assist_satellite__*` (e.g. `broadcast`), risky device classes (`*Lock*`, `*Alarm*`, …), every tool no rule names |
+| `deny` | `config__delete_*`, `config__remove_entity`, `config__update_core_config`, `config__reload_config_entry`, `config__start_flow`, `config__configure_flow`, `energy__update_preferences`, `repairs__start_fix_flow`, `repairs__configure_fix_flow` |
 
 ### Core MCP gateway (T7.y)
 

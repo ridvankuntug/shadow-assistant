@@ -299,3 +299,105 @@ test("repo services.yaml: HA tools without a rule stay at confirm", () => {
   assert.equal(p.classifyTool("home-assistant", "media__HassMediaPause").classified, false);
   assert.equal(p.classifyTool("home-assistant", "intent__HassTurnOn").classified, true);
 });
+
+test("repo services.yaml: HA 2026.12 tool list classified (T27)", () => {
+  const { services } = loadServicesFile(join(fileURLToPath(new URL("../..", import.meta.url)), "services.yaml"), { HA_URL: "http://localhost:1", HA_CORE_TOKEN: "t" });
+  const p = new PermissionPolicy(services);
+  // The 63 tools HA 2026.12.1 lists, with the level a call without risky arguments gets.
+  const expected: Record<string, string> = {
+    // already classified before T27 (unchanged)
+    homeassistant__GetLiveContext: "read",
+    llm__GetDateTime: "read",
+    todo__get_items: "read",
+    intent__HassTurnOn: "write",
+    intent__HassTurnOff: "write",
+    intent__HassCancelAllTimers: "write",
+    light__HassLightSet: "write",
+    fan__HassFanSetSpeed: "write",
+    todo__HassListAddItem: "write",
+    todo__HassListCompleteItem: "write",
+    todo__HassListRemoveItem: "write",
+    script__1767287661750: "confirm",
+    assist_satellite__broadcast: "confirm",
+    // reading: free
+    automation__get_config: "read",
+    automation__list_automations: "read",
+    blueprint__get_blueprint: "read",
+    blueprint__list_blueprints: "read",
+    config__get_area_settings: "read",
+    config__get_config_entries: "read",
+    config__get_core_config: "read",
+    config__get_device_settings: "read",
+    config__get_entity_settings: "read",
+    config__get_floor_settings: "read",
+    config__get_flows_in_progress: "read",
+    config__get_label_settings: "read",
+    config__search_integrations: "read",
+    energy__get_preferences: "read",
+    hassio__get_apps: "read",
+    history__get_history: "read",
+    history__search_statistics: "read",
+    homeassistant__render_template: "read",
+    homeassistant__search_actions: "read",
+    repairs__get_issues: "read",
+    scene__get_config: "read",
+    scene__list_scenes: "read",
+    script__get_config: "read",
+    script__list_scripts: "read",
+    search__search: "read",
+    system_health__get_system_info: "read",
+    trace__get_trace: "read",
+    trace__list_traces: "read",
+    // log reading asks
+    hassio__get_logs: "confirm",
+    system_log__get_entries: "confirm",
+    // other writes ask
+    homeassistant__call_action: "confirm",
+    config__create_area: "confirm",
+    config__create_floor: "confirm",
+    config__create_label: "confirm",
+    config__update_area_settings: "confirm",
+    config__update_device_settings: "confirm",
+    config__update_entity_settings: "confirm",
+    config__update_floor_settings: "confirm",
+    config__update_label_settings: "confirm",
+    // turned off
+    config__delete_area: "deny",
+    config__delete_floor: "deny",
+    config__delete_label: "deny",
+    config__remove_entity: "deny",
+    config__update_core_config: "deny",
+    config__reload_config_entry: "deny",
+    config__start_flow: "deny",
+    config__configure_flow: "deny",
+    energy__update_preferences: "deny",
+    repairs__start_fix_flow: "deny",
+    repairs__configure_fix_flow: "deny",
+  };
+  assert.equal(Object.keys(expected).length, 63);
+  for (const [tool, level] of Object.entries(expected)) {
+    assert.deepEqual(p.classifyTool("home-assistant", tool), { classified: true, level }, tool);
+  }
+  // A denied tool stays denied whatever the arguments (confirm_inputs never lowers it to confirm).
+  assert.deepEqual(
+    [p.levelFor(`${HA}config__delete_area`, { domain: "lock" }).level, p.levelFor(`${HA}config__delete_area`).reason],
+    ["deny", "rule:config__delete_area"],
+  );
+  // A future delete tool is off by the glob, even one a risky-class glob would also match.
+  assert.equal(p.levelFor(`${HA}config__delete_zone`).level, "deny");
+  assert.equal(p.levelFor(`${HA}config__delete_lock_code`).level, "deny");
+  // No pattern frees a future read-looking tool: unknown tools still ask and stay unclassified.
+  for (const future of ["config__get_secrets", "hassio__get_backup", "history__get_raw", "zone__list_zones", "search__deep"]) {
+    assert.deepEqual(p.classifyTool("home-assistant", future), { classified: false, level: "confirm" }, future);
+  }
+  // The broadcast tool's old name is gone from HA; any assist_satellite tool still asks.
+  assert.equal(p.levelFor(`${HA}assist_satellite__HassBroadcast`).level, "confirm");
+});
+
+test("services.yaml: `deny` is a tool rule level only, not a service default (T27)", () => {
+  const yaml = (permission: string, rule: string) =>
+    ["services:", "  - name: lab", "    kind: mcp", "    url: http://localhost:1/sse", `    permission: ${permission}`, "    tools:", `      "a__b": ${rule}`].join("\n");
+  assert.deepEqual(parseServices(yaml("confirm", "deny"), {}).services[0]?.tools, [{ pattern: "a__b", level: "deny" }]);
+  assert.throws(() => parseServices(yaml("deny", "read"), {}), /permission must be read \| write \| confirm/);
+  assert.throws(() => parseServices(yaml("confirm", "off"), {}), /must be read \| write \| confirm \| deny/);
+});

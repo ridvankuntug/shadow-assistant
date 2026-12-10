@@ -198,6 +198,7 @@ const DENY_MESSAGES: Record<GateDeny, string> = {
   repeated_error: "This tool failed twice in this form in this turn; do not try it again in the same form. Tell the user what happened.",
   cancelled: "Turn was cancelled.",
   builtin: "Built-in tools are disabled for this assistant.",
+  tool_off: "This tool is turned off for this assistant; do not try it again. Tell the user it is not allowed.",
   read_only: "Read-only mode: only read tools may run.",
   timeout: "The user did not confirm in time; do not retry.",
   declined: "The user declined this action; do not retry.",
@@ -387,7 +388,7 @@ interface SpeechPrefs {
 
 /** Messages the model gets for gate denials. */
 type GateDeny = DenyReason | "tier_service" | "repeated_error";
-/** The level the gate applied (`deny`: built-in tool). */
+/** The level the gate applied (`deny`: built-in tool or a services.yaml `deny` rule). */
 type GateLevel = PermissionLevel | "deny";
 /** `authorize` result; `gate`: the write gate raised the call to `confirm` (never learned from). */
 type AuthorizeResult =
@@ -2047,6 +2048,8 @@ export class Session {
     // `signal`: this call's own abort (the model's tool call), which may fire while the gate read the live context.
     if (turn.abort.signal.aborted || signal.aborted) return deny("cancelled");
     if (level === "deny") {
+      // A services.yaml `deny` rule (T27): turned off on purpose, so no "missing capability" note.
+      if (!identity.builtin) return deny("tool_off");
       // Tool name only (the SDK's own guard denies most built-ins before they get here).
       this.note({ kind: "missing_capability", reason: "builtin", tool, turnId: id }, turn);
       return deny("builtin");

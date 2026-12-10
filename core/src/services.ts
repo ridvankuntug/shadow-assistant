@@ -9,6 +9,13 @@ import { parse as parseYaml } from "yaml";
 
 export type PermissionLevel = "read" | "write" | "confirm";
 export const PERMISSION_LEVELS: readonly PermissionLevel[] = ["read", "write", "confirm"];
+/**
+ * A per-tool rule's level: a `PermissionLevel`, or `deny` (T27): the tool is turned
+ * off, every call is refused without asking. Only rules take `deny`; a service's
+ * `permission` default does not (an unclassified tool still asks).
+ */
+export type ToolRuleLevel = PermissionLevel | "deny";
+export const TOOL_RULE_LEVELS: readonly ToolRuleLevel[] = [...PERMISSION_LEVELS, "deny"];
 
 /**
  * `device` and `pc` are Core-internal (the built-in `shadow-device` service, device-state.ts, and
@@ -27,7 +34,7 @@ export type McpTransport = "sse" | "http";
 export interface ToolRule {
   /** Exact tool name or glob (see glob.ts), without the `mcp__<service>__` prefix. */
   pattern: string;
-  level: PermissionLevel;
+  level: ToolRuleLevel;
 }
 
 export interface ServiceDef {
@@ -189,10 +196,10 @@ export function parseServices(text: string, env: NodeJS.ProcessEnv = process.env
         problems.push(`${at}: tools must be a mapping of tool name/glob → level`);
       } else {
         for (const [pattern, level] of Object.entries(raw.tools)) {
-          if (!PERMISSION_LEVELS.includes(level as PermissionLevel)) {
-            problems.push(`${at}: tools['${pattern}'] must be read | write | confirm`);
+          if (!TOOL_RULE_LEVELS.includes(level as ToolRuleLevel)) {
+            problems.push(`${at}: tools['${pattern}'] must be read | write | confirm | deny`);
           } else {
-            tools.push({ pattern, level: level as PermissionLevel });
+            tools.push({ pattern, level: level as ToolRuleLevel });
           }
         }
       }

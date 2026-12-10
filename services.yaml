@@ -10,6 +10,8 @@
 #   write    - runs and is recorded in the conversation log
 #   confirm  - pauses the turn until the user approves (button or voice);
 #              no answer within 60 s means "no"
+#   deny     - (tool rules only) the tool is turned off: every call is
+#              refused without asking (T27)
 # Lookup order per tool: exact name, then the first matching glob (file
 # order), then the service `permission` default. `confirm_inputs` can only
 # raise a call to `confirm`. Tools of unknown services always need `confirm`.
@@ -42,6 +44,66 @@ services:
       "fan__*": write
       "todo__HassList*": write
       "intent__HassCancelAllTimers": write
+      # HA 2026.12 tools (T27, user rule 2026-12-10). Named one by one on
+      # purpose: a future `*get*` tool must not become `read` by a pattern; an
+      # unnamed tool keeps asking (unclassified = confirm).
+      # Reading (lists, settings, history, search, templates): runs freely.
+      "automation__get_config": read
+      "automation__list_automations": read
+      "blueprint__get_blueprint": read
+      "blueprint__list_blueprints": read
+      "config__get_area_settings": read
+      "config__get_config_entries": read
+      "config__get_core_config": read
+      "config__get_device_settings": read
+      "config__get_entity_settings": read
+      "config__get_floor_settings": read
+      "config__get_flows_in_progress": read
+      "config__get_label_settings": read
+      "config__search_integrations": read
+      "energy__get_preferences": read
+      "hassio__get_apps": read
+      "history__get_history": read
+      "history__search_statistics": read
+      "homeassistant__render_template": read
+      "homeassistant__search_actions": read
+      "repairs__get_issues": read
+      "scene__get_config": read
+      "scene__list_scenes": read
+      "script__get_config": read
+      "script__list_scripts": read
+      "search__search": read
+      "system_health__get_system_info": read
+      "trace__get_trace": read
+      "trace__list_traces": read
+      # Log reading is the exception: it asks.
+      "hassio__get_logs": confirm
+      "system_log__get_entries": confirm
+      # Other writes ask (scripts and broadcasts by the globs below).
+      "homeassistant__call_action": confirm
+      "config__create_area": confirm
+      "config__create_floor": confirm
+      "config__create_label": confirm
+      "config__update_area_settings": confirm
+      "config__update_device_settings": confirm
+      "config__update_entity_settings": confirm
+      "config__update_floor_settings": confirm
+      "config__update_label_settings": confirm
+      # Turned off: deleting, and changing the system / core setup.
+      "config__delete_area": deny
+      "config__delete_floor": deny
+      "config__delete_label": deny
+      "config__remove_entity": deny
+      "config__update_core_config": deny
+      "config__reload_config_entry": deny
+      "config__start_flow": deny
+      "config__configure_flow": deny
+      "energy__update_preferences": deny
+      "repairs__start_fix_flow": deny
+      "repairs__configure_fix_flow": deny
+      # Globs: first match in file order wins, so this one stays above the
+      # risky-class globs (a future `config__delete_lock…` is off, not asked).
+      "config__delete_*": deny
       # Risky device classes always ask, whatever the intent name says.
       "*Lock*": confirm
       "*Unlock*": confirm

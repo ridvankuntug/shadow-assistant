@@ -92,6 +92,7 @@ function servicesYaml(targetCheck = true) {
       '      "intent__HassCancelAllTimers": write',
       '      "light__HassLightSet": write',
       '      "*Lock*": confirm',
+      '      "config__delete_area": deny',
     ].join("\n"),
     {},
   ).services;
@@ -543,6 +544,23 @@ test("read-only mode: a question-turn write is denied read_only, no card, no gat
   assert.equal(h.confirms().length, 0);
   assert.equal(h.ha.calls.length, 0);
   assert.ok(h.agent.decisions.every((d) => d.behavior === "deny" && /Read-only/.test(d.message ?? "")));
+});
+
+test("T27: a tool a services.yaml rule turns off is denied without a card or a call (reason tool_off)", async () => {
+  const h = harness();
+  h.agent.queue.push([{ tool: "config__delete_area", args: { area_id: "salon" } }]);
+  await h.say("salon alanını sil");
+  assert.equal(h.confirms().length, 0);
+  assert.equal(h.ha.calls.length, 0);
+  assert.equal(h.agent.decisions.length, 1);
+  assert.equal(h.agent.decisions[0]?.behavior, "deny");
+  assert.equal(h.agent.decisions[0]?.reason, "tool_off");
+  assert.match(h.agent.decisions[0]?.message ?? "", /turned off/);
+  const lines = await h.lines();
+  const perm = lines.find((l) => l.kind === "permission" && l.tool === `${HA}config__delete_area`);
+  assert.deepEqual([perm?.decision, perm?.level], ["deny", "deny"]);
+  const call = lines.find((l) => l.kind === "tool_call" && l.tool === `${HA}config__delete_area`);
+  assert.equal(call?.reason, "rule:config__delete_area");
 });
 
 test("escalation tier 1 -> tier 2 keeps the question lock: the tier-2 write still asks", async () => {

@@ -5,6 +5,8 @@
  *   read     → allowed
  *   write    → allowed and recorded (conversation log + process log)
  *   confirm  → paused until the user approves (button or voice); timeout = deny
+ *   deny     → a services.yaml rule turned the tool off (T27): always denied,
+ *              never asked; the model is told the tool is off
  *   built-in → always denied (the model only gets MCP tools)
  *   unknown  → confirm (safe default)
  *
@@ -35,7 +37,7 @@ export interface ToolIdentity {
 
 export interface LevelDecision {
   identity: ToolIdentity;
-  /** `deny` is only produced for built-in tools. */
+  /** `deny`: a built-in tool (`builtin_tool`) or a services.yaml `deny` rule (`rule:<pattern>`). */
   level: PermissionLevel | "deny";
   /** Short machine-readable reason, recorded in logs. */
   reason: string;
@@ -94,6 +96,8 @@ export class PermissionPolicy {
     let level: PermissionLevel = svc.permission;
     let reason = "service_default";
     const rule = findRule(svc, identity.tool);
+    // A `deny` rule (T27): the tool is turned off; no argument can change that.
+    if (rule?.level === "deny") return { identity, level: "deny", reason: `rule:${rule.pattern}` };
     if (rule) {
       level = rule.level;
       reason = `rule:${rule.pattern}`;
