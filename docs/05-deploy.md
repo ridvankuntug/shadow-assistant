@@ -5,6 +5,15 @@ as a scheduled task in your own session, and an encrypted daily backup of the
 Core's data folder to Google Drive. One piece runs on the always-on Linux box: the
 Wake-on-LAN endpoint (section 5).
 
+> **v0.2 (current setup):** the Core runs on the always-on Linux box (section 7)
+> and serves the UI; its data is backed up there to Google Drive (section 7,
+> "Backups on the Pi"). On the PC only the agent service `ShadowAgent` and the
+> tray `ShadowTray` run (section 8), updated by `update-pc.ps1`. wake-svc listens
+> on loopback only and is called by the Core (section 5, "Current setup").
+> Section 3 (Core on the PC) and the PC backup in section 4 describe the v0.1
+> setup and are kept for history; the PC backup task is disabled (T19.4).
+> Section headings keep their v0.1 names because other documents link to them.
+
 Steps you have to do or approve yourself are marked **[USER ACTION]**. Nothing
 in this repo registers tasks, creates rclone remotes or starts containers on
 its own.
@@ -12,11 +21,11 @@ its own.
 | Piece | Runs as | Files |
 | --- | --- | --- |
 | whisper-svc, tts-svc | Docker containers, ports on 127.0.0.1 only | `deploy/docker-compose.yml` |
-| Core | Tray app started by a scheduled task at sign-in, your user, not elevated | `deploy/windows/` |
-| Backup | Script (optionally a daily scheduled task), your user | `deploy/backup/` |
-| wake-svc | systemd unit on the always-on Linux box, throw-away user (`DynamicUser`), LAN address only | `deploy/linux/` |
-| Core on the Pi (in progress, docs/13) | systemd unit, the account that owns the Claude login (section 7) | `deploy/linux/` |
-| PC agent service (in progress, docs/13) | Windows service `ShadowAgent`, account `NT AUTHORITY\LocalService` with the service SID `NT SERVICE\ShadowAgent`, no sign-in needed (section 8) | `deploy/windows/agent/`, `deploy/windows/install-agent.ps1` |
+| Core (v0.1, history; now on the Linux box) | Tray app started by a scheduled task at sign-in, your user, not elevated | `deploy/windows/` |
+| Backup (v0.1 PC backup, task disabled; now on the Linux box, section 7) | Script (optionally a daily scheduled task), your user | `deploy/backup/` |
+| wake-svc | systemd unit on the always-on Linux box, throw-away user (`DynamicUser`), loopback only, called by the Core (T65) | `deploy/linux/` |
+| Core on the Pi (current, docs/13) | systemd unit, the account that owns the Claude login (section 7) | `deploy/linux/` |
+| PC agent service (current, docs/13) | Windows service `ShadowAgent`, account `NT AUTHORITY\LocalService` with the service SID `NT SERVICE\ShadowAgent`, no sign-in needed (section 8) | `deploy/windows/agent/`, `deploy/windows/install-agent.ps1` |
 
 ## 1. Prerequisites
 
@@ -118,6 +127,9 @@ From `deploy/`: `docker compose --env-file ../.env up -d --build tts-svc whisper
 rebuild `ui`, and re-publish the tray app.
 
 ## 3. Core: tray app started by a scheduled task
+
+*v0.1 setup, kept for history: the Core now runs on the Linux box (section 7);
+the tray on the PC is `ShadowTray` of section 8.*
 
 ### Why a task in your own session
 
@@ -323,6 +335,9 @@ Redeploy: `npm run build` in `core/` (rebuilds `core/dist`), restart the Core
 (tray → Yeniden başlat), then rebuild `ui`.
 
 ## 4. Backups
+
+*v0.1 PC backup, kept for history: the scheduled task is disabled (T19.4); the
+Core's data is backed up on the Linux box (section 7, "Backups on the Pi").*
 
 `deploy/backup/backup-data.ps1` packs the Core's data folder (resolved by the
 Core's rule, section 3 "Data folder": conversation logs, memory, usage
@@ -757,8 +772,9 @@ new token in the phone (`sudo cat /etc/credstore/wake-svc.token`).
 ## 7. Core on the Pi (in progress)
 
 Design: [docs/13](13-pi-core-and-agents.md) K1 and section 7.1. The install
-script `deploy/linux/install-core.sh` (T11.1) does the steps below; nothing in
-this section has been run on the Pi yet. The PC Core (section 3) is unchanged.
+script `deploy/linux/install-core.sh` (T11.1) does the steps below. *Status
+(v0.2): done and running; this is the production Core (the heading keeps "in
+progress" for existing links). The PC Core of section 3 is history.*
 
 | Path on the Pi | What | Owner, mode |
 | --- | --- | --- |
@@ -1987,6 +2003,9 @@ the drop-in folder, the three files in `/usr/local/lib/shadow-assistant/`,
 (local archives), `sudo systemctl daemon-reload`.
 
 ## 8. PC agent service (in progress)
+
+*Status (v0.2): installed and running on the PC (service + tray, signed `pc-v*`
+releases); the heading keeps "in progress" for existing links.*
 
 Design: [docs/13](13-pi-core-and-agents.md) sections 1, 6.4 and 8. The service
 connects the PC to the Core on the Pi (`ws://<pi-lan-ip>:<core-port>/agent`),
