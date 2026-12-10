@@ -18,7 +18,9 @@
     6. Shows the thumbprint.
 
     <OutDir> must be outside this repository (refused otherwise) and must not already hold a
-    pc-codesign-dev.pfx (never overwritten; move it away to make a new one).
+    pc-codesign-dev.pfx (never overwritten; move it away to make a new one). No existing part
+    of the path may be a junction or symbolic link. An existing deploy\windows\pc-codesign-dev.cer
+    is overwritten only with -Force.
 
 .PARAMETER OutDir
     Where the PFX and its base64 copy go. Default: %USERPROFILE%\.shadow-assistant-signing\pc-codesign.
@@ -29,7 +31,9 @@
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
-    [string] $OutDir = (Join-Path $env:USERPROFILE '.shadow-assistant-signing\pc-codesign')
+    [string] $OutDir = (Join-Path $env:USERPROFILE '.shadow-assistant-signing\pc-codesign'),
+    # Allows overwriting an existing repository pc-codesign-dev.cer (the PFX is never overwritten).
+    [switch] $Force
 )
 
 Set-StrictMode -Version Latest
@@ -46,8 +50,18 @@ $base64Path = "$pfxPath.base64"
 if ($OutDir -eq $repo -or $OutDir.StartsWith("$repo\", [StringComparison]::OrdinalIgnoreCase)) {
     throw "-OutDir $OutDir is inside the repository $repo; choose a folder outside it. Nothing was created."
 }
+# A textual prefix check is not enough: a junction or symbolic link inside the path can point
+# into the repository. Every existing component from the root down must be a plain folder.
+for ($probe = $OutDir; $probe; $probe = Split-Path -Parent $probe) {
+    if ((Test-Path -LiteralPath $probe) -and ((Get-Item -LiteralPath $probe -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "-OutDir $OutDir passes through $probe, a junction or symbolic link (refused); choose a plain folder path. Nothing was created."
+    }
+}
 foreach ($p in @($pfxPath, $base64Path)) {
     if (Test-Path -LiteralPath $p) { throw "$p exists already; move it away first (it is not overwritten). Nothing was created." }
+}
+if ((Test-Path -LiteralPath $cerPath) -and -not $Force) {
+    throw "$cerPath exists already; use -Force to overwrite the public certificate. Nothing was created."
 }
 
 # The plain text of a SecureString, only to compare the two entries; the native copy is zeroed.

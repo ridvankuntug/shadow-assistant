@@ -120,14 +120,25 @@ try {
     }
 }
 finally {
+    # Independent steps: one failing must not skip the others; a failure is only a warning
+    # (the signing itself is finished or has failed on its own).
     if ($cert) {
-        $store = [Security.Cryptography.X509Certificates.X509Store]::new('My', 'CurrentUser')
-        $store.Open('ReadWrite')
-        try { $store.Remove($cert) } finally { $store.Close() }
+        try {
+            $store = [Security.Cryptography.X509Certificates.X509Store]::new('My', 'CurrentUser')
+            $store.Open('ReadWrite')
+            try { $store.Remove($cert) } finally { $store.Close() }
+        }
+        catch { Write-Output "::warning::Could not remove the certificate from the store: $($_.Exception.Message)" }
         # The persisted private key is not removed with the certificate; delete it as well.
-        $rsa = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
-        if ($rsa -is [Security.Cryptography.RSACng]) { $rsa.Key.Delete() }
-        elseif ($rsa -is [Security.Cryptography.RSACryptoServiceProvider]) { $rsa.PersistKeyInCsp = $false; $rsa.Clear() }
+        try {
+            $rsa = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
+            if ($rsa -is [Security.Cryptography.RSACng]) { $rsa.Key.Delete() }
+            elseif ($rsa -is [Security.Cryptography.RSACryptoServiceProvider]) { $rsa.PersistKeyInCsp = $false; $rsa.Clear() }
+        }
+        catch { Write-Output "::warning::Could not delete the private key: $($_.Exception.Message)" }
     }
-    if (Test-Path -LiteralPath $pfxPath) { Remove-Item -LiteralPath $pfxPath -Force }
+    try {
+        if (Test-Path -LiteralPath $pfxPath) { Remove-Item -LiteralPath $pfxPath -Force }
+    }
+    catch { Write-Output "::warning::Could not delete the PFX file: $($_.Exception.Message)" }
 }

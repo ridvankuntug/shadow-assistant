@@ -2088,7 +2088,10 @@ Without switches it removes the service, the account right and the event
 source, and keeps the files, the settings, the token and the logs.
 `-RemoveFiles` also removes the installed tray: exit it first and remove or
 re-point its sign-in task (`uninstall-core-task.ps1`, or
-`install-core-task.ps1 -Force -TrayPath <exe>`).
+`install-core-task.ps1 -Force -TrayPath <exe>`). In packages built before
+`update-launcher.ps1` was added to the removal, `uninstall-agent.ps1
+-RemoveFiles` does not know the launcher; if the root folder remains, delete
+the launcher by hand.
 
 ### Release packages (T12.4)
 
@@ -2200,7 +2203,10 @@ fails the run. The job runs only the repository's scripts and signtool (the
 build with NuGet code runs in the job before it); the PFX is written to the
 runner's temporary folder, imported into the runner user's store, used by
 thumbprint (the password is never on a command line) and removed with its key
-afterwards.
+afterwards. Signing happens only in runs on `main` of this repository (the same
+condition as the release key); other runs pack unsigned. For a stronger
+boundary the two secrets can be moved to a GitHub Environment that allows only
+`main` (the owner's decision).
 
 **[USER ACTION] Create the certificate, once** (normal PowerShell, no
 elevation; it asks twice for a password for the PFX):

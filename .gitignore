@@ -78,3 +78,5 @@ desktop.ini
 *.key
 *.pem
 *.p12
+*.pfx
+*.pfx.base64

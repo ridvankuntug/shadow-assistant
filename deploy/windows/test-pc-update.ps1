@@ -1386,6 +1386,23 @@ Test 'pc-codesign: no secrets: unsigned with a warning, exit 0; one secret or no
     finally { Remove-TestDir $d }
 }
 
+Test 'new-dev-codesign-cert: -OutDir through a junction is refused before anything is asked or created' {
+    $d = New-TempDir
+    try {
+        $target = Join-Path $d 'target'
+        New-Item -ItemType Directory -Path $target | Out-Null
+        $junction = Join-Path $d 'link'
+        New-Item -ItemType Junction -Path $junction -Target $target | Out-Null
+        $ps = (Get-Process -Id $PID).Path
+        $ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1 turns a child's stderr into an exception under 'Stop'
+        $out = & $ps -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'new-dev-codesign-cert.ps1') -OutDir (Join-Path $junction 'sub') 2>&1 | Out-String
+        $out = $out -replace '\s+', ''   # console wrapping may split words
+        Assert ($LASTEXITCODE -ne 0 -and $out -match 'junctionorsymboliclink') "junction: $LASTEXITCODE $out"
+        Assert (-not (Test-Path -LiteralPath (Join-Path $target 'sub'))) 'folder created through the junction'
+    }
+    finally { Remove-TestDir $d }
+}
+
 Remove-TestDir $work
 if ($script:failed) { Write-Output "$script:failed test(s) failed"; exit 1 }
 Write-Output 'all passed'

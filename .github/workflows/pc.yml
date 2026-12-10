@@ -177,12 +177,15 @@ jobs:
 
       # The secrets only in this step's environment; pc-codesign.ps1 writes the PFX to
       # RUNNER_TEMP, imports it, signs by thumbprint (no password on a command line) and
-      # removes PFX, certificate and key in a finally block.
+      # removes PFX, certificate and key in a finally block. The signing key only for
+      # main/owner runs, like the release key (same condition as IS_RELEASE); other runs get
+      # empty values and pack unsigned with a warning. A GitHub Environment restricted to
+      # main is the stronger boundary (see docs/05).
       - name: Code-sign the executables
         shell: pwsh
         env:
-          PC_CODESIGN_PFX: ${{ secrets.PC_CODESIGN_PFX }}
-          PC_CODESIGN_PASSWORD: ${{ secrets.PC_CODESIGN_PASSWORD }}
+          PC_CODESIGN_PFX: ${{ (github.ref == 'refs/heads/main' && github.repository == 'ridvankuntug/shadow-assistant') && secrets.PC_CODESIGN_PFX || '' }}
+          PC_CODESIGN_PASSWORD: ${{ (github.ref == 'refs/heads/main' && github.repository == 'ridvankuntug/shadow-assistant') && secrets.PC_CODESIGN_PASSWORD || '' }}
         run: |
           & ./.github/scripts/pc-codesign.ps1 -ServiceDir "$env:RUNNER_TEMP/publish/service" `
             -TrayDir "$env:RUNNER_TEMP/publish/tray" -CertFile deploy/windows/pc-codesign-dev.cer
