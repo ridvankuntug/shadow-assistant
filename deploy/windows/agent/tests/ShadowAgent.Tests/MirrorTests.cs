@@ -124,6 +124,8 @@ internal sealed class FakeMirrorTray(string dir)
     public bool SkipDev { get; set; } = true;
     /// <summary>When set, final puts are not answered (and not written).</summary>
     public volatile bool HoldAcks;
+    /// <summary>Roots answered as the tray answers a root that is off: one entry the pipe schema refuses (docs/13 §3.2).</summary>
+    public HashSet<MirrorRoot> OffRoots { get; } = [];
 
     public string RootDir(string root) => Path.Combine(dir, root);
 
@@ -155,6 +157,7 @@ internal sealed class FakeMirrorTray(string dir)
 
     private PipeMirrorScan Scan(MirrorRoot root)
     {
+        if (OffRoots.Contains(root)) return new PipeMirrorScan(root, [new MirrorFile("", 0, 0, "")]);
         var rootDir = RootDir(PipeSerializer.Wire(root));
         var files = new List<MirrorFile>();
         if (Directory.Exists(rootDir))
@@ -431,6 +434,45 @@ public sealed class MirrorTests : IAsyncDisposable
         Assert.Single(_log.Lines, l => l.Contains("mirror daily skipped: the Pi answered", StringComparison.Ordinal));
         Assert.Empty(Of<PipeMirrorDelete>(tray));
         Assert.DoesNotContain(_log.Lines, l => l.StartsWith("Warning: Core error frame", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_root_that_is_off_on_the_tray_is_warned_about_once_with_the_reason_and_still_skipped_every_round()
+    {
+        _core.Set("data", "a.json", Text("a"));
+        _core.Set("daily", "x.md", Text("x"));
+        _target.OffRoots.Add(MirrorRoot.Daily);
+        var s = await StartAsync();
+        var tray = await AttachAsync();
+        await RoundsFinishedAsync(1);
+        await TickAsync(s);
+        await RoundsFinishedAsync(2);
+
+        var warning = Assert.Single(_log.Lines, l => l.StartsWith("Warning:", StringComparison.Ordinal) && l.Contains("mirror_scan", StringComparison.Ordinal));
+        Assert.Contains("mirror daily: the tray's mirror_scan was unreadable (", warning, StringComparison.Ordinal);
+        // Written by the pipe read loop after it handed the answer on: it may come after the round ended.
+        await Wait.UntilAsync(() => _log.Lines.Count(l => l.StartsWith("Debug: invalid tray message dropped (mirror_scan:", StringComparison.Ordinal)) == 2,
+            "both refused scans logged at debug level");
+        Assert.DoesNotContain(_log.Lines, l => l.StartsWith("Warning: invalid tray message dropped", StringComparison.Ordinal));
+        Assert.Single(_log.Lines, l => l.StartsWith("Debug: mirror daily: the tray's mirror_scan was unreadable", StringComparison.Ordinal));
+        // Still skipped: no list request, no fetch for daily; data goes on.
+        Assert.DoesNotContain(_core.Lists(), r => r.GetProperty("root").GetString() == "daily");
+        Assert.DoesNotContain(Of<PipeMirrorPut>(tray), p => p.Root == MirrorRoot.Daily);
+        Assert.Contains(Of<PipeMirrorPut>(tray), p => p.Root == MirrorRoot.Data);
+    }
+
+    [Fact]
+    public async Task A_refused_mirror_scan_no_request_waits_for_is_still_a_warning()
+    {
+        _core.Set("data", "a.json", Text("a"));
+        await StartAsync();
+        var tray = await AttachAsync();
+        await RoundsFinishedAsync(1);
+
+        await tray.SendAsync(new PipeMirrorScan(MirrorRoot.Daily, [new MirrorFile("", 0, 0, "")]));
+        await Wait.UntilAsync(() => _log.Lines.Any(l => l.StartsWith("Warning: invalid tray message dropped (mirror_scan:", StringComparison.Ordinal)),
+            "unasked refused scan warned about");
+        Assert.DoesNotContain(_log.Lines, l => l.StartsWith("Debug: invalid tray message dropped", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -1067,5 +1109,127 @@ public sealed class MirrorUnitTests : IAsyncDisposable
         var sent = new List<PipeMessage>();
         while ((await reader.ReadAsync()) is { Status: PipeFrameStatus.Frame } f) sent.Add(PipeSerializer.Parse(f.Payload!, PipeSender.Service).Message!);
         Assert.Equal([new PipeMirrorDelete(MirrorRoot.Data, "a"), new PipeMirrorDelete(MirrorRoot.Data, "c")], sent);
+    }
+}
+
+/// <summary>
+/// The warning for an unreadable <c>mirror_scan</c> (a root that is off on the tray answers so
+/// every round, docs/13 §3.2): once per root and reason, debug in between, again on a change,
+/// after a readable scan, and as a reminder after <see cref="MirrorSync.UnreadableScanReminder"/>.
+/// </summary>
+public sealed class MirrorUnreadableScanLogTests
+{
+    private const string Refused = "mirror_scan: files[0].path is empty";
+
+    private readonly ManualTime _time = new();
+    private readonly ListLogger _log = new();
+    private readonly ScriptedTray _tray = new();
+    private readonly MirrorSync _mirror;
+
+    public MirrorUnreadableScanLogTests()
+    {
+        _mirror = new MirrorSync(new MirrorOptions { Roots = [MirrorRoot.Daily] }, () => new EmptyCore(), () => _tray, _time, _log);
+    }
+
+    /// <summary>A Pi session that lists every root as empty.</summary>
+    private sealed class EmptyCore : IMirrorCore
+    {
+        public bool Alive => true;
+        public CancellationToken Ended => CancellationToken.None;
+        public Task<MirrorCoreResult> ListAsync(MirrorRoot root, CancellationToken ct) =>
+            Task.FromResult(new MirrorCoreResult(new AgentInbound.MirrorList("mr-1", PipeSerializer.Wire(root), [], []), null));
+        public Task<MirrorCoreResult> GetAsync(MirrorRoot root, string path, long offset, CancellationToken ct) => throw new InvalidOperationException("no get expected");
+    }
+
+    /// <summary>A tray whose scan answer the test sets: refused with <see cref="Reason"/>, or an empty listing when null.</summary>
+    private sealed class ScriptedTray : IMirrorTray
+    {
+        public string? Reason { get; set; } = Refused;
+        public bool Alive => true;
+        public CancellationToken Ended => CancellationToken.None;
+        public Task<MirrorTrayResult> ScanAsync(MirrorRoot root, TimeSpan timeout, CancellationToken ct) =>
+            Task.FromResult(Reason is null
+                ? new MirrorTrayResult(new PipeMirrorScan(root, []), null)
+                : new MirrorTrayResult(null, null, Invalid: true, InvalidReason: Reason));
+        public Task<MirrorTrayResult> PutAsync(PipeMirrorPut put, TimeSpan timeout, CancellationToken ct) => throw new InvalidOperationException("no put expected");
+        public Task<MirrorTrayResult> DeleteAsync(MirrorRoot root, string path, TimeSpan timeout, CancellationToken ct) => throw new InvalidOperationException("no delete expected");
+    }
+
+    private List<string> Lines(string level) =>
+        _log.Lines.Where(l => l.StartsWith(level + ":", StringComparison.Ordinal) && l.Contains("mirror_scan was unreadable", StringComparison.Ordinal)).ToList();
+
+    private Task RoundAsync() => _mirror.RunRoundAsync(CancellationToken.None);
+
+    [Fact]
+    public async Task The_first_unreadable_scan_of_a_root_is_a_warning_naming_the_reason_and_the_next_rounds_are_debug()
+    {
+        await RoundAsync();
+        var warning = Assert.Single(Lines("Warning"));
+        Assert.Contains("mirror daily", warning, StringComparison.Ordinal);
+        Assert.Contains(Refused, warning, StringComparison.Ordinal);
+
+        for (var i = 0; i < 5; i++)
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            await RoundAsync();
+        }
+        Assert.Single(Lines("Warning"));
+        Assert.Equal(5, Lines("Debug").Count);
+    }
+
+    [Fact]
+    public async Task A_new_reason_warns_again()
+    {
+        await RoundAsync();
+        await RoundAsync();
+        _tray.Reason = "mirror_scan: another reason";
+        await RoundAsync();
+        var warnings = Lines("Warning");
+        Assert.Equal(2, warnings.Count);
+        Assert.Contains("another reason", warnings[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_readable_scan_in_between_is_logged_and_the_next_unreadable_one_warns_again()
+    {
+        await RoundAsync();
+        _tray.Reason = null;
+        await RoundAsync();
+        Assert.Single(_log.Lines, l => l.Contains("Information: mirror daily: the tray's mirror_scan is readable again", StringComparison.Ordinal));
+        await RoundAsync(); // still readable: no second "readable again"
+        Assert.Single(_log.Lines, l => l.Contains("readable again", StringComparison.Ordinal));
+
+        _tray.Reason = Refused;
+        await RoundAsync();
+        Assert.Equal(2, Lines("Warning").Count);
+    }
+
+    [Fact]
+    public async Task An_unchanged_unreadable_scan_is_warned_again_once_the_reminder_interval_has_passed()
+    {
+        await RoundAsync();
+        _time.Advance(MirrorSync.UnreadableScanReminder - TimeSpan.FromSeconds(1));
+        await RoundAsync();
+        Assert.Single(Lines("Warning"));
+
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await RoundAsync();
+        var warnings = Lines("Warning");
+        Assert.Equal(2, warnings.Count);
+        Assert.Contains(", still", warnings[1], StringComparison.Ordinal);
+
+        // The reminder starts the interval over.
+        _time.Advance(TimeSpan.FromMinutes(30));
+        await RoundAsync();
+        Assert.Equal(2, Lines("Warning").Count);
+    }
+
+    [Fact]
+    public async Task The_reminder_follows_the_monotonic_clock_not_a_wall_clock_jump()
+    {
+        await RoundAsync();
+        _time.ShiftWallClock(TimeSpan.FromHours(5));
+        await RoundAsync();
+        Assert.Single(Lines("Warning"));
     }
 }

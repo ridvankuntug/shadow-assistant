@@ -884,8 +884,8 @@ The answer goes to the requesting socket only, never as an `error`:
 | `locked` | wake-svc locked the Core after wrong tokens (`429 auth_locked`); nothing was sent. | `retryAfterS` when known |
 | `rate_limited` | A wake went out moments ago (`429 rate_limited`, or another `429`); the PC may already be starting. | `retryAfterS` when known |
 | `unreachable` | wake-svc did not answer (refused, timeout after 5 s, broken answer). | – |
-| `not_configured` | Waking is not set up on this Core, or its token file is missing or unusable. | – |
-| `rejected` | wake-svc refused the Core's token (`401`): the Core's token file does not match wake-svc's. | – |
+| `not_configured` | Waking is not set up on this Core, or its token file is missing or unusable (outside Windows also when the file is open to others or writable by its group; owner/group read such as 0400, 0440, 0600, 0640 is fine). | – |
+| `rejected` | wake-svc refused the Core's token (`401`): the Core's token file does not match wake-svc's. Until that file changes (content, size or modification time) or the Core restarts, the Core answers `rejected` without asking wake-svc again, so it never fills wake-svc's wrong-token lockout. | – |
 | `failed` | wake-svc could not send (`503 send_failed`) or answered something else. | – |
 | `read_only` | The Core runs with CORE_READ_ONLY on; wake-svc was not asked. | – |
 
