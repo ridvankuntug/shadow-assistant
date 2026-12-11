@@ -53,6 +53,13 @@ export interface GateCallOptions {
   summary?: string;
   /** Ask even when the tool's level would not (docs/11 D8 fullscreen). Never lowers a level. */
   confirm?: boolean;
+  /**
+   * This pass is the light → switch retry (T70) of the call with the same
+   * `toolUseID`. The Core gate then does not ask again when the user approved
+   * that call on a card and this is exactly its retry (T70.1, switch-retry.ts
+   * `isSwitchRetryOf`); it never turns a refusal into an allow.
+   */
+  switchRetry?: boolean;
 }
 
 /**

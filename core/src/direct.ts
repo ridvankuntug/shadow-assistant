@@ -70,6 +70,8 @@ export type TargetProvenanceHint = "user" | "mapping";
 
 export interface GatedCallOptions {
   provenance?: TargetProvenanceHint;
+  /** This call is the light → switch retry (T70) of the call before it; the gate decides what that means (T70.1). */
+  switchRetry?: true;
 }
 
 /** Gate + call + client frames/logs for one tool call; implemented by the session. */
@@ -150,11 +152,12 @@ export async function runDirectPlan(plan: DirectPlan, call: GatedCall, opts: Dir
   // one the user confirmed for these words earlier (rule 2).
   // Light → switch retry (T70, switch-retry.ts): the retry carries no provenance hint, so the write
   // gate checks the switch target in full (a non-outlet switch asks, docs/14 Decision 14) — tier 0
-  // resolved a light, not that switch.
+  // resolved a light, not that switch. It is marked `switchRetry`: a card approval of the light call
+  // covers its confirmation (T70.1; the session's gate decides).
   const { result: act, switched } = await withSwitchRetry(
     plan.tool,
     directCallArgs(plan, res),
-    (args, retry) => call(plan.tool, args, retry ? undefined : { provenance: res.nameId !== undefined ? "mapping" : "user" }),
+    (args, retry) => call(plan.tool, args, retry ? { switchRetry: true } : { provenance: res.nameId !== undefined ? "mapping" : "user" }),
     (r) => r.status === "ok" && r.result.isError && r.result.protocolError !== true && isNotFoundError(r.result.text),
     () => opts.onSwitchRetry?.(plan.tool),
   );

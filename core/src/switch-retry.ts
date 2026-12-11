@@ -19,11 +19,19 @@
  * - Exactly one retry; the retried call is never retried again.
  * - The retry is a new call through the caller's full permission gate (not a
  *   reuse of the first decision): a switch is a different target class
- *   (docs/14 Decision 14: a non-outlet switch always asks), so the first
- *   call's approval must not carry over. The caller decides how (`run`).
+ *   (docs/14 Decision 14: a non-outlet switch always asks). The caller decides
+ *   how (`run`, told `retry`).
+ * - One exception (T70.1, user decision 2026-12-11): when the user approved
+ *   the light call on a confirmation card, the retry's own confirmation is
+ *   not asked again — only for exactly the retry of that call
+ *   (`isSwitchRetryOf`: same intent, so the same on/off direction, and the
+ *   same arguments but `domain`), once. Every refusal of the gate (deny,
+ *   read-only, cancel …) still applies; a light call the gate let through
+ *   without a card carries nothing. The gate (session.ts) enforces it.
  * - Result: the retry's, unless the retry is "not found" too; then the first
  *   call's (the model asked for a light, it gets the light's answer).
  */
+import { isDeepStrictEqual } from "node:util";
 import { classifyToolError } from "./dev-notes.js";
 import { SWITCH_TOOLS } from "./router-config.js";
 
@@ -40,6 +48,17 @@ export function switchRetryArgs(tool: string, args: Readonly<Record<string, unkn
   const d = args.domain;
   const lightOnly = d === "light" || (Array.isArray(d) && d.length === 1 && d[0] === "light");
   return lightOnly ? { ...args, domain: [RETRY_DOMAIN] } : undefined;
+}
+
+/**
+ * Whether `retry` is exactly the switch retry of the call `tool` / `first`
+ * (T70.1): `switchRetryArgs(tool, first)` and `retry` are deeply equal. The
+ * tool is the same intent (on stays on, off stays off), so only `domain`
+ * differs from the first call.
+ */
+export function isSwitchRetryOf(tool: string, first: Readonly<Record<string, unknown>>, retry: Readonly<Record<string, unknown>>): boolean {
+  const expected = switchRetryArgs(tool, first);
+  return expected !== undefined && isDeepStrictEqual(expected, retry);
 }
 
 /**

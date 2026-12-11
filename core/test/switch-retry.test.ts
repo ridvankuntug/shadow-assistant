@@ -5,6 +5,11 @@
  * `domain: ["switch"]` — on the model path (McpGateway.call) and on tier 0
  * (runDirectPlan) — through the permission gate again. Generic names only;
  * Home Assistant and the model are fakes.
+ *
+ * T70.1 (user decision 2026-12-11): when the user approved the light call on a
+ * card, exactly its switch retry (same intent and arguments but `domain`) is
+ * not asked again, once; every refusal still applies, and a light call
+ * allowed without a card carries nothing.
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -12,17 +17,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import type { AgentRunner, TurnCallbacks, TurnRequest, TurnResult } from "../src/agent.js";
+import type { Router } from "../src/router.js";
 import { ConversationLog } from "../src/conversation-log.js";
 import { runDirectPlan, type GatedCall, type GatedCallOptions } from "../src/direct.js";
 import type { RemoteMcpClient, RemoteToolDef, RemoteToolList } from "../src/mcp-direct.js";
 import { GATEWAY_MESSAGES, McpGateway, type GatewayToolResult } from "../src/mcp-gateway.js";
-import type { PermissionCallback } from "../src/model-provider.js";
+import type { PermissionCallback, PermissionDecision } from "../src/model-provider.js";
 import { PermissionPolicy } from "../src/permissions.js";
 import type { ServerFrame } from "../src/protocol.js";
 import { matchRules, parseRouterConfig, type DirectPlan } from "../src/router-config.js";
 import { parseServices } from "../src/services.js";
 import { Session } from "../src/session.js";
-import { isNotFoundError, switchRetryArgs, withSwitchRetry } from "../src/switch-retry.js";
+import { isNotFoundError, isSwitchRetryOf, switchRetryArgs, withSwitchRetry } from "../src/switch-retry.js";
 import { prepareText } from "../src/turkish.js";
 
 const base = mkdtempSync(join(tmpdir(), "shadow-switch-retry-test-"));
@@ -88,6 +94,23 @@ describe("switchRetryArgs / isNotFoundError", () => {
     assert.equal(switchRetryArgs("HassTurnOff", { name: "X", domain: ["light"] }), undefined, "only the names HA exposes");
   });
 
+  test("isSwitchRetryOf: exactly the retry of that call (same intent, same arguments but domain)", () => {
+    const first = { name: "Röle Işık", area: "Salon", domain: ["light"] };
+    assert.equal(isSwitchRetryOf(OFF, first, { name: "Röle Işık", area: "Salon", domain: ["switch"] }), true);
+    assert.equal(isSwitchRetryOf(OFF, { name: "X", domain: "light" }, { name: "X", domain: ["switch"] }), true);
+    for (const retry of [
+      { name: "Başka", area: "Salon", domain: ["switch"] },
+      { name: "Röle Işık", domain: ["switch"] },
+      { name: "Röle Işık", area: "Mutfak", domain: ["switch"] },
+      { name: "Röle Işık", area: "Salon", domain: ["light"] },
+      { name: "Röle Işık", area: "Salon", domain: ["switch"], floor: "1" },
+    ]) {
+      assert.equal(isSwitchRetryOf(OFF, first, retry), false, JSON.stringify(retry));
+    }
+    // A call the rule does not cover has no retry.
+    assert.equal(isSwitchRetryOf(LIGHT_SET, { name: "X", domain: ["light"], brightness: 5 }, { name: "X", domain: ["switch"], brightness: 5 }), false);
+  });
+
   test("HA's not-found texts count; other and unknown texts do not", () => {
     for (const t of [
       NOT_FOUND,
@@ -146,10 +169,10 @@ const ctx = () => ({ signal: new AbortController().signal, toolUseID: "tu-1" });
 const textOf = (r: GatewayToolResult) => r.content.map((c) => c.text).join("\n");
 
 /** A gate that allows and records what it saw. */
-function recordingGate(): { gate: PermissionCallback; seen: Array<{ tool: string; domain: string; id: string | undefined }> } {
-  const seen: Array<{ tool: string; domain: string; id: string | undefined }> = [];
+function recordingGate(): { gate: PermissionCallback; seen: Array<{ tool: string; domain: string; id: string | undefined; retry?: true }> } {
+  const seen: Array<{ tool: string; domain: string; id: string | undefined; retry?: true }> = [];
   const gate: PermissionCallback = async (name, input, o) => {
-    seen.push({ tool: name, domain: domainOf(input), id: o.toolUseID });
+    seen.push({ tool: name, domain: domainOf(input), id: o.toolUseID, ...(o.switchRetry ? { retry: true as const } : {}) });
     return { behavior: "allow", updatedInput: input };
   };
   return { gate, seen };
@@ -170,7 +193,7 @@ describe("model path: McpGateway.call", () => {
     );
     assert.deepEqual(seen, [
       { tool: `mcp__${HA}__${OFF}`, domain: '["light"]', id: "tu-1" },
-      { tool: `mcp__${HA}__${OFF}`, domain: '["switch"]', id: "tu-1" },
+      { tool: `mcp__${HA}__${OFF}`, domain: '["switch"]', id: "tu-1", retry: true },
     ]);
     assert.ok(logs.some((l) => l.includes(`${HA}/${OFF} domain light not found; retrying once with domain switch`)));
     assert.ok(!logs.some((l) => l.includes("Röle")), "the log names no target");
@@ -289,9 +312,16 @@ class GatewayAgent implements AgentRunner {
   }
 }
 
-/** `approve(n)`: the answer to the n-th card (1-based); default: yes to every card. */
-function sessionWith(call: { tool: string; args: Record<string, unknown> }, o: { times?: number; approve?: (n: number) => boolean } = {}) {
-  const services = parseServices(
+/** A policy whose answer for a switch-domain call is `deny` (T70.1: an approved light never lifts a refusal). */
+class SwitchDenyPolicy extends PermissionPolicy {
+  override levelFor(fullName: string, input: Record<string, unknown> = {}) {
+    const d = super.levelFor(fullName, input);
+    return domainOf(input) === '["switch"]' ? { ...d, level: "deny" as const, reason: "test:switch_deny" } : d;
+  }
+}
+
+function haServices() {
+  return parseServices(
     [
       "services:",
       `  - name: ${HA}`,
@@ -306,15 +336,27 @@ function sessionWith(call: { tool: string; args: Record<string, unknown> }, o: {
     ].join("\n"),
     {},
   ).services;
+}
+
+/**
+ * `approve(n)`: the answer to the n-th card (1-based); default: yes to every card.
+ * `agent` / `router` / `policy`: replace the gateway agent, the model-only router, the plain policy.
+ */
+function sessionWith(
+  call: { tool: string; args: Record<string, unknown> },
+  o: { times?: number; approve?: (n: number) => boolean; agent?: AgentRunner; router?: Router; policy?: typeof PermissionPolicy } = {},
+) {
+  const services = haServices();
   const { gw, ha } = gateway();
-  const agent = new GatewayAgent(gw, call, o.times);
+  const agent = o.agent ?? new GatewayAgent(gw, call, o.times);
+  const Policy = o.policy ?? PermissionPolicy;
   let cards = 0;
   const frames: ServerFrame[] = [];
   const session = new Session(
     {
       agent,
-      policy: new PermissionPolicy(services),
-      router: { route: () => ({ model: "test-model" }) },
+      policy: new Policy(services),
+      router: o.router ?? { route: () => ({ model: "test-model" }) },
       stt: { transcribe: async () => ({ text: "" }) },
       tts: { synthesize: async () => ({ mime: "audio/wav", data: Buffer.from("RIFF") }), voices: async () => ({ default: "v", voices: ["v"] }) },
       log: new ConversationLog(join(base, `data-${sessions.length}`)),
@@ -335,17 +377,16 @@ function sessionWith(call: { tool: string; args: Record<string, unknown> }, o: {
   );
   sessions.push(session);
   const confirms = () => frames.filter((f): f is Extract<ServerFrame, { type: "confirm_request" }> => f.type === "confirm_request");
-  return { session, ha, agent, confirms };
+  return { session, ha, agent: agent as GatewayAgent, confirms };
 }
 
 describe("model path through the Session gate", () => {
-  test("a non-outlet switch reached by the retry asks again: the light's approval does not carry over", async () => {
+  test("T70.1: the user approved the light on a card → its switch retry is not asked again", async () => {
     const s = sessionWith({ tool: OFF, args: { name: "Röle Işık", domain: ["light"] } });
     await s.session.handle({ type: "user_text", id: "t1", text: "röle ışığını kapat" });
-    // Card 1: the light call (no light of that name in the live context: unverified target).
-    // Card 2: the switch retry (a relay without plug evidence: sensitive target).
-    assert.equal(s.confirms().length, 2);
-    assert.match(s.confirms()[1]?.summary ?? "", /her zaman onay/);
+    // Card 1: the light call (no light of that name in the live context: unverified target). Without
+    // T70.1 the retry (a relay without plug evidence: sensitive target) would have asked a second card.
+    assert.equal(s.confirms().length, 1);
     assert.deepEqual(
       s.ha.writes.map((c) => domainOf(c.args)),
       ['["light"]', '["switch"]'],
@@ -353,10 +394,11 @@ describe("model path through the Session gate", () => {
     assert.equal(s.agent.results[0]?.isError, false);
   });
 
-  test("a declined retry is the answer, and it is not counted as a failure of the approved light call", async () => {
-    // Odd cards (the light calls) approved, even cards (the switch retries) declined, three calls in one turn.
-    const s = sessionWith({ tool: OFF, args: { name: "Röle Işık", domain: ["light"] } }, { times: 3, approve: (n) => n % 2 === 1 });
-    await s.session.handle({ type: "user_text", id: "t1", text: "röle ışığını kapat" });
+  test("T70.1: a light call allowed without a card carries nothing; a declined retry is not counted against the light", async () => {
+    // "Tavan Işık" is the light the user named: allowed without a card. HA still answers "not found", and the
+    // retry names no switch of the live context (unverified target): the switch asks, as before T70.1.
+    const s = sessionWith({ tool: OFF, args: { name: "Tavan Işık", domain: ["light"] } }, { times: 3, approve: () => false });
+    await s.session.handle({ type: "user_text", id: "t1", text: "tavan ışığını kapat" });
     assert.deepEqual(
       s.agent.results.map((r) => [r.isError, /declined/.test(r.content.map((c) => c.text).join(""))]),
       [
@@ -365,13 +407,54 @@ describe("model path through the Session gate", () => {
         [true, true],
       ],
     );
-    // Had the two declines counted against the approved light calls (same argument class), the
-    // third call would have been stopped as `repeated_error` without a card (docs/14 Decision 10).
-    assert.equal(s.confirms().length, 6);
+    // One card per retry; had the declines counted against the light calls (same argument class),
+    // the third call would have been stopped as `repeated_error` (docs/14 Decision 10).
+    assert.equal(s.confirms().length, 3);
     assert.deepEqual(
       s.ha.writes.map((c) => domainOf(c.args)),
       ['["light"]', '["light"]', '["light"]'],
     );
+  });
+
+  test("T70.1: an approved light never lifts a switch deny", async () => {
+    const s = sessionWith({ tool: OFF, args: { name: "Röle Işık", domain: ["light"] } }, { policy: SwitchDenyPolicy });
+    await s.session.handle({ type: "user_text", id: "t1", text: "röle ışığını kapat" });
+    assert.equal(s.confirms().length, 1, "only the light's card");
+    assert.deepEqual(
+      s.ha.writes.map((c) => domainOf(c.args)),
+      ['["light"]'],
+    );
+    assert.equal(s.agent.results[0]?.isError, true);
+  });
+
+  test("T70.1: the approval covers only that call's retry: other direction, other name, no retry mark, a second retry", async () => {
+    const first = { name: "Röle Işık", domain: ["light"] };
+    const retry = { name: "Röle Işık", domain: ["switch"] };
+    // Gate passes of one tool use id, as the gateway would make them; each case is a fresh turn.
+    const cases: Array<{ label: string; passes: Array<[string, Record<string, unknown>, boolean]>; cards: number }> = [
+      { label: "exact retry", passes: [[OFF, first, false], [OFF, retry, true]], cards: 1 },
+      { label: "other direction", passes: [[OFF, first, false], [ON, retry, true]], cards: 2 },
+      { label: "other name", passes: [[OFF, first, false], [OFF, { name: "Masa Lambası", domain: ["switch"] }, true]], cards: 2 },
+      { label: "not marked as a retry", passes: [[OFF, first, false], [OFF, retry, false]], cards: 2 },
+      { label: "used once", passes: [[OFF, first, false], [OFF, retry, true], [OFF, retry, true]], cards: 2 },
+    ];
+    for (const c of cases) {
+      const decisions: PermissionDecision[] = [];
+      const agent: AgentRunner = {
+        async runTurn(req: TurnRequest, cb: TurnCallbacks): Promise<TurnResult> {
+          for (const [tool, input, switchRetry] of c.passes) {
+            const signal = req.signal ?? new AbortController().signal;
+            decisions.push(await req.canUseTool(`mcp__${HA}__${tool}`, input, { signal, toolUseID: "tu-same", ...(switchRetry ? { switchRetry: true } : {}) }));
+          }
+          cb.onDelta("tamam");
+          return { text: "tamam", inputTokens: 1, outputTokens: 1, durationMs: 1 };
+        },
+      };
+      const s = sessionWith({ tool: OFF, args: first }, { agent });
+      await s.session.handle({ type: "user_text", id: "t1", text: "röle ışığını kapat" });
+      assert.equal(s.confirms().length, c.cards, c.label);
+      assert.ok(decisions.every((d) => d.behavior === "allow"), c.label);
+    }
   });
 
   test("an outlet switch reached by the retry is a plain write: no second card", async () => {
@@ -439,7 +522,7 @@ rules:
     );
     assert.deepEqual(opts.slice(1), [
       ['["light"]', { provenance: "user" }],
-      ['["switch"]', undefined],
+      ['["switch"]', { switchRetry: true }],
     ]);
     assert.deepEqual(retries, [OFF]);
   });
@@ -476,5 +559,68 @@ rules:
     const outcome = await runDirectPlan(planOf("tavan ışığını kapat"), call, { fallbackOnError: true });
     assert.equal(outcome.kind === "reply" && outcome.status, "denied");
     assert.equal(ha.writes.length, 1);
+  });
+});
+
+// ------------------------------------------------------------------ tier 0 through the real Session gate (T70.1)
+
+describe("tier 0 through the Session gate", () => {
+  /** `permission: confirm` on the rule: the light call asks (the user approves it on a card). */
+  function router(permission: boolean): Router {
+    const cfg = parseRouterConfig(`
+version: 1
+rules:
+  - id: light-off
+    tier: 0
+    patterns: ["<ad> ışığını kapat"]
+    service: home-assistant
+    tool: intent__HassTurnOff
+    domains: [light]
+    keywords: [ışık, lamba]
+${permission ? "    permission: confirm\n" : ""}    reply: "Tamam, {ad} kapatıldı."
+`);
+    return {
+      route: ({ text }) => {
+        const hit = matchRules(cfg, prepareText(text, cfg.fillers));
+        assert.ok(hit?.tier === 0, `no tier-0 match for '${text}'`);
+        return { model: "test-model", tier: 0, direct: hit.plan, fallbackOnError: false, rule: "light-off" };
+      },
+    };
+  }
+  const done = (s: ReturnType<typeof sessionWith>) => s.session.handle({ type: "user_text", id: "t1", text: "tavan ışığını kapat" });
+
+  test("the user approved the light on a card → its switch retry is not asked again", async () => {
+    const s = sessionWith({ tool: OFF, args: {} }, { router: router(true) });
+    await done(s);
+    // Without T70.1 the retry (same tool: the rule's `confirm` applies again) would have asked a second card.
+    assert.equal(s.confirms().length, 1);
+    assert.deepEqual(
+      s.ha.writes.map((c) => [c.tool, domainOf(c.args), c.args.name]),
+      [
+        [OFF, '["light"]', "Tavan Işık"],
+        [OFF, '["switch"]', "Tavan Işık"],
+      ],
+    );
+  });
+
+  test("a light call allowed without a card carries nothing: the switch retry still asks", async () => {
+    const s = sessionWith({ tool: OFF, args: {} }, { router: router(false), approve: () => false });
+    await done(s);
+    // The light (the user's own name, provenance hint) needs no card; the switch retry (unverified target) asks.
+    assert.equal(s.confirms().length, 1);
+    assert.deepEqual(
+      s.ha.writes.map((c) => domainOf(c.args)),
+      ['["light"]'],
+    );
+  });
+
+  test("an approved light never lifts a switch deny", async () => {
+    const s = sessionWith({ tool: OFF, args: {} }, { router: router(true), policy: SwitchDenyPolicy });
+    await done(s);
+    assert.equal(s.confirms().length, 1, "only the light's card");
+    assert.deepEqual(
+      s.ha.writes.map((c) => domainOf(c.args)),
+      ['["light"]'],
+    );
   });
 });

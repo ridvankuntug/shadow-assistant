@@ -31,7 +31,7 @@ import { WAKE_SERVICE } from "./pc/wake-tool.js";
 import type { PcStateName } from "./pc-state.js";
 import { qualifiedToolName, type GatewayToolResult } from "./mcp-gateway.js";
 import { wakeMessage, type WakeResult } from "./wake.js";
-import { RETRY_DOMAIN } from "./switch-retry.js";
+import { isSwitchRetryOf, RETRY_DOMAIN } from "./switch-retry.js";
 import { runDirectPlan, type DenyReason, type DirectOutcome, type GatedCall, type TargetProvenanceHint } from "./direct.js";
 import { checkTurn, extractPattern, type LearnPolicy, type ObservedCall } from "./learn/extract.js";
 import type { LearnedRuleRecord, LearnedRuleStore } from "./learn/store.js";
@@ -401,6 +401,11 @@ interface ActiveTurn {
   /** Accepted "Evet, hep bu" offers by tool use id: stored once that call's result is not an error. */
   remembers?: Map<string, RememberOffer>;
   /**
+   * Model calls the user approved on a card, by tool use id (T70.1): their light → switch retry
+   * (same id, `switchRetry`) needs no card of its own. Taken (deleted) by the next gate pass of that id.
+   */
+  cardApproved?: Map<string, { toolName: string; input: Record<string, unknown> }>;
+  /**
    * Repeated-error stop (docs/14 Decision 10): model tool calls only, one per
    * turn, so the count holds across tier-1 -> tier-2 escalation.
    */
@@ -426,7 +431,8 @@ export interface SessionPcDirect {
 type GateLevel = PermissionLevel | "deny";
 /** `authorize` result; `gate`: the write gate raised the call to `confirm` (never learned from). */
 type AuthorizeResult =
-  | { allowed: true; level: GateLevel; gate?: GateRaise; remember?: RememberOffer }
+  /** `confirmed`: the user approved this call on a confirmation card (T70.1). */
+  | { allowed: true; level: GateLevel; gate?: GateRaise; remember?: RememberOffer; confirmed?: true }
   | {
       allowed: false;
       reason: DenyReason;
@@ -1202,10 +1208,16 @@ export class Session {
       // Service disabled (e.g. token missing): the model path decides what to tell the user.
       outcome = { kind: "fallback", reason: "service_disabled" };
     } else {
+      // The last call the user approved on a card (T70.1): its light → switch retry needs no card of its own.
+      let approved: { tool: string; args: Record<string, unknown> } | undefined;
       const call: GatedCall = async (tool, args, opts) => {
         const full = `mcp__${plan.service}__${tool}`;
         const minLevel = tool === plan.tool ? plan.permission : undefined;
-        const auth = await this.authorize(turn, full, args, turn.abort.signal, minLevel, opts?.provenance);
+        const prior = approved;
+        approved = undefined;
+        const carried = opts?.switchRetry === true && prior !== undefined && prior.tool === tool && isSwitchRetryOf(tool, prior.args, args);
+        const auth = await this.authorize(turn, full, args, turn.abort.signal, minLevel, opts?.provenance, undefined, carried);
+        if (auth.allowed && auth.confirmed && opts?.switchRetry !== true) approved = { tool, args };
         if (!auth.allowed) return { status: "denied", reason: auth.reason };
         tools.push(tool);
         try {
@@ -2005,12 +2017,20 @@ export class Session {
       turn.allowedUseIds.delete(opts.toolUseID);
       turn.repeats.forget(opts.toolUseID);
       turn.remembers?.delete(opts.toolUseID);
+      // T70.1: the user's card approval of the light call covers exactly its switch retry, once.
+      const approved = turn.cardApproved?.get(opts.toolUseID);
+      turn.cardApproved?.delete(opts.toolUseID);
+      const carried =
+        opts.switchRetry === true &&
+        approved !== undefined &&
+        approved.toolName === toolName &&
+        isSwitchRetryOf(this.deps.policy.levelFor(toolName).identity.tool, approved.input, input);
       // Order: tier service, then the repeated-error stop (before `authorize`, so a blocked call never opens a card).
       let r = services && !this.inTierServices(toolName, services)
         ? this.denyOutsideTier(turn, toolName, input)
         : turn.repeats.isBlocked(toolName, input)
           ? this.denyRepeated(turn, toolName, input)
-          : await this.authorize(turn, toolName, input, opts.signal, opts.confirm ? "confirm" : undefined, undefined, opts.summary);
+          : await this.authorize(turn, toolName, input, opts.signal, opts.confirm ? "confirm" : undefined, undefined, opts.summary, carried);
       // Parallel calls: the class may have been blocked while this call waited in `authorize`
       // (live-context read, confirm card); it is still not sent.
       if (r.allowed && turn.repeats.isBlocked(toolName, input)) r = this.denyRepeated(turn, toolName, input);
@@ -2018,6 +2038,7 @@ export class Session {
       if (r.allowed) turn.allowedUseIds.add(opts.toolUseID);
       if (r.allowed) turn.repeats.noteAllowed(opts.toolUseID, toolName, input);
       if (r.allowed && r.remember) (turn.remembers ??= new Map()).set(opts.toolUseID, r.remember);
+      if (r.allowed && r.confirmed && opts.switchRetry !== true) (turn.cardApproved ??= new Map()).set(opts.toolUseID, { toolName, input });
       return r.allowed
         ? { behavior: "allow", updatedInput: input, toolUseID: opts.toolUseID }
         : {
@@ -2075,6 +2096,10 @@ export class Session {
    * (`writeGate`, docs/14), which runs last. `provenance`: tier 0's hint
    * that the target came from the user's words. `summary`: the tool's own
    * confirmation text (docs/11 D4), shown and spoken instead of the generated one.
+   * `carried` (T70.1): the call is the light → switch retry of a call the user
+   * approved on a card; a `confirm` level is then allowed without a new card.
+   * It changes nothing else: cancel, `deny`, read-only and every other refusal
+   * come first; a `read` / `write` level is allowed as always.
    */
   private async authorize(
     turn: ActiveTurn,
@@ -2084,6 +2109,7 @@ export class Session {
     minLevel?: PermissionLevel,
     provenance?: TargetProvenanceHint,
     summary?: string,
+    carried?: boolean,
   ): Promise<AuthorizeResult> {
     const decision = this.deps.policy.levelFor(toolName, input);
     const { identity } = decision;
@@ -2102,6 +2128,8 @@ export class Session {
       level = "confirm";
       reason = `${reason}+gate:${gate}`;
     }
+    const carry = carried === true && level === "confirm";
+    if (carry) reason = `${reason}+carried:switch_retry`;
     const tool = identity.tool;
     const id = turn.id;
     void this.slog.append({ kind: "tool_call", id, tool: identity.full, level, reason, input });
@@ -2153,7 +2181,8 @@ export class Session {
     if (this.deps.policy.options.readOnly && level !== "read") return deny("read_only");
     if (level === "read" || level === "write") return allow();
 
-    // confirm
+    // confirm; the light call's card approval covers its switch retry (T70.1)
+    if (carry) return allow("carried");
     const offer = gate === "unknown_target" ? await this.rememberOffer(turn, identity, input, signal) : undefined;
     if (turn.abort.signal.aborted || signal.aborted) return deny("cancelled");
     const { request, result } = this.broker.open(id, tool, summarizeToolCall(identity, input, gate, summary));
@@ -2176,7 +2205,8 @@ export class Session {
     signal.removeEventListener("abort", onAbort);
     if (res.approved) {
       const allowed = allow(res.by, request.requestId);
-      return offer?.accepted && allowed.allowed ? { ...allowed, remember: offer } : allowed;
+      if (!allowed.allowed) return allowed;
+      return { ...allowed, confirmed: true, ...(offer?.accepted ? { remember: offer } : {}) };
     }
     const denied = deny(res.by === "timeout" ? "timeout" : "declined", res.by, request.requestId);
     return res.by === "cancel" && !denied.allowed ? { ...denied, cancelled: true } : denied;

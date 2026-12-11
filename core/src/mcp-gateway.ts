@@ -589,9 +589,10 @@ export class McpGateway {
    * `domain` exactly `light` that HA answered "not found" is made once more
    * with `domain: ["switch"]`, as a whole new pass (same tool use id) through
    * `callOnce` — so through the gate again with the switch arguments: a
-   * switch may need a confirmation the light did not (docs/14 Decision 14),
-   * and a confirmed light call does not approve it. The retry gets what is
-   * left of the caller's time limit.
+   * switch may need a confirmation the light did not (docs/14 Decision 14).
+   * The retry pass tells the gate `switchRetry` (T70.1): the gate itself
+   * decides whether the user's card approval of the light call covers it. The
+   * retry gets what is left of the caller's time limit.
    */
   async call(
     service: string,
@@ -620,6 +621,7 @@ export class McpGateway {
           toolUseID,
           ...(deadline !== undefined ? { timeoutMs: retry ? Math.max(0, deadline - this.now()) : (ctx.timeoutMs as number) } : {}),
           ...(ctx.expectRowId !== undefined ? { expectRowId: ctx.expectRowId } : {}),
+          ...(retry ? { switchRetry: true } : {}),
         }),
       (r) => remoteNotFound.has(r),
       () => this.o.log?.("info", `[shadow-core] gateway: ${service}/${tool} domain light not found; retrying once with domain ${RETRY_DOMAIN}`),
@@ -627,13 +629,13 @@ export class McpGateway {
     return result;
   }
 
-  /** `call` without the light → switch retry. */
+  /** `call` without the light → switch retry. `switchRetry`: this pass is that retry (handed to the gate). */
   private async callOnce(
     service: string,
     tool: string,
     args: Record<string, unknown>,
     turnGate: GatewayGate,
-    ctx: { signal: AbortSignal; toolUseID?: string; timeoutMs?: number; expectRowId?: string },
+    ctx: { signal: AbortSignal; toolUseID?: string; timeoutMs?: number; expectRowId?: string; switchRetry?: boolean },
   ): Promise<GatewayToolResult> {
     // The caller's (SDK's) time limit for this call, counted from now. A call
     // that cannot finish forwarding before it is not forwarded (see step 2).
@@ -726,6 +728,7 @@ export class McpGateway {
         toolUseID,
         ...(plan?.summary !== undefined ? { summary: plan.summary } : {}),
         ...(plan?.confirm ? { confirm: true } : {}),
+        ...(ctx.switchRetry ? { switchRetry: true } : {}),
       });
     } catch (err) {
       this.o.log?.("warn", `[shadow-core] gateway: gate failed for ${service}/${tool}: ${(err as Error)?.message ?? String(err)}`);

@@ -410,6 +410,25 @@ test("gate dispatcher bindTurn: pins the attempt current at the call's start; a 
   agent.close();
 });
 
+test("gate dispatcher forwards the light → switch retry mark to the attempt's gate (T70.1)", async () => {
+  const f = new FakeSdk();
+  f.reply = () => {};
+  const agent = makeAgent(f);
+  const dispatch = f.buildArgs?.gate as GatewayGate;
+  const seen: Array<boolean | undefined> = [];
+  const h = agent.runAttempt(attempt("a", { canUseTool: async (_n, input, o) => (seen.push(o.switchRetry), { behavior: "allow", updatedInput: input }) }));
+  await tick();
+  const bound = dispatch.bindTurn?.();
+  assert.ok(bound);
+  const opts = { signal: new AbortController().signal, toolUseID: "t1" };
+  await bound.gate("mcp__ha__Turn", {}, opts);
+  await bound.gate("mcp__ha__Turn", {}, { ...opts, switchRetry: true });
+  assert.deepEqual(seen, [undefined, true]);
+  await agent.interrupt();
+  await h.settled;
+  agent.close();
+});
+
 test("usage limit: rejected rate_limit_event + assistant rate_limit → usage_limit with retryAt; text not emitted", async () => {
   const f = new FakeSdk();
   const limitText = "You've hit your limit · resets 5pm";

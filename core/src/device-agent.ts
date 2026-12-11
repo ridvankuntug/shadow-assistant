@@ -669,6 +669,7 @@ export class DeviceAgent implements ProviderSession {
         toolUseID: options.toolUseID,
         ...(options.summary !== undefined ? { summary: options.summary } : {}),
         ...(options.confirm ? { confirm: true } : {}),
+        ...(options.switchRetry ? { switchRetry: true } : {}),
       });
       // The attempt may have been cancelled while the confirmation was open.
       if (a.settled || a.stopReason) return CANCELLED_DENY;
