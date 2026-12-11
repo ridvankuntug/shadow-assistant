@@ -195,7 +195,7 @@ test("systemPing: exit codes of a stand-in ping on PATH (Linux only)", { skip: p
       kind: "error",
       reason: "exit 2: ping: cap_set_proc: Operation not permitted",
     });
-    assert.deepEqual(await withPath(fake("slow", "exec sleep 5"), 200), { kind: "no_reply" });
+    assert.deepEqual(await withPath(fake("slow", "exec /bin/sleep 5"), 200), { kind: "no_reply" });
     assert.deepEqual(await withPath(join(root, "missing")), { kind: "error", reason: "ENOENT" });
   } finally {
     rmSync(root, { recursive: true, force: true });
