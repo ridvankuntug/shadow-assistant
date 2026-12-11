@@ -1,6 +1,9 @@
 /**
  * The `pc_status` model tool (T68.1): answers "bilgisayar açık mı?" from what
- * the Core already knows of the agent channel (pc-state.ts) — no network probe.
+ * the Core already knows of the agent channel (pc-state.ts). With the agent
+ * channel down (`off`) and a configured check (CORE_PC_PROBE_ADDR, T68.2,
+ * pc/reach-probe.ts) it also tries the PC's LAN address for at most ~1.5 s:
+ * an answer means "on, but Shadow is not connected".
  *
  * It rides on the built-in `shadow-wake` service (pc/wake-tool.ts), not on
  * `shadow-pc`: the `shadow-pc` tools are hidden while the PC is `off` / `dev`
@@ -17,9 +20,14 @@
  * | `no_session` | on, agent connected, nobody signed in (or no tray)             |
  * | `dev`        | development mode: most likely on, agent not on this Core       |
  * | `off`        | off or asleep — cannot tell which; or on without a running agent |
+ *
+ * In `off` with the check (T68.2): answers -> on but Shadow not connected; no
+ * answer -> off or asleep (still cannot tell which); the check could not run
+ * or is not configured -> the `off` text above.
  */
 import type { LocalTool } from "../mcp-gateway.js";
 import type { PcSnapshot, PcStateName, PcStateTracker } from "../pc-state.js";
+import type { PcProbeResult } from "./reach-probe.js";
 
 export const PC_STATUS_TOOL = "pc_status";
 
@@ -37,6 +45,8 @@ export interface PcStatusToolOptions {
   /** Epoch ms the channel was last up (see `trackPcLastSeen`), or null if never since the Core started. */
   lastSeen: () => number | null;
   now?: () => number;
+  /** The LAN check (T68.2, `PcReachProbe.probe`); asked only in `off`. Without it no network check is made. */
+  probe?: () => Promise<PcProbeResult>;
 }
 
 /** Whether the state means the agent channel is up (`pc_wake` reads it too, T68.3). */
@@ -64,12 +74,28 @@ export const PC_STATUS_TEXT = {
     "Bilgisayarın (Windows PC) şu anki durumunu okur: açık mı, Shadow ajanı bağlı mı, son görülme zamanı, ajan sürümü, " +
     "kilitli / tam ekran / oyun kipi / geliştirme kipi. 'Bilgisayar açık mı?', 'PC ne durumda?' için. Yan etkisi yok; " +
     "ağ yoklaması yapmaz, yalnız çekirdeğin ajan kanalından bildiklerini söyler. Uyku ile kapalıyı ayırt edemez.",
+  /** The description when the LAN check is configured (T68.2). */
+  descriptionProbe:
+    "Bilgisayarın (Windows PC) şu anki durumunu okur: açık mı, Shadow ajanı bağlı mı, son görülme zamanı, ajan sürümü, " +
+    "kilitli / tam ekran / oyun kipi / geliştirme kipi. 'Bilgisayar açık mı?', 'PC ne durumda?' için. Yan etkisi yok; " +
+    "ajan bağlı değilse bilgisayarın yerel ağ adresine kısa bir erişim denemesi yapar (açık ama Shadow bağlı değil mi, " +
+    "yoksa kapalı/uykuda mı). Uyku ile kapalıyı ayırt edemez.",
   on: "açık (Shadow ajanı bağlı)",
   offOrAsleep:
     "kapalı veya uykuda olabilir (ajan bağlı değil; açık ama ajan çalışmıyor da olabilir). " +
     "Uykuda mı kapalı mı olduğu buradan ayırt edilemez.",
+  /** `off`, the LAN check got an answer (T68.2). */
+  onNoAgent:
+    "açık ama Shadow servisi bağlı değil (yerel ağda yanıt veriyor; Shadow ajanı çalışmıyor ya da çekirdeğe bağlanamıyor)",
+  /** `off`, the LAN check got no answer (T68.2). */
+  offOrAsleepChecked:
+    "büyük olasılıkla kapalı veya uykuda (ajan bağlı değil ve yerel ağdaki kısa erişim denemesine de yanıt vermedi; " +
+    "açık olup güvenlik duvarı yanıtı engelliyor da olabilir). Uykuda mı kapalı mı olduğu buradan ayırt edilemez.",
   dev: "geliştirme kipinde (büyük olasılıkla açık; ajan geliştirme çekirdeğine geçiyor ya da geçti)",
   tail: "Answer the user from this; do not claim more than it says (no network check was made).",
+  /** The tail when the LAN check ran and gave an answer either way (T68.2). */
+  tailChecked:
+    "Answer the user from this; do not claim more than it says (a short LAN check was made; sleep and off cannot be told apart).",
 } as const;
 
 /** "2026-12-10 14:03 (5 dakika önce)" in the Core's local time. */
@@ -85,12 +111,17 @@ export function formatSeen(at: number, now: number): string {
 
 const yesNo = (b: boolean) => (b ? "evet" : "hayır");
 
-/** The tool's answer for one moment. Never an error: "not connected" is an answer too. */
-export function pcStatusText(o: PcStatusToolOptions): string {
+/**
+ * The tool's answer for one moment. Never an error: "not connected" is an answer too.
+ * `probe` is the LAN check's result (T68.2); it counts only while the state is `off`.
+ */
+export function pcStatusText(o: PcStatusToolOptions, probe?: PcProbeResult): string {
   const now = (o.now ?? Date.now)();
   const snap = o.snapshot();
   const agent = pcConnected(snap.state) ? o.agent() : null;
   const lines: string[] = [];
+  // A check result only says something about the network while the PC is `off` (not in `dev`, not connected).
+  const checked = snap.state === "off" && probe !== undefined && probe !== "unavailable" ? probe : undefined;
   if (pcConnected(snap.state)) {
     lines.push(`Bilgisayar: ${PC_STATUS_TEXT.on}.`);
     lines.push(agent ? `Ajan kanalı: bağlı (bağlantı: ${formatSeen(agent.connectedAt, now)}).` : "Ajan kanalı: bağlı.");
@@ -102,7 +133,7 @@ export function pcStatusText(o: PcStatusToolOptions): string {
     }
     lines.push("Geliştirme kipi: hayır.");
   } else {
-    lines.push(`Bilgisayar: ${snap.state === "dev" ? PC_STATUS_TEXT.dev : PC_STATUS_TEXT.offOrAsleep}.`);
+    lines.push(`Bilgisayar: ${snap.state === "dev" ? PC_STATUS_TEXT.dev : offText(checked)}.`);
     const seen = o.lastSeen();
     // `enterDev()` comes before the service closes the channel (after its ack): for that short
     // while the agent is still there, so say so instead of "not connected".
@@ -116,18 +147,35 @@ export function pcStatusText(o: PcStatusToolOptions): string {
     );
     lines.push(`Geliştirme kipi: ${yesNo(snap.state === "dev")}.`);
   }
-  lines.push(PC_STATUS_TEXT.tail);
+  lines.push(checked ? PC_STATUS_TEXT.tailChecked : PC_STATUS_TEXT.tail);
   return lines.join("\n");
+}
+
+function offText(checked: "reachable" | "no_answer" | undefined): string {
+  if (checked === "reachable") return PC_STATUS_TEXT.onNoAgent;
+  if (checked === "no_answer") return PC_STATUS_TEXT.offOrAsleepChecked;
+  return PC_STATUS_TEXT.offOrAsleep;
+}
+
+/** Runs the LAN check only while the PC is `off`; a failing check is "unavailable" (the old answer). */
+async function probeIfOff(o: PcStatusToolOptions): Promise<PcProbeResult | undefined> {
+  if (!o.probe || o.snapshot().state !== "off") return undefined;
+  try {
+    return await o.probe();
+  } catch {
+    return "unavailable";
+  }
 }
 
 export function pcStatusTool(o: PcStatusToolOptions): LocalTool {
   return {
     name: PC_STATUS_TOOL,
-    description: PC_STATUS_TEXT.description,
+    description: o.probe ? PC_STATUS_TEXT.descriptionProbe : PC_STATUS_TEXT.description,
     shape: {},
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
     async handler() {
-      return { text: pcStatusText(o), isError: false };
+      // The snapshot is read again after the check: if the agent connected meanwhile, that wins.
+      return { text: pcStatusText(o, await probeIfOff(o)), isError: false };
     },
   };
 }

@@ -50,6 +50,7 @@ import { watchServicesBlock } from "./pc/sites.js";
 import { combineAvailability, pcToolAvailability, pcToolVisible } from "./pc/tool-availability.js";
 import { pcService } from "./pc/tools.js";
 import { PcActionLog } from "./pc/action-log.js";
+import { loadPcProbeConfig, PcReachProbe } from "./pc/reach-probe.js";
 import { trackPcLastSeen } from "./pc/status-tool.js";
 import { wakeService, wakeToolAvailability } from "./pc/wake-tool.js";
 import { loadWakeConfig, WakeClient } from "./wake.js";
@@ -292,11 +293,21 @@ export async function main(): Promise<void> {
   // The `pc_wake` tool follows the PC state, so it exists only with /agent (without it the state is always `off`).
   // It also carries `pc_status` (T68.1): "is the PC on?" from the channel, shown in every state.
   const pcLastSeen = trackPcLastSeen(pcState);
+  // T68.2: with CORE_PC_PROBE_ADDR, `pc_status` tries the PC's LAN address (ping, optional TCP port) while the
+  // channel is down, to tell "on but Shadow not connected" apart. Unset: no network check, as before.
+  const pcProbeConfig = loadPcProbeConfig(env);
+  for (const w of pcProbeConfig.warnings) logger.warn(`[shadow-core] ${w}`);
+  const pcProbe = pcProbeConfig.config ? new PcReachProbe(pcProbeConfig.config, { log: (m) => logger.warn(m) }) : undefined;
   const wakeToolService = agentConfig.config
     ? wakeService({
         wake: wakeClient,
         state: () => pcState.state,
-        status: { snapshot: () => pcState.snapshot(), agent: () => pcChannel.current?.agent() ?? null, lastSeen: pcLastSeen.get },
+        status: {
+          snapshot: () => pcState.snapshot(),
+          agent: () => pcChannel.current?.agent() ?? null,
+          lastSeen: pcLastSeen.get,
+          ...(pcProbe ? { probe: () => pcProbe.probe() } : {}),
+        },
       })
     : undefined;
   const policy = new PermissionPolicy(
