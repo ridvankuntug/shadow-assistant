@@ -34,8 +34,17 @@
  *   - `unknown_name`       key: the spoken name (normalized): a tier-0 rule found no
  *                          entity for it and the turn fell back to the model (T7.w.10i);
  *                          at most MAX_UNKNOWN_NAME_NOTES of them (T50)
- *   Every occurrence counts; writes are coalesced (at most one per `coalesceMs`,
- *   `flush()` on shutdown).
+ *   - `misunderstood`      key: `ref` (T28.3, docs/08 §T28.3): the user flagged a completed turn with a
+ *                          correction phrase ("yanlış anladın"). `ref` is Core-made
+ *                          (`misunderstoodRef`: hash of session id + client turn id), plus `input`
+ *                          (`voice` | `text`), `cause` (`stt` | `understanding` | `unknown`; a text turn
+ *                          is always `understanding`), `causeAt`, the final `tier` and `routeSource` /
+ *                          `routeRule`, and exactly one `commands` entry: the flagged turn's text and
+ *                          start. Written by `recordMisunderstood` only (never by `record`, never
+ *                          forwarded: role dev keeps none); a repeat flag is a no-op (no count bump, no
+ *                          reopen); at most MAX_MISUNDERSTOOD_NOTES of them
+ *   Every occurrence counts (except `misunderstood`); writes are coalesced (at most one per
+ *   `coalesceMs`, `flush()` on shutdown).
  *
  *   `commands` (T69): the user commands of the last MAX_NOTE_COMMANDS turns that
  *   produced the note, newest first, each `{ text, at }` (`clipCommand`: one
@@ -77,6 +86,7 @@
  * On the Pi (T21.3, dev-role.ts) the op is checked again and applied through
  * the same methods with `origin: "dev"`.
  */
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { readJsonOrQuarantine, writeFileAtomic } from "./atomic-file.js";
 import { dayStamp } from "./conversation-log.js";
@@ -634,7 +644,13 @@ function isCountedNote(n: unknown): n is CountedNote {
 // ---------------------------------------------------------------------------
 // turns.json (T7.w.3)
 
-export type TurnNoteKind = "missing_capability" | "wandering" | "tool_error" | "rule_suspended" | "unknown_name";
+export type TurnNoteKind = "missing_capability" | "wandering" | "tool_error" | "rule_suspended" | "unknown_name" | "misunderstood";
+/** How a flagged turn came in (T28.3): `audio` transcribed by the Core, or `user_text`. */
+export type MisunderstoodInput = "voice" | "text";
+/** Error source of a `misunderstood` note (T28.3); `unknown` until the user sets it on a voice note. */
+export type MisunderstoodCause = "stt" | "understanding" | "unknown";
+/** The causes a user may set (`dev_action` `cause_stt` / `cause_understanding`). */
+export type SettableCause = Exclude<MisunderstoodCause, "unknown">;
 /** Why a capability is missing: a built-in tool (gate), a tool outside the tier's services, a name the gateway does not list. */
 export type MissingReason = "builtin" | "tier_service" | "unknown_tool";
 /** What made a turn wander: ≥ `wander_calls` tool calls, or the tool-call cap stopped it. */
@@ -708,6 +724,14 @@ export interface TurnNote extends CountedNote {
   ruleId?: string;
   /** `unknown_name` only: the normalized spoken name (`normalizeSpokenName`). */
   name?: string;
+  /** `misunderstood` only (T28.3): opaque Core-made reference of the flagged turn (`misunderstoodRef`); the key. */
+  ref?: string;
+  /** `misunderstood` only: how the flagged turn came in. */
+  input?: MisunderstoodInput;
+  /** `misunderstood` only: the error source. */
+  cause?: MisunderstoodCause;
+  /** `misunderstood` only: when the user last set `cause` (ISO); absent while automatic. */
+  causeAt?: string;
   /** Short Turkish text for the Development tab. */
   message: string;
   /** Opaque id of the last turn that produced this note (points into the local conversation log). */
@@ -729,7 +753,11 @@ export const MAX_WANDER_TOOLS = 5;
 /** Stand-in for a name that does not look like an identifier (it could be anything the model wrote). */
 export const INVALID_NAME = "?";
 
-const TURN_KINDS: ReadonlySet<string> = new Set<TurnNoteKind>(["missing_capability", "wandering", "tool_error", "rule_suspended", "unknown_name"]);
+const TURN_KINDS: ReadonlySet<string> = new Set<TurnNoteKind>(["missing_capability", "wandering", "tool_error", "rule_suspended", "unknown_name", "misunderstood"]);
+const MISUNDERSTOOD_INPUTS: ReadonlySet<string> = new Set<MisunderstoodInput>(["voice", "text"]);
+const MISUNDERSTOOD_CAUSES: ReadonlySet<string> = new Set<MisunderstoodCause>(["stt", "understanding", "unknown"]);
+/** A `misunderstood` note's `ref`: the first 16 hex characters of a SHA-256. */
+const REF_RE = /^[0-9a-f]{16}$/;
 const MISSING_REASONS: ReadonlySet<string> = new Set<MissingReason>(["builtin", "tier_service", "unknown_tool"]);
 const WANDER_TRIGGERS: ReadonlySet<string> = new Set<WanderTrigger>(["calls", "tool_cap"]);
 const ERROR_CLASSES: ReadonlySet<string> = new Set<ToolErrorClass>(["timeout", "not_found", "forbidden", "unreachable", "invalid_value", "error"]);
@@ -757,6 +785,10 @@ const ERROR_MESSAGES: Record<ToolErrorClass, string> = {
 const WANDER_MESSAGE = "tur dağıldı: çok fazla araç çağrısı";
 const SUSPENDED_MESSAGE = "öğrenilen kural askıya alındı";
 const UNKNOWN_NAME_MESSAGE = "bilinmeyen ad: hızlı yol bu adı bulamadı; HA'da bu ada takma ad eklenebilir";
+const MISUNDERSTOOD_MESSAGES: Record<MisunderstoodInput, string> = {
+  voice: "yanlış anlaşılan komut (sesli)",
+  text: "yanlış anlaşılan komut (yazılı)",
+};
 
 /** Triggering commands a turn note keeps (T69). */
 export const MAX_NOTE_COMMANDS = 3;
@@ -824,6 +856,41 @@ export const MAX_SPOKEN_NAME = 64;
  * kinds out of the shared MAX_NOTES.
  */
 export const MAX_UNKNOWN_NAME_NOTES = 100;
+/** Most `misunderstood` notes kept (the most recently seen; T28.3), for the same reason. */
+export const MAX_MISUNDERSTOOD_NOTES = 100;
+
+/**
+ * The `ref` of a `misunderstood` note (T28.3): the first 16 hex characters of
+ * SHA-256 over `sessionId:turnId`. Client turn ids (`t1`, …) repeat across
+ * sessions; the pair does not. Opaque: it points to nothing outside the note.
+ */
+export function misunderstoodRef(sessionId: string, turnId: string): string {
+  return createHash("sha256").update(`${sessionId}:${turnId}`).digest("hex").slice(0, 16);
+}
+
+/** One flagged turn as the session hands it over (T28.3). */
+export interface MisunderstoodRecord {
+  sessionId: string;
+  /** The client's turn id of the flagged turn. */
+  turnId: string;
+  input: MisunderstoodInput;
+  /** The final tier that answered the turn. */
+  tier: NoteTier;
+  /** Route source / rule id, as for `wandering`. */
+  routeSource: string;
+  routeRule?: string;
+  /** The flagged turn's text (the STT output for a voice turn) and its original start. */
+  command: TurnCommand;
+}
+
+/**
+ * `recordMisunderstood` result: `created`; `exists` (this turn was flagged
+ * before: nothing changed); `not_kept` (role dev: this Core keeps no such
+ * notes, T28.3 "Development Core"); `invalid` (a bad enum value or no text).
+ */
+export type MisunderstoodResult = "created" | "exists" | "not_kept" | "invalid";
+/** `setCause` result. `not_allowed`: not a voice `misunderstood` note, or role dev. */
+export type SetCauseResult = "ok" | "not_found" | "not_allowed";
 
 /** Drops the least recently seen notes of `kind` beyond `max` (in place, order of the rest kept). */
 function capKind(notes: TurnNote[], kind: TurnNoteKind, max: number): void {
@@ -920,7 +987,7 @@ function safeOptionalName(v: unknown): string | undefined {
 
 /** Identity of a turns.json note (one note per key). */
 export function turnNoteKey(
-  n: Pick<TurnNote, "kind" | "reason" | "service" | "tool" | "tier" | "routeSource" | "routeRule" | "tools" | "errorClass" | "ruleId" | "name">,
+  n: Pick<TurnNote, "kind" | "reason" | "service" | "tool" | "tier" | "routeSource" | "routeRule" | "tools" | "errorClass" | "ruleId" | "name" | "ref">,
 ): string {
   switch (n.kind) {
     case "missing_capability":
@@ -933,6 +1000,8 @@ export function turnNoteKey(
       return JSON.stringify([n.kind, n.ruleId, n.reason]);
     case "unknown_name":
       return JSON.stringify([n.kind, n.name]);
+    case "misunderstood":
+      return JSON.stringify([n.kind, n.ref]);
   }
 }
 
@@ -1058,6 +1127,87 @@ export class TurnNotes {
     });
   }
 
+  /** Whether this Core keeps `misunderstood` notes (false in role dev: T28.3 "Development Core"). */
+  get keepsMisunderstood(): boolean {
+    return this.forward === undefined;
+  }
+
+  /**
+   * Records one flagged turn as a `misunderstood` note (T28.3). Idempotent:
+   * an existing note with the same `ref` is left exactly as it is (no count
+   * bump, no reopen after `fixed`, unlike `record`). A text turn's cause is
+   * `understanding`, a voice turn's `unknown`. Never forwarded: in role dev
+   * nothing is recorded (`not_kept`). Never rejects.
+   */
+  async recordMisunderstood(r: MisunderstoodRecord): Promise<MisunderstoodResult> {
+    if (!this.keepsMisunderstood) return "not_kept";
+    if (!MISUNDERSTOOD_INPUTS.has(r.input) || ![0, 1, 2, 3].includes(r.tier)) return "invalid";
+    if (typeof r.sessionId !== "string" || typeof r.turnId !== "string" || r.turnId === "") return "invalid";
+    const ref = misunderstoodRef(r.sessionId, r.turnId);
+    const turnId = TURN_ID_RE.test(r.turnId) ? r.turnId : undefined;
+    const routeRule = safeOptionalName(r.routeRule);
+    let result: MisunderstoodResult = "invalid";
+    await this.store.update((data) => {
+      const nowMs = this.now();
+      const command = noteCommand(r.command, nowMs);
+      // Without the text the note says nothing the developer can use.
+      if (command === undefined) return false;
+      const key = turnNoteKey({ kind: "misunderstood", ref });
+      if (data.notes.some((n) => turnNoteKey(n) === key)) {
+        result = "exists";
+        return false;
+      }
+      const stamp = new Date(nowMs).toISOString();
+      data.notes.push({
+        kind: "misunderstood",
+        ref,
+        input: r.input,
+        cause: r.input === "text" ? "understanding" : "unknown",
+        tier: r.tier,
+        routeSource: safeName(r.routeSource),
+        ...(routeRule !== undefined ? { routeRule } : {}),
+        message: MISUNDERSTOOD_MESSAGES[r.input],
+        count: 1,
+        firstSeen: stamp,
+        lastSeen: stamp,
+        ...(turnId !== undefined ? { lastTurnId: turnId } : {}),
+        commands: [command],
+      });
+      capKind(data.notes, "misunderstood", MAX_MISUNDERSTOOD_NOTES);
+      capNotes(data.notes, MAX_NOTES);
+      result = "created";
+      return true;
+    });
+    return result;
+  }
+
+  /**
+   * Sets the cause of the voice `misunderstood` note with `key` (T28.3,
+   * `cause_stt` / `cause_understanding`). Changes neither `status`, `count`
+   * nor `lastSeen`; the same cause again is a no-op (`causeAt` unchanged).
+   * `not_allowed` for any other note (a text note's cause is fixed) and in
+   * role dev. Never rejects.
+   */
+  async setCause(key: string, cause: SettableCause): Promise<SetCauseResult> {
+    if (!this.keepsMisunderstood) return "not_allowed";
+    if (cause !== "stt" && cause !== "understanding") return "not_allowed";
+    let result: SetCauseResult = "not_found";
+    await this.store.update((data) => {
+      const note = data.notes.find((n) => turnNoteKey(n) === key);
+      if (!note) return false;
+      if (note.kind !== "misunderstood" || note.input !== "voice") {
+        result = "not_allowed";
+        return false;
+      }
+      result = "ok";
+      if (note.cause === cause) return false;
+      note.cause = cause;
+      note.causeAt = new Date(this.now()).toISOString();
+      return true;
+    });
+    return result;
+  }
+
   /** Sets the Development-tab status of the note with `key` (see turnNoteKey). Resolves false if there is none. */
   async setStatus(key: string, status: NoteStatus): Promise<boolean> {
     let found = false;
@@ -1087,7 +1237,11 @@ function validateTurnsFile(v: unknown): TurnNotesFile | undefined {
   if (o.version !== 1 || !Array.isArray(o.notes)) return undefined;
   // Notes of an unknown kind are dropped (they have no key); known ones are kept as they are.
   const notes = (o.notes as unknown[]).filter(
-    (n): n is TurnNote => isCountedNote(n) && typeof (n as TurnNote).kind === "string" && TURN_KINDS.has((n as TurnNote).kind),
+    (n): n is TurnNote =>
+      isCountedNote(n) &&
+      typeof (n as TurnNote).kind === "string" &&
+      TURN_KINDS.has((n as TurnNote).kind) &&
+      ((n as TurnNote).kind !== "misunderstood" || isMisunderstoodNote(n as TurnNote)),
   );
   // T69: `commands` is optional (older files have none); a malformed list is dropped, the note kept.
   for (const n of notes) {
@@ -1096,5 +1250,26 @@ function validateTurnsFile(v: unknown): TurnNotesFile | undefined {
     if (commands) n.commands = commands;
     else delete n.commands;
   }
+  for (const n of notes) if (n.kind === "misunderstood") readCause(n);
   return { version: 1, notes };
+}
+
+/** T28.3: a `misunderstood` note needs a valid `ref` (its key) and `input`; otherwise it is dropped. */
+function isMisunderstoodNote(n: TurnNote): boolean {
+  return typeof n.ref === "string" && REF_RE.test(n.ref) && typeof n.input === "string" && MISUNDERSTOOD_INPUTS.has(n.input);
+}
+
+/**
+ * T28.3: the `cause` of a `misunderstood` note as read: a text note is always
+ * `understanding` (no `causeAt`); an unknown value reads as `unknown`; a
+ * `causeAt` is kept only with a user-set cause and a parsable time.
+ */
+function readCause(n: TurnNote): void {
+  if (n.input === "text") {
+    n.cause = "understanding";
+    delete n.causeAt;
+    return;
+  }
+  if (typeof n.cause !== "string" || !MISUNDERSTOOD_CAUSES.has(n.cause)) n.cause = "unknown";
+  if (n.cause === "unknown" || typeof n.causeAt !== "string" || Number.isNaN(Date.parse(n.causeAt))) delete n.causeAt;
 }

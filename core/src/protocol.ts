@@ -133,9 +133,11 @@ export interface MemoryDeleteFrame {
  * Development-tab actions (docs/08-learning-fast-path.md, T7.w.4; `remove_rule` T7.w.8).
  * `accept` ("Kabul", T7.w.11.10, feature `ha_urgency_feedback`): takes an HA urgency
  * suggestion (`kind: "ha_urgency"`); `ignore` on it is "Yok say".
+ * `cause_stt` / `cause_understanding` (T28.3, feature `dev_misunderstood`): set the error source of a
+ * `misunderstood` note with `input: "voice"` ("Ses tanıma" / "Anlama"); status and count stay.
  */
-export type DevAction = "add_rule" | "ignore" | "fixed" | "remove_rule" | "accept";
-export const DEV_ACTIONS: readonly DevAction[] = ["add_rule", "ignore", "fixed", "remove_rule", "accept"];
+export type DevAction = "add_rule" | "ignore" | "fixed" | "remove_rule" | "accept" | "cause_stt" | "cause_understanding";
+export const DEV_ACTIONS: readonly DevAction[] = ["add_rule", "ignore", "fixed", "remove_rule", "accept", "cause_stt", "cause_understanding"];
 
 /** Asks for the Development items (feature `dev`); answered by `dev` or `error`. */
 export interface DevListFrame {
@@ -372,7 +374,12 @@ export type ProtocolFeature =
   /** T13.4 (docs/13 §2.4): the Core sends the PC state as `pc` frames; listed only while the agent channel is configured. */
   | "pc_status"
   /** T65.1 (docs/13 §4.4 option C): the Core wakes the PC (`pc_wake` -> `pc_wake_result`); listed only while waking is configured. */
-  | "pc_wake";
+  | "pc_wake"
+  /**
+   * T28.3: the Core records `misunderstood` turn notes (correction phrase) and takes the
+   * `dev_action` values `cause_stt` / `cause_understanding`.
+   */
+  | "dev_misunderstood";
 
 export interface HistoryItem {
   id: string;
@@ -505,7 +512,20 @@ export interface DevItem {
    * service and day, each sorted. Absent on other items.
    */
   changes?: DevToolChanges;
+  /** `misunderstood` notes only (T28.3): how the flagged turn came in. Clients drop unknown values. */
+  input?: DevInput;
+  /** `misunderstood` notes only (T28.3): the error source (`unknown` until the user sets it on a voice note). */
+  cause?: DevCause;
+  /** `misunderstood` notes only (T28.3): the final tier that answered the flagged turn. */
+  tier?: number;
+  /** `misunderstood` notes only (T28.3): the rule id that routed the flagged turn, else its route source. */
+  route?: string;
 }
+
+/** How a flagged turn came in (T28.3): `voice` (`audio`, transcribed by the Core) or `text` (`user_text`). */
+export type DevInput = "voice" | "text";
+/** Error source of a `misunderstood` note (T28.3). */
+export type DevCause = "stt" | "understanding" | "unknown";
 
 /** The tools of one `tool_changes` item (T27). */
 export interface DevToolChanges {

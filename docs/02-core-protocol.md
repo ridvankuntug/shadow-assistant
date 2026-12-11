@@ -124,7 +124,7 @@ the client protocol above.
 | `{"type":"memory_list","id":"m1"}` | Ask for the memory contents (feature `memory`). See *Memory*. |
 | `{"type":"memory_delete","id":"m2","entryId":"m-7f3a9c"}` | Delete one memory entry (feature `memory`). See *Memory*. |
 | `{"type":"dev_list","id":"d1"}` | Ask for the Development items (feature `dev`). See *Development*. |
-| `{"type":"dev_action","id":"d2","itemId":"…","action":"add_rule"\|"ignore"\|"fixed"\|"remove_rule"\|"accept"}` | One action on one Development item (feature `dev`; `accept` only with `ha_urgency_feedback`). See *Development*. |
+| `{"type":"dev_action","id":"d2","itemId":"…","action":"add_rule"\|"ignore"\|"fixed"\|"remove_rule"\|"accept"\|"cause_stt"\|"cause_understanding"}` | One action on one Development item (feature `dev`; `accept` only with `ha_urgency_feedback`; `cause_stt` / `cause_understanding` only with `dev_misunderstood`). See *Development*. |
 | `{"type":"notifications_list","id":"q1"}` | Ask for the notification inbox (feature `notifications`). See *Notifications*. |
 | `{"type":"notification_action","id":"q2","notificationId":"n-…","action":"read"\|"unread"\|"delete"\|"suppress"\|"urgent_yes"\|"urgent_no"}` | One action on one notification (feature `notifications`; `suppress` only with `notifications_suppress`; `urgent_yes` / `urgent_no` only with `ha_urgency_feedback`). See *Notifications*. |
 | `{"type":"pc_permissions_list","id":"p1"}` | Ask for the PC permission list (feature `pc_permissions`). See *PC permissions*. |
@@ -139,7 +139,7 @@ the client protocol above.
 
 | Frame | Meaning |
 |---|---|
-| `{"type":"welcome","protocol":1,"sessionId":"…","device":"browser","features"?:["speech_stream","usage_limit","memory","dev","notifications","notifications_suppress","ha_urgency_feedback","pc_permissions","pc_permissions_delete","names","rehearsal","dev_core","dev_role","pc_status"],"version"?:"0.2.61","warnings"?:["version_base"]}` | Authenticated. `features`: see *Features* (`memory` only while memory is enabled, `rehearsal` only while CORE_REHEARSAL is on, `dev_core` only in role dev, `dev_role` only while the development Core link is on, `pc_status` only while the agent channel is configured). `version`, `warnings`: see *Protocol versioning* (T12.3). |
+| `{"type":"welcome","protocol":1,"sessionId":"…","device":"browser","features"?:["speech_stream","usage_limit","memory","dev","dev_misunderstood","notifications","notifications_suppress","ha_urgency_feedback","pc_permissions","pc_permissions_delete","names","rehearsal","dev_core","dev_role","pc_status"],"version"?:"0.2.61","warnings"?:["version_base"]}` | Authenticated. `features`: see *Features* (`memory` only while memory is enabled, `rehearsal` only while CORE_REHEARSAL is on, `dev_core` only in role dev, `dev_role` only while the development Core link is on, `pc_status` only while the agent channel is configured). `version`, `warnings`: see *Protocol versioning* (T12.3). |
 | `{"type":"state","state":"idle"\|"thinking"\|"awaiting_confirm"}` | Server-side state. `listening` and `speaking` are client-local states. |
 | `{"type":"transcript","id":"t2","text":"…"}` | Result of speech-to-text for an `audio` frame. |
 | `{"type":"assistant_delta","id":"t1","text":"<chunk>"}` | Streaming answer chunk. |
@@ -183,6 +183,7 @@ The protocol number stays 1.
 | `memory` | Memory is enabled: `memory_list` / `memory_delete` are answered. Without it clients hide the memory settings. |
 | `usage_limit` | The Core reports a reached subscription usage limit as `error usage_limit` (+ `retryAt`). |
 | `dev` | The Development tab is available: `dev_list` / `dev_action` are answered and `dev_count` is sent. Without it clients hide the tab and its badge. |
+| `dev_misunderstood` | Misunderstood turns (T28.3, docs/08 §T28.3): the Core records a `kind:"misunderstood"` note when the user says or types a correction phrase ("yanlış anladın") right after a turn, and takes `dev_action` `cause_stt` / `cause_understanding` on it. Listed with `dev`, also by the development Core (which keeps no such notes; its cause actions answer `not_allowed`). Without it clients offer no cause buttons (an older Core answers them with `bad_request`). |
 | `notifications` | The notification inbox is available: `notifications_list` / `notification_action` are answered and `notification` / `notification_removed` are sent. Without it clients hide the inbox and its badge. |
 | `notifications_suppress` | `notification_action` also accepts `action:"suppress"` ("Tekrar gösterme", see *Notifications*). Without it clients offer only `delete` (an older Core answers `suppress` with `bad_request`). |
 | `ha_urgency_feedback` | Learned urgency of Home Assistant alerts (T7.w.11.10): `notification_action` also accepts `urgent_yes` / `urgent_no` ("Bu acildi" / "Acil değildi") on `source:"ha"` items, and the Development tab may list `kind:"ha_urgency"` suggestions that take `dev_action` `accept` ("Kabul") or `ignore` ("Yok say"). Without it clients offer neither (an older Core answers both actions with `bad_request`). |
@@ -307,12 +308,13 @@ actions, never a push or a sound.
 |---|---|
 | `itemId` | Opaque id; send it back as `dev_action.itemId`. |
 | `type` | `rule` (learned rule) or `note` (dev-note). |
-| `kind` | Note kind (`new_tool`, `tool_changes`, `rule_unmatched`, `missing_capability`, `wandering`, `tool_error`, `rule_suspended`, `unknown_name`, `ha_urgency`) or `learned_rule`. Clients show unknown kinds as-is. `tool_changes` (T27): the `tool_added` / `tool_removed` notes of one service and Core-local day as one item (message e.g. "home-assistant: 51 araç eklendi, 1 araç kayboldu (2026-12-10)"); its `status` is `open` if any member is open, else `ignored` if any is, else `fixed`; `count` is the members' sum; `ignore` / `fixed` on it sets every member note. A Core before T27 sends `tool_added` / `tool_removed` items, one per tool. |
+| `kind` | Note kind (`new_tool`, `tool_changes`, `rule_unmatched`, `missing_capability`, `wandering`, `tool_error`, `rule_suspended`, `unknown_name`, `misunderstood`, `ha_urgency`) or `learned_rule`. Clients show unknown kinds as-is. `tool_changes` (T27): the `tool_added` / `tool_removed` notes of one service and Core-local day as one item (message e.g. "home-assistant: 51 araç eklendi, 1 araç kayboldu (2026-12-10)"); its `status` is `open` if any member is open, else `ignored` if any is, else `fixed`; `count` is the members' sum; `ignore` / `fixed` on it sets every member note. A Core before T27 sends `tool_added` / `tool_removed` items, one per tool. |
 | `status` | Rules: `candidate`, `active`, `suspended`. Notes: `open`, `ignored`, `fixed`. Clients show unknown values as-is. |
 | `count`, `firstSeen`, `lastSeen` | Occurrences / observations and ISO 8601 times, as stored. |
 | `rule` | Only on rules: pattern `tokens` (slots `<ad>` device name, `<sayi>` number), `tool`, `domains`, optional `numberRange` (not sent today: the rule file keeps no range), `observations`. |
 | `commands` | Optional, turn notes only (T69): the last (at most 3) user commands that produced the note, newest first, each `{"text","at"}` (a clipped copy of at most 120 characters; `at` = turn start, ISO 8601). Absent on older notes and on other items; clients drop malformed entries. |
 | `changes` | Optional, `tool_changes` items only (T27): `{"added": [...], "removed": [...]}`, the tool names, each list sorted. Clients drop non-string names and an object with no name left. |
+| `input`, `cause`, `tier`, `route` | Optional, `misunderstood` items only (T28.3): `input` `voice` \| `text` (how the flagged turn came in); `cause` `stt` \| `understanding` \| `unknown` (the error source; a `text` note is always `understanding`); `tier` 0–3, the final tier that answered the flagged turn; `route` the rule id that routed it, else its route source (e.g. `default`). The flagged turn's recognized text is the item's single `commands` entry. Clients drop unknown values. |
 | `open` | Badge count: rule candidates + suspended rules + open notes (a `tool_changes` item counts once). |
 | `canManage` | Whether this device may use `add_rule` and `remove_rule`. |
 
@@ -354,6 +356,18 @@ entity for a spoken name) keeps that name only in the Core's local
   changed meanwhile (an opposite signal reset it) → `unknown_item`. Added
   within protocol 1: a new `kind` and a new `action` value; an older client
   shows the item as a note whose "Yok say" works.
+- **Misunderstood turns** (T28.3, feature `dev_misunderstood`): a `type:"note"`
+  item with `kind:"misunderstood"`, `message` "yanlış anlaşılan komut (sesli)" /
+  "… (yazılı)", `count` 1, the fields `input` / `cause` / `tier` / `route` above
+  and the flagged turn's text in `commands`; open ones count in `open`.
+  `dev_action` `cause_stt` ("Ses tanıma") and `cause_understanding` ("Anlama")
+  set the cause of a `voice` note; they change neither `status`, `count` nor
+  `lastSeen`, are idempotent, may be changed again, and any device may use
+  them (`canManage` is not needed). On a `text` note, on any other item and on
+  the development Core → `not_allowed`. `ignore` / `fixed` work as on other
+  notes. Added within protocol 1: a new `kind`, new optional fields and new
+  `action` values; an older client shows the item as an unknown note kind with
+  its `commands` and working "Yok say" / "Düzeltildi".
 - The device is the one from the token, never `hello.client`.
 - `dev_count` is sent to every authenticated socket when the badge count
   changes, only by a Core with the feature `dev` (clients that do not know the

@@ -138,7 +138,10 @@ test("dev_list / dev_action (feature dev): ids and action required; unknown fiel
   }
   // `remove_rule` added by T7.w.8 (additive, protocol stays 1).
   // `remove_rule` added by T7.w.8, `accept` by T7.w.11.10 (feature ha_urgency_feedback); additive, protocol stays 1.
-  assert.deepEqual([...DEV_ACTIONS], ["add_rule", "ignore", "fixed", "remove_rule", "accept"]);
+  assert.deepEqual([...DEV_ACTIONS], ["add_rule", "ignore", "fixed", "remove_rule", "accept", "cause_stt", "cause_understanding"]);
+  // T28.3: the cause actions are exact values only.
+  bad({ type: "dev_action", id: "d2", itemId: "n-1", action: "cause_unknown" });
+  bad({ type: "dev_action", id: "d2", itemId: "n-1", action: "CAUSE_STT" });
   bad({ type: "dev_action", id: "d2", itemId: "h-1", action: "ACCEPT" });
   bad({ type: "dev_action", id: "d2", itemId: "h-1", action: "kabul" });
   bad({ type: "dev_list" });

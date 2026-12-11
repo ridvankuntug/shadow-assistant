@@ -203,6 +203,22 @@ test("renderDevNotes: open first, newest first; no spoken name, no turn id; pipe
   assert.match(renderDevNotes({ version: 1, catalog: {}, notes: [] }, { version: 1, notes: [] }), /Not yok\.\n\n## Turlar\n\nNot yok\.\n$/);
 });
 
+test("renderDevNotes (T28.3): a misunderstood row's subject names input and cause in Turkish; no ref", () => {
+  const base = { message: "yanlış anlaşılan komut (sesli)", count: 1, firstSeen: iso(at(2026, 12, 9)), lastSeen: iso(at(2026, 12, 9)), tier: 0 as const, routeSource: "static" };
+  const md = renderDevNotes(TOOLS, {
+    version: 1,
+    notes: [
+      { ...base, kind: "misunderstood", ref: "aaaaaaaaaaaaaaaa", input: "voice", cause: "stt", commands: [{ text: "salonu aç", at: iso(at(2026, 12, 9, 11, 58)) }] },
+      { ...base, kind: "misunderstood", ref: "bbbbbbbbbbbbbbbb", input: "voice", cause: "unknown", lastSeen: iso(at(2026, 12, 8)) },
+      { ...base, kind: "misunderstood", ref: "cccccccccccccccc", input: "text", cause: "understanding", message: "yanlış anlaşılan komut (yazılı)", lastSeen: iso(at(2026, 12, 7)) },
+    ],
+  });
+  assert.match(md, /\| yanlış anlaşılan komut \(sesli\) \| yanlış anlaşılan komut: sesli, ses tanıma hatası \| 1 \| .* \| "salonu aç" \(2026-12-09 11:58\) \|\n/);
+  assert.match(md, /yanlış anlaşılan komut: sesli, belirlenmedi/);
+  assert.match(md, /yanlış anlaşılan komut: yazılı, anlama hatası/);
+  assert.doesNotMatch(md, /aaaaaaaaaaaaaaaa/, "the ref stays local");
+});
+
 test("inlineText: Obsidian/Markdown syntax in free text is escaped", () => {
   assert.equal(inlineText("![[Private/x]] <b>hi</b> `c` a|b"), "\\!\\[\\[Private/x\\]\\] \\<b\\>hi\\</b\\> \\`c\\` a\\|b");
   assert.equal(inlineText("Kahveyi sütsüz içer."), "Kahveyi sütsüz içer.");

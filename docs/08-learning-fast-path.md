@@ -989,7 +989,7 @@ Alternatives considered:
 | `input` | `voice` (the turn came as `audio` and was transcribed by the Core) or `text` (`user_text`) |
 | `cause` | `stt` \| `understanding` \| `unknown` (who sets it: below) |
 | `causeAt` | ISO time the user last set `cause`; absent while automatic |
-| `tier`, `route` | the snapshot's final tier and route source / rule id (enum values and ids only, as for `wandering`) |
+| `tier`, `routeSource`, `routeRule` | the snapshot's final tier and route source / rule id, in the same fields as `wandering` (enum values and ids only); the `DevItem` carries them as `tier` and `route` |
 | `commands` | exactly one entry: the flagged turn's text (the STT output for a voice turn) and its **original** start time, clipped by the T69 rules (120 code points); never the correction phrase |
 | `message` | "yanlış anlaşılan komut (sesli)" / "yanlış anlaşılan komut (yazılı)" |
 | `count`, `firstSeen`, `lastSeen`, `lastTurnId`, `status`, `statusAt` | as for every turn note; `count` stays 1 |
@@ -1065,7 +1065,9 @@ actions on it answer `not_allowed`. No new `DevNoteOp`.
   other item, on a `text` note and on the development Core → `not_allowed`. They
   are idempotent and answered with a fresh `dev` frame.
 - `DevItem` gets optional `input` and `cause` (only on `misunderstood` items) and
-  the kind value `misunderstood`. An older client shows the item as an unknown
+  the kind value `misunderstood`. It also gets optional `tier` and `route` (the
+  rule id, else the route source) on these items, so the panel can show the tier /
+  rule line (added during implementation: the item had no field for it). An older client shows the item as an unknown
   note kind with its `commands` and a working "Yok say" / "Düzeltildi"; clients
   drop unknown `input` / `cause` values.
 - `actOnNote` today turns every accepted non-`ignore` action into `fixed`; the

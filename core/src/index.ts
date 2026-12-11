@@ -361,6 +361,11 @@ export async function main(): Promise<void> {
   const recordTurnNote: Pick<TurnNotes, "record"> = {
     record: (input) => turnNotes.record(input).finally(() => devTab?.changed()),
   };
+  // T28.3: the correction phrase's notes (role dev keeps none: `keepsMisunderstood` is false there).
+  const recordMisunderstood: Pick<TurnNotes, "keepsMisunderstood" | "recordMisunderstood"> = {
+    keepsMisunderstood: turnNotes.keepsMisunderstood,
+    recordMisunderstood: (r) => turnNotes.recordMisunderstood(r).finally(() => devTab?.changed()),
+  };
   const gateway = new McpGateway({
     // PC tools follow the PC state: hidden and refused when it cannot run them, cut off on a drop (T13.2).
     // The wake tool too, the other way round: shown only while the PC is `off` / `dev` (T65.1).
@@ -749,6 +754,7 @@ export async function main(): Promise<void> {
           maintenance,
           learning,
           turnNotes: recordTurnNote,
+          misunderstood: recordMisunderstood,
           dev: devTab,
           notifications: notificationCenter,
           pcPermissions,
@@ -802,6 +808,8 @@ export async function main(): Promise<void> {
       "usage_limit",
       ...(memory ? (["memory"] as ProtocolFeature[]) : []),
       "dev",
+      // T28.3: `misunderstood` notes and their cause actions (role dev lists it too; its actions answer `not_allowed`).
+      "dev_misunderstood",
       "notifications",
       "notifications_suppress",
       "ha_urgency_feedback",

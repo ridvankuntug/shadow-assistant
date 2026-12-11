@@ -17,7 +17,9 @@ import {
   MAX_NOTES,
   MAX_SPOKEN_NAME,
   MAX_UNKNOWN_NAME_NOTES,
+  MAX_MISUNDERSTOOD_NOTES,
   MAX_WANDER_TOOLS,
+  misunderstoodRef,
   normalizeSpokenName,
   observeNote,
   toolChangeGroupKey,
@@ -27,6 +29,7 @@ import {
   TurnNotes,
   type CatalogEntry,
   type DevNoteOp,
+  type MisunderstoodRecord,
   type TurnNotesFile,
 } from "../src/dev-notes.js";
 
@@ -809,4 +812,182 @@ test("commands: never forwarded over the development link and never logged", asy
   await failing.record({ kind: "missing_capability", reason: "builtin", tool: "Bash", command: { text: TEXT, at: T0 } });
   assert.ok(logs.length > 0, "the failed write is logged");
   assert.ok(logs.every((m) => !m.includes(TEXT)), "no log line holds the command");
+});
+
+// ---------------------------------------------------------------------------
+// T28.3 misunderstood notes
+
+const flag = (over: Partial<MisunderstoodRecord> = {}): MisunderstoodRecord => ({
+  sessionId: "s-1",
+  turnId: "t1",
+  input: "voice",
+  tier: 0,
+  routeSource: "static",
+  routeRule: "lights_on",
+  command: { text: "salonun ışığını aç", at: Date.parse("2026-12-12T08:00:00Z") },
+  ...over,
+});
+
+test("T28.3: misunderstood: Core-made ref key, input / cause, one command with the original start, no count bump on repeat", async () => {
+  const dir = join(base, `d${++n}`);
+  let now = Date.parse("2026-12-12T08:00:05Z");
+  const turns = new TurnNotes({ dir, now: () => now, coalesceMs: 0 });
+  assert.equal(turns.keepsMisunderstood, true);
+  assert.equal(await turns.recordMisunderstood(flag()), "created");
+  assert.equal(await turns.recordMisunderstood(flag({ sessionId: "s-1", turnId: "t2", input: "text", tier: 2, routeSource: "default", routeRule: undefined })), "created");
+  now += 60_000;
+  assert.equal(await turns.recordMisunderstood(flag()), "exists");
+  const f = await turns.read();
+  assert.equal(f.notes.length, 2);
+  const voice = f.notes[0]!;
+  assert.equal(voice.kind, "misunderstood");
+  assert.equal(voice.ref, misunderstoodRef("s-1", "t1"));
+  assert.match(voice.ref!, /^[0-9a-f]{16}$/);
+  // Same client turn id in another session: another note.
+  assert.notEqual(misunderstoodRef("s-2", "t1"), voice.ref);
+  assert.equal(voice.input, "voice");
+  assert.equal(voice.cause, "unknown");
+  assert.equal(voice.causeAt, undefined);
+  assert.equal(voice.tier, 0);
+  assert.equal(voice.routeSource, "static");
+  assert.equal(voice.routeRule, "lights_on");
+  assert.equal(voice.message, "yanlış anlaşılan komut (sesli)");
+  assert.equal(voice.count, 1);
+  assert.equal(voice.lastSeen, "2026-12-12T08:00:05.000Z");
+  assert.equal(voice.lastTurnId, "t1");
+  assert.deepEqual(voice.commands, [{ text: "salonun ışığını aç", at: "2026-12-12T08:00:00.000Z" }]);
+  const text = f.notes[1]!;
+  assert.equal(text.input, "text");
+  assert.equal(text.cause, "understanding");
+  assert.equal(text.message, "yanlış anlaşılan komut (yazılı)");
+  assert.equal(text.routeRule, undefined);
+  assert.equal(turnNoteKey(voice), JSON.stringify(["misunderstood", voice.ref]));
+  // Bad enum values or no text: nothing recorded.
+  assert.equal(await turns.recordMisunderstood(flag({ turnId: "t9", input: "audio" as never })), "invalid");
+  assert.equal(await turns.recordMisunderstood(flag({ turnId: "t9", tier: 7 as never })), "invalid");
+  assert.equal(await turns.recordMisunderstood(flag({ turnId: "t9", command: { text: "  ", at: 1 } })), "invalid");
+  assert.equal((await turns.read()).notes.length, 2);
+});
+
+test("T28.3: a fixed misunderstood note is not reopened by a repeat flag; setCause keeps status / count / lastSeen", async () => {
+  const dir = join(base, `d${++n}`);
+  let now = Date.parse("2026-12-12T08:00:05Z");
+  const turns = new TurnNotes({ dir, now: () => now, coalesceMs: 0 });
+  await turns.recordMisunderstood(flag());
+  await turns.recordMisunderstood(flag({ turnId: "t2", input: "text" }));
+  const [voice, text] = (await turns.read()).notes;
+  const vKey = turnNoteKey(voice!);
+  now += 1_000;
+  assert.equal(await turns.setStatus(vKey, "fixed"), true);
+  now += 60_000;
+  assert.equal(await turns.recordMisunderstood(flag()), "exists");
+  let v = (await turns.read()).notes[0]!;
+  assert.equal(v.status, "fixed");
+  assert.equal(v.count, 1);
+  now += 1_000;
+  assert.equal(await turns.setCause(vKey, "stt"), "ok");
+  v = (await turns.read()).notes[0]!;
+  assert.equal(v.cause, "stt");
+  assert.equal(v.causeAt, new Date(now).toISOString());
+  assert.equal(v.status, "fixed");
+  assert.equal(v.count, 1);
+  assert.equal(v.lastSeen, "2026-12-12T08:00:05.000Z");
+  // Same cause again: no-op (causeAt kept); then changed back to understanding.
+  const at = v.causeAt;
+  now += 1_000;
+  assert.equal(await turns.setCause(vKey, "stt"), "ok");
+  assert.equal((await turns.read()).notes[0]!.causeAt, at);
+  assert.equal(await turns.setCause(vKey, "understanding"), "ok");
+  assert.equal((await turns.read()).notes[0]!.cause, "understanding");
+  // A text note's cause is fixed; other kinds and unknown keys.
+  assert.equal(await turns.setCause(turnNoteKey(text!), "stt"), "not_allowed");
+  await turns.record({ kind: "rule_suspended", ruleId: "r1", reason: "is_error" });
+  assert.equal(await turns.setCause(turnNoteKey({ kind: "rule_suspended", ruleId: "r1", reason: "is_error" }), "stt"), "not_allowed");
+  assert.equal(await turns.setCause(JSON.stringify(["misunderstood", "0000000000000000"]), "stt"), "not_found");
+  assert.equal(await turns.setCause(vKey, "unknown" as never), "not_allowed");
+});
+
+test("T28.3: misunderstood notes have their own cap of MAX_MISUNDERSTOOD_NOTES and never push other kinds out", async () => {
+  const dir = join(base, `d${++n}`);
+  let now = Date.parse("2026-12-12T08:00:00Z");
+  const turns = new TurnNotes({ dir, now: () => now, coalesceMs: 0 });
+  await turns.record({ kind: "rule_suspended", ruleId: "r1", reason: "is_error" });
+  for (let i = 0; i < MAX_MISUNDERSTOOD_NOTES + 5; i++) {
+    now += 1_000;
+    await turns.recordMisunderstood(flag({ turnId: `t${i}` }));
+  }
+  const f = await turns.read();
+  const mis = f.notes.filter((x) => x.kind === "misunderstood");
+  assert.equal(mis.length, MAX_MISUNDERSTOOD_NOTES);
+  assert.ok(f.notes.some((x) => x.kind === "rule_suspended"));
+  // The oldest were dropped.
+  assert.ok(!mis.some((x) => x.ref === misunderstoodRef("s-1", "t0")));
+  assert.ok(mis.some((x) => x.ref === misunderstoodRef("s-1", `t${MAX_MISUNDERSTOOD_NOTES + 4}`)));
+});
+
+test("T28.3: read validation: bad input or ref dropped; unknown cause reads unknown (understanding for text); causeAt only with a set cause", async () => {
+  const dir = join(base, `d${++n}`);
+  mkdirSync(dir, { recursive: true });
+  const c = { count: 1, firstSeen: "2026-12-12T08:00:00.000Z", lastSeen: "2026-12-12T08:00:00.000Z", message: "m" };
+  writeFileSync(
+    join(dir, TURN_NOTES_FILE),
+    JSON.stringify({
+      version: 1,
+      notes: [
+        { ...c, kind: "misunderstood", ref: "aaaaaaaaaaaaaaaa", input: "voice", cause: "weird", causeAt: "2026-12-12T09:00:00.000Z" },
+        { ...c, kind: "misunderstood", ref: "bbbbbbbbbbbbbbbb", input: "text", cause: "stt", causeAt: "2026-12-12T09:00:00.000Z" },
+        { ...c, kind: "misunderstood", ref: "cccccccccccccccc", input: "voice", cause: "stt", causeAt: "2026-12-12T09:00:00.000Z" },
+        { ...c, kind: "misunderstood", ref: "dddddddddddddddd", input: "voice", cause: "understanding", causeAt: "nope" },
+        { ...c, kind: "misunderstood", ref: "eeeeeeeeeeeeeeee", input: "phone" },
+        { ...c, kind: "misunderstood", input: "voice" },
+        { ...c, kind: "misunderstood", ref: "not-hex", input: "voice" },
+      ],
+    }),
+  );
+  const f = await new TurnNotes({ dir, coalesceMs: 0 }).read();
+  assert.deepEqual(
+    f.notes.map((x) => [x.ref, x.input, x.cause, x.causeAt]),
+    [
+      ["aaaaaaaaaaaaaaaa", "voice", "unknown", undefined],
+      ["bbbbbbbbbbbbbbbb", "text", "understanding", undefined],
+      ["cccccccccccccccc", "voice", "stt", "2026-12-12T09:00:00.000Z"],
+      ["dddddddddddddddd", "voice", "understanding", undefined],
+    ],
+  );
+});
+
+test("T28.3: role dev keeps no misunderstood notes and forwards nothing; setCause is not allowed there", async () => {
+  const dir = join(base, `d${++n}`);
+  const ops: DevNoteOp[] = [];
+  const turns = new TurnNotes({ dir, coalesceMs: 0, forward: (op) => void ops.push(op) });
+  assert.equal(turns.keepsMisunderstood, false);
+  assert.equal(await turns.recordMisunderstood(flag()), "not_kept");
+  assert.equal(await turns.setCause(JSON.stringify(["misunderstood", misunderstoodRef("s-1", "t1")]), "stt"), "not_allowed");
+  assert.deepEqual(ops, []);
+  assert.deepEqual((await turns.read()).notes, []);
+  assert.equal(existsSync(join(dir, TURN_NOTES_FILE)), false);
+});
+
+test("T28.3 privacy: a misunderstood note holds enums, ids, the clipped command and nothing else of its input", async () => {
+  const dir = join(base, `d${++n}`);
+  const SECRET = "not-a-real-secret-123";
+  const turns = new TurnNotes({ dir, now: () => T0, coalesceMs: 0 });
+  await turns.recordMisunderstood({
+    ...flag({ sessionId: `sess-${SECRET}`, routeSource: `bad source ${SECRET}`, routeRule: `rule ${SECRET}` }),
+    extra: SECRET,
+    text: SECRET,
+    reply: SECRET,
+  } as never);
+  await turns.flush();
+  const raw = readFileSync(join(dir, TURN_NOTES_FILE), "utf8");
+  assert.ok(!raw.includes(SECRET));
+  const allowed = new Set([
+    "kind", "ref", "input", "cause", "causeAt", "tier", "routeSource", "routeRule",
+    "message", "count", "firstSeen", "lastSeen", "lastTurnId", "commands", "status", "statusAt",
+  ]);
+  const f = JSON.parse(raw) as TurnNotesFile;
+  for (const note of f.notes) for (const k of Object.keys(note)) assert.ok(allowed.has(k), `unexpected field ${k}`);
+  assert.equal(f.notes[0]?.routeSource, INVALID_NAME);
+  assert.equal(f.notes[0]?.routeRule, INVALID_NAME);
+  assert.equal(f.notes[0]?.commands?.length, 1);
 });

@@ -17,7 +17,10 @@ import {
   toolNoteKey,
   turnNoteKey,
   type DevNotes,
+  type MisunderstoodCause,
+  type MisunderstoodInput,
   type NoteStatus,
+  type NoteTier,
   type ToolChangeGroup,
   type TurnCommand,
   type TurnNoteInput,
@@ -97,6 +100,7 @@ import { clipForTts, describeVoice, SpeechServiceError, type SttClient, type Tts
 import { SpeechStream } from "./speech-stream.js";
 import { buildTurnEnvelope, ESCALATION_CONTINUE, wrapDirectNotes } from "./turn-envelope.js";
 import { cleanTurkish, fold } from "./turkish.js";
+import { parseMisunderstood } from "./misunderstood.js";
 import { isNamedCall, isQuestionTurn, nameMatchNeedsSnapshot, namedTarget, PROVENANCE_WINDOW, targetProvenance } from "./write-gate.js";
 
 /** whisper-svc rejects > 25 MB; refuse earlier than that. */
@@ -269,6 +273,12 @@ export interface SessionDeps {
    * arguments or results; of the user's text only a clipped copy of the turn's command (T69).
    */
   turnNotes?: Pick<TurnNotes, "record">;
+  /**
+   * T28.3: `misunderstood` notes (the correction phrase "yanlış anladın" right after a turn).
+   * Absent = the phrase is not intercepted (it is an ordinary turn). `keepsMisunderstood`
+   * false (role dev): the phrase gets a fixed sentence and nothing is recorded.
+   */
+  misunderstood?: Pick<TurnNotes, "keepsMisunderstood" | "recordMisunderstood">;
   /** Model tool calls per turn from which a `wandering` note is recorded; default DEFAULT_WANDER_CALLS. */
   wanderCalls?: number;
   /** The Development tab (T7.w.4, feature `dev`): `dev_list` / `dev_action`; absent = `bad_request`. */
@@ -402,6 +412,13 @@ interface ActiveTurn {
   question: boolean;
   /** This turn's entry in the session's utterance window. */
   utterance: UserUtterance;
+  /** How the turn came in (`user_text` / transcribed `audio`). */
+  source: "text" | "voice";
+  /**
+   * T28.3: set where the turn ends normally (an answer, not cancelled, no error): the final
+   * tier that answered and the route, for the session's last-completed-turn snapshot.
+   */
+  completed?: { tier: NoteTier; routeSource: string; routeRule?: string };
   /** The write gate's own live-context read (rule 4), at most once per service and turn; `undefined` = not usable. */
   gateSnapshots?: Map<string, Promise<readonly LiveEntity[] | undefined>>;
   /** Accepted "Evet, hep bu" offers by tool use id: stored once that call's result is not an error. */
@@ -417,6 +434,30 @@ interface ActiveTurn {
    */
   repeats: RepeatGuard;
 }
+
+/**
+ * T28.3: the socket's last completed turn, the only turn a correction phrase can flag.
+ * In memory only (not kept across sockets); a new object per turn, so a pinned
+ * reference tells whether it is still the same turn.
+ */
+interface CompletedTurn {
+  turnId: string;
+  text: string;
+  source: "text" | "voice";
+  /** Turn start, epoch ms. */
+  startedAt: number;
+  tier: NoteTier;
+  routeSource: string;
+  routeRule?: string;
+}
+
+/** T28.3 fixed replies to the correction phrase (Kullanıcı kararı C). */
+export const MISUNDERSTOOD_REPLIES = {
+  flagged: "Tamam, yanlış anladığımı not ettim.",
+  again: "Bunu zaten not ettim.",
+  none: "İşaretlenecek bir önceki komut yok.",
+  devCore: "Geliştirme çekirdeğinde bu kayıt tutulmuyor.",
+} as const;
 
 /** Latest `speech_prefs` of the client; absent = no `speech_chunk` frames. */
 interface SpeechPrefs {
@@ -474,6 +515,11 @@ export class Session {
   /** Sequence number of the next tier-0 note (keeps refused batches in creation order). */
   private noteSeq = 0;
   private speechPrefs: SpeechPrefs | undefined;
+  /**
+   * T28.3: the last turn that ended normally; cleared when a turn starts (a cancelled or
+   * failed turn leaves it cleared). Never replaced by a correction phrase.
+   */
+  private lastCompleted: CompletedTurn | undefined;
   /** Speech streams of turns still being spoken, by turn id (a late `cancel` stops them). */
   private readonly speaking = new Map<string, SpeechStream>();
   /** Work that finishes after a turn's visible end (usage at `settled`, timing); close() waits for it, bounded. */
@@ -566,6 +612,11 @@ export class Session {
       case "user_text":
         if (this.turn) {
           this.error("busy", "a turn is already running", frame.id);
+          return;
+        }
+        // Checked synchronously: an ordinary turn must start in this same tick (a `cancel` right behind it must find it).
+        if (this.isMisunderstood(frame.text)) {
+          await this.handleMisunderstood(frame.id, frame.text, "text", this.lastCompleted);
           return;
         }
         await this.startTurn(frame.id, frame.text, "text");
@@ -947,6 +998,8 @@ export class Session {
     // A voice answer belongs to the confirmation that was open when the user
     // spoke, never to one opened while whisper was still working.
     const target = this.broker.oldest()?.requestId;
+    // Likewise a correction phrase flags the turn that was the last completed one when the audio came (T28.3).
+    const pinned = this.lastCompleted;
     const abort = new AbortController();
     this.transcribing.get(id)?.abort();
     this.transcribing.set(id, abort);
@@ -987,7 +1040,64 @@ export class Session {
       this.error("busy", "a turn is already running", id);
       return;
     }
+    if (this.isMisunderstood(text)) {
+      await this.handleMisunderstood(id, text, "voice", pinned);
+      return;
+    }
     await this.startTurn(id, text, "voice");
+  }
+
+  /** T28.3: `text` is a correction phrase this Core intercepts (`deps.misunderstood` set); else it is an ordinary turn. */
+  private isMisunderstood(text: string): boolean {
+    return this.deps.misunderstood !== undefined && parseMisunderstood(text);
+  }
+
+  /**
+   * T28.3: the correction phrase ("yanlış anladın", `isMisunderstood`) marks the
+   * turn `pinned` at frame arrival as misunderstood, if it is still the socket's last
+   * completed turn. No model call and not a turn: the utterance and the fixed reply
+   * are logged as `user` / `assistant` (no route, usage or timing), the write gate's
+   * window moves, nothing goes to the model, the snapshot stays.
+   */
+  private async handleMisunderstood(id: string, text: string, source: "text" | "voice", pinned: CompletedTurn | undefined): Promise<void> {
+    const store = this.deps.misunderstood;
+    if (!store || this.closing) return;
+    void this.slog.append({ kind: "user", id, text, source });
+    this.pushUtterance({ text });
+    let reply: string = MISUNDERSTOOD_REPLIES.none;
+    if (!store.keepsMisunderstood) {
+      reply = MISUNDERSTOOD_REPLIES.devCore;
+    } else if (pinned !== undefined && pinned === this.lastCompleted) {
+      let result: Awaited<ReturnType<typeof store.recordMisunderstood>> = "invalid";
+      try {
+        result = await store.recordMisunderstood({
+          sessionId: this.info.sessionId,
+          turnId: pinned.turnId,
+          input: pinned.source,
+          tier: pinned.tier,
+          routeSource: pinned.routeSource,
+          ...(pinned.routeRule !== undefined ? { routeRule: pinned.routeRule } : {}),
+          command: { text: pinned.text, at: pinned.startedAt },
+        });
+      } catch {
+        // a broken recorder answers like "nothing to flag"
+      }
+      if (result === "created") reply = MISUNDERSTOOD_REPLIES.flagged;
+      else if (result === "exists") reply = MISUNDERSTOOD_REPLIES.again;
+    }
+    this.fixedReply(id, reply);
+  }
+
+  /** A fixed short reply under `id`, sent like a tier-0 answer (state, text, streamed speech when on). */
+  private fixedReply(id: string, text: string): void {
+    const speech = this.openSpeechFor(id, [this.side.signal]);
+    this.emit({ type: "state", state: "thinking" });
+    this.emit({ type: "assistant_delta", id, text });
+    speech?.push(text);
+    this.emit({ type: "assistant_done", id, text });
+    void this.slog.append({ kind: "assistant", id, text });
+    if (speech) void speech.end();
+    this.emit({ type: "state", state: "idle" });
   }
 
   private startTurn(id: string, text: string, source: "text" | "voice"): Promise<void> {
@@ -1038,8 +1148,11 @@ export class Session {
       // The raw text, before the router's prepareText drops the punctuation ("?").
       question: isQuestionTurn(text),
       utterance,
+      source,
     };
     this.turn = turn;
+    // T28.3: only the turn that ends next (normally) can be flagged from here on.
+    this.lastCompleted = undefined;
     // Any tier, for the whole turn (tier-0 confirmations included): no compaction starts meanwhile.
     const endActivity = this.deps.registry?.beginActivity?.(this.info.device);
     this.deps.maintenance?.turnStarted(this.info.device);
@@ -1070,11 +1183,23 @@ export class Session {
       }
       await this.runModel(turn, text, decision, routeMs);
     } catch (err) {
+      turn.completed = undefined;
       this.deps.logger.warn(`[shadow-core] turn ${id} crashed: ${(err as Error).message}`);
       this.error("model_error", "the model could not complete this turn", id);
     } finally {
       this.broker.cancelAll(id);
       if (this.turn === turn) this.turn = null;
+      if (turn.completed && !turn.abort.signal.aborted && !turn.cancelled) {
+        this.lastCompleted = {
+          turnId: id,
+          text,
+          source,
+          startedAt: turn.startedAt,
+          tier: turn.completed.tier,
+          routeSource: turn.completed.routeSource,
+          ...(turn.completed.routeRule !== undefined ? { routeRule: turn.completed.routeRule } : {}),
+        };
+      }
       this.finishSpeech(turn);
       this.emit({ type: "state", state: "idle" });
       endActivity?.();
@@ -1109,21 +1234,26 @@ export class Session {
 
   /** A speech stream for this turn when the client sent `speech_prefs` (enabled). */
   private openSpeech(turn: ActiveTurn): SpeechStream | undefined {
+    return this.openSpeechFor(turn.id, [turn.abort.signal, this.side.signal]);
+  }
+
+  /** A speech stream under `id` (a turn, or a fixed reply), registered so a late `cancel` stops it. */
+  private openSpeechFor(id: string, signals: AbortSignal[]): SpeechStream | undefined {
     const prefs = this.speechPrefs;
     if (!prefs) return undefined;
     const stream = new SpeechStream({
-      turnId: turn.id,
+      turnId: id,
       mode: prefs.mode,
       voice: prefs.voice,
       tts: this.deps.tts,
       lexicon: this.deps.pronunciations ?? EMPTY_LEXICON,
       send: (frame) => this.emit(frame),
-      onError: (err) => this.error(err.code, err.message, turn.id),
-      signals: [turn.abort.signal, this.side.signal],
+      onError: (err) => this.error(err.code, err.message, id),
+      signals,
     });
-    this.speaking.set(turn.id, stream);
+    this.speaking.set(id, stream);
     void stream.done.then(() => {
-      if (this.speaking.get(turn.id) === stream) this.speaking.delete(turn.id);
+      if (this.speaking.get(id) === stream) this.speaking.delete(id);
     });
     return stream;
   }
@@ -1292,6 +1422,8 @@ export class Session {
     this.live(turn, outcome.text);
     this.emit({ type: "assistant_done", id, text: outcome.text });
     void this.slog.append({ kind: "assistant", id, text: outcome.text });
+    // A tier-0 answer is a completed turn, also a short error text ("bulamadım"): it may be what was misunderstood.
+    turn.completed = completedRoute(0, decision);
     // The model never saw this exchange; tell it.
     this.addDirectNote(`Kullanıcı: ${text}\nShadow: ${outcome.text}`);
     this.recordUsage(usage(outcome.status === "done" ? "done" : outcome.status));
@@ -1696,7 +1828,10 @@ export class Session {
       this.turnFailed(id, result.error, result.errorKind);
       if (finalText) this.emit({ type: "assistant_done", id, text: finalText });
     } else {
-      if (!cancelled) this.deps.modelLogin?.turnSucceeded();
+      if (!cancelled) {
+        this.deps.modelLogin?.turnSucceeded();
+        turn.completed = completedRoute(callTier, decision);
+      }
       this.emit({ type: "assistant_done", id, text: finalText });
     }
     const doneAt = Date.now();
@@ -1860,7 +1995,10 @@ export class Session {
       this.turnFailed(id, out.error ?? out.status, out.status === "error" ? out.errorKind : undefined);
       if (finalText) this.emit({ type: "assistant_done", id, text: finalText });
     } else {
-      if (out.status === "ok" && !cancelled) this.deps.modelLogin?.turnSucceeded();
+      if (out.status === "ok" && !cancelled) {
+        this.deps.modelLogin?.turnSucceeded();
+        turn.completed = completedRoute(callTier, decision);
+      }
       this.emit({ type: "assistant_done", id, text: finalText });
     }
     const doneAt = Date.now();
@@ -2537,8 +2675,8 @@ export interface DevelopmentSources {
   rules?: Pick<LearnedRuleStore, "list" | "activate" | "reject" | "remove">;
   /** `dev-notes/tools.json` (MCP gateway's tool lists). */
   toolNotes?: Pick<DevNotes, "read" | "setStatus" | "setStatusAll">;
-  /** `dev-notes/turns.json` (T7.w.3). */
-  turnNotes?: Pick<TurnNotes, "read" | "setStatus">;
+  /** `dev-notes/turns.json` (T7.w.3); `setCause` (T28.3) absent = the cause actions answer `not_allowed`. */
+  turnNotes?: Pick<TurnNotes, "read" | "setStatus"> & Partial<Pick<TurnNotes, "setCause">>;
   /** HA alert urgency suggestions (T7.w.11.10): `kind: "ha_urgency"` items with `accept` / `ignore`. */
   haUrgency?: Pick<HaUrgencyStore, "suggestions" | "accept" | "dismiss">;
   /** CORE_DEV_DEVICES: devices that may `add_rule` / `remove_rule`; empty = nobody (fail closed). */
@@ -2596,6 +2734,17 @@ interface NoteLike {
   status?: NoteStatus;
   /** Turn notes only (T69). */
   commands?: readonly { text: string; at: string }[];
+  /** `misunderstood` notes only (T28.3). */
+  input?: MisunderstoodInput;
+  cause?: MisunderstoodCause;
+  tier?: number;
+  routeSource?: string;
+  routeRule?: string;
+}
+
+/** T28.3: the final tier and the route of a completed turn (route values as the `wandering` note takes them). */
+function completedRoute(tier: NoteTier, decision: RouteDecision): NonNullable<ActiveTurn["completed"]> {
+  return { tier, routeSource: decision.source ?? "none", ...(decision.rule !== undefined ? { routeRule: decision.rule } : {}) };
 }
 
 /** A turn's command as a turn dev-note takes it (T69): the raw text and the turn start. */
@@ -2614,6 +2763,18 @@ function noteItem(itemId: string, n: NoteLike): DevItem {
     firstSeen: n.firstSeen,
     lastSeen: n.lastSeen,
     ...(n.commands && n.commands.length > 0 ? { commands: n.commands.map((c) => ({ text: c.text, at: c.at })) } : {}),
+    ...(n.kind === "misunderstood" ? misunderstoodFields(n) : {}),
+  };
+}
+
+/** T28.3: the item fields of a `misunderstood` note; `route` is the rule id, else the route source. */
+function misunderstoodFields(n: NoteLike): Pick<DevItem, "input" | "cause" | "tier" | "route"> {
+  const route = n.routeRule ?? n.routeSource;
+  return {
+    ...(n.input !== undefined ? { input: n.input } : {}),
+    ...(n.cause !== undefined ? { cause: n.cause } : {}),
+    ...(n.tier !== undefined ? { tier: n.tier } : {}),
+    ...(route !== undefined ? { route } : {}),
   };
 }
 
@@ -2813,6 +2974,8 @@ export class DevelopmentTab {
       }
       case "fixed":
       case "accept":
+      case "cause_stt":
+      case "cause_understanding":
         return notValid();
     }
   }
@@ -2821,13 +2984,26 @@ export class DevelopmentTab {
     const found = await this.findNote(itemId);
     if (!found) return unknownItem();
     if (action === "add_rule" || action === "remove_rule" || action === "accept") return notAllowed();
+    // T28.3: the cause actions set the cause of a voice `misunderstood` note; status, count and
+    // lastSeen stay. Handled before the status branch, which turns any other action into `fixed`.
+    if (action === "cause_stt" || action === "cause_understanding") {
+      const setCause = this.o.turnNotes?.setCause;
+      if (found.turnKey === undefined || !setCause) return notAllowed();
+      const cause = action === "cause_stt" ? "stt" : "understanding";
+      const r = await setCause.call(this.o.turnNotes, found.turnKey, cause);
+      if (r === "not_found") return unknownItem();
+      if (r === "not_allowed") return notAllowed();
+      this.o.logger.info(`[shadow-core] dev-note ${itemId} cause set to ${cause} by device ${device}`);
+      return { ok: true };
+    }
     const status: NoteStatus = action === "ignore" ? "ignored" : "fixed";
     if (!(await found.set(status))) return unknownItem();
     this.o.logger.info(`[shadow-core] dev-note ${itemId} marked ${status} by device ${device}`);
     return { ok: true };
   }
 
-  private async findNote(itemId: string): Promise<{ set: (s: NoteStatus) => Promise<boolean> } | undefined> {
+  /** The note behind `itemId`; `turnKey`: its turns.json key (only turn notes have one). */
+  private async findNote(itemId: string): Promise<{ set: (s: NoteStatus) => Promise<boolean>; turnKey?: string } | undefined> {
     if (itemId.startsWith("t-") && this.o.toolNotes) {
       const src = this.o.toolNotes;
       const notes = (await src.read()).notes;
@@ -2845,7 +3021,7 @@ export class DevelopmentTab {
       const src = this.o.turnNotes;
       for (const n of (await src.read()).notes) {
         const key = turnNoteKey(n);
-        if (noteItemId("n", key) === itemId) return { set: (s) => src.setStatus(key, s) };
+        if (noteItemId("n", key) === itemId) return { set: (s) => src.setStatus(key, s), turnKey: key };
       }
     }
     return undefined;

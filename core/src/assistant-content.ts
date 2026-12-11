@@ -180,6 +180,10 @@ function byStatusThenRecent<N extends { status?: NoteStatus; lastSeen: string }>
   return keyA < keyB ? -1 : keyA > keyB ? 1 : 0;
 }
 
+/** T28.3: a `misunderstood` note's input and cause, as the subject shows them. */
+const INPUT_TEXT: Readonly<Record<string, string>> = { voice: "sesli", text: "yazılı" };
+const CAUSE_TEXT: Readonly<Record<string, string>> = { stt: "ses tanıma hatası", understanding: "anlama hatası", unknown: "belirlenmedi" };
+
 /** What a turn note is about, from its whitelisted fields (never the spoken name of `unknown_name`). */
 function turnSubject(n: TurnNote): string {
   switch (n.kind) {
@@ -191,6 +195,9 @@ function turnSubject(n: TurnNote): string {
       return [n.service, n.tool, n.errorClass].filter(Boolean).join(" / ");
     case "rule_suspended":
       return [n.ruleId, n.reason].filter(Boolean).join(" / ");
+    case "misunderstood":
+      // T28.3: input and cause in Turkish; the flagged text is in the "Son komut" column.
+      return `yanlış anlaşılan komut: ${INPUT_TEXT[n.input ?? ""] ?? "?"}, ${CAUSE_TEXT[n.cause ?? "unknown"] ?? CAUSE_TEXT.unknown}`;
     default:
       return "";
   }
