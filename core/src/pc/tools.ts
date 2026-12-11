@@ -51,6 +51,15 @@
  *    logged `submitted` before it is sent (its completion cannot be observed);
  *    a later failure adds a second line.
  *
+ * Power (T34, docs/11 D2/D4 for v0.2): the Core runs on the Pi, so a power
+ * action takes only the PC down, never Shadow; the confirmation names the PC
+ * and, for shut down and restart, warns that unsaved work can be lost (the
+ * service forces other sessions' apps closed, docs/13 §1.7). The delay that
+ * lets the answer arrive first is the service's own (docs/13 §8.5: no delay
+ * parameter is sent). A power action is not sent once its turn is cancelled
+ * or over, or once the PC left the channel (the gateway's interruption reaches
+ * the handler through `ctx.signal`).
+ *
  * The model only ever reads the permission list through `PcPermissionView`
  * (lookup + recordRefusal); it has no way to switch a row (docs/11 D3).
  *
@@ -140,6 +149,11 @@ export interface PcToolSpec {
   description: string;
   /** User-facing text of a `done` answer. */
   done: string;
+  /**
+   * The confirmation text of a fixed-target tool that asks (Turkish; docs/11 D4: names the
+   * target). Tools with `resolve` give theirs in the resolution.
+   */
+  confirmText?: string;
   /** Texts for PC answer codes that mean something specific for this tool (e.g. `not_found` = "not running"). */
   codes?: Partial<Record<Exclude<PcResponseCode, "done" | "already_locked">, string>>;
   annotations: Record<string, unknown>;
@@ -164,6 +178,9 @@ const NOT_HA =
 
 const POWER_NOTE = "Sistem önce kullanıcıdan onay alır. Shadow çalışmaya devam eder; yalnız bilgisayar kapanır.";
 
+/** Shut down and restart close the user's apps without asking them (docs/13 §1.7 `SHUTDOWN_FORCE_OTHERS`). */
+const UNSAVED_WORK = "Açık programlar kapanır; kaydedilmemiş işler kaybolabilir.";
+
 const SYSTEM_TOOL_SPECS: readonly PcToolSpec[] = [
   {
     name: "pc_lock",
@@ -185,6 +202,7 @@ const SYSTEM_TOOL_SPECS: readonly PcToolSpec[] = [
       "Kullanıcının Windows bilgisayarını uyku moduna alır. 'Bilgisayarı uyut', 'PC'yi uykuya al', 'bilgisayarı uyku moduna al' için. " +
       `${POWER_NOTE} ${NOT_HA}`,
     done: "Bilgisayar birkaç saniye içinde uyku moduna geçiyor.",
+    confirmText: "Bilgisayar uyku moduna alınsın mı?",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
   },
   {
@@ -195,6 +213,7 @@ const SYSTEM_TOOL_SPECS: readonly PcToolSpec[] = [
     description:
       "Kullanıcının Windows bilgisayarını kapatır. 'Bilgisayarı kapat', 'PC'yi kapat' için. " + `${POWER_NOTE} ${NOT_HA}`,
     done: "Bilgisayar birkaç saniye içinde kapanıyor.",
+    confirmText: `Bilgisayar kapatılsın mı? ${UNSAVED_WORK}`,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
   },
   {
@@ -205,6 +224,7 @@ const SYSTEM_TOOL_SPECS: readonly PcToolSpec[] = [
     description:
       "Kullanıcının Windows bilgisayarını yeniden başlatır. 'Bilgisayarı yeniden başlat', 'PC'yi resetle' için. " + `${POWER_NOTE} ${NOT_HA}`,
     done: "Bilgisayar birkaç saniye içinde yeniden başlıyor.",
+    confirmText: `Bilgisayar yeniden başlatılsın mı? ${UNSAVED_WORK}`,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
   },
 ];
@@ -230,7 +250,10 @@ export const PC_TOOLS_TEXT = {
   listUnavailable: `Bilgisayar izin listesi kullanılamıyor; bilgisayar komutları şu an çalışmıyor. ${NO_FALLBACK}`,
   noChannel: `Bilgisayar kapalı. ${NO_FALLBACK}`,
   alreadyLocked: "Bilgisayar zaten kilitliydi; bir şey yapılmadı.",
-  /** A power action not sent because its turn was cancelled or ended first (docs/11 D4); the gateway's own text. */
+  /**
+   * A power action not sent because its turn was cancelled or ended first (docs/11 D4); the gateway's own text.
+   * (Not sent because the PC left the channel: the gateway answers with its interruption text instead.)
+   */
   turnGone: GATEWAY_MESSAGES.noTurn,
   /** docs/11 D8: a window-opening action while the PC is locked (not queued). */
   desktopLocked: `Bilgisayar kilitli; açınca tekrar söyle. ${NO_FALLBACK}`,
@@ -402,7 +425,9 @@ export function pcTools(o: PcToolsOptions, specs: readonly PcToolSpec[] = pcTool
       annotations: spec.annotations,
       async prepare(args, ctx) {
         // a. Target (docs/11 D4/D5). A target that does not exist adds no row.
-        const res: PcResolution = spec.resolve ? await spec.resolve(args) : { ok: true, ref: rowRef(spec) };
+        const res: PcResolution = spec.resolve
+          ? await spec.resolve(args)
+          : { ok: true, ref: rowRef(spec), ...(spec.confirmText !== undefined ? { summary: spec.confirmText } : {}) };
         if (!res.ok) {
           log("info", `${spec.name}: target ${res.decision}`);
           void record(ctx, res.decision, undefined, null);
@@ -458,7 +483,8 @@ export function pcTools(o: PcToolsOptions, specs: readonly PcToolSpec[] = pcTool
         }
         // Power: logged (written, not just queued) before it is sent; its completion cannot be observed (docs/11 D4).
         if (power) {
-          // Not sent for a turn already gone: no line (as the gateway's `denied`, nothing ran).
+          // Not sent for a turn already gone (cancelled, over, or the PC left the channel: `ctx.signal`
+          // carries the gateway's interruption too): no line (as the gateway's `denied`, nothing ran).
           const gone = () => ctx.signal?.aborted === true || ctx.isCurrent?.() === false;
           if (gone()) return { text: PC_TOOLS_TEXT.turnGone, isError: true };
           await record(ctx, "submitted", prepared.ref, prepared.confirm);
@@ -466,7 +492,7 @@ export function pcTools(o: PcToolsOptions, specs: readonly PcToolSpec[] = pcTool
           // line was written. The `submitted` line cannot be taken back (append-only), so a second
           // `failed` line closes it, the same pair a failed power request leaves: it was not carried out.
           if (gone()) {
-            log("info", `${spec.name}: not sent, the turn ended while it was logged`);
+            log("info", `${spec.name}: not sent, the turn ended or the PC left while it was logged`);
             await record(ctx, "failed", prepared.ref, prepared.confirm);
             return { text: PC_TOOLS_TEXT.turnGone, isError: true };
           }

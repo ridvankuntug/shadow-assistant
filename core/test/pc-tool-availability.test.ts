@@ -168,6 +168,48 @@ test("full -> no_session while a call runs does not interrupt it; non-PC calls a
   gw.close();
 });
 
+test("a local PC handler sees the interruption in ctx.signal; the call's own cancel still reaches it; other services get their own signal (T30 finding)", async () => {
+  const tracker = new PcStateTracker();
+  const seen: Record<string, AbortSignal | undefined> = {};
+  let release!: () => void;
+  const wait = new Promise<void>((r) => (release = r));
+  const watching = (name: string): LocalTool => ({
+    name,
+    description: name,
+    shape: {},
+    handler: async (_a, c) => {
+      seen[name] = c.signal;
+      await wait;
+      return { text: `ok:${name}`, isError: false };
+    },
+  });
+  const gw = new McpGateway({
+    availability: pcToolAvailability(tracker),
+    sources: [
+      { kind: "local", service: PC_SERVICE, tools: [watching("pc_sleep"), watching("pc_lock")] },
+      { kind: "local", service: "shadow-vault", tools: [watching("vault_read")] },
+    ],
+  });
+  tracker.report(FULL);
+  const own = new AbortController();
+  const vaultSignal = new AbortController().signal;
+  const pc = gw.call(PC_SERVICE, "pc_sleep", {}, allow, ctx());
+  const cancelled = gw.call(PC_SERVICE, "pc_lock", {}, allow, { signal: own.signal, toolUseID: "t2" });
+  const vault = gw.call("shadow-vault", "vault_read", {}, allow, { signal: vaultSignal, toolUseID: "t3" });
+  for (let i = 0; i < 200 && Object.keys(seen).length < 3; i++) await new Promise((r) => setTimeout(r, 1));
+  assert.equal(seen.vault_read, vaultSignal, "a service without interruptions gets the call's own signal");
+  own.abort();
+  assert.equal(seen.pc_lock?.aborted, true, "the call's own cancel reaches the handler");
+  assert.equal(seen.pc_sleep?.aborted, false);
+  tracker.disconnected();
+  assert.equal(seen.pc_sleep?.aborted, true, "the PC leaving the channel reaches the handler");
+  assert.deepEqual(await pc, { content: [{ type: "text", text: PC_TOOL_MESSAGES.interrupted }], isError: true });
+  assert.deepEqual(await cancelled, { content: [{ type: "text", text: GATEWAY_MESSAGES.cancelled }], isError: true });
+  release();
+  assert.equal((await vault).isError, false);
+  gw.close();
+});
+
 /** Remote `shadow-pc` that holds every call until released; counts open interruption watches. */
 function remoteSetup() {
   const tracker = new PcStateTracker();

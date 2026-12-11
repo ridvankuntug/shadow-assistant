@@ -451,6 +451,11 @@ The archive is downloaded, decrypted and unpacked into the (new or empty)
 destination folder as `.shadow-assistant\`. The live data folder is never
 overwritten: stop the Core, copy the files you need, start the Core again.
 
+PC permission list (`pc/permissions.json`, docs/11 D3/D9): an older copy
+brings back the switches as they were then, so a row switched off since that
+backup can be on again. After restoring it, open "İzinler" and switch off
+what should stay off. The same holds for the Pi's restore (section 7).
+
 On a new PC: install rclone, create the Drive remote again (step 1) and set
 the same two secrets (step 3) before restoring.
 
@@ -1994,6 +1999,8 @@ What a run does (`journalctl -u 'shadow-backup@*'`):
   from `restore/<archive>/data/` into `SHADOW_DATA_DIR` (and `daily/` into
   `<vault>/<companion>/Assistant/daily/`) as the Core's account, start the
   Core. Delete the restore folder afterwards.
+  A restored `pc/permissions.json` brings back the switches of the backup's
+  day: check "İzinler" afterwards (section 4 "Restore").
 - On a new Pi: install the Core (above), rclone (step 1), `setup-backup
   install`, the three secrets (step 3), then `restore`.
 

@@ -49,7 +49,11 @@ export interface LocalCallContext {
   /** Who made the call (the Core gate's `origin`; empty when the gate has none). */
   origin: ToolCallOrigin;
   toolUseID: string;
-  /** The call's cancel signal (set by the gateway; absent when a handler is called directly). */
+  /**
+   * The call's cancel signal (set by the gateway; absent when a handler is called directly). The
+   * handler's also aborts when the availability hook interrupts the call (the PC left the channel,
+   * `ToolAvailability.interruptions`), so a handler about to take an irreversible step stops too.
+   */
   signal?: AbortSignal;
   /**
    * Whether the turn the call is bound to is still the running one (set by the gateway). A handler
@@ -751,7 +755,8 @@ export class McpGateway {
       const parsed = z.object(local.shape).safeParse(input);
       if (!parsed.success) return text(GATEWAY_MESSAGES.invalidArgs(tool, zodSummary(parsed.error)), true);
       try {
-        const r = await local.handler(parsed.data as Record<string, unknown>, lctx);
+        // `signal` is the call's own or, for an interruptible call, combined with the interruption.
+        const r = await local.handler(parsed.data as Record<string, unknown>, { ...lctx, signal });
         return text(r.text, r.isError);
       } catch {
         return text(GATEWAY_MESSAGES.failed(tool), true);

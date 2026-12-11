@@ -254,7 +254,16 @@ test("fullscreen: lock and power are not window actions; no forced confirmation,
   await s.allow("pc_lock");
   await s.call("pc_lock");
   assert.equal(s.asked[0]?.opts.confirm, undefined);
-  assert.equal(s.asked[0]?.opts.summary, undefined, "power and lock keep the gate's own text (T34)");
+  assert.equal(s.asked[0]?.opts.summary, undefined, "lock is write: no confirmation text of its own");
+});
+
+test("fullscreen: a power tool keeps its own confirmation text, no forced confirmation", async () => {
+  const s = await setup({ state: report({ fullscreen: true }) });
+  await s.allow("pc_shutdown");
+  await s.call("pc_shutdown");
+  assert.equal(s.asked.length, 1);
+  assert.equal(s.asked[0]?.opts.confirm, undefined);
+  assert.equal(s.asked[0]?.opts.summary, "Bilgisayar kapatılsın mı? Açık programlar kapanır; kaydedilmemiş işler kaybolabilir.");
 });
 
 test("fullscreen and the row off: the refusal stays terminal (no card)", async () => {
@@ -314,6 +323,36 @@ test("power: a turn cancelled or ended while the submitted line is written is no
   await s.gw.call(PC_SERVICE, "pc_shutdown", {}, turnGate, { signal: new AbortController().signal, toolUseID: "tu" });
   assert.equal(s.channel.sent.length, 1);
   assert.deepEqual(s.sink.records.map((x) => x.decision), ["submitted"]);
+});
+
+test("power confirmations name the PC, never say Shadow goes down, and warn about unsaved work where apps are closed (T34)", async () => {
+  const s = await setup();
+  const want: Record<string, string> = {
+    pc_sleep: "Bilgisayar uyku moduna alınsın mı?",
+    pc_shutdown: "Bilgisayar kapatılsın mı? Açık programlar kapanır; kaydedilmemiş işler kaybolabilir.",
+    pc_restart: "Bilgisayar yeniden başlatılsın mı? Açık programlar kapanır; kaydedilmemiş işler kaybolabilir.",
+  };
+  for (const [tool, text] of Object.entries(want)) {
+    await s.allow(tool);
+    await s.call(tool);
+    assert.equal(s.asked.length, 1, tool);
+    assert.equal(s.asked[0]?.opts.summary, text, tool);
+    assert.equal(s.asked[0]?.opts.confirm, undefined, `${tool}: the level asks, no forced confirmation`);
+    assert.doesNotMatch(text, /Shadow/, "the Core runs on the Pi: only the PC goes down");
+  }
+});
+
+test("power: the PC leaving the channel while the submitted line is written stops the send (T30 finding)", async () => {
+  const s = await setup();
+  await s.allow("pc_shutdown");
+  // The gateway's interruption must reach the handler, not only end the call for the model.
+  s.sink.onAppend = (r) => r.decision === "submitted" && s.tracker.disconnected();
+  const r = await s.call("pc_shutdown");
+  assert.equal(textOf(r), PC_TOOL_MESSAGES.interrupted);
+  // The handler goes on after the gateway answered: let it finish.
+  for (let i = 0; i < 5; i++) await new Promise((res) => setImmediate(res));
+  assert.deepEqual(s.channel.sent, [], "never sent");
+  assert.deepEqual(s.sink.records.map((x) => [x.decision, x.confirm]), [["submitted", "level"], ["failed", "level"]], "the submitted line is closed by a failed line");
 });
 
 test("pcAnswerDecision", () => {

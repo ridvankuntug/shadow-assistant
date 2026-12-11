@@ -213,9 +213,9 @@ must not be able to lower a level). The **row** is the permission-list key
 | `pc_volume` | `op` (`set`\|`up`\|`down`\|`mute`\|`unmute`), `percent?` (0–100, `set` only) | write | `volume · system:volume` | Core Audio on the default output; `up`/`down` = ±10. |
 | `pc_media` | `op` (`play_pause`\|`next`\|`previous`\|`stop`) | write | `media · system:media` | Media keys (`SendInput`), work while a game has focus. |
 | `pc_lock` | – | write | `lock · system:lock` | `LockWorkStation`. Already locked: "zaten kilitli", nothing run. |
-| `pc_sleep` | – | **confirm** (Q1) | `sleep · system:sleep` | "Shadow da kapanacak" (D4). |
-| `pc_shutdown` | – | **confirm** | `shutdown · system:shutdown` | Same warning. |
-| `pc_restart` | – | **confirm** | `restart · system:restart` | Same warning; Shadow returns only after sign-in. |
+| `pc_sleep` | – | **confirm** (Q1) | `sleep · system:sleep` | Confirm text "Bilgisayar uyku moduna alınsın mı?" (T34; v0.2: the Core runs on the Pi, so Shadow stays up and the former "Shadow da kapanacak" warning is gone). |
+| `pc_shutdown` | – | **confirm** | `shutdown · system:shutdown` | "Bilgisayar kapatılsın mı? Açık programlar kapanır; kaydedilmemiş işler kaybolabilir." (the service closes the user's apps without asking them, docs/13 §1.7). |
+| `pc_restart` | – | **confirm** | `restart · system:restart` | "Bilgisayar yeniden başlatılsın mı?" + the same unsaved-work sentence. Power and lock come back with the service at boot; desktop actions after sign-in. |
 | `pc_play_game` | `game` (name) | write | `play_game · <launcher>:<id>` | Launcher URI / command per D5. |
 
 Out of v1 (on purpose): typing text into windows, window management, file
@@ -402,8 +402,8 @@ validate args (zod)
      status check   ─ locked / fullscreen policy (D8)
      permission row ─ missing or off → recordRefusal(); "bu komut izinli değil"; tool status denied
  → gate (code level: read / write / confirm; read-only, tier services, cancel)
-     confirm summary from the PC catalogue (Turkish, names the resolved target and,
-     for power, "Shadow da kapanacak")
+     confirm summary from the PC catalogue (Turkish, names the resolved target;
+     for power see D2: v0.2 drops "Shadow da kapanacak", T34)
  → re-check: row still on, same target id, turn still current
  → pc-svc `run` over /pc (requestId = toolUseID)
  → action log (D9) + conversation log (`tool_call`, `permission`, `tool_result`)
@@ -426,7 +426,13 @@ validate args (zod)
   Shadow da kapanıyor.") and its speech first; `run` takes `delayMs: 5000`
   and the tray waits before calling the power API, so the phone hears the
   answer. The log entry is written before the call ("submitted"); completion
-  cannot be observed.
+  cannot be observed. **v0.2 (T34):** Shadow does not go down with the PC (the
+  Core is on the Pi), so the answer is the tool's `done` text ("Bilgisayar
+  birkaç saniye içinde kapanıyor.") with no Shadow warning; no `delayMs` is
+  sent (docs/13 §8.5): the Windows service answers `done` at once and starts
+  the action 2 s later, after its goodbye. The `submitted` line stays; a power
+  action is not sent once its turn is cancelled or over or the PC left the
+  channel while the line was written (`submitted` then `failed`).
 - **No `pc-svc` connected** (nobody signed in, or the tray is not running):
   "Bilgisayarda oturum açık değil; bilgisayar komutları şu an çalışmıyor."
   Checked first in `prepare`, before resolution. **No row is added**, also for
@@ -756,7 +762,7 @@ user decides.
 
 | # | Question | Default |
 |---|---|---|
-| Q1 | Does **sleep** also ask every time? (Your risky list names shut down, restart, force-close; a warning without a confirmation cannot be acted on.) | Yes, sleep asks too; the confirm text carries "Shadow da kapanacak". |
+| Q1 | Does **sleep** also ask every time? (Your risky list names shut down, restart, force-close; a warning without a confirmation cannot be acted on.) | Yes, sleep asks too; the confirm text carries "Shadow da kapanacak". (v0.2, T34: sleep still asks; the warning is dropped, see D2.) |
 | Q2 | Which devices may switch rows (`CORE_PC_PERMISSION_DEVICES`)? | The PC browser and the phone (`browser`, `android`). |
 | Q3 | Fullscreen game: should window-opening actions ask first? | Yes, ask. Volume and media never ask. |
 | Q4 | Voice during game mode: typing only, or later Android's own recognizer? | Typing only in T17; Android recognizer as a separate later task. No CPU whisper. |
@@ -842,7 +848,7 @@ The open tasks carry their v0.2 plan number: T17.3 → T16, T17.4–T17.11 → T
 - [ ] **T17.7 — Games.** (v0.2 plan: T33) First verify the three launch mechanisms on the PC with
   the user, then Steam / Epic / Battle.net adapters. Acceptance: "WoW'u aç"
   starts World of Warcraft through Battle.net.
-- [ ] **T17.8 — Power.** (v0.2 plan: T34) Sleep / shut down / restart with confirmation, "Shadow
+- [x] **T17.8 — Power.** (v0.2 plan: T34) Sleep / shut down / restart with confirmation, "Shadow
   da kapanacak", delayed execution, `submitted` log. Acceptance: scenario 10.
 - [x] **T17.9 — Series and films.** (v0.2 plan: T35) The D6 verification evening, then Prime
   Video / HBO Max search (and episode links only if verified).
@@ -1038,3 +1044,19 @@ The open tasks carry their v0.2 plan number: T17.3 → T16, T17.4–T17.11 → T
   connection (`connectedAt`), so a replacing connection gets a fresh one. The service is unchanged (it already routes
   `apps` and the three actions to the tray). The live PC needs a new tray and
   Core; nothing of it ran on the PC yet (see "Not verified").
+- 2026-12-11: T17.8 / v0.2 T34, power through the model. The three power
+  tools already ran through the T30 flow (T62.1); T34 gives them their own
+  Turkish confirm texts (`PcToolSpec.confirmText`, the plan `summary` of a
+  fixed-target tool) instead of the gate's generated "shadow-pc / pc_sleep
+  çalıştırılsın mı?": sleep "Bilgisayar uyku moduna alınsın mı?", shut down /
+  restart "Bilgisayar kapatılsın mı?" / "Bilgisayar yeniden başlatılsın mı?"
+  plus "Açık programlar kapanır; kaydedilmemiş işler kaybolabilir." (the
+  service uses `SHUTDOWN_FORCE_OTHERS`). No "Shadow da kapanacak": the Core is
+  on the Pi (D2, D4, Q1 annotated). Delayed execution is the service's (2 s
+  after its `done` answer and goodbye; no `delayMs`). The T30 open finding is
+  fixed: the gateway's interruption (the PC left the channel) now reaches a
+  local handler through `ctx.signal` (combined with the call's own cancel), so
+  a power action whose PC dropped while its `submitted` line was written is not
+  sent and gets a closing `failed` line, as for an ended turn. The docs/05
+  restore note (D9 threat table) is added. Not run on the PC: the real sleep /
+  shut down / restart and wake-up afterwards (vault plan scenario 10).
