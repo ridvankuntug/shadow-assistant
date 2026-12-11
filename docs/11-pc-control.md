@@ -735,7 +735,8 @@ in the never-learnable ceiling. A learned PC rule runs through the same
 coordinator, so **with the row off it matches but answers "izinli değil"**:
 the rule never runs an action whose switch is off, without any extra check.
 Observation only counts turns whose PC action ran (`done`). Approving a learned
-rule in Development enables a phrasing, **never a permission row**.
+rule in Development enables a phrasing, **never a permission row**. Design (T37):
+[T37 / T17.11](#t37--t1711-learning-for-pc-phrasings--design).
 
 ### D8. Locked screen, game mode, fullscreen games
 
@@ -955,7 +956,138 @@ The open tasks carry their v0.2 plan number: T17.3 → T16, T17.4–T17.11 → T
 - [x] **T17.10 — Tier-0 PC rules.** (v0.2 plan: T36) D7 table, `‹hedef›` slot. Acceptance:
   scenario 8 path (typed) without a model call; off row answers without a model.
 - [ ] **T17.11 — Learning for PC phrasings (later).** (v0.2 plan: T37) Only after T17.10 has been
-  in daily use.
+  in daily use. Design: [T37 / T17.11](#t37--t1711-learning-for-pc-phrasings--design).
+
+## T37 / T17.11 learning for PC phrasings — design
+
+Design only (2026-12-12); nothing is built. Builds on docs/08 T7.w.2 (pattern
+learning) and D7 above. **Precondition:** T17.10 / T36 in daily use, which it
+is not yet (its rules wait for the live check on the PC, scenario 8). No T37
+task starts before the gate task T37.0 is ticked.
+
+### Decisions
+
+1. **What is learned.** A model turn (`source: "default"`) that ran exactly one
+   `shadow-pc` action, `pc_open_app` or `pc_play_game`, with answer `done`,
+   teaches one phrasing: the utterance with the spoken target replaced by
+   `<hedef>` ("‹hedef›" in the UI), e.g. "Steam'i başlatır mısın" →
+   `[<hedef>, başlatır, mısın]` → `pc_open_app`. After `min_observations` (3)
+   it is a `candidate`; it becomes active **only** with "Kuralı ekle" in the
+   Development tab (docs/08 lifecycle unchanged). An active rule is tier 0.
+2. **Learnable tools: `pc_open_app`, `pc_play_game` only.** Code constant
+   `PC_LEARNABLE_TOOLS`; router.yaml `learning.pc_tools` may narrow it, never
+   widen (startup error). Never learnable, checked first in a separate constant
+   (`NEVER_LEARNABLE_PC_TOOLS`): `pc_close_app`, `pc_force_close_app`,
+   `pc_lock`, `pc_sleep`, `pc_shutdown`, `pc_restart`, `pc_wake`, `pc_status`,
+   `pc_find`. Not in T37 (free text or no tool yet): `pc_open_site`,
+   `pc_web_search`, `pc_youtube`, `pc_watch`, `pc_volume`, `pc_media`; D7's
+   wider list (`pc_volume`, `pc_media`) is a later step once those tools run
+   (Kullanıcı kararı K1 for sites).
+3. **The path never skips the gate or the row.** A learned PC rule runs through
+   `runPcDirectPlan` like static `pc-open`: PC state, resolution, D8 (games
+   refused while locked, fullscreen asks), permission row (off or missing →
+   "Bu komut izinli değil.", terminal), code level, confirmation, re-check, log.
+   Learned rules have no `permission` key and never touch a row: "Kuralı ekle"
+   enables a phrasing, never a permission row (D7).
+4. **Observation conditions** (all must hold; otherwise no observation):
+   `source: "default"`, every attempt settled, outcome `done`, PC answer `done`;
+   **exactly one model tool call in the whole turn** (counted at the gateway,
+   including calls that `prepare` ended before the gate, e.g. a refused
+   `pc_open_app` followed by `pc_play_game`); gate level `write` with no
+   confirmation asked (a fullscreen ask, even approved, is not learned);
+   `CORE_READ_ONLY` off; text within `TIER0_MAX_CHARS`. No HA live-context read.
+5. **Slot rule.** `<hedef>` uses the static claim (`claimPcTarget`, T36): the
+   spoken name whole against labels and aliases of **existing** rows, on or
+   off; exactly one row. Learn-time dry run: the claimed span must give the same
+   tool **and the same row id** the model's call resolved (row id taken from the
+   call's prepare result for that `toolUseID`, in memory for the turn only).
+   Exactly one `<hedef>`; no `<ad>` / `<sayi>`; a literal word that is a word of
+   any row label or alias, or a digit, refuses the pattern; round trip on the
+   same prepared text. At run time the full claim is taken first and the
+   claimed row's tool must equal the rule's tool (an app phrasing never opens a
+   game or site); no claim → the rule does not match and the router goes on.
+   `expectRowId` is passed as in T36.
+6. **Storage: a second file, same store code.** `fast-path/pc-rules.json`
+   (version 1), ids `lp-<8 hex>`; `LearnedRuleStore` gets the path, the record
+   validator and the id prefix as parameters. PC records keep `tokens`,
+   `normalizer`, `service: shadow-pc`, `tool`, `binding: {target: "hedef"}` and
+   the lifecycle fields, no `domains` / `keywords`. Why not `rules.json`: its
+   validator rejects `<hedef>` and empty `domains`, and one invalid record
+   quarantines the whole file, so rolling the Core back would drop the HA
+   rules. The file holds phrasing words only, never target names or row ids.
+7. **Router order.** Static rules (PC rules before HA, as now) → active learned
+   rules, HA and PC, in one list by activation time → `default`. Static
+   behaviour is unchanged.
+8. **Undo.** "Kaldır" (active → `rejected`, `CORE_DEV_DEVICES`) as in docs/08;
+   it stops future matches, does not close anything and does not change a row.
+   Suspension after `max_failures` own failures in a row: own = a claimed row
+   whose resolution now differs (`expectRowId` mismatch) or a resolution error
+   after the claim (not found, deny list). Neutral: row off, no session, PC
+   off, locked, declined or cancelled confirmation, uncertain run (no retry).
+   **T28.3 `misunderstood`:** no automatic failure or suspension (K3); a note
+   whose `route` is a learned PC rule shows the rule id, so the user can press
+   "Kaldır".
+
+### Protocol, data, compatibility
+
+- Protocol stays 1, no new frame or feature: candidates come over the existing
+  Development items (`r-lp-…` item ids); the Core routes Development actions to
+  the store by id prefix. UI: `DEV_SLOT` gains `"<hedef>": "‹hedef›"`; an older
+  UI shows the raw token (harmless).
+- New file only; `rules.json` and its validator are unchanged. An older Core
+  ignores `pc-rules.json`. With `learning.enabled: false` or
+  `learning.pc_tools: []` nothing is observed and no PC rule is used.
+
+### Tests
+
+- Ceilings: never-list tools refused whatever router.yaml says; `pc_tools`
+  outside the ceiling fails startup.
+- Observation: power / close / confirm / fullscreen-ask / two calls (also a
+  prepare-refused first call) / `isError` / static-route turns → no observation;
+  three `done` turns with different apps → one candidate.
+- Slot: row id mismatch, label word as literal, digit, two targets → refused;
+  round trip; app rule does not claim a game or site row.
+- Run: off row → "Bu komut izinli değil." with no model; locked game refused;
+  fullscreen asks; `expectRowId` mismatch → failure count; neutral outcomes
+  leave the count; suspension after 3.
+- Store: `pc-rules.json` corrupt → quarantined, HA rules still load; HA
+  `rules.json` fixtures load unchanged; no target name in the file.
+- Development: `lp-` candidate add / ignore / remove / reopen, device limit.
+
+### Kullanıcı kararı (reversible defaults; not blocking the design)
+
+| # | Question | Default (reversible) |
+|---|---|---|
+| K1 | Learn `pc_open_site` phrasings too? | No; add it to `PC_LEARNABLE_TOOLS` later if wanted. |
+| K2 | What counts as "in daily use" for the T36 gate? | Scenario 8 live-checked on the PC and about two weeks of use with no open T36 fault. |
+| K3 | Should a `misunderstood` note suspend the learned rule it names? | No; the note shows the rule, the user removes it. |
+| K4 | `min_observations` for PC phrasings | Same as HA (3), one setting. |
+
+### Tasks (T37)
+
+| Task | Files | After |
+|---|---|---|
+| T37.0 | none (gate) | T36 live |
+| T37.1 | `core/src/router-config.ts` (PC ceilings, `learning.pc_tools`, `<hedef>` in learned tokens), `router.yaml`, router-config tests | T37.0 |
+| T37.2 | `core/src/learn/store.ts` (path / validator / id prefix), store tests | T37.1 |
+| T37.3 | `core/src/learn/pc-extract.ts` (new), `core/src/mcp-gateway.ts` (count prepare-ended calls, row id per call), extract tests | T37.1 |
+| T37.4 | `core/src/session.ts` (PC observation, outcome classes), `core/src/router.ts` (learned PC match, order), `core/src/pc/direct.ts`, `core/src/index.ts`, session / router tests | T37.2, T37.3 |
+| T37.5 | Development: Core list and actions over both stores (`core/src/session.ts`), `ui/src/ui/strings.ts` (`‹hedef›`), ui tests | T37.4 |
+| T37.6 | `docs/08` (PC section), `docs/04`, this doc (D7 "as built", log) | T37.5 |
+
+- [ ] **T37.0 — Gate.** T36 in daily use (K2). Acceptance: K2 met and noted in
+  the progress log.
+- [ ] **T37.1 — Ceilings and config.** Acceptance: never-list and narrowing
+  tests green; HA learning config unchanged.
+- [ ] **T37.2 — Second store file.** Acceptance: `pc-rules.json` round trip;
+  corrupt PC file leaves HA rules loaded.
+- [ ] **T37.3 — PC extraction.** Acceptance: decision 4 and 5 table tests green.
+- [ ] **T37.4 — Observe and run.** Acceptance: three typed "‹uygulama›'yı
+  başlatır mısın" turns → candidate; after "Kuralı ekle" the fourth runs at
+  tier 0; off row → "izinli değil" without a model.
+- [ ] **T37.5 — Development tab.** Acceptance: `lp-` rules listed as
+  "‹hedef› başlatır mısın"; add / remove work under `CORE_DEV_DEVICES`.
+- [ ] **T37.6 — Docs.** Acceptance: docs/08 and docs/04 describe PC rules.
 
 ## Progress log
 
@@ -1219,3 +1351,8 @@ The open tasks carry their v0.2 plan number: T17.3 → T16, T17.4–T17.11 → T
   `PcRequestExecutor` (`games`, `pc_play_game`; never while locked);
   `DesktopUrlOpener` passes launch arguments to `ShellLauncher`. No agent
   change (it already forwards `games` and `pc_play_game`). Not done: Epic.
+- 2026-12-12: T37 / T17.11 design written ([T37 / T17.11](#t37--t1711-learning-for-pc-phrasings--design)): learn
+  `pc_open_app` / `pc_play_game` phrasings only, `<hedef>` over existing rows
+  with a row-id cross-check, separate `fast-path/pc-rules.json`, gate and row
+  never skipped, no auto-suspend from `misunderstood` notes. Not started: gate
+  T37.0 (T36 in daily use) is open.
