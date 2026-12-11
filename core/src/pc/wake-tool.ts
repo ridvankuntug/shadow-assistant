@@ -34,19 +34,41 @@
  * answers "zaten açık" and asks wake-svc nothing. In `dev` without the agent
  * (or without `status` to read it) it cannot tell, so it sends as before.
  *
+ * After a `sent` (T68.3, second half) the handler waits for the agent channel
+ * to come up on this Core (`subscribe`: the state turns `no_session` / `full`),
+ * at most `WAKE_CONNECT_WAIT_MS` (~2 min), and answers "açıldı" as soon as it
+ * does, or "istek gitti, henüz bağlanmadı" when the wait ends without it. The
+ * wait is kept inside the call (no separate notice later) so the model's turn
+ * and tier 0 tell the outcome in their one answer; it stops early when the
+ * call is cancelled or its turn ends (the plain "gönderildi" text then), and
+ * `WAKE_WAIT_MARGIN_MS` before the call's time limits (`LocalCallContext.timeLeftMs`:
+ * the SDK's per-call limit and the model turn's own, CORE_TURN_TIMEOUT_MS) so
+ * the model still has time to answer; a model call thus waits less than ~2 min,
+ * tier 0 (no limit) the full wait. Any other result, and a
+ * service built without `subscribe`, answers at once as before. A PC that
+ * boots into development mode connects to the development Core, not this
+ * one, so it ends as "henüz bağlanmadı".
+ *
  * Every handler answer also carries a Turkish user text (`LocalToolResult.user`,
  * kept off the model's result by the gateway) for the tier-0 rule `pc-wake`
  * ("bilgisayarı aç", T36.1, pc/direct.ts).
  */
-import type { GatewaySource, LocalTool, LocalToolResult, ToolAvailability } from "../mcp-gateway.js";
+import type { GatewaySource, LocalCallContext, LocalTool, LocalToolResult, ToolAvailability } from "../mcp-gateway.js";
 import type { PcStateName, PcStateTracker } from "../pc-state.js";
 import type { ServiceDef } from "../services.js";
-import { wakeMessage, type WakeResult } from "../wake.js";
+import { waitText, wakeMessage, WAKE_BOOT_WAIT_S, type WakeResult } from "../wake.js";
 import { PC_STATUS_TOOL, pcConnected, pcStatusTool, type PcStatusToolOptions } from "./status-tool.js";
 
 /** The reserved name of the wake tool service (services.ts RESERVED_SERVICE_NAMES). */
 export const WAKE_SERVICE = "shadow-wake";
 export const WAKE_TOOL = "pc_wake";
+
+/** How long `pc_wake` waits for the agent channel after a `sent` (T68.3): the one place of this limit. */
+export const WAKE_CONNECT_WAIT_MS = 120_000;
+/** Ends the wait this long before the call's time limit, so the model can still answer before the turn ends. */
+export const WAKE_WAIT_MARGIN_MS = 15_000;
+/** How often the wait checks that its turn is still the running one (an ended turn does not always abort the call). */
+export const WAKE_TURN_CHECK_MS = 1_000;
 
 /** What the tool needs of the wake client (`WakeClient.wake`). */
 export interface WakeRequester {
@@ -87,6 +109,12 @@ export const WAKE_TOOL_TEXT = {
 export const WAKE_USER_TEXT = {
   /** The PC is on (the agent channel is up, or the tool is hidden in this state): nothing was sent. */
   alreadyOn: "Bilgisayar zaten açık.",
+  /** After a `sent`, the agent channel came up within the wait (T68.3). */
+  connected: "Bilgisayar açıldı.",
+  /** After a `sent`, the wait ended without the agent channel (T68.3); `waitS`: the usual boot time. */
+  notYet: (waitS: number) =>
+    `Uyandırma isteği gönderildi ama bilgisayar henüz bağlanmadı. Açılması biraz daha sürebilir (en fazla yaklaşık ${waitText(waitS)}); ` +
+    "açılmazsa uyanmamış olabilir.",
 } as const;
 
 /** The tool text of one wake result. `sent` and `rate_limited` are not errors (a wake is under way). */
@@ -106,6 +134,51 @@ export interface WakeToolOptions {
   state: () => PcStateName;
   /** With it the service also lists `pc_status` (T68.1). */
   status?: PcStatusToolOptions;
+  /** The PC state's changes (`PcStateTracker.subscribe`); with it a `sent` waits for the agent channel (T68.3, header). */
+  subscribe?: PcStateTracker["subscribe"];
+  /** The wait's limit (ms); default `WAKE_CONNECT_WAIT_MS`. For tests. */
+  connectWaitMs?: number;
+}
+
+/**
+ * Waits until the state is a connected one (`pcConnected`), at most `limitMs`, or until the call
+ * is cancelled / its turn ends. "connected" also when it already is; "stopped" for a cancel or an
+ * ended turn; "timeout" otherwise. Never throws; leaves no timer or listener behind.
+ */
+function waitConnected(
+  o: Required<Pick<WakeToolOptions, "subscribe">> & Pick<WakeToolOptions, "state">,
+  limitMs: number,
+  ctx: LocalCallContext | undefined,
+): Promise<"connected" | "timeout" | "stopped"> {
+  if (pcConnected(o.state())) return Promise.resolve("connected");
+  const signal = ctx?.signal;
+  if (signal?.aborted || ctx?.isCurrent?.() === false) return Promise.resolve("stopped");
+  return new Promise((resolve) => {
+    // Every `end` comes later (a timer, an event, a state change), so all three are set by then.
+    const end = (r: "connected" | "timeout" | "stopped") => {
+      clearTimeout(timer);
+      clearInterval(check);
+      unsubscribe();
+      signal?.removeEventListener("abort", onAbort);
+      resolve(r);
+    };
+    const onAbort = () => end("stopped");
+    const timer = setTimeout(() => end(ctx?.isCurrent?.() === false ? "stopped" : "timeout"), limitMs);
+    const check = ctx?.isCurrent ? setInterval(() => ctx.isCurrent?.() === false && end("stopped"), WAKE_TURN_CHECK_MS) : undefined;
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const unsubscribe = o.subscribe((snap) => {
+      // An ended turn first: its caller no longer reads the answer, whatever the PC did.
+      if (ctx?.isCurrent?.() === false) end("stopped");
+      else if (pcConnected(snap.state)) end("connected");
+    });
+  });
+}
+
+/** The answer after a `sent` once the wait is over (T68.3). */
+function wakeWaitText(r: WakeResult, outcome: "connected" | "timeout"): LocalToolResult {
+  const user = outcome === "connected" ? WAKE_USER_TEXT.connected : WAKE_USER_TEXT.notYet(r.waitS ?? WAKE_BOOT_WAIT_S);
+  const model = outcome === "connected" ? "Uyandırma isteği gönderildi ve bilgisayar açıldı (Shadow ajanı bağlandı)." : user;
+  return { text: `${model} ${WAKE_TOOL_TEXT.tail}`, isError: false, user: { text: user, status: "done" } };
 }
 
 /**
@@ -127,9 +200,16 @@ export function wakeTool(o: WakeToolOptions): LocalTool {
     },
     shape: {},
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
-    async handler() {
+    async handler(_args, ctx) {
       if (agentConnected(o)) return { text: WAKE_TOOL_TEXT.agentConnected, isError: false, user: { text: WAKE_USER_TEXT.alreadyOn, status: "done" } };
-      return wakeToolText(await o.wake.wake("tool"));
+      const r = await o.wake.wake("tool");
+      if (r.result !== "sent" || !o.subscribe) return wakeToolText(r);
+      // T68.3: wait for the agent channel, ended before the call's time limits (SDK call, model turn; header).
+      const left = ctx?.timeLeftMs ? ctx.timeLeftMs() - WAKE_WAIT_MARGIN_MS : Infinity;
+      const limit = Math.min(o.connectWaitMs ?? WAKE_CONNECT_WAIT_MS, left);
+      if (limit <= 0) return wakeToolText(r);
+      const outcome = await waitConnected({ subscribe: o.subscribe, state: o.state }, limit, ctx);
+      return outcome === "stopped" ? wakeToolText(r) : wakeWaitText(r, outcome);
     },
   };
 }

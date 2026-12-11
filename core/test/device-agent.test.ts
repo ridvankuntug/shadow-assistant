@@ -992,3 +992,32 @@ test("gate dispatcher bindTurn carries the attempt's turn id; tool result error 
   assert.deepEqual(results, [["tu1", true, "Error calling tool: not found"]]);
   a2.close();
 });
+
+test("gate dispatcher bindTurn tells what is left of the turn's limit (T68.3: pc_wake ends its wait before it)", async () => {
+  const f = new FakeSdk();
+  f.reply = () => {};
+  let now = 1_000_000;
+  const agent = makeAgent(f, { turnTimeoutMs: 120_000, now: () => now });
+  const dispatch = f.buildArgs?.gate as GatewayGate;
+  const h = agent.runAttempt(attempt("a"));
+  await tick();
+  const bound = dispatch.bindTurn?.();
+  assert.equal(bound?.timeLeftMs?.(), 120_000);
+  now += 50_000;
+  assert.equal(bound?.timeLeftMs?.(), 70_000);
+  now += 500_000;
+  assert.equal(bound?.timeLeftMs?.(), 0, "never below 0");
+  await agent.interrupt();
+  await h.settled;
+  agent.close();
+  // No turn limit: nothing to end before.
+  const g = new FakeSdk();
+  g.reply = () => {};
+  const unlimited = makeAgent(g, { turnTimeoutMs: 0 });
+  const h2 = unlimited.runAttempt(attempt("b"));
+  await tick();
+  assert.equal((g.buildArgs?.gate as GatewayGate).bindTurn?.()?.timeLeftMs?.(), Infinity);
+  await unlimited.interrupt();
+  await h2.settled;
+  unlimited.close();
+});

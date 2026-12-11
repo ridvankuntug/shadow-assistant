@@ -485,7 +485,9 @@ test("review fix: a deny-listed or private-address resolution carries its user t
 
 // ------------------------------------------------------------------ T36.1: waking end to end
 
-async function wakeHarness(o: { state?: "off" | "full" | "dev"; readOnly?: boolean; agent?: boolean; wired?: boolean } = {}) {
+async function wakeHarness(
+  o: { state?: "off" | "full" | "dev"; readOnly?: boolean; agent?: boolean; wired?: boolean; waitMs?: number; connectAfterWake?: boolean } = {},
+) {
   const dir = join(base, `w${++counter}`);
   mkdirSync(dir, { recursive: true });
   const tracker = new PcStateTracker();
@@ -494,9 +496,18 @@ async function wakeHarness(o: { state?: "off" | "full" | "dev"; readOnly?: boole
   const wakes: string[] = [];
   const answer: WakeResult = { result: "sent", waitS: 240 };
   const wake = wakeService({
-    wake: { wake: async (caller) => (wakes.push(caller), answer) },
+    wake: {
+      wake: async (caller) => {
+        wakes.push(caller);
+        // T68.3: the PC's agent connects a moment after the wake went out.
+        if (o.connectAfterWake) setTimeout(() => tracker.report({ session: "none", tray: false, pc: null }), 5);
+        return answer;
+      },
+    },
     state: () => tracker.state,
     status: { snapshot: () => tracker.snapshot(), agent: () => (o.agent ? { connectedAt: 1 } : null), lastSeen: () => null },
+    // T68.3: the wait only with `waitMs` (a short limit, never the real ~2 min).
+    ...(o.waitMs !== undefined ? { subscribe: (l: Parameters<PcStateTracker["subscribe"]>[0]) => tracker.subscribe(l), connectWaitMs: o.waitMs } : {}),
   });
   const gateway = new McpGateway({ availability: wakeToolAvailability(tracker), sources: [wake.source] });
   const router = new TieredRouter({ config: cfg, models: { 1: "m1", 2: "m2", 3: "m3" } });
@@ -564,4 +575,16 @@ test("T36.1: without the wake path (no /agent) the rule falls back to the model"
   assert.equal(await h.say("bilgisayarı aç"), "model");
   assert.equal(h.agent.calls, 1);
   assert.deepEqual(h.wakes, []);
+});
+
+test("T68.3 tier 0: 'bilgisayarı aç' waits for the agent channel: 'açıldı' when it comes up, 'henüz bağlanmadı' when the wait ends", async () => {
+  const up = await wakeHarness({ state: "off", waitMs: 60_000, connectAfterWake: true });
+  assert.equal(await up.say("bilgisayarı aç"), WAKE_USER_TEXT.connected, "ends as soon as the agent connects, not after the limit");
+  assert.deepEqual(up.wakes, ["tool"]);
+  const late = await wakeHarness({ state: "off", waitMs: 20 });
+  assert.equal(await late.say("bilgisayarı aç"), WAKE_USER_TEXT.notYet(240));
+  for (const h of [up, late]) {
+    assert.equal(h.agent.calls, 0, "no model call");
+    assert.ok(h.frames.some((f) => f.type === "tool" && f.status === "done"), "the tool frame is closed");
+  }
 });

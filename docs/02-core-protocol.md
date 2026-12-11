@@ -914,7 +914,10 @@ The assistant has the same action as the tool `pc_wake` (service
 `shadow-wake`, level `write`, only with the agent channel): offered while the
 PC state is `off`; in `dev` it is listed with a description telling the model
 not to offer it but to run it on an explicit request; hidden while the PC is on
-(`no_session`, `full`).
+(`no_session`, `full`). Unlike `pc_wake_result`, the tool waits after a `sent`
+for the agent channel (at most ~2 min; for the model it ends 15 s before the
+turn's or the call's limit, so less there; ends early on cancel) and answers "Bilgisayar açıldı." or "henüz
+bağlanmadı" (T68.3); the tier-0 rule "bilgisayarı aç" says the same.
 
 ## Turn lifecycle
 

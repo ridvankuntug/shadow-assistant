@@ -61,6 +61,13 @@ export interface LocalCallContext {
    * (docs/11 D4 "turn still current").
    */
   isCurrent?: () => boolean;
+  /**
+   * What is left of the call's time limits, in ms: the caller's (the SDK's per-call limit) and the
+   * turn's own (`BoundGate.timeLeftMs`), whichever ends first; set by the gateway only when there is
+   * one. A handler that waits on purpose (`pc_wake` waiting for the PC, T68.3) ends its wait before
+   * it, so its answer still reaches the model.
+   */
+  timeLeftMs?: () => number;
   /** Once `prepare` returned a plan (so for `handler` and a later `notRun`): its `data` (docs/11 D4: the resolved target). */
   prepared?: unknown;
   /**
@@ -154,6 +161,8 @@ export interface BoundGate {
   turnCommand?: TurnCommand;
   /** Who makes the calls of that turn (the Core gate's `origin`), for local tools' logs (docs/11 D9). */
   origin?: ToolCallOrigin;
+  /** What is left of that turn's own time limit (ms), if it has one (`DeviceAgent`'s turn limit; T68.3). */
+  timeLeftMs?(): number;
 }
 
 /**
@@ -681,6 +690,12 @@ export class McpGateway {
       toolUseID,
       signal,
       isCurrent: () => bound.isCurrent(),
+      ...(deadline !== undefined || bound.timeLeftMs
+        ? {
+            timeLeftMs: () =>
+              Math.min(deadline !== undefined ? Math.max(0, deadline - this.now()) : Infinity, bound.timeLeftMs?.() ?? Infinity),
+          }
+        : {}),
       ...(ctx.expectRowId !== undefined ? { expectRowId: ctx.expectRowId } : {}),
     };
     const notRun = (reason: LocalNotRunReason): void => {

@@ -272,6 +272,8 @@ interface Attempt {
   sentP: ReturnType<typeof deferred<boolean>>;
   visibleOutcome?: AttemptOutcome;
   turnTimer?: NodeJS.Timeout;
+  /** When `turnTimer` (the visible part's limit) interrupts the attempt, by `now()`; unset without a limit. */
+  turnDeadline?: number;
   watchdog?: NodeJS.Timeout;
   onAbort?: () => void;
 }
@@ -516,6 +518,7 @@ export class DeviceAgent implements ProviderSession {
     this.inflight = a;
     const timeout = this.opts.turnTimeoutMs ?? 120_000;
     if (timeout > 0) {
+      a.turnDeadline = this.now() + timeout;
       a.turnTimer = setTimeout(() => {
         this.log("turn_timeout", { device: this.device });
         void this.interruptAttempt(a, "timeout");
@@ -639,6 +642,8 @@ export class DeviceAgent implements ProviderSession {
         return {
           gate: (toolName, input, options) => this.gateFor(a, toolName, input, options),
           isCurrent: () => this.inflight === a && !a.settled && !a.stopReason,
+          // What is left of the turn's limit, for a tool that waits on purpose (`pc_wake`, T68.3).
+          timeLeftMs: () => (a.turnDeadline === undefined ? Infinity : Math.max(0, a.turnDeadline - this.now())),
           // The Core turn of the attempt, for the gateway's turn dev-notes (`unknown_tool`, T7.w.10j).
           ...(a.req.turnId !== undefined ? { turnId: a.req.turnId } : {}),
           // That turn's command, only for those notes (T69; never logged).

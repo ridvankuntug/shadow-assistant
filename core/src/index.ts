@@ -313,6 +313,8 @@ export async function main(): Promise<void> {
     ? wakeService({
         wake: wakeClient,
         state: () => pcState.state,
+        // T68.3: after a sent wake the tool waits (~2 min at most) for the agent channel and says whether the PC came up.
+        subscribe: (listener) => pcState.subscribe(listener),
         status: {
           snapshot: () => pcState.snapshot(),
           agent: () => pcChannel.current?.agent() ?? null,

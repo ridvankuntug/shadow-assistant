@@ -12,8 +12,11 @@ import { combineAvailability, PC_SERVICE, pcToolAvailability } from "../src/pc/t
 import {
   WAKE_SERVICE,
   WAKE_TOOL,
+  WAKE_CONNECT_WAIT_MS,
   WAKE_TOOL_TEXT,
+  WAKE_TURN_CHECK_MS,
   WAKE_USER_TEXT,
+  WAKE_WAIT_MARGIN_MS,
   wakeService,
   wakeServiceDef,
   wakeToolAvailability,
@@ -219,4 +222,158 @@ test("T36.1: every result carries the user text tier 0 says (the wake message, w
     assert.deepEqual(wakeToolText(r).user, { text: wakeMessage(r), status: ok ? "done" : "error" }, result);
     assert.doesNotMatch(wakeToolText(r).user?.text ?? "", /Tell the user/, result);
   }
+});
+
+// T68.3 (second half): after a `sent` the handler waits for the agent channel. Short limits only.
+function waitSetup(o: { waitMs?: number; connectAfterWake?: boolean; answer?: WakeResult } = {}) {
+  const tracker = new PcStateTracker();
+  let listeners = 0;
+  const wake: WakeRequester & { calls: string[] } = {
+    calls: [],
+    async wake(caller) {
+      this.calls.push(caller);
+      if (o.connectAfterWake) setTimeout(() => tracker.report(NO_SESSION), 5);
+      return o.answer ?? { result: "sent", waitS: 240 };
+    },
+  };
+  const svc = wakeService({
+    wake,
+    state: () => tracker.state,
+    subscribe: (l) => {
+      listeners++;
+      const off = tracker.subscribe(l);
+      return () => (listeners--, off());
+    },
+    ...(o.waitMs !== undefined ? { connectWaitMs: o.waitMs } : {}),
+  });
+  const tool = svc.source.kind === "local" ? svc.source.tools.find((t) => t.name === WAKE_TOOL) : undefined;
+  assert.ok(tool);
+  // A frozen gateway clock: what is left of a limit is exactly what the test gave (no real-time slack).
+  const gw = new McpGateway({ availability: wakeToolAvailability(tracker), sources: [svc.source], now: () => 1_000_000 });
+  const gate: GatewayGate = async (_n, input) => ({ behavior: "allow", updatedInput: input });
+  return { tracker, wake, tool, gw, gate, listeners: () => listeners };
+}
+
+const sent: WakeResult = { result: "sent", waitS: 240 };
+
+test("T68.3: the wait limit is ~2 min, in one place", () => {
+  assert.equal(WAKE_CONNECT_WAIT_MS, 120_000);
+});
+
+test("T68.3: the agent connects during the wait: 'açıldı' at once (not after the limit), no listener left", async () => {
+  const s = waitSetup({ waitMs: 60_000, connectAfterWake: true });
+  const started = Date.now();
+  const r = await s.tool.handler({}, { origin: {}, toolUseID: "t", signal: new AbortController().signal });
+  assert.ok(Date.now() - started < 5_000);
+  assert.equal(r.isError, false);
+  assert.match(r.text, /bilgisayar açıldı/);
+  assert.match(r.text, /do not call the tool again/);
+  assert.deepEqual(r.user, { text: WAKE_USER_TEXT.connected, status: "done" });
+  assert.equal(s.listeners(), 0);
+});
+
+test("T68.3: no agent within the limit: 'henüz bağlanmadı' (not an error), no listener left", async () => {
+  const s = waitSetup({ waitMs: 20 });
+  const r = await s.tool.handler({}, { origin: {}, toolUseID: "t" });
+  assert.equal(r.isError, false);
+  assert.ok(r.text.startsWith(WAKE_USER_TEXT.notYet(240)));
+  assert.deepEqual(r.user, { text: WAKE_USER_TEXT.notYet(240), status: "done" });
+  assert.match(WAKE_USER_TEXT.notYet(240), /henüz bağlanmadı/);
+  assert.equal(s.listeners(), 0);
+});
+
+test("T68.3: a cancel or an ended turn stops the wait with the plain 'gönderildi' text", async () => {
+  const s = waitSetup({ waitMs: 60_000 });
+  const ac = new AbortController();
+  const p = s.tool.handler({}, { origin: {}, toolUseID: "t", signal: ac.signal });
+  setTimeout(() => ac.abort(), 5);
+  assert.deepEqual(await p, wakeToolText(sent));
+  assert.equal(s.listeners(), 0);
+  // The turn ended (no abort): noticed at the next state change.
+  let current = true;
+  const q = s.tool.handler({}, { origin: {}, toolUseID: "t", isCurrent: () => current });
+  setTimeout(() => ((current = false), s.tracker.enterDev()), 5);
+  assert.deepEqual(await q, wakeToolText(sent));
+  assert.equal(s.listeners(), 0);
+  // Already cancelled when the wake returns: no wait at all.
+  const done = new AbortController();
+  done.abort();
+  assert.deepEqual(await s.tool.handler({}, { origin: {}, toolUseID: "t", signal: done.signal }), wakeToolText(sent));
+  assert.equal(s.listeners(), 0);
+});
+
+test("T68.3: other results answer at once (no wait)", async () => {
+  for (const answer of [{ result: "rate_limited", retryAfterS: 5 }, { result: "unreachable" }] as WakeResult[]) {
+    const s = waitSetup({ waitMs: 60_000, answer });
+    assert.deepEqual(await s.tool.handler({}, { origin: {}, toolUseID: "t" }), wakeToolText(answer));
+    assert.equal(s.listeners(), 0);
+  }
+});
+
+test("T68.3: the wait ends before the caller's time limit (the SDK's per-call limit through the gateway)", async () => {
+  // Limit just above the margin: the wait gets the 30 ms left over and ends as 'henüz bağlanmadı', before the caller gives up.
+  const s = waitSetup({ waitMs: 60_000 });
+  const started = Date.now();
+  const r = await s.gw.call(WAKE_SERVICE, WAKE_TOOL, {}, s.gate, { ...ctx(), timeoutMs: WAKE_WAIT_MARGIN_MS + 30 });
+  assert.ok(Date.now() - started < WAKE_WAIT_MARGIN_MS);
+  assert.equal(r.isError, false);
+  assert.ok(r.content[0]!.text.startsWith(WAKE_USER_TEXT.notYet(240)));
+  // Not even the margin left: no wait, the plain 'gönderildi' text.
+  const t = waitSetup({ waitMs: 60_000 });
+  const r2 = await t.gw.call(WAKE_SERVICE, WAKE_TOOL, {}, t.gate, { ...ctx(), timeoutMs: WAKE_WAIT_MARGIN_MS });
+  assert.equal(r2.content[0]!.text, wakeToolText(sent).text);
+  assert.equal(t.listeners(), 0);
+  // Through the gateway the agent connecting still ends it early.
+  const u = waitSetup({ waitMs: 60_000, connectAfterWake: true });
+  const r3 = await u.gw.call(WAKE_SERVICE, WAKE_TOOL, {}, u.gate, { ...ctx(), timeoutMs: 100_000 });
+  assert.match(r3.content[0]!.text, /bilgisayar açıldı/);
+});
+
+test("T68.3: connected by the time the wake returns: 'açıldı' without waiting", async () => {
+  const s = waitSetup({ waitMs: 60_000 });
+  const wake = s.wake.wake.bind(s.wake);
+  s.wake.wake = async (caller) => {
+    const r = await wake(caller);
+    s.tracker.report(FULL);
+    return r;
+  };
+  const r = await s.tool.handler({}, { origin: {}, toolUseID: "t" });
+  assert.deepEqual(r.user, { text: WAKE_USER_TEXT.connected, status: "done" });
+  assert.equal(s.listeners(), 0);
+});
+
+test("T68.3: the wait ends before the model turn's own limit (BoundGate.timeLeftMs), whichever limit is nearer", async () => {
+  const s = waitSetup({ waitMs: 60_000 });
+  const bound = (left: number): GatewayGate =>
+    Object.assign(s.gate, { bindTurn: () => ({ gate: s.gate, isCurrent: () => true, timeLeftMs: () => left }) });
+  // The turn has 30 ms beyond the margin, the SDK call much more: the turn's limit counts.
+  const started = Date.now();
+  const r = await s.gw.call(WAKE_SERVICE, WAKE_TOOL, {}, bound(WAKE_WAIT_MARGIN_MS + 30), { ...ctx(), timeoutMs: 100_000 });
+  assert.ok(Date.now() - started < WAKE_WAIT_MARGIN_MS);
+  assert.ok(r.content[0]!.text.startsWith(WAKE_USER_TEXT.notYet(240)));
+  // The turn has no time left for a wait: the plain 'gönderildi' text, without an SDK limit too.
+  const t = waitSetup({ waitMs: 60_000 });
+  const r2 = await t.gw.call(WAKE_SERVICE, WAKE_TOOL, {}, Object.assign(t.gate, { bindTurn: () => ({ gate: t.gate, isCurrent: () => true, timeLeftMs: () => WAKE_WAIT_MARGIN_MS }) }), ctx());
+  assert.equal(r2.content[0]!.text, wakeToolText(sent).text);
+  assert.equal(t.listeners(), 0);
+});
+
+test("T68.3: a turn that ends without a cancel or a state change is noticed by the periodic check", async () => {
+  const s = waitSetup({ waitMs: 60_000 });
+  let current = true;
+  const started = Date.now();
+  const p = s.tool.handler({}, { origin: {}, toolUseID: "t", isCurrent: () => current });
+  setTimeout(() => (current = false), 5);
+  assert.deepEqual(await p, wakeToolText(sent));
+  assert.ok(Date.now() - started < 3 * WAKE_TURN_CHECK_MS, "within a check or two, not at the limit");
+  assert.equal(s.listeners(), 0);
+});
+
+test("T68.3: the agent connecting after the turn ended does not answer 'açıldı' to that turn", async () => {
+  const s = waitSetup({ waitMs: 60_000 });
+  let current = true;
+  const p = s.tool.handler({}, { origin: {}, toolUseID: "t", isCurrent: () => current });
+  setTimeout(() => ((current = false), s.tracker.report(NO_SESSION)), 5);
+  assert.deepEqual(await p, wakeToolText(sent));
+  assert.equal(s.listeners(), 0);
 });
