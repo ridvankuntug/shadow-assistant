@@ -443,7 +443,7 @@ describe("parseRouterConfig validation", () => {
   test("real router.yaml loads with the expected rules", () => {
     assert.deepEqual(
       cfg.rules.map((r) => r.rule.id),
-      ["light-on", "light-off", "light-level", "device-on", "device-off", "temperature-home", "temperature-place", "humidity-home", "humidity-place", "deep-analysis", "long-form"],
+      ["light-on", "light-off", "light-level", "pc-lock", "pc-sleep", "pc-shutdown", "pc-restart", "pc-open", "device-on", "device-off", "temperature-home", "temperature-place", "humidity-home", "humidity-place", "deep-analysis", "long-form"],
     );
   });
 });
@@ -510,8 +510,17 @@ describe("compilePattern", () => {
 // ------------------------------------------------------------------ I) checkRouterServices
 
 describe("checkRouterServices", () => {
-  test("no warnings when home-assistant is enabled", () => {
-    assert.deepEqual(checkRouterServices(cfg, ["home-assistant"]), []);
+  test("no warnings when home-assistant and shadow-pc are enabled", () => {
+    assert.deepEqual(checkRouterServices(cfg, ["home-assistant", "shadow-pc"]), []);
+  });
+
+  test("without shadow-pc (no /agent) only the PC rules warn (T36)", () => {
+    const warnings = checkRouterServices(cfg, ["home-assistant"]);
+    assert.deepEqual(
+      warnings.map((w) => w.match(/rule '([^']+)'/)?.[1]),
+      ["pc-lock", "pc-sleep", "pc-shutdown", "pc-restart", "pc-open"],
+    );
+    assert.ok(warnings.every((w) => w.includes("shadow-pc")));
   });
 
   test("warnings mention rule ids when no service is enabled", () => {
@@ -522,7 +531,7 @@ describe("checkRouterServices", () => {
         id,
       );
     }
-    assert.ok(warnings.every((w) => w.includes("home-assistant")));
+    assert.ok(warnings.every((w) => w.includes("home-assistant") || w.includes("shadow-pc")));
     assert.ok(!warnings.some((w) => w.includes("deep-analysis")));
   });
 

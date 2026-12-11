@@ -44,8 +44,8 @@ export const PC_TOOL_MESSAGES = {
   interrupted: "Bilgisayarla bağlantı koptu; komutun yapılıp yapılmadığı bilinmiyor. Tell the user exactly this; do not retry.",
 } as const;
 
-/** Turkish state texts of docs/13 §2.2 (`full` never refuses a tool). */
-const PC_STATE_TEXT: Record<PcStateName, string> = {
+/** Turkish state texts of docs/13 §2.2 (`full` never refuses a tool); also tier 0's (pc/direct.ts, T36). */
+export const PC_STATE_TEXT: Record<PcStateName, string> = {
   off: "Bilgisayar kapalı.",
   no_session: "Bilgisayarda oturum açık değil.",
   full: "",

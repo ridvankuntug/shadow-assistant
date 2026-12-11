@@ -2,7 +2,8 @@
  * Model routing (T7): decides, per user turn, which execution tier handles it.
  *
  *   tier 0  no model: a router.yaml pattern maps the text straight to a Home
- *           Assistant MCP tool (see direct.ts); falls back to tier 1 if allowed
+ *           Assistant MCP tool (see direct.ts) or a PC tool (pc/direct.ts, T36);
+ *           falls back to tier 1 if allowed
  *   tier 1  cheap model (Haiku): short answers / a single tool; may hand the
  *           turn to tier 2 with a structured escalation marker
  *   tier 2  default model (Sonnet)
@@ -10,6 +11,10 @@
  *
  * The session executes the decision; the router only classifies text, so it is
  * pure and cheap (no I/O, no model call). Design: docs/04-router.md.
+ *
+ * PC rules with `<hedef>` (T36, docs/11 D7) match only a name the PC claim
+ * (`TieredRouterOptions.pc`, over the in-memory permission rows) finds a row
+ * target for; otherwise the router goes on to the next rule.
  *
  * Learned tier-0 rules (T7.w.2, docs/08) are tried only after every
  * router.yaml rule missed, from an in-memory snapshot of the active rules
@@ -24,6 +29,7 @@ import {
   type CompiledRouterConfig,
   type DirectPlan,
   type MatchText,
+  type PcTargetClaim,
 } from "./router-config.js";
 import { prepareText } from "./turkish.js";
 
@@ -131,6 +137,11 @@ export interface TieredRouterOptions {
     rules: () => readonly CompiledLearnedRule[];
     targetFilter: (entity: LiveEntity) => boolean;
   };
+  /**
+   * The `<hedef>` claim of the PC rules (T36): the row target for a spoken name, read
+   * synchronously from the permission rows (index.ts). Absent = PC `pc_open` rules never match.
+   */
+  pc?: { claim: PcTargetClaim };
 }
 
 export class TieredRouter implements Router {
@@ -150,10 +161,11 @@ export class TieredRouter implements Router {
     // same way; a name holding a number word ("oda iki") is captured as said in both passes.
     // The converted form is used for matching only; input.text (shown, logged,
     // sent to the model) is untouched.
-    let hit = matchRules(cfg, prepared);
+    const matchOpts = this.opts.pc ? { pcClaim: this.opts.pc.claim } : {};
+    let hit = matchRules(cfg, prepared, matchOpts);
     // Second pass with number words as digits (T7.w.1); skipped when nothing changed.
     const numeric = hit ? undefined : prepareNumbers(prepared);
-    if (!hit && numeric) hit = matchRules(cfg, numeric);
+    if (!hit && numeric) hit = matchRules(cfg, numeric, matchOpts);
     if (hit) {
       if (hit.tier === 0) {
         if (cfg.direct.enabled) {

@@ -211,6 +211,20 @@ export interface PcTargetRef {
   alias?: string;
 }
 
+/**
+ * One row's target, read only (`targets()`): what tier 0 matches its `‹hedef›` slot against
+ * (docs/11 D7, T36). No switch, counters or device names.
+ */
+export interface PcRowTargetInfo {
+  rowId: string;
+  action: PcAction;
+  kind: PcTargetKind;
+  /** The canonical target id (an AppsFolder id lower-cased, a host without `www.`, a fixed id). */
+  id: string;
+  label: string;
+  aliases: readonly string[];
+}
+
 /** One stored row (the file's shape). */
 interface PcPermissionRow {
   id: string;
@@ -429,6 +443,16 @@ export class PcPermissionStore {
       if (!(await this.commit(this.rows.map((r) => (r.seen ? r : { ...r, seen: true }))))) return { ok: false, code: "internal" };
       return { ok: true, changed: true };
     });
+  }
+
+  /**
+   * The targets of every row, on or off, synchronously (the in-memory list; none while
+   * unavailable). Only for tier 0's `‹hedef›` claim (index.ts, T36): a copy, so nothing
+   * returned here can change the list.
+   */
+  targets(): PcRowTargetInfo[] {
+    if (!this.rows) return [];
+    return this.rows.map((r) => ({ rowId: r.id, action: r.action, kind: r.target.kind, id: r.target.id, label: r.target.label, aliases: [...r.aliases] }));
   }
 
   /**

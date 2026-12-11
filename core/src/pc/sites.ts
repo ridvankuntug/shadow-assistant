@@ -247,6 +247,15 @@ const CATALOGUE_BY_NAME: ReadonlyMap<string, SiteEntry> = new Map(SITE_CATALOGUE
 /** Exactly the hosts the catalogue opens (not their row keys: `www.www.youtube.com` shares a row key, not a host). */
 const CATALOGUE_HOSTS: ReadonlySet<string> = new Set(SITE_CATALOGUE.map((e) => e.host));
 
+/**
+ * The `site` argument that reaches the row of `rowHost` again (tier 0, T36): a catalogue name
+ * when a catalogue host has that row (no DNS lookup, as for the spoken name), else the host itself.
+ */
+export function siteArgForRow(rowHost: string): string {
+  const entry = SITE_CATALOGUE.find((e) => canonicalHost(e.host) === rowHost);
+  return entry?.names[0] ?? rowHost;
+}
+
 // ------------------------------------------------------------------ resolution
 
 /**
@@ -256,14 +265,19 @@ const CATALOGUE_HOSTS: ReadonlySet<string> = new Set(SITE_CATALOGUE.map((e) => e
  */
 const MAX_SITE_LABEL_CHARS = 200;
 
+/** The Turkish part alone of the site refusals below: what tier 0 says without a model (T36). */
+export const SITES_USER_TEXT = {
+  notHost:
+    "Bu bir web sitesi adı değil ya da açılamaz (yalnız açık internetteki bir site adı: IP adresi, yerel ağ adı, port, yol ya da tam bağlantı açılmaz).",
+  notFound: "Bu siteyi bulamadım.",
+  privateAddress: "Bu adres yerel ağa çıkıyor; açılamaz.",
+} as const;
+
 /** Texts for the model (Turkish part for the user). */
 export const SITES_TEXT = {
-  notHost:
-    "Bu bir web sitesi adı değil ya da açılamaz (yalnız açık internetteki bir site adı: IP adresi, yerel ağ adı, port, yol ya da tam bağlantı açılmaz). " +
-    "Tell the user exactly this; do not retry with a different address and do not use another tool instead.",
-  notFound: "Bu siteyi bulamadım. Tell the user exactly this; do not guess another address and do not use another tool instead.",
-  privateAddress:
-    "Bu adres yerel ağa çıkıyor; açılamaz. Tell the user exactly this; do not retry and do not use another tool instead.",
+  notHost: `${SITES_USER_TEXT.notHost} Tell the user exactly this; do not retry with a different address and do not use another tool instead.`,
+  notFound: `${SITES_USER_TEXT.notFound} Tell the user exactly this; do not guess another address and do not use another tool instead.`,
+  privateAddress: `${SITES_USER_TEXT.privateAddress} Tell the user exactly this; do not retry and do not use another tool instead.`,
   badQuery: "Aranacak metin boş. Ask the user what to search for.",
   serviceOff:
     "Bu hizmetin arama adresi henüz doğrulanmadı; arama yapılmadı. Tell the user exactly this; do not use another search tool or a site instead.",
@@ -285,13 +299,13 @@ export async function resolveSite(site: string, o: SiteResolveOptions = {}): Pro
     return siteResolution(entry.host, rowHost, spoken);
   }
   const checked = checkHost(site);
-  if (!checked.ok) return { ok: false, decision: "not_found", text: SITES_TEXT.notHost };
-  if (siteLabel(checked.rowHost).length > MAX_SITE_LABEL_CHARS) return { ok: false, decision: "not_found", text: SITES_TEXT.notHost };
+  if (!checked.ok) return { ok: false, decision: "not_found", text: SITES_TEXT.notHost, user: SITES_USER_TEXT.notHost };
+  if (siteLabel(checked.rowHost).length > MAX_SITE_LABEL_CHARS) return { ok: false, decision: "not_found", text: SITES_TEXT.notHost, user: SITES_USER_TEXT.notHost };
   if (!CATALOGUE_HOSTS.has(checked.host)) {
     // docs/11 D5 "Existence check": before a row can be added; no answer = no row.
     const addresses = await lookupWithin(o.lookup ?? systemSiteLookup, checked.host, o.timeoutMs ?? SITE_LOOKUP_TIMEOUT_MS);
-    if (!addresses) return { ok: false, decision: "not_found", text: SITES_TEXT.notFound };
-    if (!addresses.every(isPublicAddress)) return { ok: false, decision: "not_found", text: SITES_TEXT.privateAddress };
+    if (!addresses) return { ok: false, decision: "not_found", text: SITES_TEXT.notFound, user: SITES_USER_TEXT.notFound };
+    if (!addresses.every(isPublicAddress)) return { ok: false, decision: "not_found", text: SITES_TEXT.privateAddress, user: SITES_USER_TEXT.privateAddress };
   }
   return siteResolution(checked.host, checked.rowHost);
 }

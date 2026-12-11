@@ -31,6 +31,7 @@ import {
   SITE_CATALOGUE,
   siteLabel,
   SITES_TEXT,
+  SITES_USER_TEXT,
   type SiteLookup,
   WATCH_BLOCK_END,
   WATCH_BLOCK_START,
@@ -218,15 +219,15 @@ test("catalogue names resolve to committed hosts without a DNS lookup; the spoke
   assert.ok((await resolveSite("https://WWW.YouTube.com/", { lookup: dns.lookup })).ok);
   assert.deepEqual(dns.asked, []);
   // Only the exact catalogue hosts skip DNS: a host sharing a catalogue row key is looked up.
-  assert.deepEqual(await resolveSite("www.www.youtube.com", { lookup: dns.lookup }), { ok: false, decision: "not_found", text: SITES_TEXT.notFound });
+  assert.deepEqual(await resolveSite("www.www.youtube.com", { lookup: dns.lookup }), { ok: false, decision: "not_found", text: SITES_TEXT.notFound, user: SITES_USER_TEXT.notFound });
   dns.table.set("www.mail.google.com", ["127.0.0.1"]);
-  assert.deepEqual(await resolveSite("www.mail.google.com", { lookup: dns.lookup }), { ok: false, decision: "not_found", text: SITES_TEXT.privateAddress });
+  assert.deepEqual(await resolveSite("www.mail.google.com", { lookup: dns.lookup }), { ok: false, decision: "not_found", text: SITES_TEXT.privateAddress, user: SITES_USER_TEXT.privateAddress });
   assert.deepEqual(dns.asked, ["www.www.youtube.com", "www.mail.google.com"]);
   dns.asked.length = 0;
   // A label the permission list could not store (> 200 characters) is refused before DNS.
   const long = `${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}.${"d".repeat(30)}.com`;
   assert.equal(checkHost(long).ok, true);
-  assert.deepEqual(await resolveSite(long, { lookup: dns.lookup }), { ok: false, decision: "not_found", text: SITES_TEXT.notHost });
+  assert.deepEqual(await resolveSite(long, { lookup: dns.lookup }), { ok: false, decision: "not_found", text: SITES_TEXT.notHost, user: SITES_USER_TEXT.notHost });
   assert.deepEqual(dns.asked, []);
     // Every catalogue host is a valid public host name and a valid row id.
   for (const e of SITE_CATALOGUE) {
@@ -238,10 +239,10 @@ test("catalogue names resolve to committed hosts without a DNS lookup; the spoke
 
 test("an invented domain (no DNS answer) is 'bulamadım'; a timeout too; one lookup each", async () => {
   const dns = new FakeDns();
-  assert.deepEqual(await resolveSite("shadow-invented-site.example", { lookup: dns.lookup }), { ok: false, decision: "not_found", text: SITES_TEXT.notFound });
+  assert.deepEqual(await resolveSite("shadow-invented-site.example", { lookup: dns.lookup }), { ok: false, decision: "not_found", text: SITES_TEXT.notFound, user: SITES_USER_TEXT.notFound });
   dns.hang.add("slow.example.com");
   const t0 = Date.now();
-  assert.deepEqual(await resolveSite("slow.example.com", { lookup: dns.lookup, timeoutMs: 30 }), { ok: false, decision: "not_found", text: SITES_TEXT.notFound });
+  assert.deepEqual(await resolveSite("slow.example.com", { lookup: dns.lookup, timeoutMs: 30 }), { ok: false, decision: "not_found", text: SITES_TEXT.notFound, user: SITES_USER_TEXT.notFound });
   assert.ok(Date.now() - t0 < 1000);
   // An empty answer is no answer.
   dns.table.set("empty.example.com", []);
@@ -252,7 +253,7 @@ test("an invented domain (no DNS answer) is 'bulamadım'; a timeout too; one loo
 test("a host resolving to a private, Tailscale or mapped address is refused, also when only one address is private", async () => {
   const dns = new FakeDns();
   for (const h of ["router.example.com", "mixed.example.com", "tailnet.example.com", "v6local.example.com", "mapped.example.com"]) {
-    assert.deepEqual(await resolveSite(h, { lookup: dns.lookup }), { ok: false, decision: "not_found", text: SITES_TEXT.privateAddress }, h);
+    assert.deepEqual(await resolveSite(h, { lookup: dns.lookup }), { ok: false, decision: "not_found", text: SITES_TEXT.privateAddress, user: SITES_USER_TEXT.privateAddress }, h);
   }
   const ok = await resolveSite("www.example.org", { lookup: dns.lookup });
   assert.ok(ok.ok && ok.target === "www.example.org" && ok.ref.id === "example.org");

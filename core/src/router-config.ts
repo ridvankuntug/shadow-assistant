@@ -12,11 +12,20 @@
  *   {@name}     the alternatives listed under `groups.name` (may be mixed
  *               with literal ones: `{@open|çalıştır|}`)
  *   <ad>        the device / place name: 1..direct.max_name_words words
+ *   <hedef>     a PC target (`pc_open` rules only, docs/11 D7): captured like
+ *               <ad>, but the rule matches only when the router's PC claim
+ *               finds exactly one permission row (on or off) for it; otherwise
+ *               the next rule is tried (T36)
  *   <sayi>      a number of 1..3 digits (light-set rules: brightness 0..100;
  *               "%50" / "yüzde 50" / "50'ye" all normalize to "… 50")
  *   *           any number of words (also none)
  *
  * Rules are tried in file order; the first matching pattern wins.
+ *
+ * PC rules (T36, docs/11 D7): `service: shadow-pc` with one of PC_RULE_TOOLS;
+ * no `reply`, `domains`, `keywords` or `permission` (the PC tool gives its own
+ * answer and its code-fixed level). They run through the same PC flow as a
+ * model call (pc/direct.ts).
  *
  * Learned rules (T7.w.2, docs/08): the `learning` block and its code ceilings
  * (LEARNABLE_TOOLS / LEARNABLE_DOMAINS / NEVER_LEARNABLE_DOMAINS) live here
@@ -27,6 +36,7 @@ import { readFileSync } from "node:fs";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import type { LiveEntity } from "./live-context.js";
+import { PC_SERVICE } from "./pc/tool-availability.js";
 import type { PermissionLevel } from "./services.js";
 import { cleanTurkish, fold, type PreparedText } from "./turkish.js";
 
@@ -37,6 +47,34 @@ export const SWITCH_TOOLS = ["intent__HassTurnOn", "intent__HassTurnOff"] as con
 export const DIRECT_TOOLS = [...SWITCH_TOOLS, LIGHT_SET_TOOL, LIVE_CONTEXT_TOOL] as const;
 
 export const isSwitchTool = (t: string): t is (typeof SWITCH_TOOLS)[number] => (SWITCH_TOOLS as readonly string[]).includes(t);
+
+/**
+ * `pc_open` is no tool of its own: the claimed row decides between `pc_open_app` and
+ * `pc_open_site` (`PcOpenTarget`, T36). `pc_play_game` (T33) is not here yet.
+ */
+export const PC_OPEN_RULE_TOOL = "pc_open";
+/** The PC tools a static tier-0 rule may name (docs/11 D7; `pc_volume` / `pc_media` once the PC runs them). */
+export const PC_RULE_TOOLS = ["pc_lock", "pc_sleep", "pc_shutdown", "pc_restart", PC_OPEN_RULE_TOOL] as const;
+export type PcRuleTool = (typeof PC_RULE_TOOLS)[number];
+export const isPcRuleTool = (t: string | undefined): t is PcRuleTool => t !== undefined && (PC_RULE_TOOLS as readonly string[]).includes(t);
+/** The `‹hedef›` slot of a `pc_open` rule. */
+export const TARGET_SLOT = "<hedef>";
+
+/**
+ * The PC target a `pc_open` rule claimed (T36): the one permission row (on or off) whose label
+ * or alias is the spoken name, and the model tool and arguments that reach that row again.
+ */
+export interface PcOpenTarget {
+  tool: "pc_open_app" | "pc_open_site";
+  args: Record<string, string>;
+  /** The claimed row: the call must resolve to it (`LocalCallContext.expectRowId`), else nothing runs. */
+  rowId: string;
+  /** The row label (logs and tests; never the spoken text). */
+  label: string;
+}
+
+/** The router's PC claim (index.ts, over the permission rows): undefined = the rule does not match. */
+export type PcTargetClaim = (spoken: string) => PcOpenTarget | undefined;
 
 /**
  * Targets a static tier-0 switch rule (tool `intent__HassTurnOn` / `intent__HassTurnOff`:
@@ -158,7 +196,7 @@ const ruleSchema = z
     patterns: z.array(nonEmpty).min(1),
     // tier 0 only
     service: nonEmpty.optional(),
-    tool: z.enum(DIRECT_TOOLS).optional(),
+    tool: z.enum([...DIRECT_TOOLS, ...PC_RULE_TOOLS]).optional(),
     /** Entity domains a switch rule may touch (resolved from the live context). */
     domains: z.array(nonEmpty).min(1).optional(),
     /** Device words that may follow the name in the HA entity name ("ışık", "lamba"). */
@@ -364,6 +402,24 @@ export const routerFileSchema = z
         }
         r.patterns.forEach((p, j) => {
           if (p.includes("<sayi>")) ctx.addIssue({ code: "custom", path: ["rules", i, "patterns", j], message: `<sayi> is only allowed with ${LIGHT_SET_TOOL}` });
+          if (p.includes(TARGET_SLOT)) ctx.addIssue({ code: "custom", path: ["rules", i, "patterns", j], message: `${TARGET_SLOT} is only allowed with ${PC_OPEN_RULE_TOOL}` });
+        });
+        return;
+      }
+      // PC rules (T36): the PC tool gives its own answer and level; a pattern names no HA device.
+      if (r.service === PC_SERVICE || isPcRuleTool(r.tool)) {
+        if (r.service !== PC_SERVICE) ctx.addIssue({ code: "custom", path: at("service"), message: `PC tools need service ${PC_SERVICE}` });
+        if (!isPcRuleTool(r.tool)) ctx.addIssue({ code: "custom", path: at("tool"), message: `service ${PC_SERVICE} takes one of ${PC_RULE_TOOLS.join(", ")}` });
+        for (const k of ["domains", "keywords", "sensor", "default_name", "permission", "reply", "reply_many"] as const) {
+          if (r[k] !== undefined) ctx.addIssue({ code: "custom", path: at(k), message: "not allowed on PC rules (the PC tool gives its own answer and level)" });
+        }
+        const isOpen = r.tool === PC_OPEN_RULE_TOOL;
+        r.patterns.forEach((p, j) => {
+          const path = ["rules", i, "patterns", j];
+          if (p.includes("<ad>") || p.includes("<sayi>")) ctx.addIssue({ code: "custom", path, message: "PC patterns take no <ad> or <sayi>" });
+          if (isOpen !== p.includes(TARGET_SLOT)) {
+            ctx.addIssue({ code: "custom", path, message: isOpen ? `${PC_OPEN_RULE_TOOL} patterns need ${TARGET_SLOT}` : `${TARGET_SLOT} is only allowed with ${PC_OPEN_RULE_TOOL}` });
+          }
         });
         return;
       }
@@ -383,6 +439,7 @@ export const routerFileSchema = z
       const isLightSet = r.tool === LIGHT_SET_TOOL;
       r.patterns.forEach((p, j) => {
         const path = ["rules", i, "patterns", j];
+        if (p.includes(TARGET_SLOT)) ctx.addIssue({ code: "custom", path, message: `${TARGET_SLOT} is only allowed with ${PC_OPEN_RULE_TOOL}` });
         if (!isSensor && !p.includes("<ad>")) ctx.addIssue({ code: "custom", path, message: "switch patterns need <ad>" });
         if (isLightSet !== p.includes("<sayi>")) {
           ctx.addIssue({ code: "custom", path, message: isLightSet ? `${LIGHT_SET_TOOL} patterns need <sayi>` : `<sayi> is only allowed with ${LIGHT_SET_TOOL}` });
@@ -409,6 +466,8 @@ export interface CompiledPattern {
   regex: RegExp;
   hasName: boolean;
   hasNumber: boolean;
+  /** `<hedef>` (T36): the capture must be claimed by the router's PC claim. */
+  hasTarget: boolean;
 }
 
 /** `groups` from router.yaml: name → alternatives (each one or more words). */
@@ -440,6 +499,7 @@ export function compilePattern(source: string, maxNameWords: number, groups: Pat
   let re = "^";
   let hasName = false;
   let hasNumber = false;
+  let hasTarget = false;
   for (const tok of tokens) {
     if (tok === "*") {
       re += "(?:\\S+ )*";
@@ -448,10 +508,12 @@ export function compilePattern(source: string, maxNameWords: number, groups: Pat
       hasNumber = true;
       re += "(?<sayi>\\d{1,3}) ";
     } else if (tok.startsWith("<")) {
-      if (tok !== "<ad>") throw new Error(`unknown placeholder ${tok} (only <ad>, <sayi>)`);
-      if (hasName) throw new Error("only one <ad> per pattern");
-      hasName = true;
-      re += `(?<ad>\\S+(?: \\S+){0,${maxNameWords - 1}}?) `;
+      if (tok !== "<ad>" && tok !== TARGET_SLOT) throw new Error(`unknown placeholder ${tok} (only <ad>, ${TARGET_SLOT}, <sayi>)`);
+      if (hasName || hasTarget) throw new Error(`only one <ad> or ${TARGET_SLOT} per pattern`);
+      const group = tok === "<ad>" ? "ad" : "hedef";
+      if (tok === "<ad>") hasName = true;
+      else hasTarget = true;
+      re += `(?<${group}>\\S+(?: \\S+){0,${maxNameWords - 1}}?) `;
     } else if (tok.startsWith("{")) {
       if (!tok.endsWith("}")) throw new Error(`unbalanced '{' in ${tok}`);
       const alts = tok
@@ -476,7 +538,7 @@ export function compilePattern(source: string, maxNameWords: number, groups: Pat
       re += `${wordRe(tok)} `;
     }
   }
-  return { source, regex: new RegExp(`${re}$`, "d"), hasName, hasNumber };
+  return { source, regex: new RegExp(`${re}$`, "d"), hasName, hasNumber, hasTarget };
 }
 
 // ---------------------------------------------------------------- compiled config
@@ -484,11 +546,14 @@ export function compilePattern(source: string, maxNameWords: number, groups: Pat
 export interface DirectPlan {
   rule: string;
   service: string;
-  tool: DirectTool;
+  /** A Home Assistant tool, or a PC rule tool (`service: shadow-pc`, T36). */
+  tool: DirectTool | PcRuleTool;
   /** Captured name (display form, Turkish letters kept), if the pattern had <ad>. */
   name?: string;
   /** Light-set rules: the captured <sayi>, 0..100 (percent). */
   brightness?: number;
+  /** `pc_open` rules (T36): the row target the router's PC claim found for `<hedef>`. */
+  pcTarget?: PcOpenTarget;
   /** router.yaml `direct.area_aliases`: other names tried when the spoken name is not found. */
   areaAliases: string[][];
   domains: string[];
@@ -672,6 +737,11 @@ interface Capture {
   brightness?: number;
 }
 
+/** What a capture needs besides the pattern and text: the PC claim of `<hedef>` (T36). */
+interface CaptureOptions {
+  pcClaim?: PcTargetClaim;
+}
+
 /**
  * Runs one compiled pattern on `subject` (= `text.folded + " "`) and applies
  * the capture checks every rule shares: a stop name or a name holding a
@@ -682,7 +752,8 @@ function capture(cfg: CompiledRouterConfig, p: CompiledPattern, subject: string,
   const m = p.regex.exec(subject);
   if (!m) return undefined;
   let name: string | undefined;
-  const span = m.indices?.groups?.ad;
+  // `<ad>` or `<hedef>` (never both: compilePattern); the same stop checks for either.
+  const span = m.indices?.groups?.ad ?? m.indices?.groups?.hedef;
   if (span) {
     name = text.original ? text.original(span[0], span[1]) : text.display.slice(span[0], span[1]);
     const folded = fold(name);
@@ -700,7 +771,11 @@ function capture(cfg: CompiledRouterConfig, p: CompiledPattern, subject: string,
   return { ...(name !== undefined ? { name } : {}), ...(brightness !== undefined ? { brightness } : {}) };
 }
 
-export function matchRules(cfg: CompiledRouterConfig, text: MatchText): RuleMatch | undefined {
+/**
+ * `opts.pcClaim` (T36): a pattern with `<hedef>` matches only when the claim finds a row target
+ * for the captured name; without a claim such a pattern never matches (the router goes on).
+ */
+export function matchRules(cfg: CompiledRouterConfig, text: MatchText, opts: CaptureOptions = {}): RuleMatch | undefined {
   if (text.folded === "") return undefined;
   const subject = `${text.folded} `;
   const tier0Allowed = text.folded.length <= TIER0_MAX_CHARS;
@@ -713,21 +788,29 @@ export function matchRules(cfg: CompiledRouterConfig, text: MatchText): RuleMatc
       }
       const cap = capture(cfg, p, subject, text);
       if (!cap) continue;
+      let pcTarget: PcOpenTarget | undefined;
+      if (p.hasTarget) {
+        // docs/11 D7: only a target that already has a row; anything else is not claimed.
+        pcTarget = cap.name !== undefined ? opts.pcClaim?.(cap.name) : undefined;
+        if (!pcTarget) continue;
+      }
       return {
         rule: rule.id,
         tier: 0,
         plan: {
           rule: rule.id,
           service: rule.service as string,
-          tool: rule.tool as DirectTool,
+          tool: rule.tool as DirectTool | PcRuleTool,
           ...cap,
+          ...(pcTarget ? { pcTarget } : {}),
           areaAliases: cfg.direct.areaAliases,
           domains: rule.domains ?? [],
           keywords: rule.keywords ?? [],
           sensor: rule.sensor,
           defaultName: rule.default_name,
           permission: rule.permission,
-          reply: rule.reply as string,
+          // PC rules have none: the PC tool gives its own answer (pc/direct.ts).
+          reply: rule.reply ?? "",
           replyMany: rule.reply_many,
           maxItems: cfg.direct.maxItems,
           messages: cfg.direct.messages,

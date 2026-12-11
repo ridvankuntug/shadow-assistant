@@ -50,6 +50,11 @@
  *    the gateway's `notRun`, the answer in the handler. A power action is
  *    logged `submitted` before it is sent (its completion cannot be observed);
  *    a later failure adds a second line.
+ * 6. Tier 0 (T36, `pc/direct.ts`) calls these same tools through the gateway with the
+ *    session's gate. Every refusal of `prepare` that is decided here (row, list, lock) and
+ *    every PC answer carries its Turkish text alone (`LocalToolResult.user`, `PC_USER_TEXT`),
+ *    which tier 0 says without a model; the model never gets it. A resolution failure has
+ *    none (nothing ran, no row): tier 0 then hands the turn to the model.
  *
  * Power (T34, docs/11 D2/D4 for v0.2): the Core runs on the Pi, so a power
  * action takes only the PC down, never Shadow; the confirmation names the PC
@@ -70,7 +75,15 @@
  */
 import type { z } from "zod";
 import type { PcRequest, PcResponse, PcResponseCode } from "../agent-channel.js";
-import { GATEWAY_MESSAGES, type GatewaySource, type LocalCallContext, type LocalNotRunReason, type LocalTool } from "../mcp-gateway.js";
+import {
+  GATEWAY_MESSAGES,
+  type GatewaySource,
+  type LocalCallContext,
+  type LocalNotRunReason,
+  type LocalTool,
+  type LocalToolResult,
+  type LocalUserText,
+} from "../mcp-gateway.js";
 import type { PcSnapshot } from "../pc-state.js";
 import type { ServiceDef } from "../services.js";
 import type { PcActionConfirm, PcActionDecision, PcActionSink } from "./action-log.js";
@@ -138,6 +151,11 @@ export type PcResolution =
       /** `ambiguous`: several targets fit (T31, the model asks back); `not_allowed`: a target that is never allowed (D2 deny list). */
       decision: Extract<PcActionDecision, "not_found" | "unavailable" | "ambiguous" | "not_allowed">;
       text: string;
+      /**
+       * The Turkish part alone (T36): tier 0 says it and ends the turn. Absent (an ambiguous name,
+       * a question back): tier 0 hands the turn to the model, which asks.
+       */
+      user?: string;
     };
 
 export interface PcToolSpec {
@@ -156,6 +174,11 @@ export interface PcToolSpec {
   confirmText?: string;
   /** Texts for PC answer codes that mean something specific for this tool (e.g. `not_found` = "not running"). */
   codes?: Partial<Record<Exclude<PcResponseCode, "done" | "already_locked">, string>>;
+  /**
+   * The Turkish part alone of `codes` (what tier 0 says without a model, T36); a code missing
+   * here falls back to the generic `PC_USER_TEXT.codes` one.
+   */
+  userCodes?: Partial<Record<Exclude<PcResponseCode, "done" | "already_locked">, string>>;
   annotations: Record<string, unknown>;
   /** Arguments (zod); none when absent. */
   shape?: z.ZodRawShape;
@@ -242,13 +265,38 @@ export const PC_TOOL_SPECS: readonly PcToolSpec[] = pcToolSpecs();
 /** Appended to every refusal and failure so the model does not reach for the HA device instead. */
 const NO_FALLBACK = "Tell the user exactly this; do not retry and do not use a Home Assistant device or another tool instead.";
 
+/**
+ * What tier 0 tells the user (docs/11 D7, T36): the Turkish part of the model texts below, without
+ * the instructions for the model. Handed beside the result (`LocalToolResult.user`), never to the model.
+ */
+export const PC_USER_TEXT = {
+  notAllowed: "Bu komut izinli değil.",
+  listUnavailable: "Bilgisayar izin listesi kullanılamıyor; bilgisayar komutları şu an çalışmıyor.",
+  noChannel: "Bilgisayar kapalı.",
+  desktopLocked: "Bilgisayar kilitli; açınca tekrar söyle.",
+  /** Tier 0 only: the claimed row's target is not what the name resolves to now (`LocalCallContext.expectRowId`). */
+  targetChanged: "Bunu bilgisayarda artık aynı adla bulamadım; bir şey açılmadı.",
+  codes: {
+    no_session: "Bilgisayarda oturum açık değil; bu komut şu an çalışmıyor.",
+    locked: "Bilgisayar kilitli; komut çalıştırılmadı.",
+    unsupported: "Bilgisayar bu komutu henüz desteklemiyor.",
+    rejected: "Bilgisayar komutu kabul etmedi; hiçbir şey yapılmadı.",
+    not_found: "Bilgisayar komutu yerine getiremedi.",
+    failed: "Bilgisayar komutu yerine getiremedi.",
+    interrupted: "Bilgisayarla bağlantı koptu; komutun yapılıp yapılmadığı bilinmiyor.",
+    timeout: "Bilgisayar zamanında yanıt vermedi; komutun yapılıp yapılmadığı bilinmiyor.",
+  } satisfies Record<Exclude<PcResponseCode, "done" | "already_locked">, string>,
+} as const;
+
+const userText = (text: string, status: LocalUserText["status"]): LocalUserText => ({ text, status });
+
 /** Texts for the model (Turkish part for the user). */
 export const PC_TOOLS_TEXT = {
   notAllowed: (rowAdded: boolean) =>
     `The user's PC permission list does not allow this.${rowAdded ? " A switched-off row was added." : ""} ` +
     `Tell the user 'bu komut izinli değil'. Do not retry and do not try another tool for the same goal.`,
-  listUnavailable: `Bilgisayar izin listesi kullanılamıyor; bilgisayar komutları şu an çalışmıyor. ${NO_FALLBACK}`,
-  noChannel: `Bilgisayar kapalı. ${NO_FALLBACK}`,
+  listUnavailable: `${PC_USER_TEXT.listUnavailable} ${NO_FALLBACK}`,
+  noChannel: `${PC_USER_TEXT.noChannel} ${NO_FALLBACK}`,
   alreadyLocked: "Bilgisayar zaten kilitliydi; bir şey yapılmadı.",
   /**
    * A power action not sent because its turn was cancelled or ended first (docs/11 D4); the gateway's own text.
@@ -256,19 +304,19 @@ export const PC_TOOLS_TEXT = {
    */
   turnGone: GATEWAY_MESSAGES.noTurn,
   /** docs/11 D8: a window-opening action while the PC is locked (not queued). */
-  desktopLocked: `Bilgisayar kilitli; açınca tekrar söyle. ${NO_FALLBACK}`,
+  desktopLocked: `${PC_USER_TEXT.desktopLocked} ${NO_FALLBACK}`,
   /** docs/11 D8 (Q3): the confirmation of a window-opening action while a game is fullscreen; names the target (D4). */
   fullscreenAsk: (target: string) => `Oyun tam ekranda; ${target} açarsam öne gelir. Açayım mı?`,
   /** Per PC answer code; `done` comes from the tool's spec. */
   codes: {
-    no_session: `Bilgisayarda oturum açık değil; bu komut şu an çalışmıyor. ${NO_FALLBACK}`,
-    locked: `Bilgisayar kilitli; komut çalıştırılmadı. ${NO_FALLBACK}`,
-    unsupported: `Bilgisayar bu komutu henüz desteklemiyor. ${NO_FALLBACK}`,
-    rejected: `Bilgisayar komutu kabul etmedi; hiçbir şey yapılmadı. ${NO_FALLBACK}`,
-    not_found: `Bilgisayar komutu yerine getiremedi. ${NO_FALLBACK}`,
-    failed: `Bilgisayar komutu yerine getiremedi. ${NO_FALLBACK}`,
+    no_session: `${PC_USER_TEXT.codes.no_session} ${NO_FALLBACK}`,
+    locked: `${PC_USER_TEXT.codes.locked} ${NO_FALLBACK}`,
+    unsupported: `${PC_USER_TEXT.codes.unsupported} ${NO_FALLBACK}`,
+    rejected: `${PC_USER_TEXT.codes.rejected} ${NO_FALLBACK}`,
+    not_found: `${PC_USER_TEXT.codes.not_found} ${NO_FALLBACK}`,
+    failed: `${PC_USER_TEXT.codes.failed} ${NO_FALLBACK}`,
     interrupted: PC_TOOL_MESSAGES.interrupted,
-    timeout: `Bilgisayar zamanında yanıt vermedi; komutun yapılıp yapılmadığı bilinmiyor. ${NO_FALLBACK}`,
+    timeout: `${PC_USER_TEXT.codes.timeout} ${NO_FALLBACK}`,
   } satisfies Record<Exclude<PcResponseCode, "done" | "already_locked">, string>,
 } as const;
 
@@ -305,13 +353,21 @@ function isPrepared(v: unknown): v is PcPrepared {
   return typeof v === "object" && v !== null && typeof (v as PcPrepared).ref === "object";
 }
 
-/** The tool text for one `pc_response` (or the channel's own `interrupted` / `timeout`). */
-export function pcResponseText(spec: PcToolSpec, r: PcResponse): { text: string; isError: boolean } {
-  if (r.code === "done" && r.ok) return { text: spec.done, isError: false };
-  if (r.code === "already_locked" && r.ok && spec.name === PC_LOCK_TOOL) return { text: PC_TOOLS_TEXT.alreadyLocked, isError: false };
+/** The tool text for one `pc_response` (or the channel's own `interrupted` / `timeout`), with its user text (T36). */
+export function pcResponseText(spec: PcToolSpec, r: PcResponse): LocalToolResult {
+  if (r.code === "done" && r.ok) return { text: spec.done, isError: false, user: userText(spec.done, "done") };
+  if (r.code === "already_locked" && r.ok && spec.name === PC_LOCK_TOOL) {
+    return { text: PC_TOOLS_TEXT.alreadyLocked, isError: false, user: userText(PC_TOOLS_TEXT.alreadyLocked, "done") };
+  }
   // An inconsistent answer (ok:false with done, or already_locked for a power action) is not a success.
-  if (r.code === "done" || r.code === "already_locked") return { text: PC_TOOLS_TEXT.codes.failed, isError: true };
-  return { text: spec.codes?.[r.code] ?? PC_TOOLS_TEXT.codes[r.code], isError: true };
+  if (r.code === "done" || r.code === "already_locked") {
+    return { text: PC_TOOLS_TEXT.codes.failed, isError: true, user: userText(PC_USER_TEXT.codes.failed, "error") };
+  }
+  return {
+    text: spec.codes?.[r.code] ?? PC_TOOLS_TEXT.codes[r.code],
+    isError: true,
+    user: userText(spec.userCodes?.[r.code] ?? PC_USER_TEXT.codes[r.code], "error"),
+  };
 }
 
 /** The app list of the connected PC (T31): fetched over the channel, one list per `full` period of the PC state. */
@@ -397,26 +453,26 @@ export function pcTools(o: PcToolsOptions, specs: readonly PcToolSpec[] = pcTool
       if (row.state === "unavailable" || row.state === "invalid") {
         log("warn", `${spec.name}: refused, permission list ${row.state}`);
         void record(ctx, "unavailable", ref, confirm, null);
-        return { text: PC_TOOLS_TEXT.listUnavailable, isError: true };
+        return { text: PC_TOOLS_TEXT.listUnavailable, isError: true, user: userText(PC_USER_TEXT.listUnavailable, "error") };
       }
       if (!refusal) {
         // After the confirmation: the switch was turned off meanwhile; no second refusal is counted.
         log("info", `${spec.name}: not allowed after the confirmation (row ${row.state})`);
         void record(ctx, "not_allowed", ref, confirm, row.rowId);
-        return { text: PC_TOOLS_TEXT.notAllowed(false), isError: true };
+        return { text: PC_TOOLS_TEXT.notAllowed(false), isError: true, user: userText(PC_USER_TEXT.notAllowed, "denied") };
       }
       // A new row counts against the turn's limit (reserved before the write, so parallel calls cannot pass it).
       const key = turnKey(ctx);
       if (row.state === "missing" && !reserveNewRow(key)) {
         log("info", `${spec.name}: not allowed (no row; ${MAX_NEW_PC_ROWS_PER_TURN} new rows this turn already, none added)`);
         void record(ctx, "not_allowed", ref, null, null);
-        return { text: PC_TOOLS_TEXT.notAllowed(false), isError: true };
+        return { text: PC_TOOLS_TEXT.notAllowed(false), isError: true, user: userText(PC_USER_TEXT.notAllowed, "denied") };
       }
       const rec = await o.permissions.recordRefusal(ref);
       if (row.state === "missing" && !(rec.ok && rec.created)) releaseNewRow(key);
       log("info", `${spec.name}: not allowed (row ${row.rowId} ${row.state}${rec.ok ? "" : `, not recorded: ${rec.reason}`})`);
       void record(ctx, "not_allowed", ref, null, row.rowId);
-      return { text: PC_TOOLS_TEXT.notAllowed(rec.ok), isError: true };
+      return { text: PC_TOOLS_TEXT.notAllowed(rec.ok), isError: true, user: userText(PC_USER_TEXT.notAllowed, "denied") };
     };
     return {
       name: spec.name,
@@ -431,14 +487,25 @@ export function pcTools(o: PcToolsOptions, specs: readonly PcToolSpec[] = pcTool
         if (!res.ok) {
           log("info", `${spec.name}: target ${res.decision}`);
           void record(ctx, res.decision, undefined, null);
-          return { text: res.text, isError: true };
+          const status = res.decision === "not_allowed" ? "denied" : "error";
+          return { text: res.text, isError: true, ...(res.user !== undefined ? { user: userText(res.user, status) } : {}) };
+        }
+        // Tier 0 (T36): the call must reach the row its `‹hedef›` claimed, never another one the name
+        // resolves to now (e.g. a prefix match after that app was removed). Nothing runs, no row changes.
+        if (ctx.expectRowId !== undefined) {
+          const looked = o.permissions.lookup(res.ref);
+          if ("rowId" in looked && looked.rowId !== ctx.expectRowId) {
+            log("info", `${spec.name}: target is not the claimed row`);
+            void record(ctx, "not_found", undefined, null);
+            return { text: PC_USER_TEXT.targetChanged, isError: true, user: userText(PC_USER_TEXT.targetChanged, "error") };
+          }
         }
         // b. Desktop state (docs/11 D8), window-opening actions only.
         const pc = desktop();
         if (spec.opensWindow && pc?.locked) {
           log("info", `${spec.name}: refused, PC locked`);
           void record(ctx, "locked", res.ref, null);
-          return { text: PC_TOOLS_TEXT.desktopLocked, isError: true };
+          return { text: PC_TOOLS_TEXT.desktopLocked, isError: true, user: userText(PC_USER_TEXT.desktopLocked, "error") };
         }
         const fullscreen = spec.opensWindow === true && pc?.fullscreen === true;
         const confirm: PcActionConfirm = fullscreen ? "fullscreen" : spec.level === "confirm" ? "level" : null;
@@ -473,13 +540,13 @@ export function pcTools(o: PcToolsOptions, specs: readonly PcToolSpec[] = pcTool
         if (spec.opensWindow && desktop()?.locked) {
           log("info", `${spec.name}: refused after the confirmation, PC locked`);
           void record(ctx, "locked", prepared.ref, prepared.confirm);
-          return { text: PC_TOOLS_TEXT.desktopLocked, isError: true };
+          return { text: PC_TOOLS_TEXT.desktopLocked, isError: true, user: userText(PC_USER_TEXT.desktopLocked, "error") };
         }
         const channel = o.channel();
         if (!channel) {
           log("warn", `${spec.name}: no agent channel`);
           void record(ctx, "unavailable", prepared.ref, prepared.confirm);
-          return { text: PC_TOOLS_TEXT.noChannel, isError: true };
+          return { text: PC_TOOLS_TEXT.noChannel, isError: true, user: userText(PC_USER_TEXT.noChannel, "error") };
         }
         // Power: logged (written, not just queued) before it is sent; its completion cannot be observed (docs/11 D4).
         if (power) {

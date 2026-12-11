@@ -656,6 +656,10 @@ to a model (as `declined` today).
 - Free-text commands (web search, YouTube, series) stay with the model in v1.
 - "sesi aç" means volume up, never "open something called ses": `ses` is in
   `direct.stop_names` for `pc-open`.
+- **As built (T36, 2026-12-11):** `pc-power` is three rules (`pc-sleep`,
+  `pc-shutdown`, `pc-restart`); the volume and media rules wait for their tools
+  (`pc_volume`, `pc_media` are not run by the PC yet); `pc-open` claims app and
+  site rows only until `pc_play_game` exists (T33). See the progress log.
 
 **Learning (later, T17.11):** `LEARNABLE_TOOLS` may gain `pc_open_app`,
 `pc_play_game`, `pc_volume`, `pc_media` only; power, close and force-close are
@@ -852,7 +856,7 @@ The open tasks carry their v0.2 plan number: T17.3 → T16, T17.4–T17.11 → T
   da kapanacak", delayed execution, `submitted` log. Acceptance: scenario 10.
 - [x] **T17.9 — Series and films.** (v0.2 plan: T35) The D6 verification evening, then Prime
   Video / HBO Max search (and episode links only if verified).
-- [ ] **T17.10 — Tier-0 PC rules.** (v0.2 plan: T36) D7 table, `‹hedef›` slot. Acceptance:
+- [x] **T17.10 — Tier-0 PC rules.** (v0.2 plan: T36) D7 table, `‹hedef›` slot. Acceptance:
   scenario 8 path (typed) without a model call; off row answers without a model.
 - [ ] **T17.11 — Learning for PC phrasings (later).** (v0.2 plan: T37) Only after T17.10 has been
   in daily use.
@@ -1060,3 +1064,36 @@ The open tasks carry their v0.2 plan number: T17.3 → T16, T17.4–T17.11 → T
   sent and gets a closing `failed` line, as for an ended turn. The docs/05
   restore note (D9 threat table) is added. Not run on the PC: the real sleep /
   shut down / restart and wake-up afterwards (vault plan scenario 10).
+- 2026-12-11: T17.10 / v0.2 T36, tier-0 PC rules. `router.yaml` rules
+  `pc-lock`, `pc-sleep`, `pc-shutdown`, `pc-restart` (the D7 `pc-power` row as
+  three rules, one tool each) and `pc-open` (`‹hedef› aç / başlat / çalıştır`,
+  also "bilgisayarda ‹hedef› aç"), before HA `device-on` / `device-off`; `ses`,
+  `sesi`, `sesini` in `direct.stop_names`. `router-config.ts`: `service:
+  shadow-pc` with `PC_RULE_TOOLS` (no `reply` / `domains` / `keywords` /
+  `permission`), the `<hedef>` slot (only in `pc_open` patterns). The router's
+  claim (`TieredRouterOptions.pc`, index.ts over the new read-only
+  `PcPermissionStore.targets()`; `pc/direct.ts` `claimPcTarget`) matches the
+  spoken name whole (as said, without its case suffix, without spaces) against
+  the label and aliases of the `open_app` / `open_site` rows, on or off; one row
+  claims it, none or several leave it to the next rule. Execution
+  (`pc/direct.ts` `runPcDirectPlan`, session `runPcDirect`): the gateway's
+  `shadow-pc` call with the session's gate (tier 0 in the action log), so the
+  T30 flow applies unchanged (state, resolution, D8, row, gate, re-check, log).
+  The user text: the PC tools now give their Turkish part beside the model text
+  (`LocalToolResult.user`, kept off the result by the gateway, `userTextOf`):
+  "Bu komut izinli değil." for a missing or off row (no model, no
+  confirmation), the tool's `done` text, the Turkish part of each PC answer
+  code; a gate refusal uses `direct.messages`; a call that ended before the gate
+  without a user text (target not found or ambiguous: nothing ran, no row) falls
+  back to the model; an allowed call with no answer says it may or may not have
+  run. The PC state is checked first ("Bilgisayar kapalı. Bu komut şu an
+  çalışmıyor."). Not done: `pc-volume-set`, `pc-volume-step`, `pc-mute`,
+  `pc-media` (no `pc_volume` / `pc_media` tool yet: the tray answers
+  `unsupported`, so there is nothing to call), games in `pc-open` (no
+  `pc_play_game`, T33). docs/04 "PC rules". Review (2 rounds): a refusal at
+  resolution time (deny list, private address, not found) now carries its
+  user text too (terminal at tier 0; only an ambiguous name goes to the
+  model), and the claimed row id travels with the call
+  (`LocalCallContext.expectRowId`): a name that now resolves to another row
+  (e.g. a prefix match after the app was removed) runs nothing ("Bunu
+  bilgisayarda artık aynı adla bulamadım; bir şey açılmadı.").

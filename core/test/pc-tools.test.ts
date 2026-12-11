@@ -14,7 +14,7 @@ import { McpGateway, type GatewayGate } from "../src/mcp-gateway.js";
 import { PcStateTracker, type AgentStateReport } from "../src/pc-state.js";
 import { PC_PERMISSIONS_FILE, PcPermissionStore, pcPermissionView } from "../src/pc/permissions.js";
 import { PC_LOCK_TOOL, PC_POWER_TOOLS, PC_SERVICE, PC_TOOL_MESSAGES, pcToolAvailability } from "../src/pc/tool-availability.js";
-import { PC_TOOL_SPECS, PC_TOOLS_TEXT, pcResponseText, pcService, pcServiceDef, type PcCommandChannel } from "../src/pc/tools.js";
+import { PC_TOOL_SPECS, PC_TOOLS_TEXT, PC_USER_TEXT, pcResponseText, pcService, pcServiceDef, type PcCommandChannel } from "../src/pc/tools.js";
 import { PermissionPolicy } from "../src/permissions.js";
 import { parseServices, ServicesConfigError } from "../src/services.js";
 
@@ -276,7 +276,11 @@ test("no agent channel object: the off text", async () => {
 test("every answer code has its text; only done (and already_locked for lock) is a success", () => {
   const spec = (n: string) => PC_TOOL_SPECS.find((s) => s.name === n)!;
   const res = (ok: boolean, code: PcResponseCode): PcResponse => ({ requestId: "r-1", ok, code });
-  assert.deepEqual(pcResponseText(spec("pc_lock"), res(true, "already_locked")), { text: PC_TOOLS_TEXT.alreadyLocked, isError: false });
+  assert.deepEqual(pcResponseText(spec("pc_lock"), res(true, "already_locked")), {
+    text: PC_TOOLS_TEXT.alreadyLocked,
+    isError: false,
+    user: { text: PC_TOOLS_TEXT.alreadyLocked, status: "done" },
+  });
   assert.equal(pcResponseText(spec("pc_sleep"), res(true, "already_locked")).isError, true, "already_locked is no success for power");
   assert.equal(pcResponseText(spec("pc_sleep"), res(false, "done")).isError, true, "ok:false with done is no success");
   const errors: PcResponseCode[] = ["no_session", "locked", "unsupported", "rejected", "not_found", "failed", "interrupted", "timeout"];
@@ -285,6 +289,11 @@ test("every answer code has its text; only done (and already_locked for lock) is
     assert.equal(r.isError, true, code);
     assert.equal(r.text, PC_TOOLS_TEXT.codes[code as keyof typeof PC_TOOLS_TEXT.codes], code);
     if (code !== "interrupted") assert.match(r.text, /do not use a Home Assistant device/, code);
+    // T36: tier 0's text is the Turkish part alone, never an instruction for the model.
+    const user = PC_USER_TEXT.codes[code as keyof typeof PC_USER_TEXT.codes];
+    assert.deepEqual(r.user, { text: user, status: "error" }, code);
+    assert.ok(r.text.startsWith(user), code);
+    assert.doesNotMatch(user, /Tell the user|do not|Ask the user/, code);
   }
   assert.match(PC_TOOLS_TEXT.codes.timeout, /yapılıp yapılmadığı bilinmiyor/);
   assert.match(PC_TOOLS_TEXT.codes.no_session, /oturum açık değil/);

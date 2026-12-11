@@ -25,6 +25,10 @@ import {
 } from "./dev-notes.js";
 import type { DeviceRegistry } from "./device-registry.js";
 import type { PcPermissionStore } from "./pc/permissions.js";
+import { runPcDirectPlan } from "./pc/direct.js";
+import { PC_SERVICE } from "./pc/tool-availability.js";
+import type { PcStateName } from "./pc-state.js";
+import { qualifiedToolName, type GatewayToolResult } from "./mcp-gateway.js";
 import { wakeMessage, type WakeResult } from "./wake.js";
 import { RETRY_DOMAIN } from "./switch-retry.js";
 import { runDirectPlan, type DenyReason, type DirectOutcome, type GatedCall, type TargetProvenanceHint } from "./direct.js";
@@ -84,7 +88,7 @@ import type {
 import type { SuppressionRecord, SuppressionStore } from "./notification-suppressions.js";
 import type { HaUrgencyStore, UrgencyFeedbackPort, UrgencySuggestion } from "./ha-urgency.js";
 import { BASE_DENY_NAME_WORDS, LEARNABLE_SERVICE, LIVE_CONTEXT_TOOL, staticDenyNameFilter, staticSwitchTarget, type DirectPlan } from "./router-config.js";
-import { ESCALATION_MARKER, type ModelTier, type RouteDecision, type Router, type UsageOutcome, type UsageRecord } from "./router.js";
+import { ESCALATION_MARKER, type ModelTier, type RouteDecision, type Router, type Tier, type UsageOutcome, type UsageRecord } from "./router.js";
 import type { PermissionLevel } from "./services.js";
 import { EMPTY_LEXICON, type Lexicon } from "./pronunciation.js";
 import { clipForTts, describeVoice, SpeechServiceError, type SttClient, type TtsClient } from "./speech.js";
@@ -292,6 +296,12 @@ export interface SessionDeps {
    */
   pcTurnContext?: () => string | undefined;
   /**
+   * Tier 0 for the PC (docs/11 D7, T36): the gateway's `call` for `shadow-pc` and the PC state.
+   * A PC rule runs only through it, with this session's gate, so it takes the same flow as a
+   * model call (pc/direct.ts); absent = every PC rule falls back to the model.
+   */
+  pcDirect?: SessionPcDirect;
+  /**
    * Confirmed device names (docs/14 Decision 6, feature `names`): the tier-0
    * fallback, gate rule 5, the "Evet, hep bu" offer and `names_list` /
    * `names_delete`; absent = none of these (`names_*` get `bad_request`).
@@ -398,6 +408,13 @@ interface SpeechPrefs {
 
 /** Messages the model gets for gate denials. */
 type GateDeny = DenyReason | "tier_service" | "repeated_error";
+
+/** What the session needs to run a PC tier-0 plan (index.ts: the gateway and the PC state tracker). */
+export interface SessionPcDirect {
+  /** `McpGateway.call(PC_SERVICE, tool, args, gate, {signal})`; never throws. */
+  call(tool: string, args: Record<string, unknown>, gate: PermissionCallback, signal: AbortSignal, expectRowId?: string): Promise<GatewayToolResult>;
+  state(): PcStateName;
+}
 /** The level the gate applied (`deny`: built-in tool or a services.yaml `deny` rule). */
 type GateLevel = PermissionLevel | "deny";
 /** `authorize` result; `gate`: the write gate raised the call to `confirm` (never learned from). */
@@ -1170,6 +1187,8 @@ export class Session {
     if (turn.abort.signal.aborted) {
       // Cancelled while it waited for a compaction: nothing is run.
       outcome = { kind: "cancelled" };
+    } else if (plan.service === PC_SERVICE) {
+      outcome = await this.runPcDirect(turn, plan, tools);
     } else if (!client) {
       outcome = { kind: "fallback", reason: "no_direct_client" };
     } else if (!this.deps.policy.serviceNames.includes(plan.service)) {
@@ -1246,6 +1265,35 @@ export class Session {
     this.addDirectNote(`Kullanıcı: ${text}\nShadow: ${outcome.text}`);
     this.recordUsage(usage(outcome.status === "done" ? "done" : outcome.status));
     return true;
+  }
+
+  /**
+   * A PC tier-0 plan (docs/11 D7, T36): through the gateway's PC flow with this turn's gate
+   * (tier 0 in the action log), never around it. `tools` gets the tool once the gate allowed it.
+   */
+  private async runPcDirect(turn: ActiveTurn, plan: DirectPlan, tools: string[]): Promise<DirectOutcome> {
+    const pc = this.deps.pcDirect;
+    // Service off (no /agent): the model path decides what to tell the user, as for a disabled HA service.
+    if (!pc || !this.deps.policy.serviceNames.includes(PC_SERVICE)) return { kind: "fallback", reason: "service_disabled" };
+    return runPcDirectPlan(plan, {
+      state: () => pc.state(),
+      call: async (tool, args, expectRowId) => {
+        const gate = this.gate(turn, undefined, 0);
+        let decision: PermissionDecision | undefined;
+        const watched: PermissionCallback = Object.assign(
+          async (name: string, input: Record<string, unknown>, opts: GateCallOptions) => {
+            decision = await gate(name, input, opts);
+            if (decision.behavior === "allow") tools.push(tool);
+            return decision;
+          },
+          { turnId: gate.turnId, ...(gate.origin ? { origin: gate.origin } : {}), ...(gate.turnCommand ? { turnCommand: gate.turnCommand } : {}) },
+        );
+        const result = await pc.call(tool, args, watched, turn.abort.signal, expectRowId);
+        // The gate emitted `started` for an allowed call; this closes it (a refused one was never started).
+        if (decision?.behavior === "allow") this.toolFinished(turn.id, qualifiedToolName(PC_SERVICE, tool), result.isError);
+        return { result, ...(decision ? { gate: decision } : {}), aborted: turn.abort.signal.aborted };
+      },
+    });
   }
 
   /**
@@ -1929,7 +1977,7 @@ export class Session {
    * (persistent mode, router.yaml `tierN.services`): tools of any other
    * service are denied ("not available in this mode") without asking.
    */
-  gate(turn: ActiveTurn, services?: readonly string[], tier?: ModelTier): PermissionCallback & { readonly turnId: string } {
+  gate(turn: ActiveTurn, services?: readonly string[], tier?: Tier): PermissionCallback & { readonly turnId: string } {
     // `turnId`: a per-turn gate tells the gateway which turn its calls belong to
     // (legacy runner; `GatewayGate.turnId`), for turn dev-notes such as `unknown_tool`;
     // `turnCommand`: that turn's command, copied into such a note (T69; never logged).

@@ -1,0 +1,156 @@
+/**
+ * Tier 0 for the PC (docs/11 D7, vault plan T36, old T17.10): router.yaml rules with
+ * `service: shadow-pc` run a PC tool without a model.
+ *
+ * **Same flow as a model call.** The session hands every call to the gateway's
+ * `call()` for `shadow-pc` with the turn's own gate (`Session.gate`), so a tier-0 PC
+ * command goes through exactly what a model's call goes through (docs/11 D4, T30
+ * `pc/tools.ts`): the PC state (T13.2), target resolution, the D8 lock / fullscreen
+ * rules, the permission row (a missing or switched-off row is refused, recorded off,
+ * "Bu komut izinli değil."; never a confirmation), the gate (`write` runs, `confirm`
+ * asks: power always), the re-check after a confirmation, the action log (D9). Tier 0
+ * has no way around any of it.
+ *
+ * **What the user hears.** The PC tools give their Turkish text beside the model text
+ * (`LocalToolResult.user`, read with `userTextOf`); tier 0 says that. Without one:
+ * - the gate never ran (an ambiguous name, the PC state changed meanwhile): nothing ran
+ *   and no row was added, so the turn goes to the model (`fallback`), which can ask back.
+ *   A refusal is never handed to the model: every refusal of the flow (row, list, lock,
+ *   deny list, private address, not found) carries its user text.
+ * - a `pc_open` call resolves to another row than the claimed one: nothing runs
+ *   (`expectRowId`, checked in the flow before the row and the gate).
+ * - the gate refused: the router.yaml `direct.messages` texts, as for a Home Assistant
+ *   rule (`declined`, `read_only`; a cancel says nothing).
+ * - the gate allowed but no user text came back (the PC left the channel, the turn
+ *   ended): "the command may or may not have run", never a retry.
+ *
+ * **`‹hedef›` claim** (`claimPcTarget`): "‹hedef› aç / başlat / çalıştır" matches only a
+ * name that is the label or an alias of exactly one `open_app` / `open_site` row (on or
+ * off). So the first "Steam'i aç" goes to the model, which resolves it and adds the row;
+ * later ones are tier 0. The router asks before HA's `device-on`. A name that fits
+ * nothing, or several rows, is not claimed and the router goes on. Games (`pc_play_game`,
+ * T33) have no tool yet, so their rows are not claimed.
+ */
+import type { DirectOutcome } from "../direct.js";
+import { userTextOf, type GatewayToolResult } from "../mcp-gateway.js";
+import type { PermissionDecision } from "../model-provider.js";
+import type { PcStateName } from "../pc-state.js";
+import { PC_OPEN_RULE_TOOL, type DirectPlan, type PcOpenTarget } from "../router-config.js";
+import { cleanTurkish, fold } from "../turkish.js";
+import { spokenAppForms } from "./apps.js";
+import { siteArgForRow } from "./sites.js";
+import { PC_STATE_TEXT, pcToolVisible } from "./tool-availability.js";
+
+/** Tier 0's own texts (Turkish, for the user). */
+export const PC_DIRECT_TEXT = {
+  /** The gate allowed the call, but no answer came back (the PC left, the turn ended): it may have run. */
+  unknown: "Bilgisayardan yanıt alınamadı; komutun yapılıp yapılmadığı bilinmiyor.",
+  /** The PC state refuses the tool (docs/13 §2.2). */
+  state: (state: PcStateName) => `${PC_STATE_TEXT[state]} Bu komut şu an çalışmıyor.`,
+} as const;
+
+/** One call through the gateway, as the session reports it. */
+export interface PcCallReport {
+  result: GatewayToolResult;
+  /** The gate's decision; absent when the call ended before the gate (the PC flow's `prepare`, the PC state). */
+  gate?: PermissionDecision;
+  /** The turn was cancelled meanwhile. */
+  aborted: boolean;
+}
+
+export interface PcDirectDeps {
+  /** `McpGateway.call("shadow-pc", tool, args, <the turn's gate>, {expectRowId})`; never throws. */
+  call(tool: string, args: Record<string, unknown>, expectRowId?: string): Promise<PcCallReport>;
+  /** The PC state now (docs/13 §2.1). */
+  state(): PcStateName;
+}
+
+/** The tool and arguments of a PC plan; undefined when a `pc_open` plan has no claimed target. */
+export function pcPlanCall(plan: DirectPlan): { tool: string; args: Record<string, unknown>; expectRowId?: string } | undefined {
+  if (plan.tool === PC_OPEN_RULE_TOOL) {
+    return plan.pcTarget ? { tool: plan.pcTarget.tool, args: { ...plan.pcTarget.args }, expectRowId: plan.pcTarget.rowId } : undefined;
+  }
+  return { tool: plan.tool, args: {} };
+}
+
+/** Runs one PC tier-0 plan (header). Never throws (the gateway's call does not). */
+export async function runPcDirectPlan(plan: DirectPlan, deps: PcDirectDeps): Promise<DirectOutcome> {
+  const m = plan.messages;
+  const call = pcPlanCall(plan);
+  if (!call) return { kind: "fallback", reason: "pc_no_target" };
+  // The gateway checks the PC state too, but its text is for the model; this one is for the user.
+  const state = deps.state();
+  if (!pcToolVisible(call.tool, state)) return { kind: "reply", text: PC_DIRECT_TEXT.state(state), status: "error" };
+  const r = await deps.call(call.tool, call.args, call.expectRowId);
+  if (r.aborted) return { kind: "cancelled" };
+  const user = userTextOf(r.result);
+  if (user) return { kind: "reply", text: user.text, status: user.status };
+  if (!r.gate) return { kind: "fallback", reason: "pc_not_run" };
+  if (r.gate.behavior === "deny") {
+    switch (r.gate.reason) {
+      case "cancelled":
+        return { kind: "cancelled" };
+      case "read_only":
+        return { kind: "reply", text: m.read_only, status: "denied" };
+      case "declined":
+      case "timeout":
+        return { kind: "reply", text: m.declined, status: "denied" };
+      default:
+        return { kind: "reply", text: m.failed, status: "denied" };
+    }
+  }
+  return { kind: "reply", text: PC_DIRECT_TEXT.unknown, status: "error" };
+}
+
+// ------------------------------------------------------------------ ‹hedef› claim
+
+/** One permission row's target (permissions.ts `PcRowTargetInfo`; structural, so this module never imports the store). */
+export interface PcRowTarget {
+  rowId: string;
+  action: string;
+  kind: string;
+  id: string;
+  label: string;
+  aliases: readonly string[];
+}
+
+/** A name as a match key: Turkish-folded words (`cleanTurkish` + `fold`, as router text). */
+const key = (s: string) => fold(cleanTurkish(s));
+const compact = (k: string) => k.replace(/ /g, "");
+
+/** The row's tool call, for the row actions tier 0 can open. */
+function rowCall(row: PcRowTarget): PcOpenTarget | undefined {
+  if (row.action === "open_app" && row.kind === "app") return { tool: "pc_open_app", args: { app: row.label }, rowId: row.rowId, label: row.label };
+  if (row.action === "open_site" && row.kind === "site") {
+    return { tool: "pc_open_site", args: { site: siteArgForRow(row.id) }, rowId: row.rowId, label: row.label };
+  }
+  return undefined;
+}
+
+/**
+ * The one row target (on or off) whose label or alias is the spoken name (header). The spoken
+ * forms are those of the app matcher (`spokenAppForms`: as said, then without a case suffix,
+ * a trailing "uygulaması" dropped), tried in that order; a form is compared whole (also without
+ * spaces: "battlenet" = "Battle.net"), never as a prefix. The first form that fits decides:
+ * exactly one row claims it, several rows leave it to the model.
+ */
+export function claimPcTarget(spoken: string, rows: readonly PcRowTarget[]): PcOpenTarget | undefined {
+  const keyed = rows.flatMap((row) => {
+    const target = rowCall(row);
+    if (!target) return [];
+    const keys = new Set<string>();
+    for (const n of [row.label, ...row.aliases]) {
+      const k = key(n);
+      if (k !== "") keys.add(k).add(compact(k));
+    }
+    return [{ target, keys }];
+  });
+  if (keyed.length === 0) return undefined;
+  for (const form of spokenAppForms(spoken)) {
+    const k = form.join(" ");
+    const hits = keyed.filter((r) => r.keys.has(k) || r.keys.has(compact(k)));
+    if (hits.length === 1) return hits[0]?.target;
+    if (hits.length > 1) return undefined;
+  }
+  return undefined;
+}

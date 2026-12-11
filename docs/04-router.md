@@ -79,6 +79,7 @@ first match wins.
 | `{a\|b c}` | alternatives; one may have several words; `{a\|}` = optional |
 | `{@name}` | the list `groups.name`; mixes with literals and other groups (`{@open\|@light-up\|}`) |
 | `<ad>` | the device or place name, 1 to `max_name_words` words (one per pattern) |
+| `<hedef>` | a PC target, captured like `<ad>`; only in `pc_open` rules, and the pattern matches only when the name is the label or an alias of exactly one app / site row of the PC permission list (on or off; see "PC rules" below) |
 | `<sayi>` | a number of 1 to 3 digits; only in `light__HassLightSet` rules, where values over 100 do not match |
 | `*` | any number of words, including none |
 
@@ -119,6 +120,9 @@ the name back as the user said it ("yatak odası").
 | `temperature-home` | "evde sıcaklık kaç", "ev sıcaklığı nedir", "sıcaklık ne kadar" | `homeassistant__GetLiveContext` |
 | `temperature-place` | "<ad> sıcaklığı kaç", "<ad>da sıcaklık kaç", "<ad> kaç derece" | `homeassistant__GetLiveContext` |
 | `humidity-home` / `humidity-place` | "nem ne kadar", "evde nem kaç", "<ad> nemi kaç" | `homeassistant__GetLiveContext` |
+| `pc-lock` | "bilgisayarı / ekranı / PC'yi kilitle", "ekranı kilitler misin" | `shadow-pc` `pc_lock` |
+| `pc-sleep` / `pc-shutdown` / `pc-restart` | "bilgisayarı uyut · uyku moduna al", "bilgisayarı kapat · kapatır mısın", "bilgisayarı yeniden başlat · resetle" | `shadow-pc` `pc_sleep` / `pc_shutdown` / `pc_restart` (ask every time) |
+| `pc-open` | "<hedef> aç · başlat · çalıştır", "bilgisayarda <hedef> aç" (only a target with a row) | `shadow-pc` `pc_open_app` / `pc_open_site` |
 
 These go to a model on purpose:
 
@@ -297,6 +301,52 @@ bir cihaz bulamadım". Safety does not depend on the setting: a fallback happens
 only before any write succeeded (or when HA rejected the write), and the model's
 own tool calls pass the same gate. `reply` suits setups that want zero model
 calls for home commands.
+
+## PC rules (T36, docs/11 D7)
+
+The PC rules come before `device-on` / `device-off`, so "bilgisayarı kapat" is
+the PC (with a confirmation), never a Home Assistant plug named "Bilgisayar".
+They name `service: shadow-pc` and one of `pc_lock`, `pc_sleep`, `pc_shutdown`,
+`pc_restart`, `pc_open`; they take no `reply`, `domains`, `keywords` or
+`permission` (startup error): the PC tool gives its own answer and its level is
+fixed in code. `pc_open` patterns need `<hedef>`; `<hedef>` is allowed nowhere
+else, `<ad>` and `<sayi>` not in PC rules.
+
+**`<hedef>`.** The router asks a claim (index.ts, over the in-memory permission
+rows; `pc/direct.ts` `claimPcTarget`): the captured name, as said or without its
+case suffix ("Steam'i", "steami", "Steam uygulamasını"), compared whole (also
+without spaces: "battlenet" = "Battle.net") with the label and aliases of every
+`open_app` / `open_site` row, on or off. Exactly one row: the rule matches and
+the plan carries that row's tool and argument (an app by its label, a catalogue
+site by its catalogue name, another site by its host). No row or several rows:
+the pattern does not match and the router goes on (another pattern of the rule,
+`device-on`, the model). So the first "Steam'i aç" goes to the model, which
+resolves the app and adds the row; later ones are tier 0. Game rows are not
+claimed until `pc_play_game` exists (T33). Without `/agent` there is no claim
+and `pc-open` never matches; the fixed PC rules then fall back to the model.
+
+**Execution.** The session calls the gateway's `shadow-pc` tool with the turn's
+own gate (tier 0 in the action log), so the call takes the PC flow of a model
+call (docs/11 D4, `pc/tools.ts`): PC state, target resolution, the D8 lock /
+fullscreen rules, the permission row, the gate (power asks every time), the
+re-check after a confirmation, the action log. What the user hears:
+
+| Case | Answer |
+|---|---|
+| PC state cannot run the tool (off, no session, dev) | "Bilgisayar kapalı. Bu komut şu an çalışmıyor." (and the other state texts); nothing called, no row |
+| Row missing or off | "Bu komut izinli değil."; the row added off or counted; no confirmation, no model |
+| Ran | the tool's Turkish answer ("Bilgisayar kilitlendi.", "Uygulamayı bilgisayarda açtım.") |
+| PC answered an error code | its Turkish text ("Bilgisayar kilitli; komut çalıştırılmadı.") |
+| Declined / timed out / read-only | `direct.messages` `declined` / `read_only` |
+| Target not found or ambiguous at run time (nothing ran, no row) | the model takes over (`fallback`) |
+| Allowed, but no answer came back (the PC left) | "Bilgisayardan yanıt alınamadı; komutun yapılıp yapılmadığı bilinmiyor." |
+
+The PC tools give the Turkish text beside the model text
+(`LocalToolResult.user`); the gateway keeps it off the result object
+(`userTextOf`), so it never reaches a model. Volume and media rules
+(`pc_volume`, `pc_media`) come once the PC runs those tools; free-text commands
+(searches, YouTube, series) stay with the model. PC rules are never learned
+(T37).
 
 ## Learned tier-0 rules (T7.w.2)
 

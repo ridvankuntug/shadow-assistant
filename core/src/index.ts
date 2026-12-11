@@ -49,6 +49,8 @@ import { PcStateTracker } from "./pc-state.js";
 import { watchServicesBlock } from "./pc/sites.js";
 import { combineAvailability, pcToolAvailability, pcToolVisible } from "./pc/tool-availability.js";
 import { pcService } from "./pc/tools.js";
+import { claimPcTarget } from "./pc/direct.js";
+import type { PermissionCallback } from "./model-provider.js";
 import { PcActionLog } from "./pc/action-log.js";
 import { loadPcProbeConfig, PcReachProbe } from "./pc/reach-probe.js";
 import { trackPcLastSeen } from "./pc/status-tool.js";
@@ -282,6 +284,15 @@ export async function main(): Promise<void> {
   // view (docs/11 D3), in the user message of each model turn while `pc_watch` is offered (PC state `full`).
   const pcWatchView = pcPermissionView(pcPermissions);
   const pcWatchContext = () => (pcToolVisible("pc_watch", pcState.state) ? watchServicesBlock(pcWatchView) : undefined);
+  // T36 (docs/11 D7): a tier-0 "‹hedef› aç" claims only a target that already has a row (on or off). Read only
+  // (`targets()` returns a copy); a failure only means "not claimed", the router goes on.
+  const pcTargetClaim = (spoken: string) => {
+    try {
+      return claimPcTarget(spoken, pcPermissions.targets());
+    } catch {
+      return undefined;
+    }
+  };
   // Waking the PC through wake-svc on this box (T65.1, docs/13 §4.4 option C). The token file is read per wake,
   // never logged. Without CORE_WAKE_URL / CORE_WAKE_TOKEN_FILE every wake answers `not_configured`.
   const wakeConfig = loadWakeConfig(env);
@@ -489,7 +500,8 @@ export async function main(): Promise<void> {
   let gateWords: SessionGateWords | undefined;
   if (cfg.router) {
     gateWords = { domainWords: cfg.router.learning.keywords, denyNameWords: cfg.router.learning.denyNameWords };
-    const enabled = cfg.services.services.filter((s) => s.enabled).map((s) => s.name);
+    // `shadow-pc` is built in (not in services.yaml): its rules (T36) are live only with /agent configured.
+    const enabled = [...cfg.services.services.filter((s) => s.enabled).map((s) => s.name), ...(pcToolService ? [pcToolService.def.name] : [])];
     for (const w of checkRouterServices(cfg.router, enabled)) logger.warn(`[shadow-core] router.yaml: ${w}`);
     let learned: TieredRouterOptions["learned"];
     if (cfg.router.direct.enabled && cfg.router.learning.enabled) {
@@ -508,7 +520,13 @@ export async function main(): Promise<void> {
       };
       learnedRules = store;
     }
-    router = new TieredRouter({ config: cfg.router, models: cfg.models, onUsage: (u) => void usageLog.append(u), learned });
+    router = new TieredRouter({
+      config: cfg.router,
+      models: cfg.models,
+      onUsage: (u) => void usageLog.append(u),
+      learned,
+      ...(pcToolService ? { pc: { claim: pcTargetClaim } } : {}),
+    });
     direct = cfg.router.direct.enabled ? mcpClient : undefined;
   } else {
     const passthrough = new PassthroughRouter(cfg.model);
@@ -718,6 +736,16 @@ export async function main(): Promise<void> {
           pcPermissions,
           // T35.1: the open series / film services, only while the model can use `pc_watch` at all.
           ...(pcToolService ? { pcTurnContext: pcWatchContext } : {}),
+          // T36: PC tier-0 rules through the gateway's PC flow, with the session's own gate.
+          ...(pcToolService && direct
+            ? {
+                pcDirect: {
+                  call: (tool: string, args: Record<string, unknown>, gate: PermissionCallback, signal: AbortSignal, expectRowId?: string) =>
+                    gateway.call(pcToolService.def.name, tool, args, gate, { signal, ...(expectRowId !== undefined ? { expectRowId } : {}) }),
+                  state: () => pcState.state,
+                },
+              }
+            : {}),
           names: confirmedNames,
           gateWords,
           modelLogin: claudeLogin,

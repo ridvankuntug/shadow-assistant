@@ -5,7 +5,8 @@
 # the entities Home Assistant exposes at request time.
 #
 # Tiers:
-#   0  no model: a pattern maps the request straight to a Home Assistant tool
+#   0  no model: a pattern maps the request straight to a Home Assistant tool,
+#      or to a PC tool (service shadow-pc, docs/11 D7; see the PC rules below)
 #   1  cheap model (CORE_MODEL_TIER1, default haiku); may escalate to tier 2
 #   2  default model (CORE_MODEL_TIER2, else CORE_MODEL, default sonnet)
 #   3  CORE_MODEL_TIER3 (default opus): only requests matched by a tier-3 rule
@@ -18,6 +19,10 @@
 #   {a|b c}   alternatives          {a|}      optional
 #   {@name}   the list `groups.name` (mixable: {@open|@light-up|çalıştır})
 #   <ad>      the device/place name *         any words (also none)
+#   <hedef>   a PC target (pc_open rules only): matches only a name that is the
+#             label or an alias of exactly one app / site row of the PC permission
+#             list (on or off); any other name is not claimed and the next rule
+#             is tried
 #   <sayi>    a number, 1..3 digits ("%50", "yüzde 50", "50'ye" → "yüzde 50"
 #             / "50"); number words too ("yüzde elli", "yüzlü yap", see
 #             core/src/numbers.ts); light-set rules only, values over 100 do not match
@@ -62,6 +67,13 @@ groups:
   # "set to 10", and the dative that would tell them apart ("%30'a indir")
   # is dropped during normalization — such requests go to the model.
   set-to: [yap, yapar mısın, yapabilir misin, yapın, ayarla, ayarlar mısın, ayarlayabilir misin, ayarlayın, ayarlamayı dener misin, getir, getirir misin, getirebilir misin]
+  # PC rules (docs/11 D7).
+  pc: [bilgisayarı, bilgisayarımı, bilgisayar, pc, pc yi, pcyi]
+  screen: [ekranı, ekranımı, bilgisayarın ekranını]
+  lock: [kilitle, kilitler misin, kilitleyebilir misin, kilitleyin, kilitlesene, kilitlemeyi dener misin]
+  sleep: [uyut, uyutur musun, uyutabilir misin, uyutun, uyutsana, uyku moduna al, uyku moduna alır mısın, uyku moduna alabilir misin, uykuya al, uykuya alır mısın, uykuya alabilir misin]
+  restart: [yeniden başlat, yeniden başlatır mısın, yeniden başlatabilir misin, yeniden başlatın, tekrar başlat, resetle, resetler misin, resetleyebilir misin]
+  launch: [başlat, başlatır mısın, başlatabilir misin, başlatın, başlatsana]
 
 tier1:
   # Longer requests skip tier 1: escalating them would cost a second call.
@@ -84,7 +96,8 @@ direct:
   # Max words a spoken name may have.
   max_name_words: 4
   # Captured names that never mean a device: such requests go to the model.
-  stop_names: [şunu, bunu, onu, şu, bu, o, hepsini, her şeyi, onları, bunları, şunları, ışık, ışığı, ışığını, ışıkları, ışıklarını, lamba, lambayı, lambasını, lambaları, lambalarını]
+  # "sesi aç" means volume up, never "open something called ses" (docs/11 D7).
+  stop_names: [şunu, bunu, onu, şu, bu, o, hepsini, her şeyi, onları, bunları, şunları, ışık, ışığı, ışığını, ışıkları, ışıklarını, lamba, lambayı, lambasını, lambaları, lambalarını, ses, sesi, sesini]
   # A captured name holding one of these words is a second clause, a
   # question or a quantity, not a name ("ışığı kapat ve mutfağı aç", "tüm
   # ışıkları kapat"): go to the model, with no "unknown name" note.
@@ -179,6 +192,54 @@ rules:
     domains: [light]
     keywords: [ışık, ışığı, ışıklar, ışıkları, lamba, lambası, lambalar, lambaları, aydınlatma]
     reply: "Tamam, {ad} ışığı yüzde {seviye} yapıldı."
+
+  # ---------------------------------------------------------------- tier 0: the PC (docs/11 D7)
+  # Run through the same PC flow as a model call (core/src/pc/direct.ts): the PC
+  # state, the permission row (missing or off: "Bu komut izinli değil.", the row
+  # added off, no model and no confirmation), the gate (power asks every time),
+  # the action log. The PC tool gives the answer, so these rules have no reply.
+  # Before device-on / device-off: "bilgisayarı kapat" is the PC, never a Home
+  # Assistant plug of that name. Volume and media rules (pc_volume, pc_media)
+  # come once the PC runs those tools; free text (searches, YouTube, series)
+  # stays with the model.
+  - id: pc-lock
+    tier: 0
+    patterns:
+      - "{@pc|@screen} {@lock}"
+    service: shadow-pc
+    tool: pc_lock
+
+  - id: pc-sleep
+    tier: 0
+    patterns:
+      - "{@pc} {@sleep}"
+    service: shadow-pc
+    tool: pc_sleep
+
+  - id: pc-shutdown
+    tier: 0
+    patterns:
+      - "{@pc} {@close}"
+    service: shadow-pc
+    tool: pc_shutdown
+
+  - id: pc-restart
+    tier: 0
+    patterns:
+      - "{@pc} {@restart}"
+    service: shadow-pc
+    tool: pc_restart
+
+  # "Steam'i aç", "bilgisayarda YouTube'u aç": only a target that already has a
+  # row (the first request goes to the model, which resolves it and adds the
+  # row). Any other name goes on to device-on and then the model.
+  - id: pc-open
+    tier: 0
+    patterns:
+      - "<hedef> {@open|@start|@launch}"
+      - "{bilgisayarda|pcde|pc de} <hedef> {@open|@start|@launch}"
+    service: shadow-pc
+    tool: pc_open
 
   # ---------------------------------------------------------------- tier 0: other switches
   # "<ad>'ı aç", "<ad>u kapat": the name may carry an accusative suffix with

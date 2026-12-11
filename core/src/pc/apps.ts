@@ -36,7 +36,8 @@
  * edit-distance guessing: a near miss is "bulamadım", never a different program.
  *
  * Not done here (later tasks): games and launchers first (T33, D5 "Game launchers and
- * games … are matched first"), `pc_find`, tier 0 (T36). The row aliases are not matched:
+ * games … are matched first"), `pc_find`. Tier 0 (T36, `pc/direct.ts`) claims "‹hedef› aç" only
+ * for a target that already has a row and calls `pc_open_app` with that row's label. The row aliases are not matched here:
  * an alias is only ever a spoken name that already resolved to its entry by rules 1–2,
  * so matching it again finds nothing new.
  */
@@ -329,17 +330,26 @@ export const NO_APP_INVENTORY: AppInventorySource = { list: async () => ({ ok: f
 
 const NO_OTHER = "do not use another tool or a Home Assistant device instead.";
 
+/** The Turkish part alone of the refusals below: what tier 0 says without a model (T36). */
+export const APPS_USER_TEXT = {
+  notFound: "Bu uygulamayı bilgisayarda bulamadım.",
+  denied: "Bu program Shadow'dan açılamaz ya da kapatılamaz (komut satırı, betik, kurulum ya da sistem aracı).",
+  unsupported: "Bilgisayardaki Shadow sürümü uygulama açıp kapatmayı henüz desteklemiyor.",
+  listFailed: "Bilgisayardaki uygulama listesi şu an alınamadı; uygulama açılamıyor.",
+  notClosable: "Bu uygulamayı kapatamıyorum: yalnız masaüstü uygulamaları kapatılabiliyor.",
+} as const;
+
 /** Texts for the model (Turkish part for the user). */
 export const APPS_TEXT = {
   noName: "Hangi uygulama? Ask the user which app they mean.",
-  notFound: `Bu uygulamayı bilgisayarda bulamadım. Tell the user exactly this; do not guess another app and ${NO_OTHER}`,
+  notFound: `${APPS_USER_TEXT.notFound} Tell the user exactly this; do not guess another app and ${NO_OTHER}`,
   ambiguous: (names: readonly string[]) =>
     `Birden çok uygulama uyuyor: ${names.join(", ")}. Ask the user which one they mean (do not pick one yourself); ` +
     "then call the tool again with that app's full name.",
-  denied: `Bu program Shadow'dan açılamaz ya da kapatılamaz (komut satırı, betik, kurulum ya da sistem aracı). Tell the user exactly this; ${NO_OTHER}`,
-  unsupported: `Bilgisayardaki Shadow sürümü uygulama açıp kapatmayı henüz desteklemiyor. Tell the user exactly this; ${NO_OTHER}`,
-  listFailed: `Bilgisayardaki uygulama listesi şu an alınamadı; uygulama açılamıyor. Tell the user exactly this; ${NO_OTHER}`,
-  notClosable: `Bu uygulamayı kapatamıyorum: yalnız masaüstü uygulamaları kapatılabiliyor. Tell the user exactly this; ${NO_OTHER}`,
+  denied: `${APPS_USER_TEXT.denied} Tell the user exactly this; ${NO_OTHER}`,
+  unsupported: `${APPS_USER_TEXT.unsupported} Tell the user exactly this; ${NO_OTHER}`,
+  listFailed: `${APPS_USER_TEXT.listFailed} Tell the user exactly this; ${NO_OTHER}`,
+  notClosable: `${APPS_USER_TEXT.notClosable} Tell the user exactly this; ${NO_OTHER}`,
 } as const;
 
 type AppAction = Extract<PcAction, "open_app" | "close_app" | "force_close_app">;
@@ -358,6 +368,7 @@ export async function resolveApp(action: AppAction, spoken: string, source: AppI
     ok: false,
     decision: "unavailable",
     text: reason === "unsupported" ? APPS_TEXT.unsupported : APPS_TEXT.listFailed,
+    user: reason === "unsupported" ? APPS_USER_TEXT.unsupported : APPS_USER_TEXT.listFailed,
   });
   // Matched among the allowed entries only, so a denied one is never picked nor offered as a choice;
   // a name that only a denied entry matches gets the deny answer instead of "bulamadım".
@@ -375,12 +386,12 @@ export async function resolveApp(action: AppAction, spoken: string, source: AppI
     if (!inv.ok) return unavailable(inv.reason);
     m = attempt(inv.apps);
   }
-  if (m === "denied") return { ok: false, decision: "not_allowed", text: APPS_TEXT.denied };
-  if (m.kind === "none") return { ok: false, decision: "not_found", text: APPS_TEXT.notFound };
+  if (m === "denied") return { ok: false, decision: "not_allowed", text: APPS_TEXT.denied, user: APPS_USER_TEXT.denied };
+  if (m.kind === "none") return { ok: false, decision: "not_found", text: APPS_TEXT.notFound, user: APPS_USER_TEXT.notFound };
   if (m.kind === "ambiguous") return { ok: false, decision: "ambiguous", text: APPS_TEXT.ambiguous(m.names) };
   const app = m.app;
   if (purpose === "close" && (app.kind !== "win32" || app.exe === undefined)) {
-    return { ok: false, decision: "unavailable", text: APPS_TEXT.notClosable };
+    return { ok: false, decision: "unavailable", text: APPS_TEXT.notClosable, user: APPS_USER_TEXT.notClosable };
   }
   const alias = spokenAppForms(spoken)[0]?.join(" ");
   return {
@@ -414,6 +425,7 @@ export function appToolSpecs(source: AppInventorySource): PcToolSpec[] {
       shape: { app: APP_ARG },
       opensWindow: true,
       codes: { not_found: "Uygulama bilgisayarda artık bulunamadı; açılmadı. Tell the user exactly this; do not use another tool instead." },
+      userCodes: { not_found: "Uygulama bilgisayarda artık bulunamadı; açılmadı." },
       resolve: (args) => resolveApp("open_app", String(args.app ?? ""), source),
     },
     {

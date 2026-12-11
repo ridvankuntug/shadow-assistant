@@ -63,6 +63,28 @@ export interface LocalCallContext {
   isCurrent?: () => boolean;
   /** Once `prepare` returned a plan (so for `handler` and a later `notRun`): its `data` (docs/11 D4: the resolved target). */
   prepared?: unknown;
+  /**
+   * Tier 0 (T36): the permission row the call was claimed for; a PC tool whose target resolves to
+   * another row runs nothing. Absent for model calls.
+   */
+  expectRowId?: string;
+}
+
+/**
+ * What a model-free caller (tier 0, docs/11 D7, T36) tells the user about a local tool's result:
+ * the Turkish text alone, without the instructions the model text carries, and the outcome.
+ * Never sent to the model; the gateway keeps it off the result object (`userTextOf`).
+ */
+export interface LocalUserText {
+  text: string;
+  status: "done" | "denied" | "error";
+}
+
+/** A local tool's result: the text for the model, and optionally the one for a model-free caller. */
+export interface LocalToolResult {
+  text: string;
+  isError: boolean;
+  user?: LocalUserText;
 }
 
 /** A `prepare` answer that lets the call go on to the gate (docs/11 D4). */
@@ -95,8 +117,8 @@ export interface LocalTool {
    * confirmation (a refused PC permission row must never turn into a "shall I?" card); a `{plan}`
    * or undefined goes on to the gate. A throw ends the call with the tool's "failed" text.
    */
-  prepare?(args: Record<string, unknown>, ctx: LocalCallContext): Promise<{ text: string; isError: boolean } | { plan: LocalCallPlan } | undefined>;
-  handler(args: Record<string, unknown>, ctx: LocalCallContext): Promise<{ text: string; isError: boolean }>;
+  prepare?(args: Record<string, unknown>, ctx: LocalCallContext): Promise<LocalToolResult | { plan: LocalCallPlan } | undefined>;
+  handler(args: Record<string, unknown>, ctx: LocalCallContext): Promise<LocalToolResult>;
   /**
    * Optional: told once when the call ends without reaching `prepare`'s refusal or the handler
    * (see LocalNotRunReason). Not told when `prepare` itself ended the call. Must not throw (a
@@ -205,6 +227,24 @@ export const GATEWAY_MESSAGES = {
  * message can never look like HA's "not found".
  */
 const remoteNotFound = new WeakSet<GatewayToolResult>();
+
+/**
+ * The user text of a local tool's result (`LocalToolResult.user`), kept beside the result object
+ * rather than on it, so no provider adapter can pass it to the model by spreading the result.
+ */
+const userTexts = new WeakMap<GatewayToolResult, LocalUserText>();
+
+/** The user text a local tool gave with this result (tier 0, T36); undefined for every other result. */
+export function userTextOf(r: GatewayToolResult): LocalUserText | undefined {
+  return userTexts.get(r);
+}
+
+/** A local tool's result as a gateway result, its user text (if any) kept in `userTexts`. */
+function localResult(r: LocalToolResult): GatewayToolResult {
+  const out = text(r.text, r.isError);
+  if (r.user) userTexts.set(out, { text: r.user.text, status: r.user.status });
+  return out;
+}
 
 export const DEFAULT_LIST_TTL_MS = 60_000;
 export const DEFAULT_WARM_RETRY_MS = 30_000;
@@ -558,7 +598,7 @@ export class McpGateway {
     tool: string,
     args: Record<string, unknown>,
     turnGate: GatewayGate,
-    ctx: { signal: AbortSignal; toolUseID?: string; timeoutMs?: number },
+    ctx: { signal: AbortSignal; toolUseID?: string; timeoutMs?: number; expectRowId?: string },
   ): Promise<GatewayToolResult> {
     if (!switchRetryArgs(tool, args ?? {})) return this.callOnce(service, tool, args, turnGate, ctx);
     // Both passes belong to the turn running now: bound once, so a late "not found" never lets the
@@ -579,6 +619,7 @@ export class McpGateway {
           signal: ctx.signal,
           toolUseID,
           ...(deadline !== undefined ? { timeoutMs: retry ? Math.max(0, deadline - this.now()) : (ctx.timeoutMs as number) } : {}),
+          ...(ctx.expectRowId !== undefined ? { expectRowId: ctx.expectRowId } : {}),
         }),
       (r) => remoteNotFound.has(r),
       () => this.o.log?.("info", `[shadow-core] gateway: ${service}/${tool} domain light not found; retrying once with domain ${RETRY_DOMAIN}`),
@@ -592,7 +633,7 @@ export class McpGateway {
     tool: string,
     args: Record<string, unknown>,
     turnGate: GatewayGate,
-    ctx: { signal: AbortSignal; toolUseID?: string; timeoutMs?: number },
+    ctx: { signal: AbortSignal; toolUseID?: string; timeoutMs?: number; expectRowId?: string },
   ): Promise<GatewayToolResult> {
     // The caller's (SDK's) time limit for this call, counted from now. A call
     // that cannot finish forwarding before it is not forwarded (see step 2).
@@ -633,7 +674,13 @@ export class McpGateway {
       if (!bound.isCurrent()) return text(GATEWAY_MESSAGES.noTurn, true);
     }
     // Local tools: who called (docs/11 D9) and, from here on, a report of every way the call can end unrun.
-    const lctx: LocalCallContext = { origin: bound.origin ?? {}, toolUseID, signal, isCurrent: () => bound.isCurrent() };
+    const lctx: LocalCallContext = {
+      origin: bound.origin ?? {},
+      toolUseID,
+      signal,
+      isCurrent: () => bound.isCurrent(),
+      ...(ctx.expectRowId !== undefined ? { expectRowId: ctx.expectRowId } : {}),
+    };
     const notRun = (reason: LocalNotRunReason): void => {
       if (!local?.notRun) return;
       try {
@@ -658,7 +705,7 @@ export class McpGateway {
         this.o.log?.("warn", `[shadow-core] gateway: prepare failed for ${service}/${tool}: ${(err as Error)?.name ?? "error"}`);
         return text(GATEWAY_MESSAGES.failed(tool), true);
       }
-      if (early && "text" in early) return text(early.text, early.isError);
+      if (early && "text" in early) return localResult(early);
       plan = early?.plan;
       if (plan?.data !== undefined) lctx.prepared = plan.data;
       if (signal.aborted) {
@@ -757,7 +804,7 @@ export class McpGateway {
       try {
         // `signal` is the call's own or, for an interruptible call, combined with the interruption.
         const r = await local.handler(parsed.data as Record<string, unknown>, { ...lctx, signal });
-        return text(r.text, r.isError);
+        return localResult(r);
       } catch {
         return text(GATEWAY_MESSAGES.failed(tool), true);
       }
