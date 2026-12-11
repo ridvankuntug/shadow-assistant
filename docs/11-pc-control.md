@@ -702,6 +702,7 @@ to a model (as `declined` today).
 | `pc-media` | "müziği durdur / duraklat", "devam ettir", "sonraki şarkı", "önceki parça" | `pc_media` |
 | `pc-lock` | "ekranı kilitle", "bilgisayarı kilitle" | `pc_lock` |
 | `pc-power` | "bilgisayarı uyut / kapat / yeniden başlat" | `pc_sleep` / `pc_shutdown` / `pc_restart` (confirm as always) |
+| `pc-wake` | "bilgisayarı / PC'yi aç", "bilgisayarı açar mısın" | `pc_wake` (service `shadow-wake`, T36.1) |
 | `pc-open` | "‹hedef› aç / başlat / çalıştır" | `pc_open_app` / `pc_play_game` / `pc_open_site` |
 
 - `‹hedef›` is a new slot: it matches only a target that **already has a row**
@@ -719,6 +720,14 @@ to a model (as `declined` today).
   (`pc_volume`, `pc_media` are not run by the PC yet); `pc-open` claims app and
   site rows, and game rows since T33 (`pc_play_game`, a game row first when
   several rows fit). See the progress log.
+- **As built (T36.1, 2026-12-11):** `pc-wake` ("bilgisayarı aç") comes before
+  `pc-open` and HA `device-on` / `device-off`, so it is never taken as a plug
+  or an app of that name. It runs `pc_wake` of `shadow-wake` (not `shadow-pc`:
+  it must work while the PC is off) through the same session gate, with no
+  permission row (code-fixed `write`; read-only mode refuses it). With the PC
+  on it answers "Bilgisayar zaten açık." without sending a packet; after a
+  `sent` it waits for the agent channel like the tool (T68.3, docs/13 §2.2).
+  Without `/agent` configured it falls back to the model.
 
 **Learning (later, T17.11):** `LEARNABLE_TOOLS` may gain `pc_open_app`,
 `pc_play_game`, `pc_volume`, `pc_media` only; power, close and force-close are

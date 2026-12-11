@@ -22,6 +22,12 @@ shell) uses. TypeScript types for all frames live in a single module:
   `"pc":<unseen>`: the PC permission rows not yet seen on the İzinler page (see *PC
   permissions*; added in protocol 1 without a version bump, T17.2; 0 while the list is
   unavailable). Numbers and a flag only, no titles. Remote callers get the body without `inbox`.
+  The PC tray, which is not on the Pi Core's loopback, gets the same version, service lines and
+  `inbox` counts (with `pc`) as the `core_status` frame on the agent channel `/agent` instead
+  (T67, [docs/13 §1.8](13-pi-core-and-agents.md#18-core-status-for-the-tray-core---service)):
+  sent after `agent_welcome` and whenever a value other than `checkedAt` changes; the PC
+  service forwards it to the tray over its pipe, marked `stale` while the channel is down
+  (docs/13 §3.2). Not a `/ws` frame; clients never see it.
 - Device state: `POST http://<core-host>:<CORE_PORT>/device/state` (bearer token; see *Device state*).
 - Every frame is a JSON **text** frame with a `type` field. Binary frames are rejected.
 - `id` is a client-generated turn id (string, 1–128 chars). The Core echoes it on

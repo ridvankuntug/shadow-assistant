@@ -283,8 +283,13 @@ a model instruction.
   errors, denials, transport failures. One retry at most.
 - The retry is a new call through the full permission gate with the switch
   arguments; the light call's decision does not carry over. A switch without
-  plug evidence always asks (docs/14 Decision 14), so the user may see a
-  second card after approving a first one for the light. Tier 0 sends the
+  plug evidence always asks (docs/14 Decision 14). One exception (T70.1, user
+  decision 2026-12-11): when the user approved the light call **on a card**,
+  the retry of exactly that call (same intent, so the same on/off direction;
+  same arguments except `domain`) asks no second card, once. Cancel, `deny`,
+  read-only and every other refusal of the gate still apply first; a light
+  call the gate let through without a card carries nothing, so its retry may
+  still ask. This holds on both tier 0 and the model path. Tier 0 sends the
   retry without a provenance hint: it resolved a light, not that switch, so
   the write gate checks the switch in full. On the model path both passes use
   the same tool use id and the turn bound at the start of the call (a turn

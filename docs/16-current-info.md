@@ -1,6 +1,7 @@
 # 16 - Current information: weather and web search
 
-Status: design (T43.1 in the vault plan). T43.2 (weather) is ready to implement;
+Status: design (T43.1 in the vault plan). T43.2 (weather) is built (code and tests,
+2026-12-11); its live check with the user (W5) is open;
 T43.3 (web search) waits for the user (see *Kullanıcı kararı gerekebilir*).
 Builds on the router and tier 0 ([`04-router.md`](04-router.md)), the Core MCP
 gateway and built-in services (`core/src/mcp-gateway.ts`, the `shadow-device` and
@@ -183,6 +184,10 @@ Examples (exact wording is the implementer's, this is the shape):
   in `router.yaml`, so "dışarısı kaç derece" is not caught by
   `temperature-place` (`<ad> kaç derece`). "Sıcaklık kaç" stays the home sensor.
   On a tool error tier 0 follows `direct.on_tool_error` (fallback to the model).
+  As built (T43.2): `weather-rain` is two rules, `weather-rain-today` (also
+  "yağmur yağacak mı") and `weather-rain-tomorrow`; "bugünkü / yarınki hava
+  durumu" and "bugün / yarın yağmur yağar mı" match too (`router.yaml`,
+  docs/04). Without `HA_WEATHER_ENTITY` the rules fall back to the model.
 - Tier 0 never runs a web search (T43.3).
 
 ### D7. System prompt (T43.2)
