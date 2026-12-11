@@ -26,6 +26,10 @@ internal sealed class ManualTime : TimeProvider
 {
     private DateTimeOffset _now = new(2026, 12, 5, 12, 0, 0, TimeSpan.Zero);
     public override DateTimeOffset GetUtcNow() => _now;
+
+    // Elapsed time (GetElapsedTime) follows Advance too.
+    public override long GetTimestamp() => _now.UtcTicks;
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
     public void Advance(TimeSpan by) => _now += by;
 }
 

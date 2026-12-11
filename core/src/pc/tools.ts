@@ -4,8 +4,8 @@
  *
  * Only the actions the PC side runs today get a tool: the three power actions
  * (run by the Windows service, also without a signed-in user), `pc_lock`
- * (run by the tray; without one the service answers itself) and the site /
- * search tools of `sites.ts` (T32; run by the tray). Every other docs/11 D2
+ * (run by the tray; without one the service answers itself), the app tools of
+ * `apps.ts` (T31) and the site / search tools of `sites.ts` (T32); both run by the tray. Every other docs/11 D2
  * action is answered `unsupported` by the tray until its Group F task, so it has
  * no tool here: the model cannot offer what the PC cannot do.
  *
@@ -15,6 +15,7 @@
  * | `pc_sleep`    | confirm (Q1: asks every time)   | `sleep · system:sleep`      |
  * | `pc_shutdown` | confirm                         | `shutdown · system:shutdown`|
  * | `pc_restart`  | confirm                         | `restart · system:restart`  |
+ * | `pc_open_app`, `pc_close_app` | write; `pc_force_close_app` confirm (asks every time) | `apps.ts` (T31) |
  * | `pc_open_site`, `pc_web_search`, `pc_youtube`, `pc_watch` | write | `sites.ts` (T32, T35) |
  *
  * One call (docs/11 D4, adapted to v0.2: the agent channel instead of `/pc`; T30):
@@ -65,12 +66,15 @@ import type { PcSnapshot } from "../pc-state.js";
 import type { ServiceDef } from "../services.js";
 import type { PcActionConfirm, PcActionDecision, PcActionSink } from "./action-log.js";
 import type { PcAction, PcPermissionView, PcTargetRef } from "./permissions.js";
+import { appToolSpecs, NO_APP_INVENTORY, PcAppInventory, type AppInventorySource } from "./apps.js";
 import { siteToolSpecs, type SiteResolveOptions } from "./sites.js";
 import { PC_LOCK_TOOL, PC_POWER_TOOLS, PC_SERVICE, PC_TOOL_MESSAGES } from "./tool-availability.js";
 
 /** What the tools need of the agent channel (`AgentChannel.request`). */
 export interface PcCommandChannel {
   request(req: PcRequest): Promise<PcResponse>;
+  /** The connected agent (`AgentChannel.agent`); its `connectedAt` tells one connection from the next (T31 app list). */
+  agent?(): { connectedAt: number } | null;
 }
 
 export interface PcToolsOptions {
@@ -92,6 +96,8 @@ export interface PcToolsOptions {
   log?: (level: "info" | "warn", msg: string) => void;
   /** The DNS lookup of the site tool (tests); absent = the system resolver. */
   sites?: SiteResolveOptions;
+  /** The app list (tests); absent = the tray's AppsFolder list over `channel` (`PcAppInventory`, T31). */
+  apps?: AppInventorySource;
 }
 
 /**
@@ -118,7 +124,12 @@ export type PcResolution =
       /** The confirmation text naming the target, if the call asks (Turkish). */
       summary?: string;
     }
-  | { ok: false; decision: Extract<PcActionDecision, "not_found" | "unavailable">; text: string };
+  | {
+      ok: false;
+      /** `ambiguous`: several targets fit (T31, the model asks back); `not_allowed`: a target that is never allowed (D2 deny list). */
+      decision: Extract<PcActionDecision, "not_found" | "unavailable" | "ambiguous" | "not_allowed">;
+      text: string;
+    };
 
 export interface PcToolSpec {
   name: string;
@@ -129,6 +140,8 @@ export interface PcToolSpec {
   description: string;
   /** User-facing text of a `done` answer. */
   done: string;
+  /** Texts for PC answer codes that mean something specific for this tool (e.g. `not_found` = "not running"). */
+  codes?: Partial<Record<Exclude<PcResponseCode, "done" | "already_locked">, string>>;
   annotations: Record<string, unknown>;
   /** Arguments (zod); none when absent. */
   shape?: z.ZodRawShape;
@@ -196,9 +209,12 @@ const SYSTEM_TOOL_SPECS: readonly PcToolSpec[] = [
   },
 ];
 
-/** Every `shadow-pc` tool; `sites` injects the site tool's DNS lookup (tests). */
-export function pcToolSpecs(sites?: SiteResolveOptions): PcToolSpec[] {
-  return [...SYSTEM_TOOL_SPECS, ...siteToolSpecs(sites)];
+/**
+ * Every `shadow-pc` tool. `sites` injects the site tool's DNS lookup (tests); `apps` is where the
+ * app tools get the PC's app list (absent: none, for the static catalogue of names and levels).
+ */
+export function pcToolSpecs(o: { sites?: SiteResolveOptions; apps?: AppInventorySource } = {}): PcToolSpec[] {
+  return [...SYSTEM_TOOL_SPECS, ...appToolSpecs(o.apps ?? NO_APP_INVENTORY), ...siteToolSpecs(o.sites)];
 }
 
 export const PC_TOOL_SPECS: readonly PcToolSpec[] = pcToolSpecs();
@@ -272,11 +288,28 @@ export function pcResponseText(spec: PcToolSpec, r: PcResponse): { text: string;
   if (r.code === "already_locked" && r.ok && spec.name === PC_LOCK_TOOL) return { text: PC_TOOLS_TEXT.alreadyLocked, isError: false };
   // An inconsistent answer (ok:false with done, or already_locked for a power action) is not a success.
   if (r.code === "done" || r.code === "already_locked") return { text: PC_TOOLS_TEXT.codes.failed, isError: true };
-  return { text: PC_TOOLS_TEXT.codes[r.code], isError: true };
+  return { text: spec.codes?.[r.code] ?? PC_TOOLS_TEXT.codes[r.code], isError: true };
+}
+
+/** The app list of the connected PC (T31): fetched over the channel, one list per `full` period of the PC state. */
+function appInventory(o: PcToolsOptions): AppInventorySource {
+  return (
+    o.apps ??
+    new PcAppInventory({
+      channel: o.channel,
+      // A new agent connection replaces the old one without leaving `full` (same `since`): its connect time tells them apart.
+      generation: () => {
+        const s = o.state?.();
+        if (s?.state !== "full") return undefined;
+        return `${o.channel()?.agent?.()?.connectedAt ?? "?"}|${s.since}`;
+      },
+      ...(o.log ? { log: o.log } : {}),
+    })
+  );
 }
 
 /** The `shadow-pc` tools of the table above. */
-export function pcTools(o: PcToolsOptions, specs: readonly PcToolSpec[] = o.sites ? pcToolSpecs(o.sites) : PC_TOOL_SPECS): LocalTool[] {
+export function pcTools(o: PcToolsOptions, specs: readonly PcToolSpec[] = pcToolSpecs({ ...(o.sites ? { sites: o.sites } : {}), apps: appInventory(o) })): LocalTool[] {
   const log = (level: "info" | "warn", msg: string) => o.log?.(level, `[shadow-core] pc tool ${msg}`);
   const desktop = () => o.state?.().pc ?? null;
   // New rows per turn (MAX_NEW_PC_ROWS_PER_TURN), shared by every tool of this service.

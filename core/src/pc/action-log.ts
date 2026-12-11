@@ -20,9 +20,10 @@ import { assertDataWrite } from "../dev-writes.js";
 export const PC_ACTIONS_DIR = join("pc", "actions");
 export const PC_ACTION_RETENTION_DAYS = 90;
 
-/** docs/11 D9 decisions (`ambiguous` comes with app resolution, T31). */
+/** docs/11 D9 decisions (`ambiguous`: app resolution found several, T31). */
 export type PcActionDecision =
   | "done"
+  | "ambiguous"
   | "failed"
   | "not_found"
   | "not_allowed"

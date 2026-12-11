@@ -1,0 +1,453 @@
+/**
+ * Apps on the PC (docs/11 D5 "Apps", D2; vault plan T31, old T17.5).
+ *
+ * Three `shadow-pc` tools, each a `PcToolSpec` of the shared flow (`tools.ts`, T30):
+ *
+ * | Tool                 | Level   | Row (docs/11 D3)                  | Opens a window (D8) |
+ * |----------------------|---------|-----------------------------------|---------------------|
+ * | `pc_open_app`        | write   | `open_app · app:<id>`             | yes                 |
+ * | `pc_close_app`       | write   | `close_app · app:<id>`            | no                  |
+ * | `pc_force_close_app` | confirm | `force_close_app · app:<id>`      | no                  |
+ *
+ * `<id>` is the AppsFolder parsing name (an AUMID, or the known-folder path of a Win32
+ * exe), lower-cased by the permission list. Closing and force-closing are separate rows,
+ * and force-closing asks every time (decision 5).
+ *
+ * **Inventory** (`PcAppInventory`): the tray enumerates the shell's AppsFolder
+ * (`pc_request` `op:"apps"`, docs/11 D1) and answers `data: {apps: [{id, name, kind, exe?}]}`;
+ * `exe` is the target's **file name only** (the full path stays on the PC, the tray
+ * closes by it). Fetched on first use, kept 10 minutes per PC connection (a new agent
+ * connection or a new `full` period of the PC state starts a new list), fetched once more when a name is not found
+ * (an app installed minutes ago), at most every 30 s. Entries the tray should already
+ * have dropped (shells, script hosts, installers, docs/11 D2 "Never targets") are
+ * dropped here too (defence in depth).
+ *
+ * **Matching** (`matchApp`, docs/11 D5): the spoken name and every entry name are
+ * normalized like router text (`cleanTurkish` + `fold`: Turkish lower case, apostrophe
+ * suffix dropped, letters folded); the spoken last word is also tried without a case
+ * suffix (`stemCandidates`: "steami", "discordu"), and a trailing "uygulaması" /
+ * "programı" is dropped. Then:
+ *   1. exact name (also with spaces removed: "battlenet" = "Battle.net") → that entry;
+ *   2. the spoken words are the leading words of exactly one name ("epic" → "Epic Games
+ *      Launcher") → that entry;
+ *   3. otherwise every entry whose words contain every spoken word → **ambiguous** (at most
+ *      five names back; the model asks), none → **not found** ("bulamadım", no row).
+ * Ties are always ambiguous, a single rule-3 hit too (the model asks "X'i mi?"). No
+ * edit-distance guessing: a near miss is "bulamadım", never a different program.
+ *
+ * Not done here (later tasks): games and launchers first (T33, D5 "Game launchers and
+ * games … are matched first"), `pc_find`, tier 0 (T36). The row aliases are not matched:
+ * an alias is only ever a spoken name that already resolved to its entry by rules 1–2,
+ * so matching it again finds nothing new.
+ */
+import { z } from "zod";
+import { cleanTurkish, fold, stemCandidates } from "../turkish.js";
+import type { PcAction } from "./permissions.js";
+import type { PcCommandChannel, PcResolution, PcToolSpec } from "./tools.js";
+
+// ------------------------------------------------------------------ inventory entries
+
+/** One AppsFolder entry as the tray reports it (docs/11 D1 `op:"apps"`). */
+export interface PcApp {
+  /** The AppsFolder parsing name (`shell:AppsFolder\<id>` opens it); what the Core sends back as `target`. */
+  id: string;
+  /** Display name (the Start menu's). */
+  name: string;
+  kind: "win32" | "store";
+  /** Win32 only: the target exe's file name (no folder); needed to close it. */
+  exe?: string;
+}
+
+/** The tray's `pc_request.target` limit (PcRequestRules.MaxTargetChars): a longer id could never be sent. */
+export const MAX_APP_ID_CHARS = 256;
+export const MAX_APP_NAME_CHARS = 128;
+const MAX_EXE_CHARS = 260;
+/** More entries are dropped (a real Start menu has a few hundred). */
+export const MAX_APPS = 2000;
+
+/** Control, zero-width, bidi and other format characters (escapes, so the source stays plain ASCII). */
+const CONTROL_CHARS = "\\u0000-\\u001f\\u007f-\\u009f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\ufeff";
+const CONTROL_ALL = new RegExp(`[${CONTROL_CHARS}]`, "gu");
+const CONTROL_ANY = new RegExp(`[${CONTROL_CHARS}]`, "u");
+
+/**
+ * The `data` of an `apps` answer: `{apps: [...]}`. Undefined when the shape is wrong
+ * (the whole answer is unusable); single bad entries are skipped. Ids are compared
+ * case-insensitively (AppsFolder parsing names), the first of a duplicate is kept.
+ */
+export function parseAppInventory(data: unknown): PcApp[] | undefined {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
+  const list = (data as { apps?: unknown }).apps;
+  if (!Array.isArray(list)) return undefined;
+  const out: PcApp[] = [];
+  const seen = new Set<string>();
+  for (const raw of list) {
+    if (out.length >= MAX_APPS) break;
+    if (typeof raw !== "object" || raw === null) continue;
+    const v = raw as Record<string, unknown>;
+    if (typeof v.id !== "string" || typeof v.name !== "string") continue;
+    const id = v.id.trim();
+    const name = v.name.replace(CONTROL_ALL, " ").replace(/\s+/g, " ").trim();
+    if (id === "" || id.length > MAX_APP_ID_CHARS || CONTROL_ANY.test(id)) continue;
+    if (name === "" || name.length > MAX_APP_NAME_CHARS) continue;
+    if (v.kind !== "win32" && v.kind !== "store") continue;
+    let exe: string | undefined;
+    if (v.exe !== undefined && v.exe !== null) {
+      if (typeof v.exe !== "string" || v.exe === "" || v.exe.length > MAX_EXE_CHARS || /[\\/:]/.test(v.exe)) continue;
+      exe = v.exe;
+    }
+    const key = id.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ id, name, kind: v.kind, ...(exe !== undefined ? { exe } : {}) });
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ deny list (docs/11 D2 "Never targets")
+
+/** Exe base names (lower case, without `.exe`) that are never opened or closed. */
+const DENIED_EXES: ReadonlySet<string> = new Set([
+  "cmd",
+  "powershell",
+  "powershell_ise",
+  "pwsh",
+  "wt",
+  "windowsterminal",
+  "wsl",
+  "wslhost",
+  "bash",
+  "wscript",
+  "cscript",
+  "mshta",
+  "regedit",
+  "regedt32",
+  "mmc",
+  "control",
+  "rundll32",
+  // Shadow's own processes.
+  "node",
+  "shadowtray",
+  "shadowagent",
+]);
+/** Closing these would take the desktop (or Shadow) down; opening them is fine. */
+const DENIED_CLOSE_EXES: ReadonlySet<string> = new Set(["explorer"]);
+/** Script and console targets (docs/11 D2: dropped from the inventory). */
+const DENIED_EXTENSIONS = [".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".msc", ".hta"];
+/** Folded substrings of a name, id or exe: installers, uninstallers and shells. */
+const DENIED_SUBSTRINGS = [
+  "uninstall",
+  "kaldir",
+  "setup",
+  "install",
+  "powershell",
+  "windowsterminal",
+  "windows terminal",
+  "komut istemi",
+  "command prompt",
+  "windowssubsystemforlinux",
+  "kayit defteri",
+  "registry editor",
+  "denetim masasi",
+  "control panel",
+  "controlpanel",
+  "rundialog",
+];
+/** Folded whole words of a name: shells and Linux consoles ("Git Bash", "Ubuntu", "WSL"). */
+const DENIED_WORDS: ReadonlySet<string> = new Set(["cmd", "bash", "wsl", "terminal", "ubuntu", "debian", "kali", "opensuse"]);
+
+const nameKey = (s: string) => fold(cleanTurkish(s));
+
+function exeBase(exe: string): string {
+  const lower = exe.toLowerCase();
+  return lower.endsWith(".exe") ? lower.slice(0, -4) : lower;
+}
+
+/**
+ * Whether `app` may never be a target (docs/11 D2): shells, script hosts, consoles,
+ * installers, Shadow itself; for `close` also explorer. The tray applies the same list.
+ */
+export function isDeniedApp(app: PcApp, purpose: "open" | "close" = "open"): boolean {
+  const id = app.id.toLowerCase();
+  const name = nameKey(app.name);
+  const exe = app.exe?.toLowerCase();
+  const pathish = [id, ...(exe ? [exe] : [])];
+  if (pathish.some((p) => DENIED_EXTENSIONS.some((ext) => p.endsWith(ext)))) return true;
+  if (exe && (DENIED_EXES.has(exeBase(exe)) || (purpose === "close" && DENIED_CLOSE_EXES.has(exeBase(exe))))) return true;
+  // A Win32 id is a path; its last part is the exe.
+  const idExe = id.split(/[\\/]/).pop() ?? "";
+  if (idExe.endsWith(".exe") && (DENIED_EXES.has(exeBase(idExe)) || (purpose === "close" && DENIED_CLOSE_EXES.has(exeBase(idExe))))) return true;
+  const texts = [name, fold(id), ...(exe ? [fold(exe)] : [])];
+  if (texts.some((t) => DENIED_SUBSTRINGS.some((s) => t.includes(s)))) return true;
+  return name.split(" ").some((w) => DENIED_WORDS.has(w));
+}
+
+// ------------------------------------------------------------------ matching
+
+export type AppMatch = { kind: "found"; app: PcApp } | { kind: "ambiguous"; names: string[] } | { kind: "none" };
+
+/** At most this many names go back to the model for an ambiguous name (docs/11 D5). */
+export const MAX_AMBIGUOUS_NAMES = 5;
+
+/** A trailing word that only says "app" ("Spotify uygulamasını", "Paint programı"). */
+const APP_WORD_RE = /^(uygulama|program)/;
+
+/** The spoken name as word lists to try, the given form first (empty when nothing is left). */
+export function spokenAppForms(spoken: string): string[][] {
+  let words = nameKey(spoken).split(" ").filter(Boolean);
+  if (words.length > 1 && APP_WORD_RE.test(words[words.length - 1] as string)) words = words.slice(0, -1);
+  if (words.length === 0) return [];
+  // stemCandidates works on display text; folding after it keeps "mutfağı" → "mutfak" working,
+  // and every candidate is only ever compared against real names.
+  const display = cleanTurkish(spoken).split(" ").filter(Boolean).slice(0, words.length).join(" ");
+  const forms = [words.join(" "), ...stemCandidates(display).map(fold)];
+  return [...new Set(forms)].map((f) => f.split(" ").filter(Boolean)).filter((w) => w.length > 0);
+}
+
+interface Keyed {
+  app: PcApp;
+  words: string[];
+  compact: string;
+}
+
+function distinctNames(apps: readonly PcApp[]): string[] {
+  return [...new Set(apps.map((a) => a.name))];
+}
+
+function decide(hits: readonly PcApp[]): AppMatch {
+  return hits.length === 1 ? { kind: "found", app: hits[0] as PcApp } : { kind: "ambiguous", names: distinctNames(hits).slice(0, MAX_AMBIGUOUS_NAMES) };
+}
+
+/** docs/11 D5 "Matching" (rules 1–3 above) against `apps` (already without denied entries). */
+export function matchApp(spoken: string, apps: readonly PcApp[]): AppMatch {
+  const forms = spokenAppForms(spoken);
+  if (forms.length === 0) return { kind: "none" };
+  const keyed: Keyed[] = [];
+  for (const app of apps) {
+    const words = nameKey(app.name).split(" ").filter(Boolean);
+    if (words.length > 0) keyed.push({ app, words, compact: words.join("") });
+  }
+  // 1. Exact name (or the same letters without spaces), the first form that matches anything.
+  for (const f of forms) {
+    const text = f.join(" ");
+    const compact = f.join("");
+    const hits = keyed.filter((k) => k.words.join(" ") === text || k.compact === compact).map((k) => k.app);
+    if (hits.length > 0) return decide(hits);
+  }
+  // 2. The spoken words are the leading words of a name.
+  for (const f of forms) {
+    const hits = keyed.filter((k) => k.words.length > f.length && f.every((w, i) => k.words[i] === w)).map((k) => k.app);
+    if (hits.length > 0) return decide(hits);
+  }
+  // 3. Names containing every spoken word: always asked back.
+  const hits: PcApp[] = [];
+  for (const k of keyed) {
+    if (forms.some((f) => f.every((w) => k.words.includes(w)))) hits.push(k.app);
+  }
+  if (hits.length === 0) return { kind: "none" };
+  return { kind: "ambiguous", names: distinctNames(hits).slice(0, MAX_AMBIGUOUS_NAMES) };
+}
+
+// ------------------------------------------------------------------ inventory cache
+
+export type AppInventoryResult = { ok: true; apps: readonly PcApp[] } | { ok: false; reason: "unsupported" | "failed" };
+
+/** Where app resolution gets the list from (the real one: `PcAppInventory`; tests pass a fake). */
+export interface AppInventorySource {
+  /** `refresh`: fetch again unless the list is very fresh (a name was not found). */
+  list(opts?: { refresh?: boolean }): Promise<AppInventoryResult>;
+}
+
+/** docs/11 D1: the list is asked at most every 10 minutes … */
+export const APP_INVENTORY_TTL_MS = 10 * 60_000;
+/** … or once more when a name is not found, but not more often than this. */
+export const APP_INVENTORY_MIN_REFRESH_MS = 30_000;
+
+export interface PcAppInventoryOptions {
+  channel: () => PcCommandChannel | undefined;
+  /**
+   * Which PC connection the list belongs to (the agent's connect time and the PC state's `since` while
+   * `full`); a change drops the list (docs/11 D1 "fetched when it connects and dropped when it
+   * disconnects"). Absent: one generation.
+   */
+  generation?: () => string | undefined;
+  now?: () => number;
+  log?: (level: "info" | "warn", msg: string) => void;
+}
+
+/** The AppsFolder list of the connected PC, cached (header). */
+export class PcAppInventory implements AppInventorySource {
+  private cache: { gen: string | undefined; at: number; apps: readonly PcApp[] } | undefined;
+  private inflight: { gen: string | undefined; promise: Promise<AppInventoryResult> } | undefined;
+
+  constructor(private readonly o: PcAppInventoryOptions) {}
+
+  async list(opts: { refresh?: boolean } = {}): Promise<AppInventoryResult> {
+    const now = (this.o.now ?? Date.now)();
+    const gen = this.o.generation?.();
+    const c = this.cache;
+    if (c && c.gen === gen) {
+      const age = now - c.at;
+      if (age < APP_INVENTORY_TTL_MS && !(opts.refresh && age >= APP_INVENTORY_MIN_REFRESH_MS)) return { ok: true, apps: c.apps };
+    }
+    // One request at a time per connection: parallel calls share it.
+    if (this.inflight && this.inflight.gen === gen) return this.inflight.promise;
+    const promise = this.fetch(gen, now).finally(() => {
+      if (this.inflight?.promise === promise) this.inflight = undefined;
+    });
+    this.inflight = { gen, promise };
+    return promise;
+  }
+
+  private async fetch(gen: string | undefined, startedAt: number): Promise<AppInventoryResult> {
+    const channel = this.o.channel();
+    if (!channel) return { ok: false, reason: "failed" };
+    const r = await channel.request({ op: "apps" });
+    if (r.code === "unsupported") {
+      this.o.log?.("info", "[shadow-core] pc apps: the tray does not list apps (unsupported)");
+      return { ok: false, reason: "unsupported" };
+    }
+    if (!r.ok || r.code !== "done") {
+      this.o.log?.("warn", `[shadow-core] pc apps: list not received (${r.code})`);
+      return { ok: false, reason: "failed" };
+    }
+    const apps = parseAppInventory(r.data);
+    if (!apps) {
+      this.o.log?.("warn", "[shadow-core] pc apps: the list has the wrong shape");
+      return { ok: false, reason: "failed" };
+    }
+    // Only kept while the same connection is still the current one.
+    if (this.o.generation?.() === gen) this.cache = { gen, at: startedAt, apps };
+    return { ok: true, apps };
+  }
+}
+
+/** A source for the static catalogue (`PC_TOOL_SPECS`: names and levels only); never lists anything. */
+export const NO_APP_INVENTORY: AppInventorySource = { list: async () => ({ ok: false, reason: "failed" }) };
+
+// ------------------------------------------------------------------ resolution
+
+const NO_OTHER = "do not use another tool or a Home Assistant device instead.";
+
+/** Texts for the model (Turkish part for the user). */
+export const APPS_TEXT = {
+  noName: "Hangi uygulama? Ask the user which app they mean.",
+  notFound: `Bu uygulamayı bilgisayarda bulamadım. Tell the user exactly this; do not guess another app and ${NO_OTHER}`,
+  ambiguous: (names: readonly string[]) =>
+    `Birden çok uygulama uyuyor: ${names.join(", ")}. Ask the user which one they mean (do not pick one yourself); ` +
+    "then call the tool again with that app's full name.",
+  denied: `Bu program Shadow'dan açılamaz ya da kapatılamaz (komut satırı, betik, kurulum ya da sistem aracı). Tell the user exactly this; ${NO_OTHER}`,
+  unsupported: `Bilgisayardaki Shadow sürümü uygulama açıp kapatmayı henüz desteklemiyor. Tell the user exactly this; ${NO_OTHER}`,
+  listFailed: `Bilgisayardaki uygulama listesi şu an alınamadı; uygulama açılamıyor. Tell the user exactly this; ${NO_OTHER}`,
+  notClosable: `Bu uygulamayı kapatamıyorum: yalnız masaüstü uygulamaları kapatılabiliyor. Tell the user exactly this; ${NO_OTHER}`,
+} as const;
+
+type AppAction = Extract<PcAction, "open_app" | "close_app" | "force_close_app">;
+
+const SUMMARY: Record<AppAction, (name: string) => string> = {
+  open_app: (n) => `${n} açılsın mı?`,
+  close_app: (n) => `${n} kapatılsın mı?`,
+  force_close_app: (n) => `${n} zorla kapatılsın mı? Kaydedilmemiş değişiklikler kaybolabilir.`,
+};
+
+/** The target of an app tool (docs/11 D4 "resolve target", D5 "Apps"). */
+export async function resolveApp(action: AppAction, spoken: string, source: AppInventorySource): Promise<PcResolution> {
+  if (spokenAppForms(spoken).length === 0) return { ok: false, decision: "not_found", text: APPS_TEXT.noName };
+  const purpose = action === "open_app" ? "open" : "close";
+  const unavailable = (reason: "unsupported" | "failed"): PcResolution => ({
+    ok: false,
+    decision: "unavailable",
+    text: reason === "unsupported" ? APPS_TEXT.unsupported : APPS_TEXT.listFailed,
+  });
+  // Matched among the allowed entries only, so a denied one is never picked nor offered as a choice;
+  // a name that only a denied entry matches gets the deny answer instead of "bulamadım".
+  const attempt = (apps: readonly PcApp[]): AppMatch | "denied" => {
+    const m = matchApp(spoken, apps.filter((a) => !isDeniedApp(a, purpose)));
+    if (m.kind !== "none") return m;
+    return matchApp(spoken, apps).kind === "none" ? m : "denied";
+  };
+  let inv = await source.list();
+  if (!inv.ok) return unavailable(inv.reason);
+  let m = attempt(inv.apps);
+  if (m !== "denied" && m.kind === "none") {
+    // docs/11 D5: an app installed minutes ago; one more (rate-limited) list before "bulamadım".
+    inv = await source.list({ refresh: true });
+    if (!inv.ok) return unavailable(inv.reason);
+    m = attempt(inv.apps);
+  }
+  if (m === "denied") return { ok: false, decision: "not_allowed", text: APPS_TEXT.denied };
+  if (m.kind === "none") return { ok: false, decision: "not_found", text: APPS_TEXT.notFound };
+  if (m.kind === "ambiguous") return { ok: false, decision: "ambiguous", text: APPS_TEXT.ambiguous(m.names) };
+  const app = m.app;
+  if (purpose === "close" && (app.kind !== "win32" || app.exe === undefined)) {
+    return { ok: false, decision: "unavailable", text: APPS_TEXT.notClosable };
+  }
+  const alias = spokenAppForms(spoken)[0]?.join(" ");
+  return {
+    ok: true,
+    ref: { action, kind: "app", id: app.id, label: app.name, ...(alias ? { alias } : {}) },
+    target: app.id,
+    summary: SUMMARY[action](app.name),
+  };
+}
+
+// ------------------------------------------------------------------ tool specs
+
+const NOT_HA_APPS = "Bilgisayardaki uygulamalar için yalnız bu aracı kullan; Home Assistant'taki 'Bilgisayar' adlı cihazı bunun için asla kullanma.";
+const APP_ARG = z.string().min(1).max(MAX_APP_NAME_CHARS).describe("Uygulamanın adı, kullanıcının söylediği gibi (ör. 'Steam', 'Discord', 'Hesap Makinesi').");
+const ASK_BACK =
+  "Birden çok uygulama uyarsa sistem adlarını verir: kullanıcıya hangisi olduğunu sor, kendin seçme. Bulunamazsa 'bulamadım' de, başka bir uygulama tahmin etme.";
+
+/** The three app tools of `shadow-pc` (table at the top). */
+export function appToolSpecs(source: AppInventorySource): PcToolSpec[] {
+  return [
+    {
+      name: "pc_open_app",
+      action: "open_app",
+      label: "Uygulama",
+      level: "write",
+      description:
+        "Kullanıcının Windows bilgisayarında yüklü bir uygulamayı açar (Başlat menüsündeki uygulamalar). 'Bilgisayarda Steam'i aç', " +
+        `'Discord'u başlat', 'hesap makinesini aç' için. Web siteleri için değil. ${ASK_BACK} Açıldıysa 'açtım' de. ${NOT_HA_APPS}`,
+      done: "Uygulamayı bilgisayarda açtım.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+      shape: { app: APP_ARG },
+      opensWindow: true,
+      codes: { not_found: "Uygulama bilgisayarda artık bulunamadı; açılmadı. Tell the user exactly this; do not use another tool instead." },
+      resolve: (args) => resolveApp("open_app", String(args.app ?? ""), source),
+    },
+    {
+      name: "pc_close_app",
+      action: "close_app",
+      label: "Uygulama",
+      level: "write",
+      description:
+        "Kullanıcının Windows bilgisayarında açık bir masaüstü uygulamasını kapatır (pencerelerine 'kapat' gönderir; uygulama " +
+        `kaydetmeyi sorabilir). 'Bilgisayarda Steam'i kapat', 'Discord'u kapat' için. ${ASK_BACK} Kapanmazsa kendiliğinden ` +
+        `zorla kapatmayı deneme; kullanıcı isterse o ayrı bir istektir. ${NOT_HA_APPS}`,
+      done: "Uygulamaya kapat komutu gönderildi.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+      shape: { app: APP_ARG },
+      codes: {
+        not_found: "Uygulama şu an açık değil; bir şey yapılmadı. Tell the user exactly this; do not use another tool instead.",
+        failed: "Uygulamanın kapatılabilecek bir penceresi yok ya da kapatılamadı. Tell the user exactly this; do not force-close it on your own.",
+      },
+      resolve: (args) => resolveApp("close_app", String(args.app ?? ""), source),
+    },
+    {
+      name: "pc_force_close_app",
+      action: "force_close_app",
+      label: "Uygulama",
+      level: "confirm",
+      description:
+        "Kullanıcının Windows bilgisayarında bir masaüstü uygulamasını zorla kapatır (işlemlerini sonlandırır; kaydedilmemiş " +
+        "işler kaybolur). Yalnız kullanıcı açıkça 'zorla kapat' / 'öldür' derse kullan. Sistem her seferinde kullanıcıdan onay alır. " +
+        `${ASK_BACK} ${NOT_HA_APPS}`,
+      done: "Uygulama zorla kapatıldı.",
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+      shape: { app: APP_ARG },
+      codes: { not_found: "Uygulama şu an açık değil; bir şey yapılmadı. Tell the user exactly this; do not use another tool instead." },
+      resolve: (args) => resolveApp("force_close_app", String(args.app ?? ""), source),
+    },
+  ];
+}

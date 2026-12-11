@@ -31,6 +31,7 @@ public static class PcResponseCodes
     public const string Rejected = "rejected";
     public const string AlreadyLocked = "already_locked";
     public const string Locked = "locked";
+    public const string NotFound = "not_found";
 }
 
 /// <summary>What the tray does with an action that passed the checks.</summary>
@@ -44,6 +45,18 @@ public enum PcRequestKind
 
     /// <summary><c>pc_web_search</c>, <c>pc_youtube</c>: a fixed search template (T32, <see cref="PcSites"/>).</summary>
     Search,
+
+    /// <summary><c>op:"apps"</c>: the AppsFolder inventory (T31, <see cref="PcAppRules"/>).</summary>
+    AppsList,
+
+    /// <summary><c>pc_open_app</c>: <c>shell:AppsFolder\&lt;id&gt;</c> through the shell (T31).</summary>
+    OpenApp,
+
+    /// <summary><c>pc_close_app</c>: <c>WM_CLOSE</c> to the app's windows (T31).</summary>
+    CloseApp,
+
+    /// <summary><c>pc_force_close_app</c>: ends the app's processes (T31).</summary>
+    ForceCloseApp,
 
     /// <summary>In the docs/11 catalogue, but its executor is a later task (Group F): answered <c>unsupported</c>.</summary>
     NotYetImplemented,
@@ -97,9 +110,9 @@ public static partial class PcRequestRules
     private static readonly IReadOnlyDictionary<string, ActionRule> Actions = new Dictionary<string, ActionRule>(StringComparer.Ordinal)
     {
         ["pc_lock"] = new(PcRequestKind.Lock, TargetRule.None, NoParams),
-        ["pc_open_app"] = Later(TargetRule.Required),
-        ["pc_close_app"] = Later(TargetRule.Required),
-        ["pc_force_close_app"] = Later(TargetRule.Required),
+        ["pc_open_app"] = new(PcRequestKind.OpenApp, TargetRule.Required, NoParams),
+        ["pc_close_app"] = new(PcRequestKind.CloseApp, TargetRule.Required, NoParams),
+        ["pc_force_close_app"] = new(PcRequestKind.ForceCloseApp, TargetRule.Required, NoParams),
         ["pc_open_site"] = new(PcRequestKind.OpenSite, TargetRule.Required, NoParams),
         ["pc_web_search"] = new(PcRequestKind.Search, TargetRule.Required, NoParams),
         ["pc_play_game"] = Later(TargetRule.Required),
@@ -153,6 +166,7 @@ public static partial class PcRequestRules
             if (r.Action is not null) return $"{r.Op} takes no action";
             if (!string.IsNullOrEmpty(r.Target)) return $"{r.Op} takes no target";
             if (parameters is not null) return $"{r.Op} takes no params";
+            kind = r.Op == "apps" ? PcRequestKind.AppsList : PcRequestKind.NotYetImplemented;
             return null;
         }
 
@@ -252,8 +266,25 @@ public sealed class PcRequestExecutor
 
     private sealed record Entry(Task<PipePcResponse> Answer, DateTimeOffset At);
 
+    /// <summary>The inventory used to check a <c>run</c>'s app id is re-read when older than this (docs/11 D1: 10 min).</summary>
+    public static readonly TimeSpan AppsFreshFor = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// The most an app <c>run</c> may spend reading the app list before it acts (T31 review): the service waits
+    /// <c>TrayHubOptions.TrayWait</c> = 9 s for the answer, then reports the command as timed out. A run that has used
+    /// more than this answers <c>failed</c> and opens / closes nothing, so an app never starts after the service gave
+    /// up on it; the 2 s left are for the open / close itself and the answer's way back.
+    /// </summary>
+    public static readonly TimeSpan AppRunBudget = TimeSpan.FromSeconds(7);
+
     private readonly IWorkstationLock _lock;
     private readonly IUrlOpener? _urls;
+    private readonly IAppCatalog? _apps;
+    private readonly IUrlOpener? _appLauncher;
+    private readonly IAppProcessControl? _processes;
+    private readonly object _appsGate = new();
+    private IReadOnlyList<PcAppEntry>? _inventory;
+    private DateTimeOffset _inventoryAt;
     private readonly IReadOnlyDictionary<string, SearchTemplate> _searchTemplates;
     private readonly Func<bool> _isLocked;
     private readonly Action<string> _log;
@@ -266,11 +297,18 @@ public sealed class PcRequestExecutor
     /// <param name="urls">Opens sites and search pages; null = those actions answer <c>unsupported</c>.</param>
     /// <param name="searchTemplates">The search template table; null = <see cref="PcSites.SearchTemplates"/>
     /// (tests pass one with a disabled service, since every real one is enabled).</param>
+    /// <param name="apps">The AppsFolder list (T31); null = <c>apps</c> and the app actions answer <c>unsupported</c>.</param>
+    /// <param name="appLauncher">Opens <c>shell:AppsFolder\&lt;id&gt;</c>; null = <c>pc_open_app</c> answers <c>unsupported</c>.</param>
+    /// <param name="processes">Closes / ends an app's processes; null = closing answers <c>unsupported</c>.</param>
     public PcRequestExecutor(IWorkstationLock workstationLock, Func<bool> isLocked, Action<string> log, TimeProvider? time = null, IUrlOpener? urls = null,
-        IReadOnlyDictionary<string, SearchTemplate>? searchTemplates = null)
+        IReadOnlyDictionary<string, SearchTemplate>? searchTemplates = null, IAppCatalog? apps = null, IUrlOpener? appLauncher = null,
+        IAppProcessControl? processes = null)
     {
         _lock = workstationLock ?? throw new ArgumentNullException(nameof(workstationLock));
         _urls = urls;
+        _apps = apps;
+        _appLauncher = appLauncher;
+        _processes = processes;
         _searchTemplates = searchTemplates ?? PcSites.SearchTemplates;
         _isLocked = isLocked ?? throw new ArgumentNullException(nameof(isLocked));
         _log = log ?? throw new ArgumentNullException(nameof(log));
@@ -363,6 +401,12 @@ public sealed class PcRequestExecutor
             case PcRequestKind.OpenSite:
             case PcRequestKind.Search:
                 return OpenPage(r, kind);
+            case PcRequestKind.AppsList:
+                return ListApps(r);
+            case PcRequestKind.OpenApp:
+            case PcRequestKind.CloseApp:
+            case PcRequestKind.ForceCloseApp:
+                return RunApp(r, kind);
             default:
                 _log($"pc_request {r.RequestId} {what}: not available in this tray release (unsupported)");
                 return Answer(r.RequestId, false, PcResponseCodes.Unsupported);
@@ -423,6 +467,116 @@ public sealed class PcRequestExecutor
         }
         _log($"warning: pc_request {r.RequestId} {what}: the page could not be opened");
         return Answer(r.RequestId, false, PcResponseCodes.Failed);
+    }
+
+    /// <summary><c>op:"apps"</c> (T31): a fresh AppsFolder list, without the entries that are never targets.</summary>
+    private PipePcResponse ListApps(PipePcRequest r)
+    {
+        if (_apps is null)
+        {
+            _log($"pc_request {r.RequestId} apps: no app list in this tray (unsupported)");
+            return Answer(r.RequestId, false, PcResponseCodes.Unsupported);
+        }
+        var list = Inventory(force: true);
+        // Names are not logged; the count is enough to see the list arrived.
+        _log($"pc_request {r.RequestId} apps: {list.Count} apps");
+        return new PipePcResponse(r.RequestId, true, PcResponseCodes.Done, PcAppRules.InventoryJson(list));
+    }
+
+    /// <summary>
+    /// The offerable inventory (<see cref="PcAppRules.Offerable"/>), re-read when <paramref name="force"/>d or older
+    /// than <see cref="AppsFreshFor"/>. Throws when the shell cannot list (the caller answers <c>failed</c>).
+    /// </summary>
+    private IReadOnlyList<PcAppEntry> Inventory(bool force)
+    {
+        lock (_appsGate)
+        {
+            var now = _time.GetUtcNow();
+            if (!force && _inventory is not null && now - _inventoryAt < AppsFreshFor) return _inventory;
+            _inventory = PcAppRules.Offerable(_apps!.Enumerate());
+            _inventoryAt = now;
+            return _inventory;
+        }
+    }
+
+    /// <summary>The entry with this id (AppsFolder ids compare case-insensitively): the cached list, then once more a fresh one.</summary>
+    private PcAppEntry? FindApp(string id)
+    {
+        static PcAppEntry? In(IReadOnlyList<PcAppEntry> list, string id) =>
+            list.FirstOrDefault(e => string.Equals(e.Id, id, StringComparison.OrdinalIgnoreCase));
+        return In(Inventory(force: false), id) ?? In(Inventory(force: true), id);
+    }
+
+    /// <summary>
+    /// <c>pc_open_app</c> / <c>pc_close_app</c> / <c>pc_force_close_app</c> (T31, docs/11 D1 "re-validates every run"):
+    /// the id must be in the current inventory (so never a denied entry, a script or a web link); opening is refused
+    /// while the session is locked (D8); closing needs a Win32 entry with a known exe, never explorer.
+    /// </summary>
+    private PipePcResponse RunApp(PipePcRequest r, PcRequestKind kind)
+    {
+        var what = r.Action!;
+        if (_apps is null || (kind == PcRequestKind.OpenApp ? _appLauncher is null : _processes is null))
+        {
+            _log($"pc_request {r.RequestId} {what}: not available in this tray (unsupported)");
+            return Answer(r.RequestId, false, PcResponseCodes.Unsupported);
+        }
+        if (kind == PcRequestKind.OpenApp && _isLocked())
+        {
+            _log($"pc_request {r.RequestId} {what}: refused, the session is locked");
+            return Answer(r.RequestId, false, PcResponseCodes.Locked);
+        }
+        var started = _time.GetTimestamp();
+        var listed = FindApp(r.Target!.Trim());
+        if (OutOfTime(r, what, started)) return Answer(r.RequestId, false, PcResponseCodes.Failed);
+        // The entry as the shell has it now (its shortcut may have changed since the list), checked like the list.
+        var app = listed is null ? null : _apps.Lookup(listed.Id);
+        if (app is null || PcAppRules.Offerable([app]).Count == 0)
+        {
+            _log($"pc_request {r.RequestId} {what}: the app is not in the list (not_found)");
+            return Answer(r.RequestId, false, PcResponseCodes.NotFound);
+        }
+        // Last check right before anything happens on the PC.
+        if (OutOfTime(r, what, started)) return Answer(r.RequestId, false, PcResponseCodes.Failed);
+        if (kind == PcRequestKind.OpenApp)
+        {
+            if (_appLauncher!.Open(@"shell:AppsFolder\" + app.Id))
+            {
+                _log($"pc_request {r.RequestId} {what}: done");
+                return Answer(r.RequestId, true, PcResponseCodes.Done);
+            }
+            if (_isLocked())
+            {
+                _log($"pc_request {r.RequestId} {what}: not opened, the session was locked meanwhile");
+                return Answer(r.RequestId, false, PcResponseCodes.Locked);
+            }
+            _log($"warning: pc_request {r.RequestId} {what}: the app could not be opened");
+            return Answer(r.RequestId, false, PcResponseCodes.Failed);
+        }
+        if (app.Store || app.ExePath is null || PcAppRules.IsDenied(app, close: true))
+        {
+            _log($"warning: pc_request {r.RequestId} {what}: this app cannot be closed from here (unsupported)");
+            return Answer(r.RequestId, false, PcResponseCodes.Unsupported);
+        }
+        var outcome = kind == PcRequestKind.CloseApp ? _processes!.Close(app.ExePath) : _processes!.Kill(app.ExePath);
+        _log($"pc_request {r.RequestId} {what}: {outcome}");
+        return outcome switch
+        {
+            AppCloseOutcome.Done => Answer(r.RequestId, true, PcResponseCodes.Done),
+            AppCloseOutcome.NotRunning => Answer(r.RequestId, false, PcResponseCodes.NotFound),
+            _ => Answer(r.RequestId, false, PcResponseCodes.Failed),
+        };
+    }
+
+    /// <summary>
+    /// Whether a <c>run</c> started at <paramref name="started"/> (<see cref="TimeProvider.GetTimestamp"/>) has used up
+    /// <see cref="AppRunBudget"/>; then it is logged and the caller answers <c>failed</c> without acting.
+    /// </summary>
+    private bool OutOfTime(PipePcRequest r, string what, long started)
+    {
+        var used = _time.GetElapsedTime(started);
+        if (used <= AppRunBudget) return false;
+        _log($"warning: pc_request {r.RequestId} {what}: reading the app list took {used.TotalSeconds:0.0} s; nothing run (failed)");
+        return true;
     }
 
     /// <summary>Drops answers older than <see cref="RememberFor"/>. Called under the gate.</summary>

@@ -169,11 +169,17 @@ public sealed class DesktopUrlOpener : IUrlOpener
     private readonly Func<bool> _isLocked;
     private readonly Action<string> _log;
     private readonly TimeSpan _uiWait;
+    private readonly bool _fallbackToTray;
 
     /// <param name="uiWait">Default <see cref="UiWait"/> (tests shorten it).</param>
-    public DesktopUrlOpener(SynchronizationContext ui, Func<bool> isLocked, Action<string> log, TimeSpan? uiWait = null)
+    /// <param name="fallbackToTray">
+    /// When the shell cannot open it, start it from the tray instead (sites, T32). False for apps (T31,
+    /// docs/11 "Failure modes": a program the tray starts would die with the tray's job, so it fails instead).
+    /// </param>
+    public DesktopUrlOpener(SynchronizationContext ui, Func<bool> isLocked, Action<string> log, TimeSpan? uiWait = null, bool fallbackToTray = true)
     {
         _uiWait = uiWait ?? UiWait;
+        _fallbackToTray = fallbackToTray;
         _ui = ui ?? throw new ArgumentNullException(nameof(ui));
         _isLocked = isLocked ?? throw new ArgumentNullException(nameof(isLocked));
         _log = log ?? throw new ArgumentNullException(nameof(log));
@@ -217,6 +223,11 @@ public sealed class DesktopUrlOpener : IUrlOpener
         catch (Exception e)
         {
             // The URL is not logged (it may carry a search text).
+            if (!_fallbackToTray)
+            {
+                _log("warning: could not open through the shell (" + e.GetType().Name + "); not started from the tray");
+                return false;
+            }
             _log("warning: could not open a page through the shell (" + e.GetType().Name + "); starting the browser from the tray instead");
         }
         try

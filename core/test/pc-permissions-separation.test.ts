@@ -56,7 +56,7 @@ const rel = (p: string) => relative(SRC, p).replace(/\\/g, "/");
 
 // ------------------------------------------------------------------ 1. source pins
 
-test("only session.ts and index.ts import the PC permission store (pc/tools.ts its types, pc/sites.ts canonicalHost); no turn, router, gateway, tier-0 or learning module does", () => {
+test("only session.ts and index.ts import the PC permission store (pc/tools.ts and pc/apps.ts its types, pc/sites.ts canonicalHost); no turn, router, gateway, tier-0 or learning module does", () => {
   const importsStore = (f: string) => {
     const text = readText(f);
     // From outside pc/: ".../pc/permissions.js"; from inside pc/: "./permissions.js" (core/src/permissions.ts is the gate, another file).
@@ -67,7 +67,11 @@ test("only session.ts and index.ts import the PC permission store (pc/tools.ts i
     .filter(importsStore)
     .map(rel)
     .sort();
-  assert.deepEqual(importers, ["index.ts", "pc/sites.ts", "pc/tools.ts", "session.ts"]);
+  assert.deepEqual(importers, ["index.ts", "pc/apps.ts", "pc/sites.ts", "pc/tools.ts", "session.ts"]);
+  // The app tools (T31) name the action type only.
+  const apps = readText(join(SRC, "pc", "apps.ts"));
+  const appImports = [...apps.matchAll(/^import[^;]*["']\.\/permissions\.js["'];/gm)].map((m) => m[0]);
+  assert.deepEqual(appImports, ['import type { PcAction } from "./permissions.js";']);
   // The site tools (T32) need the row-id function of a host only: one import, `canonicalHost` and types.
   const sites = readText(join(SRC, "pc", "sites.ts"));
   const siteImports = [...sites.matchAll(/^import[^;]*["']\.\/permissions\.js["'];/gm)].map((m) => m[0]);

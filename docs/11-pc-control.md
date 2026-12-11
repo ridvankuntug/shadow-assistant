@@ -782,11 +782,16 @@ user decides.
   Core Audio volume while locked (T17.4).
 - `SetSuspendState` may hibernate instead of sleep when hibernation is on;
   pick the API after a test (T17.8).
-- `SHQueryUserNotificationState` for borderless games (T17.5).
+- `SHQueryUserNotificationState` for borderless games (T17.5; the code reads it as in T30, `QUNS_BUSY` or
+  D3D full screen; still to be checked live with a borderless game).
 - The background Core task of T21.4 runs as the same Windows user, so both see
   the same `%LOCALAPPDATA%` and the token file (else: shared location + ACL).
 - Enumerating AppsFolder from .NET without WinRT (shell COM) and that its
-  parsing names launch through `ShellLauncher` (T17.5).
+  parsing names launch through `ShellLauncher` (T17.5; implemented in T31 as
+  `SHGetKnownFolderItem(FOLDERID_AppsFolder)` + `IEnumShellItems` and
+  `shell:AppsFolder\<id>`, not yet run on the PC: Win32 and Store apps, the
+  enumeration time, the link target of shortcuts whose exe is a launcher stub
+  such as Discord's `Update.exe`, closing by `WM_CLOSE`).
 
 ## Out of scope and deferred
 
@@ -828,7 +833,7 @@ The open tasks carry their v0.2 plan number: T17.3 → T16, T17.4–T17.11 → T
   Gateway `prepare`, code levels, Turkish confirm summaries, action log.
   Acceptance: "sesi yüzde 30 yap" with the row off → "izinli değil" + off row +
   badge; switched on → volume changes; log line present.
-- [ ] **T17.5 — Apps: inventory, resolution, open / close / force-close.** (v0.2 plan: T31)
+- [x] **T17.5 — Apps: inventory, resolution, open / close / force-close.** (v0.2 plan: T31)
   Acceptance: scenario 7; ambiguous asks back; unknown → "bulamadım", no row;
   force-close always asks; locked and fullscreen rules of D8.
 - [ ] **T17.6 — Sites and searches.** (v0.2 plan: T32) Alias catalogue, host validation, DNS
@@ -983,3 +988,53 @@ The open tasks carry their v0.2 plan number: T17.3 → T16, T17.4–T17.11 → T
   cover `deleteRow` and `pc_permission_delete` (one caller, no module names it,
   "Steam iznini sil" as text / audio and a model trying delete tools change
   nothing).
+
+- 2026-12-11: T17.5 / v0.2 T31, apps. Core `core/src/pc/apps.ts`: three
+  `PcToolSpec`s on the T30 flow, `pc_open_app` (write, window-opening),
+  `pc_close_app` (write) and `pc_force_close_app` (confirm, asks every time),
+  each with its own row (`open_app` / `close_app` / `force_close_app` ·
+  `app:<AppsFolder id>`, page heading "Uygulamalar", `group: apps`). The
+  inventory is the existing `pc_request` `op:"apps"` (no protocol change): the
+  tray answers `data: {apps: [{id, name, kind, exe?}]}` with `exe` as the file
+  name only (the full path stays on the PC); the Core asks on first use, keeps
+  the list 10 minutes per PC connection (`full` period of the PC state), asks
+  once more when a name is not found (at most every 30 s), and never caches a
+  failure. Matching as D5 (rules 1-3; exact also without spaces, so
+  "battlenet" = "Battle.net"; a trailing "uygulaması" / "programı" dropped);
+  ambiguous → up to five names back, the model asks, no row (decision
+  `ambiguous` in the action log); not found → "bulamadım", no row; a name only a
+  deny-list entry matches → its own refusal, no row (`not_allowed`, row null);
+  denied entries are never offered as candidates nor make a name ambiguous.
+  Row aliases are not matched (an alias only ever comes from a name that already
+  resolved). Close / force-close: Win32 entries with an exe only (a Store app:
+  "yalnız masaüstü uygulamaları kapatılabiliyor", no row); the tray's
+  `not_found` there means "not running", `failed` "no window / refused"
+  (`PcToolSpec.codes`, per-tool texts). **D8 for closing (reversible default,
+  user decision pending):** closing and force-closing do not open a window, so
+  they run while the PC is locked and do not ask while a game is fullscreen
+  (force-close still asks by level); opening follows D8 (refused while locked,
+  asks while fullscreen). The older tray answers `op:"apps"` `unsupported`: the
+  tools then say the PC's Shadow release cannot do it, no row. Games first
+  (D5) waits for T33; `pc_find` and tier 0 for T36.
+  Tray (`ShadowTray/PcApps.cs`, `PcRequestExecutor`): `ShellAppsFolder`
+  enumerates on its own STA thread (6 s limit), drops the deny list, script
+  targets and web links (`PcAppRules`, same list as the Core's `isDeniedApp`),
+  at most 2000 entries; every `run` re-checks the id against its own list
+  (re-read once when not found or older than 10 min): unknown → `not_found`;
+  opening is refused while locked and goes through `ShellLauncher` on the UI
+  thread **without** the tray fallback (a program the tray starts would die
+  with its job: fails instead); closing posts `WM_CLOSE` to the visible unowned
+  top-level windows of the exe's processes in the tray's session (matched by
+  full image path), force-closing ends them; explorer, Store apps and entries
+  without an exe are `unsupported`. Hardening after review round 1: every
+  shortcut target is checked against the deny list whatever the id looks like
+  (an entry is a Store app only without a shortcut target); each `run` reads
+  its entry from the shell again (`shell:AppsFolder\<id>`) and checks it like
+  the list, so a shortcut changed since the list never runs; a launcher stub
+  target (Squirrel `Update.exe`, e.g. Discord) gives no exe (openable, not
+  closable); an enumeration error is a failure, never a short list; one shell
+  worker at a time; processes are checked and ended through one open handle
+  each (no id reuse in between); the Core's list is tied to the agent
+  connection (`connectedAt`), so a replacing connection gets a fresh one. The service is unchanged (it already routes
+  `apps` and the three actions to the tray). The live PC needs a new tray and
+  Core; nothing of it ran on the PC yet (see "Not verified").
