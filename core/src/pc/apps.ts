@@ -35,8 +35,9 @@
  * Ties are always ambiguous, a single rule-3 hit too (the model asks "X'i mi?"). No
  * edit-distance guessing: a near miss is "bulamadım", never a different program.
  *
- * Not done here (later tasks): games and launchers first (T33, D5 "Game launchers and
- * games … are matched first"), `pc_find`. Tier 0 (T36, `pc/direct.ts`) claims "‹hedef› aç" only
+ * Games first (T33, D5 "Game launchers and games … are matched first"): `pc_open_app` asks
+ * `GameNameCheck` (games.ts) before the list; a game name is answered "use pc_play_game", so the
+ * Start menu's "World of Warcraft" shortcut is never opened for WoW. Not done here: `pc_find`. Tier 0 (T36, `pc/direct.ts`) claims "‹hedef› aç" only
  * for a target that already has a row and calls `pc_open_app` with that row's label. The row aliases are not matched here:
  * an alias is only ever a spoken name that already resolved to its entry by rules 1–2,
  * so matching it again finds nothing new.
@@ -205,48 +206,64 @@ export function spokenAppForms(spoken: string): string[][] {
   return [...new Set(forms)].map((f) => f.split(" ").filter(Boolean)).filter((w) => w.length > 0);
 }
 
-interface Keyed {
-  app: PcApp;
+/** Anything with a display name the matcher compares (apps; Steam games, T33). */
+export interface Named {
+  name: string;
+}
+
+/** The match of `matchNamed`: one item, several names to ask back, or nothing. */
+export type NamedMatch<T> = { kind: "found"; item: T } | { kind: "ambiguous"; names: string[] } | { kind: "none" };
+
+interface Keyed<T> {
+  item: T;
   words: string[];
   compact: string;
 }
 
-function distinctNames(apps: readonly PcApp[]): string[] {
-  return [...new Set(apps.map((a) => a.name))];
+function distinctNames(items: readonly Named[]): string[] {
+  return [...new Set(items.map((a) => a.name))];
 }
 
-function decide(hits: readonly PcApp[]): AppMatch {
-  return hits.length === 1 ? { kind: "found", app: hits[0] as PcApp } : { kind: "ambiguous", names: distinctNames(hits).slice(0, MAX_AMBIGUOUS_NAMES) };
+function decide<T extends Named>(hits: readonly T[]): NamedMatch<T> {
+  return hits.length === 1 ? { kind: "found", item: hits[0] as T } : { kind: "ambiguous", names: distinctNames(hits).slice(0, MAX_AMBIGUOUS_NAMES) };
 }
 
-/** docs/11 D5 "Matching" (rules 1–3 above) against `apps` (already without denied entries). */
-export function matchApp(spoken: string, apps: readonly PcApp[]): AppMatch {
-  const forms = spokenAppForms(spoken);
+/**
+ * docs/11 D5 "Matching" (rules 1–3 of the header) of the spoken `forms` (`spokenAppForms`, or the game
+ * forms of games.ts) against `items` by display name. Shared by apps (T31) and Steam games (T33).
+ */
+export function matchNamed<T extends Named>(forms: readonly (readonly string[])[], items: readonly T[]): NamedMatch<T> {
   if (forms.length === 0) return { kind: "none" };
-  const keyed: Keyed[] = [];
-  for (const app of apps) {
-    const words = nameKey(app.name).split(" ").filter(Boolean);
-    if (words.length > 0) keyed.push({ app, words, compact: words.join("") });
+  const keyed: Keyed<T>[] = [];
+  for (const item of items) {
+    const words = nameKey(item.name).split(" ").filter(Boolean);
+    if (words.length > 0) keyed.push({ item, words, compact: words.join("") });
   }
   // 1. Exact name (or the same letters without spaces), the first form that matches anything.
   for (const f of forms) {
     const text = f.join(" ");
     const compact = f.join("");
-    const hits = keyed.filter((k) => k.words.join(" ") === text || k.compact === compact).map((k) => k.app);
+    const hits = keyed.filter((k) => k.words.join(" ") === text || k.compact === compact).map((k) => k.item);
     if (hits.length > 0) return decide(hits);
   }
   // 2. The spoken words are the leading words of a name.
   for (const f of forms) {
-    const hits = keyed.filter((k) => k.words.length > f.length && f.every((w, i) => k.words[i] === w)).map((k) => k.app);
+    const hits = keyed.filter((k) => k.words.length > f.length && f.every((w, i) => k.words[i] === w)).map((k) => k.item);
     if (hits.length > 0) return decide(hits);
   }
   // 3. Names containing every spoken word: always asked back.
-  const hits: PcApp[] = [];
+  const hits: T[] = [];
   for (const k of keyed) {
-    if (forms.some((f) => f.every((w) => k.words.includes(w)))) hits.push(k.app);
+    if (forms.some((f) => f.every((w) => k.words.includes(w)))) hits.push(k.item);
   }
   if (hits.length === 0) return { kind: "none" };
   return { kind: "ambiguous", names: distinctNames(hits).slice(0, MAX_AMBIGUOUS_NAMES) };
+}
+
+/** docs/11 D5 "Matching" (rules 1–3 above) against `apps` (already without denied entries). */
+export function matchApp(spoken: string, apps: readonly PcApp[]): AppMatch {
+  const m = matchNamed(spokenAppForms(spoken), apps);
+  return m.kind === "found" ? { kind: "found", app: m.item } : m;
 }
 
 // ------------------------------------------------------------------ inventory cache
@@ -276,20 +293,30 @@ export interface PcAppInventoryOptions {
   log?: (level: "info" | "warn", msg: string) => void;
 }
 
-/** The AppsFolder list of the connected PC, cached (header). */
-export class PcAppInventory implements AppInventorySource {
-  private cache: { gen: string | undefined; at: number; apps: readonly PcApp[] } | undefined;
-  private inflight: { gen: string | undefined; promise: Promise<AppInventoryResult> } | undefined;
+/** One cached PC list (`apps`, T31; `games`, T33): what a fetch gives. */
+export type PcListResult<T> = { ok: true; items: readonly T[] } | { ok: false; reason: "unsupported" | "failed" };
 
-  constructor(private readonly o: PcAppInventoryOptions) {}
+/**
+ * A list the tray answers to a `pc_request` without an action (`op:"apps"`, `op:"games"`), cached per PC
+ * connection (header "Inventory"): at most every 10 minutes, once more on request (`refresh`, a name not
+ * found) but not within 30 s of the last fetch, one request at a time. A failure or a wrong shape is not kept.
+ */
+export class PcListCache<T> {
+  private cache: { gen: string | undefined; at: number; items: readonly T[] } | undefined;
+  private inflight: { gen: string | undefined; promise: Promise<PcListResult<T>> } | undefined;
 
-  async list(opts: { refresh?: boolean } = {}): Promise<AppInventoryResult> {
+  constructor(
+    private readonly o: PcAppInventoryOptions,
+    private readonly what: { op: "apps" | "games"; parse: (data: unknown) => T[] | undefined },
+  ) {}
+
+  async list(opts: { refresh?: boolean } = {}): Promise<PcListResult<T>> {
     const now = (this.o.now ?? Date.now)();
     const gen = this.o.generation?.();
     const c = this.cache;
     if (c && c.gen === gen) {
       const age = now - c.at;
-      if (age < APP_INVENTORY_TTL_MS && !(opts.refresh && age >= APP_INVENTORY_MIN_REFRESH_MS)) return { ok: true, apps: c.apps };
+      if (age < APP_INVENTORY_TTL_MS && !(opts.refresh && age >= APP_INVENTORY_MIN_REFRESH_MS)) return { ok: true, items: c.items };
     }
     // One request at a time per connection: parallel calls share it.
     if (this.inflight && this.inflight.gen === gen) return this.inflight.promise;
@@ -300,26 +327,41 @@ export class PcAppInventory implements AppInventorySource {
     return promise;
   }
 
-  private async fetch(gen: string | undefined, startedAt: number): Promise<AppInventoryResult> {
+  private async fetch(gen: string | undefined, startedAt: number): Promise<PcListResult<T>> {
+    const op = this.what.op;
     const channel = this.o.channel();
     if (!channel) return { ok: false, reason: "failed" };
-    const r = await channel.request({ op: "apps" });
+    const r = await channel.request({ op });
     if (r.code === "unsupported") {
-      this.o.log?.("info", "[shadow-core] pc apps: the tray does not list apps (unsupported)");
+      this.o.log?.("info", `[shadow-core] pc ${op}: the tray does not list ${op} (unsupported)`);
       return { ok: false, reason: "unsupported" };
     }
     if (!r.ok || r.code !== "done") {
-      this.o.log?.("warn", `[shadow-core] pc apps: list not received (${r.code})`);
+      this.o.log?.("warn", `[shadow-core] pc ${op}: list not received (${r.code})`);
       return { ok: false, reason: "failed" };
     }
-    const apps = parseAppInventory(r.data);
-    if (!apps) {
-      this.o.log?.("warn", "[shadow-core] pc apps: the list has the wrong shape");
+    const items = this.what.parse(r.data);
+    if (!items) {
+      this.o.log?.("warn", `[shadow-core] pc ${op}: the list has the wrong shape`);
       return { ok: false, reason: "failed" };
     }
     // Only kept while the same connection is still the current one.
-    if (this.o.generation?.() === gen) this.cache = { gen, at: startedAt, apps };
-    return { ok: true, apps };
+    if (this.o.generation?.() === gen) this.cache = { gen, at: startedAt, items };
+    return { ok: true, items };
+  }
+}
+
+/** The AppsFolder list of the connected PC, cached (header). */
+export class PcAppInventory implements AppInventorySource {
+  private readonly cache: PcListCache<PcApp>;
+
+  constructor(o: PcAppInventoryOptions) {
+    this.cache = new PcListCache(o, { op: "apps", parse: parseAppInventory });
+  }
+
+  async list(opts: { refresh?: boolean } = {}): Promise<AppInventoryResult> {
+    const r = await this.cache.list(opts);
+    return r.ok ? { ok: true, apps: r.items } : r;
   }
 }
 
@@ -350,7 +392,17 @@ export const APPS_TEXT = {
   unsupported: `${APPS_USER_TEXT.unsupported} Tell the user exactly this; ${NO_OTHER}`,
   listFailed: `${APPS_USER_TEXT.listFailed} Tell the user exactly this; ${NO_OTHER}`,
   notClosable: `${APPS_USER_TEXT.notClosable} Tell the user exactly this; ${NO_OTHER}`,
+  /** `pc_open_app` for a name that is a game (T33, docs/11 D5 "games are matched first"); no row, nothing run. */
+  isGame: (label: string) =>
+    `'${label}' is a game: do not open it as an app. Call pc_play_game with game '${label}' instead ` +
+    "(it checks its own permission row and starts it through its launcher).",
 } as const;
+
+/**
+ * Whether a spoken name is a game (T33, games.ts `gameForAppName`): its label, or undefined. Games are
+ * matched first (docs/11 D5), so `pc_open_app` never opens a game's Start menu shortcut instead.
+ */
+export type GameNameCheck = (spoken: string) => Promise<string | undefined>;
 
 type AppAction = Extract<PcAction, "open_app" | "close_app" | "force_close_app">;
 
@@ -361,9 +413,14 @@ const SUMMARY: Record<AppAction, (name: string) => string> = {
 };
 
 /** The target of an app tool (docs/11 D4 "resolve target", D5 "Apps"). */
-export async function resolveApp(action: AppAction, spoken: string, source: AppInventorySource): Promise<PcResolution> {
+export async function resolveApp(action: AppAction, spoken: string, source: AppInventorySource, isGame?: GameNameCheck): Promise<PcResolution> {
   if (spokenAppForms(spoken).length === 0) return { ok: false, decision: "not_found", text: APPS_TEXT.noName };
   const purpose = action === "open_app" ? "open" : "close";
+  if (purpose === "open" && isGame) {
+    // No user text: tier 0 hands this to the model, which calls pc_play_game.
+    const game = await isGame(spoken);
+    if (game !== undefined) return { ok: false, decision: "not_found", text: APPS_TEXT.isGame(game) };
+  }
   const unavailable = (reason: "unsupported" | "failed"): PcResolution => ({
     ok: false,
     decision: "unavailable",
@@ -390,6 +447,12 @@ export async function resolveApp(action: AppAction, spoken: string, source: AppI
   if (m.kind === "none") return { ok: false, decision: "not_found", text: APPS_TEXT.notFound, user: APPS_USER_TEXT.notFound };
   if (m.kind === "ambiguous") return { ok: false, decision: "ambiguous", text: APPS_TEXT.ambiguous(m.names) };
   const app = m.app;
+  if (purpose === "open" && isGame) {
+    // A part of a game's name ("World of") can still pick the game's Start menu shortcut by rule 2: the entry's
+    // own name is checked as well, so a game is never opened through its app row (T33 review).
+    const game = await isGame(app.name);
+    if (game !== undefined) return { ok: false, decision: "not_found", text: APPS_TEXT.isGame(game) };
+  }
   if (purpose === "close" && (app.kind !== "win32" || app.exe === undefined)) {
     return { ok: false, decision: "unavailable", text: APPS_TEXT.notClosable, user: APPS_USER_TEXT.notClosable };
   }
@@ -410,7 +473,7 @@ const ASK_BACK =
   "Birden çok uygulama uyarsa sistem adlarını verir: kullanıcıya hangisi olduğunu sor, kendin seçme. Bulunamazsa 'bulamadım' de, başka bir uygulama tahmin etme.";
 
 /** The three app tools of `shadow-pc` (table at the top). */
-export function appToolSpecs(source: AppInventorySource): PcToolSpec[] {
+export function appToolSpecs(source: AppInventorySource, isGame?: GameNameCheck): PcToolSpec[] {
   return [
     {
       name: "pc_open_app",
@@ -426,7 +489,7 @@ export function appToolSpecs(source: AppInventorySource): PcToolSpec[] {
       opensWindow: true,
       codes: { not_found: "Uygulama bilgisayarda artık bulunamadı; açılmadı. Tell the user exactly this; do not use another tool instead." },
       userCodes: { not_found: "Uygulama bilgisayarda artık bulunamadı; açılmadı." },
-      resolve: (args) => resolveApp("open_app", String(args.app ?? ""), source),
+      resolve: (args) => resolveApp("open_app", String(args.app ?? ""), source, isGame),
     },
     {
       name: "pc_close_app",

@@ -71,6 +71,12 @@ public enum PcRequestKind
     /// <summary><c>pc_force_close_app</c>: ends the app's processes (T31).</summary>
     ForceCloseApp,
 
+    /// <summary><c>op:"games"</c>: the installed games (T33, <see cref="PcGameRules"/>).</summary>
+    GamesList,
+
+    /// <summary><c>pc_play_game</c>: the game's launch command through the shell (T33).</summary>
+    PlayGame,
+
     /// <summary>In the docs/11 catalogue, but its executor is a later task (Group F): answered <c>unsupported</c>.</summary>
     NotYetImplemented,
 }
@@ -128,7 +134,7 @@ public static partial class PcRequestRules
         ["pc_force_close_app"] = new(PcRequestKind.ForceCloseApp, TargetRule.Required, NoParams),
         ["pc_open_site"] = new(PcRequestKind.OpenSite, TargetRule.Required, NoParams),
         ["pc_web_search"] = new(PcRequestKind.Search, TargetRule.Required, NoParams),
-        ["pc_play_game"] = Later(TargetRule.Required),
+        ["pc_play_game"] = new(PcRequestKind.PlayGame, TargetRule.Required, NoParams),
         ["pc_youtube"] = new(PcRequestKind.Search, TargetRule.Required, new Dictionary<string, ParamRule>
         {
             ["service"] = new EnumParam(true, "youtube", "youtube_music"),
@@ -179,7 +185,7 @@ public static partial class PcRequestRules
             if (r.Action is not null) return $"{r.Op} takes no action";
             if (!string.IsNullOrEmpty(r.Target)) return $"{r.Op} takes no target";
             if (parameters is not null) return $"{r.Op} takes no params";
-            kind = r.Op == "apps" ? PcRequestKind.AppsList : PcRequestKind.NotYetImplemented;
+            kind = r.Op == "apps" ? PcRequestKind.AppsList : PcRequestKind.GamesList;
             return null;
         }
 
@@ -245,7 +251,7 @@ public static partial class PcRequestRules
 /// Executes the desktop commands the service forwards (docs/13 §1.7, docs/11 D1): re-validates
 /// each one (<see cref="PcRequestRules"/>; failure <c>rejected</c>, nothing runs), answers a
 /// repeated <c>requestId</c> with the first answer for 10 minutes without running anything, and
-/// runs <c>pc_lock</c>, <c>pc_open_site</c>, <c>pc_web_search</c> and <c>pc_youtube</c>.
+/// runs <c>pc_lock</c>, the site and search actions, the app actions and <c>pc_play_game</c>.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -258,10 +264,17 @@ public static partial class PcRequestRules
 /// nor the query is logged.
 /// </para>
 /// <para>
-/// Everything else of the docs/11 catalogue (apps, media, volume, games, series, the
-/// <c>apps</c> / <c>games</c> inventories) is a later task (Group F): such a request is answered
-/// <c>unsupported</c> after it passed the checks, which is the safe default (the Core tells the
-/// user the PC cannot do it).
+/// Games (T33): <c>games</c> answers the installed games (<see cref="IGameCatalog"/>, without one
+/// <c>unsupported</c>); <c>pc_play_game</c> takes <c>steam:&lt;appid&gt;</c> / <c>battlenet:&lt;code&gt;</c>
+/// (anything else <c>rejected</c>), which must be in the current list (else <c>not_found</c>), is never
+/// started while the session is locked (<c>locked</c>, docs/11 D8: T31.1 covers apps, sites and
+/// searches only) and starts the command <see cref="PcGameRules.LaunchCommand"/> builds through
+/// <see cref="IGameLauncher"/>.
+/// </para>
+/// <para>
+/// Everything else of the docs/11 catalogue (media, volume) is a later task (Group F): such a
+/// request is answered <c>unsupported</c> after it passed the checks, which is the safe default (the
+/// Core tells the user the PC cannot do it).
 /// </para>
 /// <para>
 /// <c>pc_lock</c> when the session is already locked: <c>ok:true</c>, <c>already_locked</c>,
@@ -299,6 +312,11 @@ public sealed class PcRequestExecutor
     private readonly object _appsGate = new();
     private IReadOnlyList<PcAppEntry>? _inventory;
     private DateTimeOffset _inventoryAt;
+    private readonly IGameCatalog? _games;
+    private readonly IGameLauncher? _gameLauncher;
+    private readonly object _gamesGate = new();
+    private IReadOnlyList<PcGameEntry>? _gameInventory;
+    private DateTimeOffset _gameInventoryAt;
     private readonly IReadOnlyDictionary<string, SearchTemplate> _searchTemplates;
     private readonly Func<bool> _isLocked;
     private readonly bool _openWhileLocked;
@@ -316,10 +334,14 @@ public sealed class PcRequestExecutor
     /// <param name="appLauncher">Opens <c>shell:AppsFolder\&lt;id&gt;</c>; null = <c>pc_open_app</c> answers <c>unsupported</c>.</param>
     /// <param name="processes">Closes / ends an app's processes; null = closing answers <c>unsupported</c>.</param>
     /// <param name="openWhileLocked">Tests only; null = <see cref="PcLockPolicy.OpenWhileLocked"/>.</param>
+    /// <param name="games">The installed games (T33); null = <c>games</c> and <c>pc_play_game</c> answer <c>unsupported</c>.</param>
+    /// <param name="gameLauncher">Starts a game's launch command; null = <c>pc_play_game</c> answers <c>unsupported</c>.</param>
     public PcRequestExecutor(IWorkstationLock workstationLock, Func<bool> isLocked, Action<string> log, TimeProvider? time = null, IUrlOpener? urls = null,
         IReadOnlyDictionary<string, SearchTemplate>? searchTemplates = null, IAppCatalog? apps = null, IUrlOpener? appLauncher = null,
-        IAppProcessControl? processes = null, bool? openWhileLocked = null)
+        IAppProcessControl? processes = null, bool? openWhileLocked = null, IGameCatalog? games = null, IGameLauncher? gameLauncher = null)
     {
+        _games = games;
+        _gameLauncher = gameLauncher;
         _openWhileLocked = openWhileLocked ?? PcLockPolicy.OpenWhileLocked;
         _lock = workstationLock ?? throw new ArgumentNullException(nameof(workstationLock));
         _urls = urls;
@@ -424,6 +446,10 @@ public sealed class PcRequestExecutor
             case PcRequestKind.CloseApp:
             case PcRequestKind.ForceCloseApp:
                 return RunApp(r, kind);
+            case PcRequestKind.GamesList:
+                return ListGames(r);
+            case PcRequestKind.PlayGame:
+                return PlayGame(r);
             default:
                 _log($"pc_request {r.RequestId} {what}: not available in this tray release (unsupported)");
                 return Answer(r.RequestId, false, PcResponseCodes.Unsupported);
@@ -584,6 +610,87 @@ public sealed class PcRequestExecutor
         };
     }
 
+    /// <summary><c>op:"games"</c> (T33): a fresh list of the installed games.</summary>
+    private PipePcResponse ListGames(PipePcRequest r)
+    {
+        if (_games is null)
+        {
+            _log($"pc_request {r.RequestId} games: no game list in this tray (unsupported)");
+            return Answer(r.RequestId, false, PcResponseCodes.Unsupported);
+        }
+        var list = GameInventory(force: true);
+        // Names are not logged; the count is enough to see the list arrived.
+        _log($"pc_request {r.RequestId} games: {list.Count} games");
+        return new PipePcResponse(r.RequestId, true, PcResponseCodes.Done, PcGameRules.InventoryJson(list));
+    }
+
+    /// <summary>The installed games, re-read when <paramref name="force"/>d or older than <see cref="AppsFreshFor"/>.</summary>
+    private IReadOnlyList<PcGameEntry> GameInventory(bool force)
+    {
+        lock (_gamesGate)
+        {
+            var now = _time.GetUtcNow();
+            if (!force && _gameInventory is not null && now - _gameInventoryAt < AppsFreshFor) return _gameInventory;
+            _gameInventory = _games!.Enumerate().Take(PcGameRules.MaxGames).ToList();
+            _gameInventoryAt = now;
+            return _gameInventory;
+        }
+    }
+
+    /// <summary>
+    /// <c>pc_play_game</c> (T33, docs/11 D1 "a game id is in its manifest list"): the target must name a game of a
+    /// list read now (a game removed since the cached list is not started); never while the session is locked (D8); the launch
+    /// command is built here from the list entry and the code table, never from the request.
+    /// </summary>
+    private PipePcResponse PlayGame(PipePcRequest r)
+    {
+        var what = r.Action!;
+        if (_games is null || _gameLauncher is null)
+        {
+            _log($"pc_request {r.RequestId} {what}: not available in this tray (unsupported)");
+            return Answer(r.RequestId, false, PcResponseCodes.Unsupported);
+        }
+        if (!PcGameRules.TryParseTarget(r.Target!.Trim(), out var launcher, out var id))
+        {
+            _log($"warning: pc_request {r.RequestId} {what} rejected: target is not steam:<appid> or battlenet:<known code>");
+            return Answer(r.RequestId, false, PcResponseCodes.Rejected);
+        }
+        if (_isLocked())
+        {
+            _log($"pc_request {r.RequestId} {what}: refused, the session is locked");
+            return Answer(r.RequestId, false, PcResponseCodes.Locked);
+        }
+        var started = _time.GetTimestamp();
+        static PcGameEntry? In(IReadOnlyList<PcGameEntry> list, string launcher, string id) =>
+            list.FirstOrDefault(g => g.Launcher == launcher && g.Id == id);
+        var game = In(GameInventory(force: true), launcher, id);
+        if (OutOfTime(r, what, started)) return Answer(r.RequestId, false, PcResponseCodes.Failed);
+        if (game is null)
+        {
+            _log($"pc_request {r.RequestId} {what}: the game is not installed (not_found)");
+            return Answer(r.RequestId, false, PcResponseCodes.NotFound);
+        }
+        var command = PcGameRules.LaunchCommand(game, launcher == "battlenet" ? _games.BattleNetExe() : null);
+        if (command is null)
+        {
+            _log($"warning: pc_request {r.RequestId} {what}: the launcher was not found (failed)");
+            return Answer(r.RequestId, false, PcResponseCodes.Failed);
+        }
+        if (OutOfTime(r, what, started)) return Answer(r.RequestId, false, PcResponseCodes.Failed);
+        if (_gameLauncher.Launch(command.Value.Target, command.Value.Arguments))
+        {
+            _log($"pc_request {r.RequestId} {what}: done ({launcher})");
+            return Answer(r.RequestId, true, PcResponseCodes.Done);
+        }
+        if (_isLocked())
+        {
+            _log($"pc_request {r.RequestId} {what}: not started, the session is locked");
+            return Answer(r.RequestId, false, PcResponseCodes.Locked);
+        }
+        _log($"warning: pc_request {r.RequestId} {what}: the game could not be started");
+        return Answer(r.RequestId, false, PcResponseCodes.Failed);
+    }
+
     /// <summary>
     /// Whether a <c>run</c> started at <paramref name="started"/> (<see cref="TimeProvider.GetTimestamp"/>) has used up
     /// <see cref="AppRunBudget"/>; then it is logged and the caller answers <c>failed</c> without acting.
@@ -592,7 +699,7 @@ public sealed class PcRequestExecutor
     {
         var used = _time.GetElapsedTime(started);
         if (used <= AppRunBudget) return false;
-        _log($"warning: pc_request {r.RequestId} {what}: reading the app list took {used.TotalSeconds:0.0} s; nothing run (failed)");
+        _log($"warning: pc_request {r.RequestId} {what}: reading the list took {used.TotalSeconds:0.0} s; nothing run (failed)");
         return true;
     }
 

@@ -156,7 +156,7 @@ public static partial class PcSites
 /// off, the lock is checked again on the UI thread right before opening (docs/11 D8): the session may
 /// have been locked while it waited. With it on (T31.1) a locked session opens it too.
 /// </remarks>
-public sealed class DesktopUrlOpener : IUrlOpener
+public sealed class DesktopUrlOpener : IUrlOpener, IGameLauncher
 {
     /// <summary>How long a caller waits for the UI thread to start the request (the service gives up after 9 s).</summary>
     public static readonly TimeSpan UiWait = TimeSpan.FromSeconds(5);
@@ -190,8 +190,15 @@ public sealed class DesktopUrlOpener : IUrlOpener
         _log = log ?? throw new ArgumentNullException(nameof(log));
     }
 
-    public bool Open(string url)
+    public bool Open(string url) => Launch(url, null);
+
+    /// <summary>
+    /// Opens <paramref name="target"/> with <paramref name="arguments"/> (a game's launch command, T33: built by
+    /// <see cref="PcGameRules.LaunchCommand"/>, never from a request) like <see cref="Open"/>.
+    /// </summary>
+    public bool Launch(string target, string? arguments)
     {
+        var url = target;
         var state = Waiting;
         var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         _ui.Post(_ =>
@@ -200,29 +207,29 @@ public sealed class DesktopUrlOpener : IUrlOpener
             if (Interlocked.CompareExchange(ref state, Started, Waiting) != Waiting) return;
             if (!_openWhileLocked && _isLocked())
             {
-                _log("pc page not opened: the session was locked meanwhile");
+                _log("pc page / game not opened: the session was locked meanwhile");
                 done.TrySetResult(false);
                 return;
             }
-            done.TrySetResult(OpenHere(url));
+            done.TrySetResult(OpenHere(url, arguments));
         }, null);
         if (done.Task.Wait(_uiWait)) return done.Task.Result;
         if (Interlocked.CompareExchange(ref state, Cancelled, Waiting) == Waiting)
         {
-            _log("warning: opening a page timed out waiting for the UI thread; cancelled");
+            _log("warning: opening a page / game timed out waiting for the UI thread; cancelled");
             return false;
         }
         // Started just now: the shell call is running; its result is the answer.
         if (done.Task.Wait(RunWait)) return done.Task.Result;
-        _log("warning: opening a page did not finish in time");
+        _log("warning: opening a page / game did not finish in time");
         return false;
     }
 
-    private bool OpenHere(string url)
+    private bool OpenHere(string url, string? arguments)
     {
         try
         {
-            ShellLauncher.Open(url);
+            ShellLauncher.Open(url, arguments);
             return true;
         }
         catch (Exception e)
@@ -237,7 +244,7 @@ public sealed class DesktopUrlOpener : IUrlOpener
         }
         try
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true })?.Dispose();
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url, arguments ?? "") { UseShellExecute = true })?.Dispose();
             return true;
         }
         catch (Exception e)

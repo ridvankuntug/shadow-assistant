@@ -176,7 +176,7 @@ set-ups, because the connection goes from `pc-svc` to the Core.
 |---|---|---|
 | pc-svc → Core | `pc_state` | `{locked, fullscreen, gameMode}`; sent after `pc_welcome` and on every change. `locked` from session lock notifications (WTS), `fullscreen` from `SHQueryUserNotificationState` (D3D full screen / busy). |
 | Core → pc-svc | `pc_request` `op:"apps"` | Installed apps from the shell's AppsFolder: `[{id, name, kind: "win32"\|"store", exe?}]`. Asked on connect and at most every 10 min, or once more when a name is not found. |
-| Core → pc-svc | `pc_request` `op:"games"` | Installed games from launcher manifests: `[{launcher: "steam"\|"epic"\|"battlenet", id, name}]` (see D5). |
+| Core → pc-svc | `pc_request` `op:"games"` | Installed games from launcher manifests: `{games: [{launcher: "steam"\|"battlenet", id, name}]}` (see D5; T33: installed games only, never a path; Epic not yet). |
 | Core → pc-svc | `pc_request` `op:"run"` | `{requestId, action, target, params}`. |
 | pc-svc → Core | `pc_response` | `{requestId, ok, code, data?}`; `code` one of `done`, `not_found`, `locked`, `unsupported`, `failed`. Timeout 10 s on the Core side (then `failed`, no retry). |
 
@@ -216,7 +216,7 @@ must not be able to lower a level). The **row** is the permission-list key
 | `pc_sleep` | – | **confirm** (Q1) | `sleep · system:sleep` | Confirm text "Bilgisayar uyku moduna alınsın mı?" (T34; v0.2: the Core runs on the Pi, so Shadow stays up and the former "Shadow da kapanacak" warning is gone). |
 | `pc_shutdown` | – | **confirm** | `shutdown · system:shutdown` | "Bilgisayar kapatılsın mı? Açık programlar kapanır; kaydedilmemiş işler kaybolabilir." (the service closes the user's apps without asking them, docs/13 §1.7). |
 | `pc_restart` | – | **confirm** | `restart · system:restart` | "Bilgisayar yeniden başlatılsın mı?" + the same unsaved-work sentence. Power and lock come back with the service at boot; desktop actions after sign-in. |
-| `pc_play_game` | `game` (name) | write | `play_game · <launcher>:<id>` | Launcher URI / command per D5. |
+| `pc_play_game` | `game` (name) | write | `play_game · <launcher>:<id>` | Launcher URI / command per D5. T33: `pc_request.target` `steam:<appid>` / `battlenet:<code>`; never while locked (D8). |
 
 Out of v1 (on purpose): typing text into windows, window management, file
 access, clipboard, arbitrary URLs with paths, killing system processes, any
@@ -479,6 +479,64 @@ validate args (zod)
 A game that a launcher knows but is not installed is **not found**. WoW retail
 and Classic are separate targets (separate product codes).
 
+**As built (T33, 2026-12-11; Steam and Battle.net, Epic not yet):**
+
+- **Nothing machine-specific in the repository.** The tray discovers each time
+  it lists (`PcGames.cs` `LocalGameCatalog`): the Steam folder from
+  `HKCU\Software\Valve\Steam\SteamPath` (else the `InstallPath` under HKLM),
+  its libraries from `steamapps\libraryfolders.vdf` (new and old format), the
+  games from each library's `appmanifest_<appid>.acf` (`appid` equal to the file
+  name's, `name`, `StateFlags` with the "fully installed" bit when present);
+  Battle.net's install list from its own `product.db` under `%ProgramData%`
+  (`Battle.net\Agent`; protobuf, the fields community tools read:
+  `product_installs` → `uid`, `product_code`, `settings.install_path`), and
+  `Battle.net.exe` from that list's `battle.net` entry or Battle.net's uninstall
+  entry. Only local, fully qualified paths are used (no UNC); no path ever goes
+  to the Core. Steam tools are dropped (Steamworks Common Redistributables
+  `228980`, names with "Redistributable" or starting "Steam Linux Runtime" /
+  "Proton ").
+- **Battle.net catalogue** (fixed codes, same table in Core `games.ts`
+  `BATTLENET_GAMES` and tray `PcGameRules.BattleNetGames`):
+
+  | Row label | Launch code | Installed when `product.db` has | Spoken names (whole, any case / punctuation) |
+  |---|---|---|---|
+  | World of Warcraft Retail | `WoW` | `wow` + `_retail_` folder with an exe | wow, world of warcraft, wow retail, world of warcraft retail |
+  | World of Warcraft Classic | `WoWC` | `wow_classic_era` + `_classic_era_`, or `wow_classic` + `_classic_`, folder with an exe | wow classic, world of warcraft classic |
+  | World of Warcraft Forever | `WoWF` | `wowf` + `_forever_` folder with an exe | wow forever, world of warcraft forever |
+  | Overwatch | `Pro` | `pro` + its install folder | overwatch, overwatch 2 |
+
+  A version folder without an exe (e.g. a `_classic_era_` left behind) is
+  **not installed**: Battle.net's own list must name the product and the files
+  must be there. Battle.net games are listed only while `Battle.net.exe` is
+  found.
+- **Matching (Core `matchGame`):** the app forms (`spokenAppForms`, a trailing
+  "oyunu" dropped); first the catalogue names (whole: "World of Warcraft:
+  Forever" = "wow forever"), then the Steam games by the app rules 1–3. A
+  catalogue game the tray did not list: "‹ad› bilgisayarda kurulu değil." (no
+  row, after one more list); anything else unknown: "Bu oyunu bilgisayarda
+  bulamadım."
+- **Games first:** `pc_open_app` for a catalogue name or the exact name of a
+  listed Steam game answers the model "use `pc_play_game`" (no row, nothing
+  run); so does an app the name resolves to (e.g. "World of" by leading words)
+  whose own name is a game. So the Start menu's "World of Warcraft" shortcut
+  (the old launcher, `--productcode=wow`, refused by Battle.net on the user's
+  PC) is never opened as an app; it stays in the app list. Side effect: other
+  software installed through Steam (a tool, not a game) is a `pc_play_game`
+  target, not an app, when said by its exact Steam name. Tier 0 prefers a game
+  row over an app row of the same name.
+- **A catalogue game not on Battle.net:** the Steam games are tried by their
+  exact or leading-word name before "kurulu değil" (Overwatch 2 is also sold on
+  Steam: "Overwatch" then starts the Steam one, row `steam:<appid>`).
+- **Launch (tray):** the target must be `steam:<1-10 digits>` or
+  `battlenet:<code of the table>` (else `rejected`) and in the current list
+  (read anew for each start, so a game removed since the cached list is
+  `not_found`). Steam:
+  `steam://rungameid/<appid>`; Battle.net: `Battle.net.exe` with
+  `--exec="launch <code>"`, the code taken from the table. Both through
+  `ShellLauncher` (explorer's ShellExecute, out of the tray's job; no fallback to
+  starting from the tray). Never while the session is locked (`locked`; the
+  opener re-checks on the UI thread).
+
 #### Sites
 
 - `pc_open_site` takes a name or a host. Order: (1) a committed alias catalogue
@@ -659,7 +717,8 @@ to a model (as `declined` today).
 - **As built (T36, 2026-12-11):** `pc-power` is three rules (`pc-sleep`,
   `pc-shutdown`, `pc-restart`); the volume and media rules wait for their tools
   (`pc_volume`, `pc_media` are not run by the PC yet); `pc-open` claims app and
-  site rows only until `pc_play_game` exists (T33). See the progress log.
+  site rows, and game rows since T33 (`pc_play_game`, a game row first when
+  several rows fit). See the progress log.
 
 **Learning (later, T17.11):** `LEARNABLE_TOOLS` may gain `pc_open_app`,
 `pc_play_game`, `pc_volume`, `pc_media` only; power, close and force-close are
@@ -795,7 +854,17 @@ user decides.
 ## Not verified (must be checked before the step that uses it)
 
 - Steam `rungameid`, Epic launch URI format, Battle.net `--exec` / `battlenet://`
-  behaviour and WoW product codes (T17.7).
+  behaviour and WoW product codes (T17.7). **T33 (code done, live checks with
+  the user):** `Battle.net.exe --exec="launch WoW"` starts Retail and
+  `--exec="launch WoWC"` the installed Classic (and which Classic: `WoWC` may
+  be the progression `_classic_`, not Classic Era; then the Classic row needs
+  another code); what `--exec` does while Battle.net is **closed** (starts it and
+  then the game, or only opens Battle.net; signed out?); `--exec="launch Pro"`
+  starts Overwatch; `steam://rungameid/<appid>` starts a Steam game (also with
+  Steam closed); the `product.db` reading lists exactly the installed Battle.net
+  games (a removed Classic not listed); the tray finds every Steam library;
+  `ShellLauncher` passes the `--exec` argument through intact. WoWF with
+  Battle.net open was checked live on 2026-12-11.
 - Any episode deep link and the browser session after a restart for YouTube
   Music, Prime Video, HBO Max and Anizium (D6 checklist steps 2-3; the search
   templates and the `www.hbomax.com` opening address were verified on
@@ -1128,3 +1197,16 @@ The open tasks carry their v0.2 plan number: T17.3 → T16, T17.4–T17.11 → T
   launch while locked still answers `locked`. Closing, lock and power are
   unchanged. The earlier D8 log entries above (T30, T32, T31) describe the
   refusal as it was.
+- 2026-12-11: T33, games (Steam and Battle.net; code only, live checks open:
+  "Not verified"). Core `pc/games.ts`: `pc_play_game` (write, `opensWindow`,
+  `refuseWhileLocked`: refused while locked even with `PC_OPEN_WHILE_LOCKED`,
+  D8 table), the `games` list cached like the app list (`PcListCache`, shared
+  with `PcAppInventory`), the Battle.net catalogue (WoW Retail / Classic /
+  Forever, Overwatch) and the matcher (D5 "As built"); rows
+  `play_game · steam:<appid>` / `battlenet:<code>` under "Oyunlar". Games
+  first: `pc_open_app` sends a game name to `pc_play_game` (the old WoW Start
+  menu shortcut is never opened for WoW); tier 0 `pc-open` claims game rows,
+  a game row first. Tray `PcGames.cs` (discovery, target and launch rules) and
+  `PcRequestExecutor` (`games`, `pc_play_game`; never while locked);
+  `DesktopUrlOpener` passes launch arguments to `ShellLauncher`. No agent
+  change (it already forwards `games` and `pc_play_game`). Not done: Epic.

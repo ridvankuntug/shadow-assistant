@@ -123,7 +123,7 @@ the name back as the user said it ("yatak odası").
 | `pc-lock` | "bilgisayarı / ekranı / PC'yi kilitle", "ekranı kilitler misin" | `shadow-pc` `pc_lock` |
 | `pc-sleep` / `pc-shutdown` / `pc-restart` | "bilgisayarı uyut · uyku moduna al", "bilgisayarı kapat · kapatır mısın", "bilgisayarı yeniden başlat · resetle" | `shadow-pc` `pc_sleep` / `pc_shutdown` / `pc_restart` (ask every time) |
 | `pc-wake` | "bilgisayarı / PC'yi aç · açar mısın" | `shadow-wake` `pc_wake` ("Bilgisayar zaten açık." while it is on) |
-| `pc-open` | "<hedef> aç · başlat · çalıştır", "bilgisayarda <hedef> aç" (only a target with a row) | `shadow-pc` `pc_open_app` / `pc_open_site` |
+| `pc-open` | "<hedef> aç · başlat · çalıştır", "bilgisayarda <hedef> aç" (only a target with a row) | `shadow-pc` `pc_open_app` / `pc_open_site` / `pc_play_game` |
 
 These go to a model on purpose:
 
@@ -317,13 +317,14 @@ else, `<ad>` and `<sayi>` not in PC rules.
 rows; `pc/direct.ts` `claimPcTarget`): the captured name, as said or without its
 case suffix ("Steam'i", "steami", "Steam uygulamasını"), compared whole (also
 without spaces: "battlenet" = "Battle.net") with the label and aliases of every
-`open_app` / `open_site` row, on or off. Exactly one row: the rule matches and
+`open_app` / `open_site` / `play_game` row, on or off. Exactly one row: the rule matches and
 the plan carries that row's tool and argument (an app by its label, a catalogue
-site by its catalogue name, another site by its host). No row or several rows:
+site by its catalogue name, another site by its host, a game by its label:
+`pc_play_game`, T33). When a game row and other rows fit, the game row is the
+one (games first, docs/11 D5). No row or several rows:
 the pattern does not match and the router goes on (another pattern of the rule,
 `device-on`, the model). So the first "Steam'i aç" goes to the model, which
-resolves the app and adds the row; later ones are tier 0. Game rows are not
-claimed until `pc_play_game` exists (T33). Without `/agent` there is no claim
+resolves the app and adds the row; later ones are tier 0. Without `/agent` there is no claim
 and `pc-open` never matches; the fixed PC rules then fall back to the model.
 
 **Execution.** The session calls the gateway's `shadow-pc` tool with the turn's

@@ -32,11 +32,13 @@
  * keeps its code-fixed `write` level (read-only mode refuses it at the gate).
  *
  * **`‹hedef›` claim** (`claimPcTarget`): "‹hedef› aç / başlat / çalıştır" matches only a
- * name that is the label or an alias of exactly one `open_app` / `open_site` row (on or
- * off). So the first "Steam'i aç" goes to the model, which resolves it and adds the row;
- * later ones are tier 0. The router asks before HA's `device-on`. A name that fits
- * nothing, or several rows, is not claimed and the router goes on. Games (`pc_play_game`,
- * T33) have no tool yet, so their rows are not claimed.
+ * name that is the label or an alias of exactly one `open_app` / `open_site` / `play_game`
+ * row (on or off). So the first "Steam'i aç" goes to the model, which resolves it and adds
+ * the row; later ones are tier 0. The router asks before HA's `device-on`. A name that fits
+ * nothing, or several rows, is not claimed and the router goes on. Games first (T33, docs/11
+ * D5): when a game row and other rows fit the same name, the game row is the one claimed (the
+ * same rule as `pc_open_app`, which never opens a game as an app, e.g. an old "World of
+ * Warcraft" app row from before T33).
  */
 import type { DirectOutcome } from "../direct.js";
 import { userTextOf, type GatewayToolResult } from "../mcp-gateway.js";
@@ -136,6 +138,10 @@ function rowCall(row: PcRowTarget): PcOpenTarget | undefined {
   if (row.action === "open_site" && row.kind === "site") {
     return { tool: "pc_open_site", args: { site: siteArgForRow(row.id) }, rowId: row.rowId, label: row.label };
   }
+  // The row label is the catalogue label (Battle.net) or the manifest name (Steam); both resolve to the row again.
+  if (row.action === "play_game" && (row.kind === "steam" || row.kind === "battlenet")) {
+    return { tool: "pc_play_game", args: { game: row.label }, rowId: row.rowId, label: row.label };
+  }
   return undefined;
 }
 
@@ -144,7 +150,7 @@ function rowCall(row: PcRowTarget): PcOpenTarget | undefined {
  * forms are those of the app matcher (`spokenAppForms`: as said, then without a case suffix,
  * a trailing "uygulaması" dropped), tried in that order; a form is compared whole (also without
  * spaces: "battlenet" = "Battle.net"), never as a prefix. The first form that fits decides:
- * exactly one row claims it, several rows leave it to the model.
+ * exactly one row claims it, several rows leave it to the model; game rows first (header).
  */
 export function claimPcTarget(spoken: string, rows: readonly PcRowTarget[]): PcOpenTarget | undefined {
   const keyed = rows.flatMap((row) => {
@@ -160,7 +166,9 @@ export function claimPcTarget(spoken: string, rows: readonly PcRowTarget[]): PcO
   if (keyed.length === 0) return undefined;
   for (const form of spokenAppForms(spoken)) {
     const k = form.join(" ");
-    const hits = keyed.filter((r) => r.keys.has(k) || r.keys.has(compact(k)));
+    const all = keyed.filter((r) => r.keys.has(k) || r.keys.has(compact(k)));
+    const games = all.filter((r) => r.target.tool === "pc_play_game");
+    const hits = games.length > 0 ? games : all;
     if (hits.length === 1) return hits[0]?.target;
     if (hits.length > 1) return undefined;
   }

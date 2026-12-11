@@ -52,8 +52,8 @@ export const DIRECT_TOOLS = [...SWITCH_TOOLS, LIGHT_SET_TOOL, LIVE_CONTEXT_TOOL]
 export const isSwitchTool = (t: string): t is (typeof SWITCH_TOOLS)[number] => (SWITCH_TOOLS as readonly string[]).includes(t);
 
 /**
- * `pc_open` is no tool of its own: the claimed row decides between `pc_open_app` and
- * `pc_open_site` (`PcOpenTarget`, T36). `pc_play_game` (T33) is not here yet.
+ * `pc_open` is no tool of its own: the claimed row decides between `pc_open_app`,
+ * `pc_open_site` (`PcOpenTarget`, T36) and `pc_play_game` (T33).
  */
 export const PC_OPEN_RULE_TOOL = "pc_open";
 /** The PC tools a static tier-0 rule may name (docs/11 D7; `pc_volume` / `pc_media` once the PC runs them). */
@@ -70,7 +70,7 @@ export const TARGET_SLOT = "<hedef>";
  * or alias is the spoken name, and the model tool and arguments that reach that row again.
  */
 export interface PcOpenTarget {
-  tool: "pc_open_app" | "pc_open_site";
+  tool: "pc_open_app" | "pc_open_site" | "pc_play_game";
   args: Record<string, string>;
   /** The claimed row: the call must resolve to it (`LocalCallContext.expectRowId`), else nothing runs. */
   rowId: string;

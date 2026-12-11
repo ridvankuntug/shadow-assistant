@@ -5,7 +5,7 @@
  * Only the actions the PC side runs today get a tool: the three power actions
  * (run by the Windows service, also without a signed-in user), `pc_lock`
  * (run by the tray; without one the service answers itself), the app tools of
- * `apps.ts` (T31) and the site / search tools of `sites.ts` (T32); both run by the tray. Every other docs/11 D2
+ * `apps.ts` (T31), the site / search tools of `sites.ts` (T32) and `pc_play_game` of `games.ts` (T33); all run by the tray. Every other docs/11 D2
  * action is answered `unsupported` by the tray until its Group F task, so it has
  * no tool here: the model cannot offer what the PC cannot do.
  *
@@ -17,6 +17,7 @@
  * | `pc_restart`  | confirm                         | `restart · system:restart`  |
  * | `pc_open_app`, `pc_close_app` | write; `pc_force_close_app` confirm (asks every time) | `apps.ts` (T31) |
  * | `pc_open_site`, `pc_web_search`, `pc_youtube`, `pc_watch` | write | `sites.ts` (T32, T35) |
+ * | `pc_play_game` | write | `games.ts` (T33) |
  *
  * One call (docs/11 D4, adapted to v0.2: the agent channel instead of `/pc`; T30):
  * 1. Gateway: arguments, then the PC state (`tool-availability.ts`, T13.2:
@@ -28,7 +29,8 @@
  *       fixed system row. Not found: no row.
  *    b. D8 desktop state, for `opensWindow` actions only: locked → tried anyway
  *       (T31.1, `PC_OPEN_WHILE_LOCKED`; the lock is not opened, the secure desktop
- *       untouched; a `done` answer while locked says so). With the switch off:
+ *       untouched; a `done` answer while locked says so). With the switch off, and
+ *       always for `refuseWhileLocked` (games, D8 table):
  *       "Bilgisayar kilitli; açınca tekrar söyle." (nothing queued, no row).
  *       Fullscreen → the call goes on but must ask (`plan.confirm`, "Oyun tam
  *       ekranda…"). Lock, close and power never open a window, so they run while locked.
@@ -91,7 +93,8 @@ import type { PcSnapshot } from "../pc-state.js";
 import type { ServiceDef } from "../services.js";
 import type { PcActionConfirm, PcActionDecision, PcActionSink } from "./action-log.js";
 import type { PcAction, PcPermissionView, PcTargetRef } from "./permissions.js";
-import { appToolSpecs, NO_APP_INVENTORY, PcAppInventory, type AppInventorySource } from "./apps.js";
+import { appToolSpecs, NO_APP_INVENTORY, PcAppInventory, type AppInventorySource, type PcAppInventoryOptions } from "./apps.js";
+import { gameForAppName, gameToolSpecs, NO_GAME_INVENTORY, PcGameInventory, type GameInventorySource } from "./games.js";
 import { siteToolSpecs, type SiteResolveOptions } from "./sites.js";
 import { PC_LOCK_TOOL, PC_POWER_TOOLS, PC_SERVICE, PC_TOOL_MESSAGES } from "./tool-availability.js";
 
@@ -123,6 +126,8 @@ export interface PcToolsOptions {
   sites?: SiteResolveOptions;
   /** The app list (tests); absent = the tray's AppsFolder list over `channel` (`PcAppInventory`, T31). */
   apps?: AppInventorySource;
+  /** The installed games (tests); absent = the tray's game list over `channel` (`PcGameInventory`, T33). */
+  games?: GameInventorySource;
   /** Tests only: overrides `PC_OPEN_WHILE_LOCKED` (not a setting; the constant is the switch). */
   openWhileLocked?: boolean;
 }
@@ -203,6 +208,11 @@ export interface PcToolSpec {
    */
   opensWindow?: boolean;
   /**
+   * docs/11 D8 table: an `opensWindow` action that is refused while the PC is locked even with
+   * `PC_OPEN_WHILE_LOCKED` on (games, T33: T31.1 covered apps, sites and searches only).
+   */
+  refuseWhileLocked?: boolean;
+  /**
    * Target resolution (docs/11 D4 "resolve target"; T31 apps, T32 sites).
    * Absent: the fixed system row of `action` with `label`. May be async (DNS).
    */
@@ -268,11 +278,18 @@ const SYSTEM_TOOL_SPECS: readonly PcToolSpec[] = [
 ];
 
 /**
- * Every `shadow-pc` tool. `sites` injects the site tool's DNS lookup (tests); `apps` is where the
- * app tools get the PC's app list (absent: none, for the static catalogue of names and levels).
+ * Every `shadow-pc` tool. `sites` injects the site tool's DNS lookup (tests); `apps` / `games` are where the
+ * app and game tools get the PC's lists (absent: none, for the static catalogue of names and levels).
+ * `pc_open_app` checks the games first (T33, docs/11 D5).
  */
-export function pcToolSpecs(o: { sites?: SiteResolveOptions; apps?: AppInventorySource } = {}): PcToolSpec[] {
-  return [...SYSTEM_TOOL_SPECS, ...appToolSpecs(o.apps ?? NO_APP_INVENTORY), ...siteToolSpecs(o.sites)];
+export function pcToolSpecs(o: { sites?: SiteResolveOptions; apps?: AppInventorySource; games?: GameInventorySource } = {}): PcToolSpec[] {
+  const games = o.games ?? NO_GAME_INVENTORY;
+  return [
+    ...SYSTEM_TOOL_SPECS,
+    ...appToolSpecs(o.apps ?? NO_APP_INVENTORY, (spoken) => gameForAppName(spoken, games)),
+    ...siteToolSpecs(o.sites),
+    ...gameToolSpecs(games),
+  ];
 }
 
 export const PC_TOOL_SPECS: readonly PcToolSpec[] = pcToolSpecs();
@@ -387,25 +404,29 @@ export function pcResponseText(spec: PcToolSpec, r: PcResponse): LocalToolResult
   };
 }
 
-/** The app list of the connected PC (T31): fetched over the channel, one list per `full` period of the PC state. */
-function appInventory(o: PcToolsOptions): AppInventorySource {
-  return (
-    o.apps ??
-    new PcAppInventory({
-      channel: o.channel,
-      // A new agent connection replaces the old one without leaving `full` (same `since`): its connect time tells them apart.
-      generation: () => {
-        const s = o.state?.();
-        if (s?.state !== "full") return undefined;
-        return `${o.channel()?.agent?.()?.connectedAt ?? "?"}|${s.since}`;
-      },
-      ...(o.log ? { log: o.log } : {}),
-    })
-  );
+/** How the PC lists (apps T31, games T33) are fetched: over the channel, one list per `full` period of the PC state. */
+function listOptions(o: PcToolsOptions): PcAppInventoryOptions {
+  return {
+    channel: o.channel,
+    // A new agent connection replaces the old one without leaving `full` (same `since`): its connect time tells them apart.
+    generation: () => {
+      const s = o.state?.();
+      if (s?.state !== "full") return undefined;
+      return `${o.channel()?.agent?.()?.connectedAt ?? "?"}|${s.since}`;
+    },
+    ...(o.log ? { log: o.log } : {}),
+  };
 }
 
 /** The `shadow-pc` tools of the table above. */
-export function pcTools(o: PcToolsOptions, specs: readonly PcToolSpec[] = pcToolSpecs({ ...(o.sites ? { sites: o.sites } : {}), apps: appInventory(o) })): LocalTool[] {
+export function pcTools(
+  o: PcToolsOptions,
+  specs: readonly PcToolSpec[] = pcToolSpecs({
+    ...(o.sites ? { sites: o.sites } : {}),
+    apps: o.apps ?? new PcAppInventory(listOptions(o)),
+    games: o.games ?? new PcGameInventory(listOptions(o)),
+  }),
+): LocalTool[] {
   const log = (level: "info" | "warn", msg: string) => o.log?.(level, `[shadow-core] pc tool ${msg}`);
   const desktop = () => o.state?.().pc ?? null;
   const openWhileLocked = o.openWhileLocked ?? PC_OPEN_WHILE_LOCKED;
@@ -435,6 +456,8 @@ export function pcTools(o: PcToolsOptions, specs: readonly PcToolSpec[] = pcTool
   };
   return specs.map((spec): LocalTool => {
     const power = PC_POWER_TOOLS.includes(spec.name);
+    /** docs/11 D8: a locked PC refuses this window-opening action (the switch is off, or it is a game). */
+    const refuseLocked = !openWhileLocked || spec.refuseWhileLocked === true;
     /** One action-log line (docs/11 D9). Never throws; the sink warns on its own failures. */
     /**
      * `rowId`: known by the caller (null = none); undefined = looked up from `ref` (read only, never creates one).
@@ -518,9 +541,10 @@ export function pcTools(o: PcToolsOptions, specs: readonly PcToolSpec[] = pcTool
             return { text: PC_USER_TEXT.targetChanged, isError: true, user: userText(PC_USER_TEXT.targetChanged, "error") };
           }
         }
-        // b. Desktop state (docs/11 D8), window-opening actions only. Locked: tried anyway (T31.1) unless switched off.
+        // b. Desktop state (docs/11 D8), window-opening actions only. Locked: tried anyway (T31.1) unless switched off
+        // or the action is never tried while locked (games).
         const pc = desktop();
-        if (spec.opensWindow && pc?.locked && !openWhileLocked) {
+        if (spec.opensWindow && pc?.locked && refuseLocked) {
           log("info", `${spec.name}: refused, PC locked`);
           void record(ctx, "locked", res.ref, null);
           return { text: PC_TOOLS_TEXT.desktopLocked, isError: true, user: userText(PC_USER_TEXT.desktopLocked, "error") };
@@ -554,8 +578,8 @@ export function pcTools(o: PcToolsOptions, specs: readonly PcToolSpec[] = pcTool
         // docs/11 D4 re-check: the switch may have been turned off while the confirmation was open.
         const refused = await rowRefusal(ctx, prepared.ref, prepared.confirm, false);
         if (refused) return refused;
-        // docs/11 D8 re-check (only with the refusal on): the PC may have been locked meanwhile.
-        if (spec.opensWindow && !openWhileLocked && desktop()?.locked) {
+        // docs/11 D8 re-check (only where locked is refused): the PC may have been locked meanwhile.
+        if (spec.opensWindow && refuseLocked && desktop()?.locked) {
           log("info", `${spec.name}: refused after the confirmation, PC locked`);
           void record(ctx, "locked", prepared.ref, prepared.confirm);
           return { text: PC_TOOLS_TEXT.desktopLocked, isError: true, user: userText(PC_USER_TEXT.desktopLocked, "error") };

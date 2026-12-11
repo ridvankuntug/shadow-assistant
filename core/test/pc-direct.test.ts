@@ -18,6 +18,7 @@ import { McpGateway, type GatewayToolResult } from "../src/mcp-gateway.js";
 import { PcStateTracker } from "../src/pc-state.js";
 import type { PcActionRecord } from "../src/pc/action-log.js";
 import { APPS_USER_TEXT, type AppInventorySource } from "../src/pc/apps.js";
+import { GAMES_USER_TEXT, type GameInventorySource } from "../src/pc/games.js";
 import { SITES_USER_TEXT } from "../src/pc/sites.js";
 import { claimPcTarget, PC_DIRECT_TEXT, pcPlanCall, runPcDirectPlan, type PcCallReport, type PcRowTarget } from "../src/pc/direct.js";
 import { PcPermissionStore, pcPermissionView, type PcTargetRef } from "../src/pc/permissions.js";
@@ -50,8 +51,9 @@ const ROWS: PcRowTarget[] = [
   { rowId: "p-0000000000000002", action: "open_app", kind: "app", id: "bnet", label: "Battle.net", aliases: [] },
   { rowId: "p-0000000000000003", action: "open_site", kind: "site", id: "youtube.com", label: "youtube.com", aliases: ["youtube"] },
   { rowId: "p-0000000000000004", action: "open_site", kind: "site", id: "example.org", label: "example.org", aliases: [] },
-  // Rows tier 0 cannot open: closing, a game (no pc_play_game yet, T33), a fixed system row.
+  // Rows tier 0 cannot open: closing, a fixed system row.
   { rowId: "p-0000000000000005", action: "close_app", kind: "app", id: "discord", label: "Discord", aliases: ["discord"] },
+  // A game row (T33): opened through pc_play_game.
   { rowId: "p-0000000000000006", action: "play_game", kind: "steam", id: "570", label: "Dota 2", aliases: ["dota"] },
   { rowId: "p-0000000000000007", action: "lock", kind: "system", id: "lock", label: "Ekranı kilitle", aliases: [] },
 ];
@@ -73,7 +75,6 @@ test("claim: a row's label or alias, as said or without its case suffix, whole n
 
 test("claim: no row, a row tier 0 cannot open, or several rows: not claimed", () => {
   assert.equal(claimPcTarget("Discord'u", ROWS), undefined, "only a close_app row");
-  assert.equal(claimPcTarget("Dota", ROWS), undefined, "games have no tool yet (T33)");
   assert.equal(claimPcTarget("ekranı kilitle", ROWS), undefined);
   assert.equal(claimPcTarget("Spotify'ı", ROWS), undefined);
   assert.equal(claimPcTarget("", ROWS), undefined);
@@ -81,6 +82,24 @@ test("claim: no row, a row tier 0 cannot open, or several rows: not claimed", ()
   // An app and a site both named "YouTube": the model asks which one.
   const both: PcRowTarget[] = [...ROWS, { rowId: "p-0000000000000099", action: "open_app", kind: "app", id: "yt_pwa", label: "YouTube", aliases: [] }];
   assert.equal(claimPcTarget("YouTube'u", both), undefined);
+});
+
+test("T33: a game row is claimed for pc_play_game, and before an app row of the same name", () => {
+  assert.deepEqual(claimPcTarget("Dota'yı", ROWS), { tool: "pc_play_game", args: { game: "Dota 2" }, rowId: "p-0000000000000006", label: "Dota 2" });
+  assert.deepEqual(claimPcTarget("dota 2", ROWS), { tool: "pc_play_game", args: { game: "Dota 2" }, rowId: "p-0000000000000006", label: "Dota 2" });
+  const wow: PcRowTarget[] = [
+    // An app row from before T33 (the Start menu's old launcher shortcut) and the Battle.net game row.
+    { rowId: "p-00000000000000a1", action: "open_app", kind: "app", id: "wow_shortcut", label: "World of Warcraft", aliases: ["world of warcraft"] },
+    { rowId: "p-00000000000000a2", action: "play_game", kind: "battlenet", id: "WoW", label: "World of Warcraft Retail", aliases: ["wow", "world of warcraft"] },
+    { rowId: "p-00000000000000a3", action: "play_game", kind: "battlenet", id: "WoWF", label: "World of Warcraft Forever", aliases: ["wow forever"] },
+  ];
+  const retail = { tool: "pc_play_game", args: { game: "World of Warcraft Retail" }, rowId: "p-00000000000000a2", label: "World of Warcraft Retail" };
+  assert.deepEqual(claimPcTarget("World of Warcraft'ı", wow), retail, "the game row wins over the old app row");
+  assert.deepEqual(claimPcTarget("WoW'u", wow), retail);
+  assert.deepEqual(claimPcTarget("World of Warcraft: Forever", wow)?.rowId, "p-00000000000000a3", "by its label, punctuation folded");
+  // Two game rows with one name: the model asks.
+  const two: PcRowTarget[] = [...wow, { rowId: "p-00000000000000a4", action: "play_game", kind: "steam", id: "1", label: "WoW", aliases: [] }];
+  assert.equal(claimPcTarget("wow", two), undefined);
 });
 
 // ------------------------------------------------------------------ router.yaml rules
@@ -320,7 +339,14 @@ const MANAGER = "browser";
 const HA = parseServices(["services:", "  - name: home-assistant", "    kind: mcp", "    url: http://localhost:1/sse", "    permission: confirm"].join("\n"), {}).services;
 
 let counter = 0;
-async function harness(o: { on?: PcTargetRef[]; off?: PcTargetRef[]; state?: "full" | "off"; approve?: boolean; apps?: AppInventorySource } = {}) {
+const GAMES: GameInventorySource = {
+  list: async () => ({ ok: true, items: [{ launcher: "battlenet", id: "WoW", name: "World of Warcraft Retail" }] }),
+};
+const WOW: PcTargetRef = { action: "play_game", kind: "battlenet", id: "WoW", label: "World of Warcraft Retail", alias: "wow" };
+
+async function harness(
+  o: { on?: PcTargetRef[]; off?: PcTargetRef[]; state?: "full" | "off"; approve?: boolean; apps?: AppInventorySource; games?: GameInventorySource; locked?: boolean } = {},
+) {
   const dir = join(base, `d${++counter}`);
   mkdirSync(dir, { recursive: true });
   const store = new PcPermissionStore({ dir: join(dir, "pc"), managers: [MANAGER] });
@@ -331,7 +357,7 @@ async function harness(o: { on?: PcTargetRef[]; off?: PcTargetRef[]; state?: "fu
     if ((o.on ?? []).includes(ref)) assert.ok((await store.setEnabled(MANAGER, r.rowId, true)).ok);
   }
   const tracker = new PcStateTracker();
-  if ((o.state ?? "full") === "full") tracker.report({ session: "active", tray: true, pc: { locked: false, fullscreen: false, gameMode: false } });
+  if ((o.state ?? "full") === "full") tracker.report({ session: "active", tray: true, pc: { locked: o.locked === true, fullscreen: false, gameMode: false } });
   const channel = new FakeChannel();
   const actions: PcActionRecord[] = [];
   const pc = pcService({
@@ -340,6 +366,7 @@ async function harness(o: { on?: PcTargetRef[]; off?: PcTargetRef[]; state?: "fu
     state: () => tracker.snapshot(),
     actions: { append: async (r) => void actions.push(r) },
     apps: o.apps ?? APPS,
+    games: o.games ?? GAMES,
   });
   const gateway = new McpGateway({ availability: pcToolAvailability(tracker), sources: [pc.source] });
   const router = new TieredRouter({ config: cfg, models: { 1: "m1", 2: "m2", 3: "m3" }, pc: { claim: (s) => claimPcTarget(s, store.targets()) } });
@@ -453,6 +480,29 @@ test("a target without a row goes to the model (which resolves it and adds the r
   assert.equal(await h.say("Steam'i aç"), "model");
   assert.equal(h.agent.calls, 1);
   assert.deepEqual(h.channel.sent, []);
+});
+
+test("T33: 'WoW'u aç' with its game row on starts it through pc_play_game without a model call", async () => {
+  const h = await harness({ on: [WOW] });
+  assert.equal(await h.say("WoW'u aç"), "Oyunu başlattım.");
+  assert.equal(h.agent.calls, 0);
+  assert.deepEqual(h.channel.sent, [{ op: "run", action: "pc_play_game", target: "battlenet:WoW" }]);
+  assert.equal(h.actions[0]?.tier, 0);
+  assert.equal(h.actions[0]?.tool, "pc_play_game");
+});
+
+test("T33: a game row off, a game no longer installed, a locked PC: terminal at tier 0, nothing sent", async () => {
+  const off = await harness({ off: [WOW] });
+  assert.equal(await off.say("WoW'u başlat"), PC_USER_TEXT.notAllowed);
+  assert.equal(off.agent.calls, 0);
+  assert.deepEqual(off.channel.sent, []);
+  const gone = await harness({ on: [WOW], games: { list: async () => ({ ok: true, items: [] }) } });
+  assert.equal(await gone.say("WoW'u aç"), GAMES_USER_TEXT.notInstalled("World of Warcraft Retail"));
+  assert.equal(gone.agent.calls, 0);
+  assert.deepEqual(gone.channel.sent, []);
+  const locked = await harness({ on: [WOW], locked: true });
+  assert.equal(await locked.say("WoW'u aç"), PC_USER_TEXT.desktopLocked, "games are not started while locked (docs/11 D8)");
+  assert.deepEqual(locked.channel.sent, []);
 });
 
 test("review fix: a claimed row whose app is gone is 'bulamadım' at tier 0, terminal, never the model", async () => {
