@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import type { AtomicFs } from "../src/atomic-file.js";
-import { ConversationLog } from "../src/conversation-log.js";
+import { ConversationLog, type SessionLog } from "../src/conversation-log.js";
 import { DeviceRegistry } from "../src/device-registry.js";
 import type { LocalToolResult } from "../src/mcp-gateway.js";
 import { MemoryExtractor, type ExtractReason, type ExtractResult } from "../src/memory/extractor.js";
@@ -164,6 +164,15 @@ async function setup(o: { atomicFs?: AtomicFs } = {}) {
     systemAppend: async () =>
       [formatBrief(await store.briefForPrompt()), formatLessons(await store.lessonsForPrompt())].filter(Boolean).join("\n\n"),
   });
+  // The conversation log, with a handle on each session log for the barrier below.
+  const sessionLogs: SessionLog[] = [];
+  const log = new (class extends ConversationLog {
+    override session(sessionId: string): SessionLog {
+      const l = super.session(sessionId);
+      sessionLogs.push(l);
+      return l;
+    }
+  })(dir);
   const extractor = new MemoryExtractor({ store, provider, dataDir: dir, model: "haiku", now });
   await extractor.init();
 
@@ -172,6 +181,9 @@ async function setup(o: { atomicFs?: AtomicFs } = {}) {
   const maintenance = new DeviceMaintenance({
     extractor: {
       maybeRun: async (device, reason) => {
+        // Barrier: the log writes queued by the turns are on disk before the pass reads them
+        // (the idle delay is 10 ms here, not minutes; a slow disk must not turn into too_few_turns).
+        await Promise.all(sessionLogs.map((l) => l.flush()));
         const result = await extractor.maybeRun(device, reason);
         passes.push({ reason, result });
         return result;
@@ -199,7 +211,7 @@ async function setup(o: { atomicFs?: AtomicFs } = {}) {
       router: tier2,
       stt: { transcribe: async () => ({ text: "" }) },
       tts: { synthesize: async () => ({ mime: "audio/wav", data: Buffer.from("") }), voices: async () => ({ default: "v", voices: ["v"] }) },
-      log: new ConversationLog(dir),
+      log,
       logger: { info: () => {}, warn: () => {} },
       memory: store,
       maintenance,
