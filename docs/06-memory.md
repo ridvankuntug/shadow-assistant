@@ -598,7 +598,21 @@ list. There is no editing.
   `ev.md` holds the alias → in a new conversation "Otomodos'un ışığını yüzde 40
   yap" works → "neyi hatırlıyorsun" lists it → "bunu unut" removes it → the next
   pass does not re-add it. Secrets and health sentences in a conversation never
-  reach a file.
+  reach a file. Lessons (T5): after a mistake say "bunu bir daha yapma" → the
+  assistant stores a lesson at once (no "not alayım mı?") → `dersler.md` holds
+  one `<target> → önce onay iste.` / `→ asla yapma.` line → the panel shows it
+  under "Dersler" → a new conversation is more careful about that target →
+  deleting it in the panel removes it. "Bundan sonra sormadan yap" stores
+  nothing (no lesson, no other entry).
+- **Automatic end to end** (`core/test/memory-e2e.test.ts`, T26.1): the same loop
+  with a fake model: real Session, conversation log, registry, idle trigger,
+  extractor and store; the fake extraction call proposes the ops. Teach → idle
+  pass → brief in the system prompt and the alias in `<hafiza>` → `memory_list`
+  frame → `memory_forget` tool and `memory_delete` frame → the next pass, given
+  the same ops again, adds nothing (tombstones; the cursor keeps the old turns
+  out) → a `lesson` via `memory_note` (in `dersler.md`, the system prompt and the
+  panel, deletable; loosening notes refused). A forget cut short by a failed
+  index write (`forget-pending.json`) still blocks the re-add.
 
 ## Kullanıcı kararı gerekebilir (decisions for the user)
 
@@ -694,4 +708,4 @@ parallel with the Core lane once P1 and S11 are done; M6 → M7 serialized.
 - [x] **M6 — Core wiring.** Brief in the system prompt at query start, restart on brief change, `<hafiza>` block in the envelope, extractor notified at turn end and on idle, tools registered, `memory_list`/`memory_delete` frames, `features: ["memory"]`, `system.md` paragraph, configuration. Acceptance: session integration tests; the manual end-to-end steps up to "bunu unut". *Done: tests in `session-memory.test.ts`, `device-registry.test.ts`, `memory-lifecycle.test.ts`; the manual end-to-end steps are open (M9).*
 - [x] **M7 — Compaction.** Threshold, idle scheduling, extraction first, `/compact` with instructions, "already sent" reset, waiting turns, the fallback per S1. Acceptance: tests with a fake query (`compact_boundary` path and fallback path); manual: a long session drops below the threshold and still knows the room names. *Done: both paths tested with fake providers (`memory-lifecycle.test.ts`, `device-registry.test.ts`); Claude keeps `capabilities.compact` off, so the summary path is the live one; the manual check is open (M9).*
 - [x] **M8 — UI memory panel.** As in *UI*. Acceptance: component/controller tests (list, delete, warnings, hidden without the `memory` feature).
-- [~] **M9 — Docs and end-to-end check.** docs/05 (what is in the data dir and backup; how to turn memory off), the manual end-to-end list run once and ticked. Acceptance: checklist run and its result recorded here. *Status: manual end-to-end check pending (main session).* (v0.2 plan: T26)
+- [~] **M9 — Docs and end-to-end check.** docs/05 (what is in the data dir and backup; how to turn memory off), the manual end-to-end list run once and ticked. Acceptance: checklist run and its result recorded here. *Status: the loop is covered by an automatic test with a fake model (`core/test/memory-e2e.test.ts`, T26.1); the manual end-to-end check is pending (main session).* (v0.2 plan: T26)
