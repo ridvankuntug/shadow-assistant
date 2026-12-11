@@ -1061,6 +1061,11 @@ input {
   margin: 0 0 var(--space-xs);
   font-size: var(--font-base);
 }
+.memory-section h4 {
+  margin: var(--space-sm) 0 0;
+  font-size: var(--font-sm, var(--font-base));
+  color: var(--muted);
+}
 .memory-list {
   list-style: none;
   margin: var(--space-sm) 0 0;

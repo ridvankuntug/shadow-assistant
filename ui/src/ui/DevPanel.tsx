@@ -1,11 +1,14 @@
 import { useState } from "react";
-import { devItemActions, type DevView } from "../assistant/state.ts";
-import type { DevAction, DevItem } from "../protocol/types.ts";
+import { devItemActions, MISUNDERSTOOD_KIND, type DevView } from "../assistant/state.ts";
+import type { DevAction, DevCause, DevItem } from "../protocol/types.ts";
 import { Drawer } from "./Panels.tsx";
 import {
   DEV_CANNOT_MANAGE,
+  DEV_CAUSE_TITLE,
   DEV_EMPTY,
+  DEV_INPUT_LABEL,
   DEV_INTRO,
+  DEV_MISUNDERSTOOD_HEADING,
   DEV_RULES_HEADING,
   DEV_TITLE,
   DEV_UI,
@@ -17,6 +20,8 @@ import {
   devKindText,
   devNoteMetaText,
   devOpenText,
+  devRecognizedText,
+  devRouteText,
   devPatternText,
   devRuleDetails,
   devStatusText,
@@ -25,6 +30,8 @@ import {
 
 type Props = {
   dev: DevView;
+  /** The Core has `dev_misunderstood`: voice `misunderstood` rows get the cause buttons. */
+  causeEnabled: boolean;
   connected: boolean;
   onRefresh: () => void;
   onAction: (itemId: string, action: DevAction) => void;
@@ -34,6 +41,12 @@ type Props = {
 /** Rule order: what needs a decision first (candidates, then suspended rules). */
 const RULE_ORDER: Record<string, number> = { candidate: 0, suspended: 1 };
 const ruleRank = (i: DevItem) => RULE_ORDER[i.status] ?? 2;
+
+/** Sub-list order of the misunderstood section. */
+const CAUSES: readonly DevCause[] = ["unknown", "stt", "understanding"];
+const CAUSE_ACTIONS = ["cause_stt", "cause_understanding"] as const;
+/** A note without `cause` is `understanding` when typed (text is never a recognition error), else not yet chosen. */
+const causeOf = (i: DevItem): DevCause => i.cause ?? (i.input === "text" ? "understanding" : "unknown");
 
 const seenText = (iso: string) => {
   const ts = Date.parse(iso);
@@ -51,20 +64,23 @@ const seenText = (iso: string) => {
  * The caller sends `dev_list` when the panel opens and renders it only with
  * the Core feature `dev`.
  */
-export function DevPanel({ dev, connected, onRefresh, onAction, onClose }: Props) {
+export function DevPanel({ dev, causeEnabled, connected, onRefresh, onAction, onClose }: Props) {
   /** Rule and action whose question (`devConfirmText`) is shown. */
   const [confirming, setConfirming] = useState<{ itemId: string; action: DevAction } | null>(null);
   const busy = dev.status === "loading";
   const usable = connected && !busy;
   const items = dev.items ?? [];
   const rules = items.filter((i) => i.type === "rule").sort((a, b) => ruleRank(a) - ruleRank(b));
-  const notes = items.filter((i) => i.type === "note");
+  const allNotes = items.filter((i) => i.type === "note");
+  const misunderstood = allNotes.filter((n) => n.kind === MISUNDERSTOOD_KIND);
+  const notes = allNotes.filter((n) => n.kind !== MISUNDERSTOOD_KIND);
   const kinds = [...new Set(notes.map((n) => n.kind))];
   /** Rules whose actions need CORE_DEV_DEVICES (add, re-open, remove). */
   const hasManageable = rules.some((r) => r.status === "candidate" || r.status === "suspended" || r.status === "active");
 
   const actionButtons = (item: DevItem) => {
-    const actions = devItemActions(item, dev.canManage);
+    // The cause buttons are drawn apart (`causeButtons`), as a pressed / not pressed pair.
+    const actions = devItemActions(item, dev.canManage, causeEnabled).filter((a) => !(CAUSE_ACTIONS as readonly string[]).includes(a));
     if (actions.length === 0) return null;
     // Only while the action is still offered (a refresh may have changed the item or canManage).
     const asked = confirming?.itemId === item.itemId && actions.includes(confirming.action) ? confirming.action : null;
@@ -104,6 +120,31 @@ export function DevPanel({ dev, connected, onRefresh, onAction, onClose }: Props
             {dev.acting?.itemId === item.itemId && dev.acting.action === a ? DEV_UI.acting : devActionLabel(a, item.status)}
           </button>
         ))}
+      </div>
+    );
+  };
+
+  const causeButtons = (item: DevItem) => {
+    if (!causeEnabled || item.input !== "voice") return null;
+    const offered = devItemActions(item, dev.canManage, causeEnabled);
+    const current = causeOf(item);
+    return (
+      <div className="memory-actions">
+        {CAUSE_ACTIONS.filter((a) => offered.includes(a)).map((a) => {
+          const pressed = (a === "cause_stt" ? "stt" : "understanding") === current;
+          return (
+            <button
+              key={a}
+              type="button"
+              className={pressed ? "btn btn-primary" : "btn btn-ghost"}
+              aria-pressed={pressed}
+              disabled={!usable}
+              onClick={() => onAction(item.itemId, a)}
+            >
+              {dev.acting?.itemId === item.itemId && dev.acting.action === a ? DEV_UI.acting : devActionLabel(a, item.status)}
+            </button>
+          );
+        })}
       </div>
     );
   };
@@ -161,6 +202,42 @@ export function DevPanel({ dev, connected, onRefresh, onAction, onClose }: Props
               </li>
             ))}
           </ul>
+        </section>
+      )}
+      {misunderstood.length > 0 && (
+        <section className="memory-section">
+          <h3>{DEV_MISUNDERSTOOD_HEADING}</h3>
+          {CAUSES.map((cause) => {
+            const group = misunderstood.filter((n) => causeOf(n) === cause);
+            if (group.length === 0) return null;
+            return (
+              <div key={cause}>
+                <h4>{DEV_CAUSE_TITLE[cause]}</h4>
+                <ul className="memory-list">
+                  {group.map((n) => {
+                    const first = n.commands?.[0];
+                    const route = devRouteText(n.tier, n.route);
+                    return (
+                      <li key={n.itemId} className="memory-entry">
+                        <p>{first ? devRecognizedText(first.text) : n.message || devKindText(n.kind)}</p>
+                        {n.input && <span className="history-meta">{DEV_INPUT_LABEL[n.input]} · </span>}
+                        <span className="history-meta">
+                          {devNoteMetaText(n.status, n.count, seenText(first?.at ?? n.lastSeen))}
+                        </span>
+                        {route && (
+                          <p>
+                            <span className="history-meta">{route}</span>
+                          </p>
+                        )}
+                        {actionButtons(n)}
+                        {causeButtons(n)}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            );
+          })}
         </section>
       )}
       {kinds.map((kind) => (

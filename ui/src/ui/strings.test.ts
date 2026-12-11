@@ -5,6 +5,10 @@ import {
   reconnectNoticeText,
   connectionMessage,
   DEV_ACTION_LABEL,
+  DEV_CAUSE_TITLE,
+  DEV_INPUT_LABEL,
+  devRecognizedText,
+  devRouteText,
   devActionLabel,
   devConfirmText,
   devDomainsText,
@@ -79,8 +83,19 @@ describe("development panel texts", () => {
     expect(devStatusText("brand_new")).toBe("brand_new");
     expect(devKindText("missing_capability")).toBe("Eksik yetenek");
     expect(devKindText("future_kind")).toBe("future_kind");
-    expect(DEV_ACTION_LABEL).toEqual({ add_rule: "Kuralı ekle", ignore: "Yok say", fixed: "Düzeltildi", remove_rule: "Kaldır", accept: "Kabul" });
+    expect(DEV_ACTION_LABEL).toEqual({ add_rule: "Kuralı ekle", ignore: "Yok say", fixed: "Düzeltildi", remove_rule: "Kaldır", accept: "Kabul", cause_stt: "Ses tanıma", cause_understanding: "Anlama" });
     expect(devKindText("ha_urgency")).toBe("Ev uyarısı aciliyet önerisi");
+    expect(devKindText("misunderstood")).toBe("Yanlış anlaşılan komut");
+    expect(DEV_ACTION_LABEL.cause_stt).toBe("Ses tanıma");
+    expect(devActionLabel("cause_understanding", "open")).toBe("Anlama");
+    expect(DEV_INPUT_LABEL).toEqual({ voice: "Sesli", text: "Yazılı" });
+    expect(Object.values(DEV_CAUSE_TITLE)).toEqual(["Belirlenmedi", "Ses tanıma hatası", "Anlama hatası"]);
+    expect(devRecognizedText("salonu aç")).toBe("tanınan metin: “salonu aç”");
+    expect(devRecognizedText("salonu…")).toBe("tanınan metin: “salonu…” (kısaltılmış olabilir)");
+    expect(devRouteText(0, "lights_on")).toBe("katman 0 · kural lights_on");
+    expect(devRouteText(2)).toBe("katman 2");
+    expect(devRouteText(undefined, "x")).toBe("kural x");
+    expect(devRouteText()).toBe("");
     expect(devKindText("unknown_name")).toBe("Bilinmeyen ad"); // T51: the Core's tier-0 name note
     expect(devConfirmText("accept", "open")).toBeNull(); // "Kabul" asks nothing more: the suggestion is the question
   });

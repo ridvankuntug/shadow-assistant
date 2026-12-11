@@ -519,16 +519,30 @@ export function devBadgeCount(s: AssistantState): number {
  * candidate or a suspended rule can be added / re-opened (only when this
  * device may: `canManage`) or ignored, an active rule removed (`canManage`
  * only), an open note fixed or ignored. Ignored / fixed notes and unknown
- * statuses get none.
+ * statuses get none. A voice `misunderstood` note additionally offers the two
+ * cause actions (T28.3, `causeEnabled`), whatever its status: setting the cause
+ * changes no status. Text notes are always `understanding` and never get them.
  */
-export function devItemActions(item: DevItem, canManage: boolean): DevAction[] {
+export function devItemActions(item: DevItem, canManage: boolean, causeEnabled = false): DevAction[] {
   // An HA urgency suggestion: "Kabul" / "Yok say" (any device).
   if (item.type === "note" && item.kind === HA_URGENCY_KIND) return item.status === "open" ? ["accept", "ignore"] : [];
+  if (item.type === "note" && item.kind === MISUNDERSTOOD_KIND) {
+    const base: DevAction[] = item.status === "open" ? ["fixed", "ignore"] : [];
+    return item.input === "voice" && causeEnabled ? [...base, "cause_stt", "cause_understanding"] : base;
+  }
   if (item.type === "rule") {
     if (item.status === "candidate" || item.status === "suspended") return canManage ? ["add_rule", "ignore"] : ["ignore"];
     return item.status === "active" && canManage ? ["remove_rule"] : [];
   }
   return item.status === "open" ? ["fixed", "ignore"] : [];
+}
+
+/** Development note kind of a turn the user flagged with "yanlış anladın" (Core feature `dev_misunderstood`). */
+export const MISUNDERSTOOD_KIND = "misunderstood";
+
+/** The cause buttons may be offered: the Development tab is available and the Core has `dev_misunderstood`. */
+export function devMisunderstoodAvailable(s: AssistantState): boolean {
+  return devAvailable(s) && hasFeature(s, "dev_misunderstood");
 }
 
 /** The inbox and its badge may be offered: connected to a Core with the `notifications` feature. */

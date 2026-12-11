@@ -660,6 +660,13 @@ describe("development panel (T7.w.4c)", () => {
     expect(devItemActions(item("note", "ignored"), true)).toEqual([]);
     expect(devItemActions(item("note", "fixed"), true)).toEqual([]);
     expect(devItemActions(item("note", "weird"), true)).toEqual([]);
+    // T28.3: the cause actions only on a voice `misunderstood` note, with the feature.
+    const mis = (input: "voice" | "text", status = "open") => ({ ...item("note", status), kind: "misunderstood", input });
+    expect(devItemActions(mis("voice"), false)).toEqual(["fixed", "ignore"]);
+    expect(devItemActions(mis("voice"), false, true)).toEqual(["fixed", "ignore", "cause_stt", "cause_understanding"]);
+    expect(devItemActions(mis("voice", "fixed"), false, true)).toEqual(["cause_stt", "cause_understanding"]);
+    expect(devItemActions(mis("text"), false, true)).toEqual(["fixed", "ignore"]);
+    expect(devItemActions(item("note", "open"), true, true)).toEqual(["fixed", "ignore"]);
   });
 
   it("list and action: loading, then the answer to that request only", () => {

@@ -13,7 +13,7 @@ import {
   type StatusEvent,
   type Timers,
 } from "./client.ts";
-import { parseServerMessage, type ServerMessage } from "./types.ts";
+import { parseServerMessage, type ClientMessage, type ServerMessage } from "./types.ts";
 
 // ---------------------------------------------------------------------------
 // parseServerMessage
@@ -380,6 +380,46 @@ describe("parseServerMessage protocol additions (speech_stream, memory, usage_li
         { ...base, itemId: "r-1", type: "rule", rule: { tokens: ["<ad>"], tool: "t", domains: [], observations: 1 } },
       ],
     });
+  });
+
+  it("dev: misunderstood fields (T28.3) are parsed; unknown or malformed values dropped, the item kept; ignored on other items", () => {
+    const base = { type: "note", kind: "misunderstood", status: "open", message: "m", count: 1, firstSeen: "2026-12-10T20:00:00.000Z", lastSeen: "2026-12-10T20:00:00.000Z" };
+    const msg = parseServerMessage(
+      JSON.stringify({
+        type: "dev",
+        id: "d",
+        open: 0,
+        canManage: false,
+        items: [
+          { ...base, itemId: "m-1", input: "voice", cause: "stt", tier: 0, route: "lights_on" },
+          { ...base, itemId: "m-2", input: "text", cause: "understanding", tier: 3 },
+          { ...base, itemId: "m-3", input: "gesture", cause: "mishear", tier: 4, route: "" },
+          { ...base, itemId: "m-4", input: 1, cause: null, tier: 1.5, route: "x".repeat(129) },
+          { ...base, itemId: "m-5", cause: "unknown", tier: -1, route: 5 },
+          { ...base, itemId: "w-1", kind: "wandering", input: "voice", cause: "stt", tier: 1, route: "r" },
+        ],
+      }),
+    );
+    expect(msg).toEqual({
+      type: "dev",
+      id: "d",
+      open: 0,
+      canManage: false,
+      items: [
+        { ...base, itemId: "m-1", input: "voice", cause: "stt", tier: 0, route: "lights_on" },
+        { ...base, itemId: "m-2", input: "text", cause: "understanding", tier: 3 },
+        { ...base, itemId: "m-3" },
+        { ...base, itemId: "m-4" },
+        { ...base, itemId: "m-5", cause: "unknown" },
+        { ...base, itemId: "w-1", kind: "wandering" },
+      ],
+    });
+  });
+
+  it("dev_action takes the T28.3 cause actions", () => {
+    const a: ClientMessage = { type: "dev_action", id: "x", itemId: "m-1", action: "cause_stt" };
+    const b: ClientMessage = { type: "dev_action", id: "y", itemId: "m-1", action: "cause_understanding" };
+    expect([a.type, b.type]).toEqual(["dev_action", "dev_action"]);
   });
 
   it("dev: a note's tool changes (T27) are optional; non-string names dropped; an empty or malformed list dropped, the item kept", () => {

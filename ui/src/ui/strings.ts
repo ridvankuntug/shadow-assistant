@@ -283,6 +283,9 @@ export const DEV_ACTION_LABEL: Record<DevAction, string> = {
   fixed: "Düzeltildi",
   remove_rule: "Kaldır",
   accept: "Kabul",
+  // T28.3: the cause buttons of a voice `misunderstood` note (the selected one is shown pressed).
+  cause_stt: "Ses tanıma",
+  cause_understanding: "Anlama",
 };
 
 /** Button label for an action on an item: `add_rule` on a suspended rule is "Yeniden aç". */
@@ -344,6 +347,7 @@ const DEV_KIND: Record<string, string> = {
   rule_suspended: "Askıya alınan kural",
   unknown_name: "Bilinmeyen ad",
   ha_urgency: "Ev uyarısı aciliyet önerisi",
+  misunderstood: "Yanlış anlaşılan komut",
 };
 
 /** Note kind heading; unknown kinds as-is. */
@@ -404,6 +408,29 @@ export const DEV_CANNOT_MANAGE =
 export const DEV_EMPTY = "Geliştirme öğesi yok.";
 
 export const DEV_RULES_HEADING = "Öğrenilen kurallar";
+
+/** T28.3: section of the turns the user flagged with "yanlış anladın". */
+export const DEV_MISUNDERSTOOD_HEADING = "Yanlış anlaşılan komutlar";
+
+/** T28.3: sub-list titles by error source, in display order. */
+export const DEV_CAUSE_TITLE = {
+  unknown: "Belirlenmedi",
+  stt: "Ses tanıma hatası",
+  understanding: "Anlama hatası",
+} as const;
+
+/** T28.3: how the flagged turn was entered. */
+export const DEV_INPUT_LABEL = { voice: "Sesli", text: "Yazılı" } as const;
+
+/** T28.3: the recognized text of a flagged turn; the Core may have cut it (ends with "…"). */
+export function devRecognizedText(text: string): string {
+  return `tanınan metin: “${text}”${text.endsWith("…") ? " (kısaltılmış olabilir)" : ""}`;
+}
+
+/** T28.3: "katman 0 · kural lights_on"; only the parts that exist, "" if neither. */
+export function devRouteText(tier?: number, route?: string): string {
+  return [tier !== undefined ? `katman ${tier}` : "", route ? `kural ${route}` : ""].filter(Boolean).join(" · ");
+}
 
 /** Fixed texts of the development panel (buttons and states). */
 export const DEV_UI = {

@@ -24,6 +24,7 @@ import {
   derivePhase,
   devBadgeCount,
   devItemActions,
+  devMisunderstoodAvailable,
   notificationsBadgeCount,
   notificationsSuppressAvailable,
   notificationsUnavailable,
@@ -1457,6 +1458,19 @@ describe("development panel (T7.w.4c)", () => {
     t.receive(answer);
     return t;
   };
+
+  it("T28.3: cause actions only on a voice misunderstood note and only with dev_misunderstood", () => {
+    const mis = (itemId: string, input: "voice" | "text"): DevItem => ({ ...note(), itemId, kind: "misunderstood", input });
+    const items = [mis("v-1", "voice"), mis("x-1", "text")];
+    const old = ready(frame("t1", false, items));
+    expect(old.controller.devAction("v-1", "cause_stt")).toBe(false);
+    const t = setup(undefined, ["dev", "dev_misunderstood"]);
+    t.receive(frame("t1", false, items));
+    expect(devMisunderstoodAvailable(t.controller.getState())).toBe(true);
+    expect(t.controller.devAction("x-1", "cause_stt")).toBe(false);
+    expect(t.controller.devAction("v-1", "cause_understanding")).toBe(true);
+    expect(t.sent).toEqual([{ type: "dev_action", id: "t2", itemId: "v-1", action: "cause_understanding" }]);
+  });
 
   it("without the dev feature: no dev_list on welcome, no requests, no badge", () => {
     const t = setup(undefined, ["memory"]);

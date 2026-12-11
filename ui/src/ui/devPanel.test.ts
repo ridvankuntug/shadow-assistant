@@ -31,7 +31,7 @@ const dev: DevView = {
 describe("DevPanel HA urgency suggestion (T7.w.11.10)", () => {
   it("shows the question with Kabul and Yok say (no CORE_DEV_DEVICES needed)", () => {
     const html = renderToStaticMarkup(
-      createElement(DevPanel, { dev, connected: true, onRefresh: () => {}, onAction: () => {}, onClose: () => {} }),
+      createElement(DevPanel, { dev, causeEnabled: false, connected: true, onRefresh: () => {}, onAction: () => {}, onClose: () => {} }),
     );
     expect(html).toContain("acil sayılsın mı?");
     expect(html).toContain(">Kabul</button>");
@@ -56,7 +56,7 @@ describe("DevPanel triggering commands (T69)", () => {
   });
   const render = (items: DevView["items"]) =>
     renderToStaticMarkup(
-      createElement(DevPanel, { dev: { ...dev, items }, connected: true, onRefresh: () => {}, onAction: () => {}, onClose: () => {} }),
+      createElement(DevPanel, { dev: { ...dev, items }, causeEnabled: false, connected: true, onRefresh: () => {}, onAction: () => {}, onClose: () => {} }),
     );
 
   it("shows the newest command as “son komut” and the older ones as “önceki”, with their times", () => {
@@ -95,7 +95,7 @@ describe("DevPanel tool list changes (T27)", () => {
   };
   const render = (items: DevView["items"]) =>
     renderToStaticMarkup(
-      createElement(DevPanel, { dev: { ...dev, items }, connected: true, onRefresh: () => {}, onAction: () => {}, onClose: () => {} }),
+      createElement(DevPanel, { dev: { ...dev, items }, causeEnabled: false, connected: true, onRefresh: () => {}, onAction: () => {}, onClose: () => {} }),
     );
 
   it("one row with the summary text and collapsed added / removed lists", () => {
@@ -115,5 +115,73 @@ describe("DevPanel tool list changes (T27)", () => {
     const html = render([{ ...group, changes: { added: ["a"], removed: [] } }]);
     expect(html).toContain("Eklenen araçlar (1)");
     expect(html).not.toContain("Kaybolan araçlar");
+  });
+});
+
+describe("DevPanel misunderstood commands (T28.3)", () => {
+  const mis = (id: string, extra: Partial<DevItem>): DevItem => ({
+    itemId: id,
+    type: "note",
+    kind: "misunderstood",
+    status: "open",
+    message: "yanlış anlaşıldı",
+    count: 1,
+    firstSeen: "2026-12-10T19:00:00.000Z",
+    lastSeen: "2026-12-10T20:00:00.000Z",
+    commands: [{ text: `komut ${id}`, at: "2026-12-10T20:00:00.000Z" }],
+    ...extra,
+  });
+  const render = (items: DevItem[], causeEnabled = true, actions: [string, string][] = []) =>
+    renderToStaticMarkup(
+      createElement(DevPanel, {
+        dev: { ...dev, items },
+        causeEnabled,
+        connected: true,
+        onRefresh: () => {},
+        onAction: (id, a) => actions.push([id, a]),
+        onClose: () => {},
+      }),
+    );
+  const items = [
+    mis("u", { input: "text" }),
+    mis("s", { input: "voice", cause: "stt", tier: 0, route: "lights_on" }),
+    mis("n", { input: "voice", cause: "unknown" }),
+    mis("m", { input: "voice" }),
+    mis("t", { input: "text", cause: "understanding", commands: [{ text: "uzun cümle…", at: "2026-12-10T20:00:00.000Z" }] }),
+  ];
+
+  it("groups by cause (Belirlenmedi, Ses tanıma hatası, Anlama hatası), hides empty groups, above other kinds", () => {
+    const other = { ...mis("w", {}), kind: "wandering", commands: undefined };
+    const html = render([other, ...items]);
+    const order = ["Yanlış anlaşılan komutlar", "Belirlenmedi", "Ses tanıma hatası", "Anlama hatası", "Uzayan tur"].map((h) => html.indexOf(`>${h}<`));
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(html.indexOf("komut m")).toBeLessThan(html.indexOf("komut s")); // missing cause on voice = unknown
+    expect(html.indexOf("komut s")).toBeLessThan(html.indexOf("komut u")); // missing cause on text = understanding
+    expect(render([mis("s", { input: "voice", cause: "stt" })])).not.toContain(">Belirlenmedi<");
+    expect(html).not.toContain("Yanlış anlaşılan komut</h3>"); // not in the generic per-kind loop
+  });
+
+  it("shows the recognized text, the shortened marker, input, tier and rule", () => {
+    const html = render(items);
+    expect(html).toContain("tanınan metin: “komut s”");
+    expect(html).toContain("uzun cümle…” (kısaltılmış olabilir)");
+    expect(html).not.toContain("komut s” (kısaltılmış");
+    expect(html).toContain("Sesli");
+    expect(html).toContain("Yazılı");
+    expect(html).toContain("katman 0 · kural lights_on");
+  });
+
+  it("cause buttons only on voice rows and only with causeEnabled; aria-pressed follows the cause", () => {
+    const voice = render([mis("s", { input: "voice", cause: "stt" })]);
+    expect(voice).toMatch(/aria-pressed="true"[^>]*>Ses tanıma<|>Ses tanıma<\/button>/);
+    expect(voice).toContain('class="btn btn-primary" aria-pressed="true"');
+    expect(voice).toContain('aria-pressed="false"');
+    expect(voice).toContain(">Anlama</button>");
+    expect(voice).toContain(">Yok say</button>");
+    expect(render([mis("s", { input: "voice", cause: "stt" })], false)).not.toContain("aria-pressed");
+    const text = render([mis("t", { input: "text" })]);
+    expect(text).not.toContain("aria-pressed");
+    expect(text).not.toContain(">Anlama</button>");
   });
 });

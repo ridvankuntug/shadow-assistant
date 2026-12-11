@@ -54,8 +54,10 @@ export type MemoryDeleteMessage = { type: "memory_delete"; id: string; entryId: 
 /**
  * Development-tab actions (Core feature `dev`). `accept` ("Kabul") takes an HA
  * urgency suggestion (`kind: "ha_urgency"`, Core feature `ha_urgency_feedback`).
+ * `cause_stt` / `cause_understanding` set the error source of a voice
+ * `misunderstood` note (T28.3, Core feature `dev_misunderstood`); no status change.
  */
-export type DevAction = "add_rule" | "ignore" | "fixed" | "remove_rule" | "accept";
+export type DevAction = "add_rule" | "ignore" | "fixed" | "remove_rule" | "accept" | "cause_stt" | "cause_understanding";
 /** Asks for the Development items (Core feature `dev`). */
 export type DevListMessage = { type: "dev_list"; id: string };
 /** One action on one Development item; answered by a fresh `dev` frame or `error`. */
@@ -152,7 +154,9 @@ export type CoreFeature =
   /** T13.4: the Core sends the PC state as `pc` frames (docs/02 *PC state*). */
   | "pc_status"
   /** T65.1: the Core wakes the PC (`pc_wake` -> `pc_wake_result`); listed only while waking is configured on it. */
-  | "pc_wake";
+  | "pc_wake"
+  /** T28.3: the Core records `misunderstood` notes and takes `cause_stt` / `cause_understanding` dev actions. */
+  | "dev_misunderstood";
 export type WelcomeMessage = {
   type: "welcome";
   protocol: number;
@@ -265,6 +269,10 @@ export type DevRuleInfo = {
 export type DevCommand = { text: string; at: string };
 /** The tools of a `tool_changes` note (T27): added and removed tool names of one service and day. */
 export type DevToolChanges = { added: string[]; removed: string[] };
+/** How a `misunderstood` note's turn was entered (T28.3). */
+export type DevInput = "voice" | "text";
+/** Error source of a `misunderstood` note (T28.3): speech recognition, understanding, or not chosen yet. */
+export type DevCause = "stt" | "understanding" | "unknown";
 export type DevItem = {
   itemId: string;
   type: DevItemType;
@@ -279,6 +287,14 @@ export type DevItem = {
   commands?: DevCommand[];
   /** `tool_changes` notes only (T27): the tool names, shown as a collapsed list. */
   changes?: DevToolChanges;
+  /** `misunderstood` notes only (T28.3): how the flagged turn was entered. */
+  input?: DevInput;
+  /** `misunderstood` notes only (T28.3): the error source; voice notes start `unknown`. */
+  cause?: DevCause;
+  /** `misunderstood` notes only (T28.3): the tier (0..3) that handled the flagged turn. */
+  tier?: number;
+  /** `misunderstood` notes only (T28.3): rule id or route source of the flagged turn. */
+  route?: string;
 };
 export type DevMessage = { type: "dev"; id: string; items: DevItem[]; open: number; canManage: boolean };
 /** Badge count change, broadcast to every authenticated socket. */
@@ -613,6 +629,10 @@ function toDevChanges(v: unknown): DevToolChanges | null {
   return out.added.length > 0 || out.removed.length > 0 ? out : null;
 }
 
+const DEV_INPUTS: readonly string[] = ["voice", "text"];
+const DEV_CAUSES: readonly string[] = ["stt", "understanding", "unknown"];
+const MAX_DEV_ROUTE = 128;
+
 function toDevItem(v: unknown): DevItem | null {
   if (!isObj(v) || !str(v, "itemId") || !v.itemId || !oneOf(v, "type", DEV_ITEM_TYPES)) return null;
   for (const k of ["kind", "status", "message", "firstSeen", "lastSeen"]) if (!str(v, k)) return null;
@@ -637,6 +657,13 @@ function toDevItem(v: unknown): DevItem | null {
   if (commands) item.commands = commands;
   const changes = item.type === "note" ? toDevChanges(v.changes) : null;
   if (changes) item.changes = changes;
+  // T28.3 `misunderstood` fields: an unknown or malformed value is dropped, the item kept.
+  if (item.type === "note" && item.kind === "misunderstood") {
+    if (typeof v.input === "string" && DEV_INPUTS.includes(v.input)) item.input = v.input as DevInput;
+    if (typeof v.cause === "string" && DEV_CAUSES.includes(v.cause)) item.cause = v.cause as DevCause;
+    if (typeof v.tier === "number" && Number.isInteger(v.tier) && v.tier >= 0 && v.tier <= 3) item.tier = v.tier;
+    if (typeof v.route === "string" && v.route !== "" && v.route.length <= MAX_DEV_ROUTE) item.route = v.route;
+  }
   return item;
 }
 

@@ -26,6 +26,7 @@ import {
   currentConfirm,
   devAvailable,
   devItemActions,
+  devMisunderstoodAvailable,
   hasFeature,
   initialState,
   isCancelled,
@@ -669,7 +670,7 @@ export class AssistantController {
    */
   devAction(itemId: string, action: DevAction): boolean {
     const item = this.state.dev.items?.find((i) => i.itemId === itemId);
-    if (!item || !devItemActions(item, this.state.dev.canManage).includes(action)) return false;
+    if (!item || !devItemActions(item, this.state.dev.canManage, devMisunderstoodAvailable(this.state)).includes(action)) return false;
     return this.sendDev((id) => ({ type: "dev_action", id, itemId, action }), { itemId, action });
   }
 

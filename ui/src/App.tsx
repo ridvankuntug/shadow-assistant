@@ -22,6 +22,7 @@ import {
   notificationsAvailable,
   notificationsBadgeCount,
   notificationsSuppressAvailable,
+  devMisunderstoodAvailable,
   notificationsUrgencyFeedbackAvailable,
   notificationsUnavailable,
   pcPermissionsAvailable,
@@ -737,6 +738,7 @@ export default function App({ adapter, controller }: Props) {
       {panel === "dev" && hasFeature(state, "dev") && (
         <DevPanel
           dev={state.dev}
+          causeEnabled={devMisunderstoodAvailable(state)}
           connected={connected}
           onRefresh={() => controller.requestDev()}
           onAction={(itemId, action) => controller.devAction(itemId, action)}
