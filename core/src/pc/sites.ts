@@ -10,7 +10,7 @@
  * | `pc_youtube`    | `query`, `service`             | `media_search · search:youtube` / `youtube-music`  |
  * | `pc_watch`      | `query`, `service`             | `media_search · search:prime-video` / `hbo-max` / `anizium` |
  *
- * All four open a window (docs/11 D8: refused while locked, ask while a game is
+ * All four open a window (docs/11 D8: tried while locked (T31.1), ask while a game is
  * fullscreen; the flow does that). The model never passes a URL: the Core sends
  * a host (`target`) or a service id + the query text (`target` + `params.service`),
  * and the tray builds `https://<host>/` or the URL of its own fixed search template

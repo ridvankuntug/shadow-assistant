@@ -26,10 +26,12 @@
  *    confirmation:
  *    a. target: the spec's `resolve` hook (T31 apps, T32 sites), otherwise the
  *       fixed system row. Not found: no row.
- *    b. D8 desktop state, for `opensWindow` actions only: locked → "Bilgisayar
- *       kilitli; açınca tekrar söyle." (nothing queued, no row); fullscreen →
- *       the call goes on but must ask (`plan.confirm`, "Oyun tam ekranda…").
- *       Lock and power never open a window, so they run while locked.
+ *    b. D8 desktop state, for `opensWindow` actions only: locked → tried anyway
+ *       (T31.1, `PC_OPEN_WHILE_LOCKED`; the lock is not opened, the secure desktop
+ *       untouched; a `done` answer while locked says so). With the switch off:
+ *       "Bilgisayar kilitli; açınca tekrar söyle." (nothing queued, no row).
+ *       Fullscreen → the call goes on but must ask (`plan.confirm`, "Oyun tam
+ *       ekranda…"). Lock, close and power never open a window, so they run while locked.
  *    c. the permission row. Missing or off: `recordRefusal()` (the row is
  *       created **off**, or its counter bumped), "bu komut izinli değil"
  *       (at most MAX_NEW_PC_ROWS_PER_TURN rows are created per turn, docs/11
@@ -41,7 +43,8 @@
  * 3. The Core's gate (`Session.gate`): `write` runs, `confirm` asks (button or
  *    voice), a fullscreen plan asks too, read-only mode denies all.
  * 4. Handler: the row of the same target is looked up again (it may have been
- *    switched off during the confirmation), the lock again for `opensWindow`,
+ *    switched off during the confirmation), the lock again for `opensWindow`
+ *    (only with `PC_OPEN_WHILE_LOCKED` off),
  *    then one `pc_request` (`op:"run"`, the tool name as the action, the
  *    resolved target and params if any) through `AgentChannel.request()`; its
  *    code becomes the tool text below. Nothing is retried.
@@ -120,7 +123,18 @@ export interface PcToolsOptions {
   sites?: SiteResolveOptions;
   /** The app list (tests); absent = the tray's AppsFolder list over `channel` (`PcAppInventory`, T31). */
   apps?: AppInventorySource;
+  /** Tests only: overrides `PC_OPEN_WHILE_LOCKED` (not a setting; the constant is the switch). */
+  openWhileLocked?: boolean;
 }
+
+/**
+ * docs/11 D8 (T31.1, user decision 2026-12-11): a window-opening action (app, site, search) is
+ * tried while the PC is locked too; nothing unlocks the PC or touches the secure desktop, the tray
+ * starts it on the signed-in user's desktop as usual, and a `done` answer while still locked adds
+ * `PC_USER_TEXT.openedWhileLocked`. Set to `false` to bring back the earlier refusal ("Bilgisayar
+ * kilitli; açınca tekrar söyle.", nothing sent); the tray has the same switch (`PcLockPolicy`).
+ */
+export const PC_OPEN_WHILE_LOCKED: boolean = true;
 
 /**
  * docs/11 D5 "Abuse limits" (threat model D9): a refusal creates at most this many new rows per
@@ -184,7 +198,8 @@ export interface PcToolSpec {
   shape?: z.ZodRawShape;
   /**
    * docs/11 D8: the action brings a window to the front (apps, sites, searches).
-   * Refused while the PC is locked; asks first while a game is fullscreen.
+   * Asks first while a game is fullscreen; while the PC is locked it is tried anyway
+   * (`PC_OPEN_WHILE_LOCKED`; refused when that is off).
    */
   opensWindow?: boolean;
   /**
@@ -274,6 +289,8 @@ export const PC_USER_TEXT = {
   listUnavailable: "Bilgisayar izin listesi kullanılamıyor; bilgisayar komutları şu an çalışmıyor.",
   noChannel: "Bilgisayar kapalı.",
   desktopLocked: "Bilgisayar kilitli; açınca tekrar söyle.",
+  /** docs/11 D8 (T31.1): appended to a window-opening action's `done` text while the PC is still locked. */
+  openedWhileLocked: "Bilgisayar kilitli; kilidi açınca görürsün.",
   /** Tier 0 only: the claimed row's target is not what the name resolves to now (`LocalCallContext.expectRowId`). */
   targetChanged: "Bunu bilgisayarda artık aynı adla bulamadım; bir şey açılmadı.",
   codes: {
@@ -303,7 +320,7 @@ export const PC_TOOLS_TEXT = {
    * (Not sent because the PC left the channel: the gateway answers with its interruption text instead.)
    */
   turnGone: GATEWAY_MESSAGES.noTurn,
-  /** docs/11 D8: a window-opening action while the PC is locked (not queued). */
+  /** docs/11 D8 with `PC_OPEN_WHILE_LOCKED` off: a window-opening action while the PC is locked (not queued). */
   desktopLocked: `${PC_USER_TEXT.desktopLocked} ${NO_FALLBACK}`,
   /** docs/11 D8 (Q3): the confirmation of a window-opening action while a game is fullscreen; names the target (D4). */
   fullscreenAsk: (target: string) => `Oyun tam ekranda; ${target} açarsam öne gelir. Açayım mı?`,
@@ -391,6 +408,7 @@ function appInventory(o: PcToolsOptions): AppInventorySource {
 export function pcTools(o: PcToolsOptions, specs: readonly PcToolSpec[] = pcToolSpecs({ ...(o.sites ? { sites: o.sites } : {}), apps: appInventory(o) })): LocalTool[] {
   const log = (level: "info" | "warn", msg: string) => o.log?.(level, `[shadow-core] pc tool ${msg}`);
   const desktop = () => o.state?.().pc ?? null;
+  const openWhileLocked = o.openWhileLocked ?? PC_OPEN_WHILE_LOCKED;
   // New rows per turn (MAX_NEW_PC_ROWS_PER_TURN), shared by every tool of this service.
   const newRows = new Map<string, number>();
   // Every call through the Core's gate carries its turn (Session.gate sets `origin.turnId`); a call
@@ -500,9 +518,9 @@ export function pcTools(o: PcToolsOptions, specs: readonly PcToolSpec[] = pcTool
             return { text: PC_USER_TEXT.targetChanged, isError: true, user: userText(PC_USER_TEXT.targetChanged, "error") };
           }
         }
-        // b. Desktop state (docs/11 D8), window-opening actions only.
+        // b. Desktop state (docs/11 D8), window-opening actions only. Locked: tried anyway (T31.1) unless switched off.
         const pc = desktop();
-        if (spec.opensWindow && pc?.locked) {
+        if (spec.opensWindow && pc?.locked && !openWhileLocked) {
           log("info", `${spec.name}: refused, PC locked`);
           void record(ctx, "locked", res.ref, null);
           return { text: PC_TOOLS_TEXT.desktopLocked, isError: true, user: userText(PC_USER_TEXT.desktopLocked, "error") };
@@ -536,8 +554,8 @@ export function pcTools(o: PcToolsOptions, specs: readonly PcToolSpec[] = pcTool
         // docs/11 D4 re-check: the switch may have been turned off while the confirmation was open.
         const refused = await rowRefusal(ctx, prepared.ref, prepared.confirm, false);
         if (refused) return refused;
-        // docs/11 D8 re-check: the PC may have been locked meanwhile.
-        if (spec.opensWindow && desktop()?.locked) {
+        // docs/11 D8 re-check (only with the refusal on): the PC may have been locked meanwhile.
+        if (spec.opensWindow && !openWhileLocked && desktop()?.locked) {
           log("info", `${spec.name}: refused after the confirmation, PC locked`);
           void record(ctx, "locked", prepared.ref, prepared.confirm);
           return { text: PC_TOOLS_TEXT.desktopLocked, isError: true, user: userText(PC_USER_TEXT.desktopLocked, "error") };
@@ -574,7 +592,13 @@ export function pcTools(o: PcToolsOptions, specs: readonly PcToolSpec[] = pcTool
         const decision = pcAnswerDecision(r);
         // A power action that went through, or whose PC dropped the channel while going down, is already logged.
         if (!power || (decision !== "done" && r.code !== "interrupted")) void record(ctx, decision, prepared.ref, prepared.confirm);
-        return pcResponseText(spec, r);
+        const result = pcResponseText(spec, r);
+        // docs/11 D8 (T31.1): opened while the PC is (still) locked; the user only sees it after unlocking.
+        if (spec.opensWindow && decision === "done" && !result.isError && desktop()?.locked === true) {
+          const text = `${spec.done} ${PC_USER_TEXT.openedWhileLocked}`;
+          return { text, isError: false, user: userText(text, "done") };
+        }
+        return result;
       },
     };
   });

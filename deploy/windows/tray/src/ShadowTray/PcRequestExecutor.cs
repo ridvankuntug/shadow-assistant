@@ -34,6 +34,19 @@ public static class PcResponseCodes
     public const string NotFound = "not_found";
 }
 
+/// <summary>
+/// docs/11 D8 (vault plan T31.1, user decision 2026-12-11): whether an app, site or search is opened
+/// while the session is locked. True: it is tried on the signed-in user's desktop as usual; nothing
+/// unlocks the session or touches the secure desktop (the user sees it after unlocking). False brings
+/// back the earlier refusal (<c>locked</c>, nothing queued). The Core has the same switch
+/// (<c>PC_OPEN_WHILE_LOCKED</c>, core/src/pc/tools.ts), which alone restores the refusal the user hears;
+/// this one restores the tray's own check behind it.
+/// </summary>
+public static class PcLockPolicy
+{
+    public const bool OpenWhileLocked = true;
+}
+
 /// <summary>What the tray does with an action that passed the checks.</summary>
 public enum PcRequestKind
 {
@@ -236,8 +249,9 @@ public static partial class PcRequestRules
 /// </summary>
 /// <remarks>
 /// <para>
-/// Sites and searches (T32): refused with <c>locked</c> while the session is locked (docs/11 D8,
-/// nothing queued); the URL is built by <see cref="PcSites"/> from the host or the service's fixed
+/// Sites and searches (T32): opened while the session is locked too (docs/11 D8, T31.1,
+/// <see cref="PcLockPolicy"/>; with that off: refused with <c>locked</c>, nothing queued); a page
+/// that could not be opened while locked is answered <c>locked</c>; the URL is built by <see cref="PcSites"/> from the host or the service's fixed
 /// template (an invalid host or an empty query: <c>rejected</c>; a disabled template:
 /// <c>unsupported</c>) and opened through <see cref="IUrlOpener"/> (<c>done</c>, or <c>failed</c>
 /// when it could not be started). Without an opener they are <c>unsupported</c>. Neither the host
@@ -287,6 +301,7 @@ public sealed class PcRequestExecutor
     private DateTimeOffset _inventoryAt;
     private readonly IReadOnlyDictionary<string, SearchTemplate> _searchTemplates;
     private readonly Func<bool> _isLocked;
+    private readonly bool _openWhileLocked;
     private readonly Action<string> _log;
     private readonly TimeProvider _time;
     private readonly object _gate = new();
@@ -300,10 +315,12 @@ public sealed class PcRequestExecutor
     /// <param name="apps">The AppsFolder list (T31); null = <c>apps</c> and the app actions answer <c>unsupported</c>.</param>
     /// <param name="appLauncher">Opens <c>shell:AppsFolder\&lt;id&gt;</c>; null = <c>pc_open_app</c> answers <c>unsupported</c>.</param>
     /// <param name="processes">Closes / ends an app's processes; null = closing answers <c>unsupported</c>.</param>
+    /// <param name="openWhileLocked">Tests only; null = <see cref="PcLockPolicy.OpenWhileLocked"/>.</param>
     public PcRequestExecutor(IWorkstationLock workstationLock, Func<bool> isLocked, Action<string> log, TimeProvider? time = null, IUrlOpener? urls = null,
         IReadOnlyDictionary<string, SearchTemplate>? searchTemplates = null, IAppCatalog? apps = null, IUrlOpener? appLauncher = null,
-        IAppProcessControl? processes = null)
+        IAppProcessControl? processes = null, bool? openWhileLocked = null)
     {
+        _openWhileLocked = openWhileLocked ?? PcLockPolicy.OpenWhileLocked;
         _lock = workstationLock ?? throw new ArgumentNullException(nameof(workstationLock));
         _urls = urls;
         _apps = apps;
@@ -417,8 +434,8 @@ public sealed class PcRequestExecutor
     private PipePcResponse OpenPage(PipePcRequest r, PcRequestKind kind)
     {
         var what = r.Action!;
-        // docs/11 D8: nothing opens on a locked session, and nothing is queued for later.
-        if (_isLocked())
+        // docs/11 D8: tried on a locked session too (T31.1); with the policy off nothing opens and nothing is queued.
+        if (!_openWhileLocked && _isLocked())
         {
             _log($"pc_request {r.RequestId} {what}: refused, the session is locked");
             return Answer(r.RequestId, false, PcResponseCodes.Locked);
@@ -459,10 +476,10 @@ public sealed class PcRequestExecutor
             _log($"pc_request {r.RequestId} {what}: done");
             return Answer(r.RequestId, true, PcResponseCodes.Done);
         }
-        // The opener checks the lock again right before opening (the session may lock meanwhile).
+        // Not opened while the session is locked (with the policy off the opener refuses a session locked meanwhile).
         if (_isLocked())
         {
-            _log($"pc_request {r.RequestId} {what}: not opened, the session was locked meanwhile");
+            _log($"pc_request {r.RequestId} {what}: not opened, the session is locked");
             return Answer(r.RequestId, false, PcResponseCodes.Locked);
         }
         _log($"warning: pc_request {r.RequestId} {what}: the page could not be opened");
@@ -509,8 +526,8 @@ public sealed class PcRequestExecutor
 
     /// <summary>
     /// <c>pc_open_app</c> / <c>pc_close_app</c> / <c>pc_force_close_app</c> (T31, docs/11 D1 "re-validates every run"):
-    /// the id must be in the current inventory (so never a denied entry, a script or a web link); opening is refused
-    /// while the session is locked (D8); closing needs a Win32 entry with a known exe, never explorer.
+    /// the id must be in the current inventory (so never a denied entry, a script or a web link); opening is tried
+    /// while the session is locked too (D8, T31.1; refused with <see cref="PcLockPolicy"/> off); closing needs a Win32 entry with a known exe, never explorer.
     /// </summary>
     private PipePcResponse RunApp(PipePcRequest r, PcRequestKind kind)
     {
@@ -520,7 +537,7 @@ public sealed class PcRequestExecutor
             _log($"pc_request {r.RequestId} {what}: not available in this tray (unsupported)");
             return Answer(r.RequestId, false, PcResponseCodes.Unsupported);
         }
-        if (kind == PcRequestKind.OpenApp && _isLocked())
+        if (kind == PcRequestKind.OpenApp && !_openWhileLocked && _isLocked())
         {
             _log($"pc_request {r.RequestId} {what}: refused, the session is locked");
             return Answer(r.RequestId, false, PcResponseCodes.Locked);
@@ -546,7 +563,7 @@ public sealed class PcRequestExecutor
             }
             if (_isLocked())
             {
-                _log($"pc_request {r.RequestId} {what}: not opened, the session was locked meanwhile");
+                _log($"pc_request {r.RequestId} {what}: not opened, the session is locked");
                 return Answer(r.RequestId, false, PcResponseCodes.Locked);
             }
             _log($"warning: pc_request {r.RequestId} {what}: the app could not be opened");

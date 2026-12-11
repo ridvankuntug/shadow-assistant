@@ -72,8 +72,8 @@ public sealed class PcAppsTests
     private readonly FakeProcesses _processes = new();
     private bool _locked;
 
-    private PcRequestExecutor Executor() =>
-        new(_lock, () => _locked, _log.Enqueue, _time, apps: _catalog, appLauncher: _launcher, processes: _processes);
+    private PcRequestExecutor Executor(bool? openWhileLocked = null) =>
+        new(_lock, () => _locked, _log.Enqueue, _time, apps: _catalog, appLauncher: _launcher, processes: _processes, openWhileLocked: openWhileLocked);
 
     private static PipePcRequest Run(string action, string? target, string id = "r-1") => new(id, "run", action, target);
 
@@ -227,10 +227,21 @@ public sealed class PcAppsTests
     }
 
     [Fact]
-    public async Task Open_app_is_refused_while_locked_and_when_the_launcher_fails()
+    public async Task Open_app_is_tried_while_locked_and_a_failure_then_is_answered_locked()
     {
         _locked = true;
-        Assert.Equal(new PipePcResponse("r-1", false, "locked"), await Executor().ExecuteAsync(Run("pc_open_app", Steam.Id)));
+        Assert.Equal(new PipePcResponse("r-1", true, "done"), await Executor().ExecuteAsync(Run("pc_open_app", Steam.Id)));
+        Assert.Equal([@"shell:AppsFolder\" + Steam.Id], _launcher.Opened);
+        Assert.Equal(0, _lock.Calls);
+        _launcher.Result = false;
+        Assert.Equal(new PipePcResponse("r-2", false, "locked"), await Executor().ExecuteAsync(Run("pc_open_app", Steam.Id, "r-2")));
+    }
+
+    [Fact]
+    public async Task Open_app_is_refused_while_locked_with_the_policy_off_and_failed_when_the_launcher_fails()
+    {
+        _locked = true;
+        Assert.Equal(new PipePcResponse("r-1", false, "locked"), await Executor(openWhileLocked: false).ExecuteAsync(Run("pc_open_app", Steam.Id)));
         Assert.Empty(_launcher.Opened);
         Assert.Equal(0, _catalog.Calls);
         _locked = false;

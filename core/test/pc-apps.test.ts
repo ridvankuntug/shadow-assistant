@@ -28,7 +28,7 @@ import {
 } from "../src/pc/apps.js";
 import { PcPermissionStore, pcPermissionView } from "../src/pc/permissions.js";
 import { PC_SERVICE, pcToolAvailability } from "../src/pc/tool-availability.js";
-import { PC_TOOLS_TEXT, pcTools, type PcCommandChannel } from "../src/pc/tools.js";
+import { PC_TOOLS_TEXT, PC_USER_TEXT, pcTools, type PcCommandChannel } from "../src/pc/tools.js";
 
 const base = mkdtempSync(join(tmpdir(), "shadow-pc-apps-test-"));
 after(() => rmSync(base, { recursive: true, force: true }));
@@ -234,7 +234,7 @@ class MemorySink {
   }
 }
 
-async function setup(o: { state?: AgentStateReport } = {}) {
+async function setup(o: { state?: AgentStateReport; openWhileLocked?: boolean } = {}) {
   const dir = join(base, `d${++dirs}`);
   mkdirSync(dir, { recursive: true });
   const store = new PcPermissionStore({ dir, managers: [MANAGER] });
@@ -243,7 +243,13 @@ async function setup(o: { state?: AgentStateReport } = {}) {
   tracker.report(o.state ?? report());
   const channel = new InventoryChannel();
   const sink = new MemorySink();
-  const tools = pcTools({ channel: () => channel, permissions: pcPermissionView(store), state: () => tracker.snapshot(), actions: sink });
+  const tools = pcTools({
+    channel: () => channel,
+    permissions: pcPermissionView(store),
+    state: () => tracker.snapshot(),
+    actions: sink,
+    ...(o.openWhileLocked !== undefined ? { openWhileLocked: o.openWhileLocked } : {}),
+  });
   const gw = new McpGateway({ availability: pcToolAvailability(tracker), sources: [{ kind: "local", service: PC_SERVICE, tools }] });
   const asked: Array<{ name: string; opts: GateCallOptions }> = [];
   const origin: ToolCallOrigin = { device: "phone", sessionId: "s-1", turnId: "t1", tier: 1 };
@@ -371,11 +377,16 @@ test("the list cannot be had: an older tray says so, a failure says the list is 
   assert.deepEqual(s.sink.records.map((x) => x.decision), ["unavailable", "unavailable"]);
 });
 
-test("D8: opening is refused while locked (no row, nothing queued); while fullscreen it asks, naming the app", async () => {
+test("D8 (T31.1): opening is tried while locked (done notes the lock); with the refusal switched on it is refused; fullscreen asks", async () => {
   const s = await setup({ state: report({ locked: true }) });
+  await s.allow("pc_open_app", { app: "steam" });
   const r = await s.call("pc_open_app", { app: "steam" });
-  assert.equal(textOf(r), PC_TOOLS_TEXT.desktopLocked);
-  assert.equal((await s.store.list()).rows.length, 0);
+  assert.equal(textOf(r), `Uygulamayı bilgisayarda açtım. ${PC_USER_TEXT.openedWhileLocked}`);
+  assert.deepEqual(s.runs(), [{ op: "run", action: "pc_open_app", target: STEAM.id }]);
+  const old = await setup({ state: report({ locked: true }), openWhileLocked: false });
+  assert.equal(textOf(await old.call("pc_open_app", { app: "steam" })), PC_TOOLS_TEXT.desktopLocked);
+  assert.equal((await old.store.list()).rows.length, 0);
+  assert.deepEqual(old.runs(), []);
   const f = await setup({ state: report({ fullscreen: true }) });
   await f.allow("pc_open_app", { app: "steam" });
   const r2 = await f.call("pc_open_app", { app: "steam" });

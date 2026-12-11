@@ -17,7 +17,7 @@ import { PcStateTracker, type AgentStateReport } from "../src/pc-state.js";
 import { PC_ACTION_RETENTION_DAYS, PC_ACTIONS_DIR, PcActionLog, type PcActionRecord } from "../src/pc/action-log.js";
 import { PcPermissionStore, pcPermissionView } from "../src/pc/permissions.js";
 import { PC_SERVICE, PC_TOOL_MESSAGES, pcToolAvailability } from "../src/pc/tool-availability.js";
-import { PC_TOOL_SPECS, PC_TOOLS_TEXT, pcAnswerDecision, pcTools, type PcCommandChannel, type PcToolSpec } from "../src/pc/tools.js";
+import { PC_OPEN_WHILE_LOCKED, PC_TOOL_SPECS, PC_TOOLS_TEXT, PC_USER_TEXT, pcAnswerDecision, pcTools, type PcCommandChannel, type PcToolSpec } from "../src/pc/tools.js";
 
 const base = mkdtempSync(join(tmpdir(), "shadow-pc-flow-test-"));
 after(() => rmSync(base, { recursive: true, force: true }));
@@ -77,7 +77,7 @@ interface GateCall {
   opts: GateCallOptions;
 }
 
-async function setup(o: { state?: AgentStateReport | null; answer?: (c: GateCall) => PermissionDecision } = {}) {
+async function setup(o: { state?: AgentStateReport | null; answer?: (c: GateCall) => PermissionDecision; openWhileLocked?: boolean } = {}) {
   const dir = join(base, `d${++dirs}`);
   mkdirSync(dir, { recursive: true });
   const store = new PcPermissionStore({ dir, managers: [MANAGER] });
@@ -86,7 +86,16 @@ async function setup(o: { state?: AgentStateReport | null; answer?: (c: GateCall
   if (o.state !== null) tracker.report(o.state ?? report());
   const channel = new FakeChannel();
   const sink = new MemorySink();
-  const tools = pcTools({ channel: () => channel, permissions: pcPermissionView(store), state: () => tracker.snapshot(), actions: sink }, SPECS);
+  const tools = pcTools(
+    {
+      channel: () => channel,
+      permissions: pcPermissionView(store),
+      state: () => tracker.snapshot(),
+      actions: sink,
+      ...(o.openWhileLocked !== undefined ? { openWhileLocked: o.openWhileLocked } : {}),
+    },
+    SPECS,
+  );
   const gw = new McpGateway({ availability: pcToolAvailability(tracker), sources: [{ kind: "local", service: PC_SERVICE, tools }] });
   const asked: GateCall[] = [];
   const gate: GatewayGate = Object.assign(
@@ -181,8 +190,52 @@ test("resolved target: the gate gets the target's summary; the handler sends the
 
 // ------------------------------------------------------------------ D8: locked and fullscreen
 
-test("locked: a window-opening action is refused before the row and the gate; nothing queued, no row", async () => {
+test("T31.1 (user decision 2026-12-11): opening while locked is the default", () => {
+  assert.equal(PC_OPEN_WHILE_LOCKED, true);
+});
+
+test("locked (default): a window-opening action is tried; done says the PC is locked; the D8 log line keeps the state", async () => {
+  const s = await setup();
+  await s.allow("pc_open_site", { site: "example.org" });
+  s.tracker.report(report({ locked: true }));
+  const r = await s.call("pc_open_site", { site: "example.org" });
+  const text = `Açtım. ${PC_USER_TEXT.openedWhileLocked}`;
+  assert.deepEqual(r, { content: [{ type: "text", text }], isError: false });
+  assert.equal(text, "Açtım. Bilgisayar kilitli; kilidi açınca görürsün.");
+  assert.deepEqual(s.channel.sent, [{ op: "run", action: "pc_open_site", target: "example.org" }]);
+  assert.deepEqual(s.sink.records.map((x) => [x.decision, x.state]), [["done", { locked: true, fullscreen: false }]]);
+});
+
+test("locked (default): the permission row still decides first (missing -> refused, row added off, nothing sent)", async () => {
   const s = await setup({ state: report({ locked: true }) });
+  const r = await s.call("pc_open_site", { site: "example.org" });
+  assert.equal(textOf(r), PC_TOOLS_TEXT.notAllowed(true));
+  assert.equal((await s.store.list()).rows.length, 1);
+  assert.deepEqual(s.channel.sent, []);
+});
+
+test("locked (default): the PC's own answer is passed on (locked / failed), never a success", async () => {
+  const s = await setup();
+  await s.allow("pc_open_site", { site: "example.org" });
+  s.tracker.report(report({ locked: true }));
+  s.channel.answer = { ok: false, code: "locked" };
+  const r = await s.call("pc_open_site", { site: "example.org" });
+  assert.equal(r.isError, true);
+  assert.equal(textOf(r), PC_TOOLS_TEXT.codes.locked);
+  s.channel.answer = { ok: false, code: "failed" };
+  assert.equal(textOf(await s.call("pc_open_site", { site: "example.org" })), PC_TOOLS_TEXT.codes.failed);
+});
+
+test("unlocked after the request: done gives the plain text (no lock note)", async () => {
+  const s = await setup();
+  await s.allow("pc_open_site", { site: "example.org" });
+  s.tracker.report(report({ locked: true }));
+  s.channel.during = () => s.tracker.report(report());
+  assert.equal(textOf(await s.call("pc_open_site", { site: "example.org" })), "Açtım.");
+});
+
+test("locked, refusal switched back on (PC_OPEN_WHILE_LOCKED false): refused before the row and the gate; nothing queued, no row", async () => {
+  const s = await setup({ state: report({ locked: true }), openWhileLocked: false });
   const r = await s.call("pc_open_site", { site: "example.org" });
   assert.equal(textOf(r), PC_TOOLS_TEXT.desktopLocked);
   assert.match(textOf(r), /^Bilgisayar kilitli; açınca tekrar söyle\./);
@@ -202,8 +255,23 @@ test("locked: lock and power still run (they open no window)", async () => {
   assert.deepEqual(s.channel.sent.map((x) => x.action), ["pc_lock", "pc_sleep"]);
 });
 
-test("locked while the confirmation was open: refused after the gate, nothing sent", async () => {
+test("locked while the confirmation was open (default): sent anyway, done notes the lock", async () => {
   const s = await setup();
+  await s.allow("pc_open_site", { site: "example.org" });
+  const gateLocks: GatewayGate = Object.assign(
+    async (_n: string, input: Record<string, unknown>): Promise<PermissionDecision> => {
+      s.tracker.report(report({ locked: true }));
+      return { behavior: "allow", updatedInput: input };
+    },
+    { origin: ORIGIN },
+  );
+  const r = await s.gw.call(PC_SERVICE, "pc_open_site", { site: "example.org" }, gateLocks, { signal: new AbortController().signal });
+  assert.equal(textOf(r), `Açtım. ${PC_USER_TEXT.openedWhileLocked}`);
+  assert.equal(s.channel.sent.length, 1);
+});
+
+test("locked while the confirmation was open, refusal switched on: refused after the gate, nothing sent", async () => {
+  const s = await setup({ openWhileLocked: false });
   await s.allow("pc_open_site", { site: "example.org" });
   const s2 = s;
   const gateLocks: GatewayGate = Object.assign(

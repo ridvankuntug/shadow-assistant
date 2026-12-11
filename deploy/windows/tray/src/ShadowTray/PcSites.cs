@@ -152,8 +152,9 @@ public static partial class PcSites
 /// </summary>
 /// <remarks>
 /// A request that has not started on the UI thread within <see cref="UiWait"/> is cancelled (it
-/// never runs later: the caller was already told it failed). The lock is checked again on the UI
-/// thread right before opening (docs/11 D8): the session may have been locked while it waited.
+/// never runs later: the caller was already told it failed). With <see cref="PcLockPolicy.OpenWhileLocked"/>
+/// off, the lock is checked again on the UI thread right before opening (docs/11 D8): the session may
+/// have been locked while it waited. With it on (T31.1) a locked session opens it too.
 /// </remarks>
 public sealed class DesktopUrlOpener : IUrlOpener
 {
@@ -170,14 +171,18 @@ public sealed class DesktopUrlOpener : IUrlOpener
     private readonly Action<string> _log;
     private readonly TimeSpan _uiWait;
     private readonly bool _fallbackToTray;
+    private readonly bool _openWhileLocked;
 
     /// <param name="uiWait">Default <see cref="UiWait"/> (tests shorten it).</param>
     /// <param name="fallbackToTray">
     /// When the shell cannot open it, start it from the tray instead (sites, T32). False for apps (T31,
     /// docs/11 "Failure modes": a program the tray starts would die with the tray's job, so it fails instead).
     /// </param>
-    public DesktopUrlOpener(SynchronizationContext ui, Func<bool> isLocked, Action<string> log, TimeSpan? uiWait = null, bool fallbackToTray = true)
+    /// <param name="openWhileLocked">Tests only; null = <see cref="PcLockPolicy.OpenWhileLocked"/>.</param>
+    public DesktopUrlOpener(SynchronizationContext ui, Func<bool> isLocked, Action<string> log, TimeSpan? uiWait = null, bool fallbackToTray = true,
+        bool? openWhileLocked = null)
     {
+        _openWhileLocked = openWhileLocked ?? PcLockPolicy.OpenWhileLocked;
         _uiWait = uiWait ?? UiWait;
         _fallbackToTray = fallbackToTray;
         _ui = ui ?? throw new ArgumentNullException(nameof(ui));
@@ -193,7 +198,7 @@ public sealed class DesktopUrlOpener : IUrlOpener
         {
             // Too late: the caller has given up and answered; nothing may open now.
             if (Interlocked.CompareExchange(ref state, Started, Waiting) != Waiting) return;
-            if (_isLocked())
+            if (!_openWhileLocked && _isLocked())
             {
                 _log("pc page not opened: the session was locked meanwhile");
                 done.TrySetResult(false);

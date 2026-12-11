@@ -232,8 +232,8 @@ public sealed class PcRequestExecutorTests
 
     private readonly FakeOpener _opener = new();
 
-    private PcRequestExecutor SiteExecutor(IReadOnlyDictionary<string, SearchTemplate>? templates = null) =>
-        new(_lock, () => _locked, _log.Enqueue, _time, _opener, templates);
+    private PcRequestExecutor SiteExecutor(IReadOnlyDictionary<string, SearchTemplate>? templates = null, bool? openWhileLocked = null) =>
+        new(_lock, () => _locked, _log.Enqueue, _time, _opener, templates, openWhileLocked: openWhileLocked);
 
     /// <summary>The real table with <paramref name="services"/> switched off (the "not verified yet" path).</summary>
     private static Dictionary<string, SearchTemplate> WithDisabled(params string[] services) =>
@@ -389,10 +389,38 @@ public sealed class PcRequestExecutorTests
     }
 
     [Fact]
-    public async Task Pc_watch_is_refused_while_locked_and_nothing_opens()
+    public void Opening_while_locked_is_the_default_T31_1()
+    {
+        Assert.True(PcLockPolicy.OpenWhileLocked);
+    }
+
+    [Theory]
+    [InlineData("pc_open_site", "example.org", null)]
+    [InlineData("pc_web_search", "x", null)]
+    [InlineData("pc_youtube", "x", """{"service":"youtube"}""")]
+    [InlineData("pc_watch", "dizi", """{"service":"prime_video"}""")]
+    public async Task Sites_and_searches_are_opened_while_locked(string action, string target, string? p)
     {
         _locked = true;
-        var answer = await SiteExecutor().ExecuteAsync(Run("pc_watch", "dizi", """{"service":"prime_video"}"""));
+        var answer = await SiteExecutor().ExecuteAsync(Run(action, target, p));
+        Assert.Equal(new PipePcResponse("r-1", true, "done"), answer);
+        Assert.Single(_opener.Opened);
+        Assert.Equal(0, _lock.Calls);
+    }
+
+    [Fact]
+    public async Task A_page_that_could_not_be_opened_while_locked_is_answered_locked()
+    {
+        _locked = true;
+        _opener.Result = false;
+        Assert.Equal(new PipePcResponse("r-1", false, "locked"), await SiteExecutor().ExecuteAsync(Run("pc_open_site", "example.org")));
+    }
+
+    [Fact]
+    public async Task Pc_watch_is_refused_while_locked_and_nothing_opens_with_the_policy_off()
+    {
+        _locked = true;
+        var answer = await SiteExecutor(openWhileLocked: false).ExecuteAsync(Run("pc_watch", "dizi", """{"service":"prime_video"}"""));
         Assert.Equal(new PipePcResponse("r-1", false, "locked"), answer);
         Assert.Empty(_opener.Opened);
     }
@@ -401,10 +429,10 @@ public sealed class PcRequestExecutorTests
     [InlineData("pc_open_site", "example.org", null)]
     [InlineData("pc_web_search", "x", null)]
     [InlineData("pc_youtube", "x", """{"service":"youtube"}""")]
-    public async Task Sites_and_searches_are_refused_while_locked_and_nothing_opens(string action, string target, string? p)
+    public async Task Sites_and_searches_are_refused_while_locked_and_nothing_opens_with_the_policy_off(string action, string target, string? p)
     {
         _locked = true;
-        var answer = await SiteExecutor().ExecuteAsync(Run(action, target, p));
+        var answer = await SiteExecutor(openWhileLocked: false).ExecuteAsync(Run(action, target, p));
         Assert.Equal(new PipePcResponse("r-1", false, "locked"), answer);
         Assert.Empty(_opener.Opened);
     }
@@ -473,9 +501,9 @@ public sealed class DesktopUrlOpenerTests
     }
 
     [Fact]
-    public void A_session_locked_while_waiting_opens_nothing()
+    public void A_session_locked_while_waiting_opens_nothing_with_the_policy_off()
     {
-        var opener = new DesktopUrlOpener(new QueueContext(inline: true), () => true, _log.Enqueue);
+        var opener = new DesktopUrlOpener(new QueueContext(inline: true), () => true, _log.Enqueue, openWhileLocked: false);
         Assert.False(opener.Open("https://example.org/"));
         Assert.Contains(_log, l => l.Contains("locked meanwhile"));
     }

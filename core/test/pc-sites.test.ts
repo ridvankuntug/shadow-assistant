@@ -38,7 +38,7 @@ import {
   watchServicesBlock,
 } from "../src/pc/sites.js";
 import { PC_SERVICE, pcToolAvailability } from "../src/pc/tool-availability.js";
-import { MAX_NEW_PC_ROWS_PER_TURN, PC_TOOLS_TEXT, pcTools, type PcCommandChannel } from "../src/pc/tools.js";
+import { MAX_NEW_PC_ROWS_PER_TURN, PC_TOOLS_TEXT, PC_USER_TEXT, pcTools, type PcCommandChannel } from "../src/pc/tools.js";
 
 const base = mkdtempSync(join(tmpdir(), "shadow-pc-sites-test-"));
 after(() => rmSync(base, { recursive: true, force: true }));
@@ -94,7 +94,7 @@ class MemorySink {
   }
 }
 
-async function setup(o: { state?: AgentStateReport; services?: Record<string, SearchService> } = {}) {
+async function setup(o: { state?: AgentStateReport; services?: Record<string, SearchService>; openWhileLocked?: boolean } = {}) {
   const dir = join(base, `d${++dirs}`);
   mkdirSync(dir, { recursive: true });
   const store = new PcPermissionStore({ dir, managers: [MANAGER] });
@@ -112,6 +112,7 @@ async function setup(o: { state?: AgentStateReport; services?: Record<string, Se
     actions: sink,
     log: (level, m) => logs.push(`${level} ${m}`),
     sites: { lookup: dns.lookup, timeoutMs: 50, ...(o.services ? { searchServices: o.services } : {}) },
+    ...(o.openWhileLocked !== undefined ? { openWhileLocked: o.openWhileLocked } : {}),
   });
   const gw = new McpGateway({ availability: pcToolAvailability(tracker), sources: [{ kind: "local", service: PC_SERVICE, tools }] });
   const asked: string[] = [];
@@ -388,8 +389,29 @@ test("a disabled (not verified) YouTube Music is refused before any row or reque
   assert.deepEqual(s.sink.records.map((x) => [x.decision, x.row]), [["unavailable", null]]);
 });
 
-test("docs/11 D8: sites and searches are refused while the PC is locked (no row, nothing sent), asked while fullscreen", async () => {
-  const s = await setup({ state: report({ locked: true }) });
+test("docs/11 D8 (T31.1): sites and searches are tried while the PC is locked; done notes the lock", async () => {
+  const s = await setup();
+  const calls = [
+    ["pc_open_site", { site: "youtube" }, "Siteyi bilgisayarda açtım."],
+    ["pc_web_search", { query: "x" }, "Arama sayfasını bilgisayarda açtım."],
+    ["pc_youtube", { query: "x", service: "youtube" }, "Arama sayfasını bilgisayarda açtım."],
+    ["pc_watch", { query: "dizi", service: "prime_video" }, "Arama sayfasını bilgisayarda açtım."],
+  ] as const;
+  for (const [i, [tool, args]] of calls.entries()) {
+    s.turn(`allow-${i}`); // at most MAX_NEW_PC_ROWS_PER_TURN new rows per turn
+    await s.allow(tool, args);
+  }
+  s.tracker.report(report({ locked: true }));
+  for (const [tool, args, done] of calls) {
+    const r = await s.call(tool, args);
+    assert.equal(textOf(r), `${done} ${PC_USER_TEXT.openedWhileLocked}`, tool);
+    assert.equal(r.isError, false, tool);
+  }
+  assert.deepEqual(s.channel.sent.map((x) => x.action), calls.map(([t]) => t));
+});
+
+test("docs/11 D8, refusal switched on: sites and searches are refused while the PC is locked (no row, nothing sent), asked while fullscreen", async () => {
+  const s = await setup({ state: report({ locked: true }), openWhileLocked: false });
   for (const [tool, args] of [
     ["pc_open_site", { site: "youtube" }],
     ["pc_web_search", { query: "x" }],
@@ -518,15 +540,15 @@ test("pc_watch: one row per service, a Prime grant does not cover HBO Max; the q
   assert.ok(!s.logs.some((l) => l.includes("gizli")), "no query in the Core log");
 });
 
-test("pc_watch while the PC is locked: refused, no row, nothing sent (docs/11 D8)", async () => {
-  const s = await setup({ state: report({ locked: true }) });
+test("pc_watch while the PC is locked, refusal switched on: refused, no row, nothing sent (docs/11 D8)", async () => {
+  const s = await setup({ state: report({ locked: true }), openWhileLocked: false });
   const r = await s.call("pc_watch", { query: "dizi", service: "prime_video" });
   assert.equal(textOf(r), PC_TOOLS_TEXT.desktopLocked);
   assert.deepEqual((await s.store.list()).rows, []);
   assert.deepEqual(s.channel.sent, []);
   assert.deepEqual(s.sink.records.map((x) => x.decision), ["locked"]);
   // With a disabled (not verified) service, a locked PC still answers "not verified" first: the target is resolved first.
-  const off = await setup({ state: report({ locked: true }), services: withDisabled("anizium") });
+  const off = await setup({ state: report({ locked: true }), services: withDisabled("anizium"), openWhileLocked: false });
   assert.equal(textOf(await off.call("pc_watch", { query: "dizi", service: "anizium" })), SITES_TEXT.serviceOff);
 });
 
