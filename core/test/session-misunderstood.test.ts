@@ -14,7 +14,7 @@ import { ConversationLog } from "../src/conversation-log.js";
 import { TurnNotes, type DevNoteOp, type TurnNote } from "../src/dev-notes.js";
 import { PermissionPolicy } from "../src/permissions.js";
 import type { ClientFrame, DevItem, ServerFrame } from "../src/protocol.js";
-import type { RouteDecision } from "../src/router.js";
+import { ESCALATION_MARKER, type RouteDecision } from "../src/router.js";
 import { parseServices } from "../src/services.js";
 import { DevelopmentTab, MISUNDERSTOOD_REPLIES, Session } from "../src/session.js";
 import type { SttClient } from "../src/speech.js";
@@ -139,6 +139,32 @@ test("text turn then the phrase: one note, input text / cause understanding, the
   assert.equal(note?.commands?.[0]?.text, "salonun ışığını aç");
   const at = Date.parse(note?.commands?.[0]?.at ?? "");
   assert.ok(at >= before && at <= after1, "the turn's own start, not the flag's");
+});
+
+test("escalated turn (legacy runner, tier 1 -> 2): the note's tier is the final tier, not the routed one", async () => {
+  const h = harness({
+    decision: { model: "m1", tier: 1, escalateTo: { tier: 2, model: "m2" }, source: "default" },
+    script: async (req, cb) => {
+      if (req.model === "m1") {
+        cb.onDelta(ESCALATION_MARKER);
+        return { text: ESCALATION_MARKER };
+      }
+      cb.onDelta("Ayrıntılı cevap.");
+      return { text: "Ayrıntılı cevap." };
+    },
+  });
+  await h.send({ type: "user_text", id: "t1", text: "salonun ışığını aç" });
+  assert.deepEqual(
+    h.agent.calls.map((c) => c.model),
+    ["m1", "m2"],
+    "the turn really escalated",
+  );
+  await h.send({ type: "user_text", id: "t2", text: "yanlış anladın" });
+  assert.deepEqual(h.doneText("t2"), [MISUNDERSTOOD_REPLIES.flagged]);
+  const [note, ...rest] = await h.misunderstood();
+  assert.equal(rest.length, 0);
+  assert.equal(note?.tier, 2);
+  assert.equal(note?.routeSource, "default");
 });
 
 test("flag twice: one note, count 1, the second reply; the snapshot stays", async () => {
