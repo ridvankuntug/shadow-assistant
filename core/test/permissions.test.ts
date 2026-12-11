@@ -295,8 +295,8 @@ test("mirrored MCP service: a tool no rule names is unclassified and held at con
 test("repo services.yaml: HA tools without a rule stay at confirm", () => {
   const { services } = loadServicesFile(join(fileURLToPath(new URL("../..", import.meta.url)), "services.yaml"), { HA_URL: "http://localhost:1", HA_CORE_TOKEN: "t" });
   const p = new PermissionPolicy(services);
-  assert.equal(p.levelFor(`${HA}media__HassMediaPause`).level, "confirm");
-  assert.equal(p.classifyTool("home-assistant", "media__HassMediaPause").classified, false);
+  assert.equal(p.levelFor(`${HA}vacuum__HassVacuumStart`).level, "confirm");
+  assert.equal(p.classifyTool("home-assistant", "vacuum__HassVacuumStart").classified, false);
   assert.equal(p.classifyTool("home-assistant", "intent__HassTurnOn").classified, true);
 });
 
@@ -400,4 +400,34 @@ test("services.yaml: `deny` is a tool rule level only, not a service default (T2
   assert.deepEqual(parseServices(yaml("confirm", "deny"), {}).services[0]?.tools, [{ pattern: "a__b", level: "deny" }]);
   assert.throws(() => parseServices(yaml("deny", "read"), {}), /permission must be read \| write \| confirm/);
   assert.throws(() => parseServices(yaml("confirm", "off"), {}), /must be read \| write \| confirm \| deny/);
+});
+
+test("repo services.yaml: HA media player tools ask (T38)", () => {
+  const { services } = loadServicesFile(join(fileURLToPath(new URL("../..", import.meta.url)), "services.yaml"), { HA_URL: "http://localhost:1", HA_CORE_TOKEN: "t" });
+  const p = new PermissionPolicy(services);
+  const media = [
+    "HassMediaPause",
+    "HassMediaUnpause",
+    "HassMediaNext",
+    "HassMediaPrevious",
+    "HassSetVolume",
+    "HassSetVolumeRelative",
+    "HassMediaPlayerMute",
+    "HassMediaPlayerUnmute",
+    "HassMediaSearchAndPlay",
+  ];
+  // Classified as `confirm` whatever the registering integration's prefix is.
+  for (const intent of media) {
+    for (const tool of [`media_player__${intent}`, `media__${intent}`]) {
+      assert.deepEqual(p.classifyTool("home-assistant", tool), { classified: true, level: "confirm" }, tool);
+      assert.equal(p.levelFor(`${HA}${tool}`).reason, `rule:*__${intent}`, tool);
+    }
+  }
+  // Globs, not exact names: HA lists them only while a media player is exposed,
+  // so they never raise a "rule not in the list" dev-note.
+  assert.ok(!p.exactToolRules("home-assistant").some((r) => r.includes("HassMedia") || r.includes("HassSetVolume")));
+  // Anchored: only the named intents match, not longer or other names.
+  for (const other of ["media_player__HassMediaShuffleAll", "media_player__HassSetVolumeLater", "media_player__HassMediaPause2", "HassMediaPause"]) {
+    assert.deepEqual(p.classifyTool("home-assistant", other), { classified: false, level: "confirm" }, other);
+  }
 });
