@@ -324,6 +324,19 @@ test("a failed, empty or cancelled utterance after a completed turn clears the s
   }
 });
 
+test("an utterance that fails after a typed turn completed meanwhile does not clear that turn's snapshot", async () => {
+  const held = heldStt();
+  const h = harness({ stt: held.stt });
+  const v = h.send(audio("t1"));
+  await tick();
+  await h.send({ type: "user_text", id: "t2", text: "ışığı aç" });
+  held.release("");
+  await v;
+  await h.send({ type: "user_text", id: "t3", text: "yanlış anladın" });
+  assert.deepEqual(h.doneText("t3"), [MISUNDERSTOOD_REPLIES.flagged]);
+  assert.equal((await h.misunderstood())[0]?.lastTurnId, "t2");
+});
+
 test("cutting off the speech of a completed answer keeps the snapshot", async () => {
   const h = harness();
   await h.send({ type: "speech_prefs", enabled: true, mode: "text" });

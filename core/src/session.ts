@@ -1007,8 +1007,9 @@ export class Session {
     try {
       ({ text } = await this.deps.stt.transcribe(audio, mime, AbortSignal.any([this.side.signal, abort.signal])));
     } catch (err) {
-      // T28.3: the user's last utterance did not complete, so a following "yanlış anladın" must not flag the turn before it.
-      this.lastCompleted = undefined;
+      // T28.3: the user's last utterance did not complete, so a following "yanlış anladın" must not flag the turn
+      // before it. Only that turn's snapshot: a turn that completed meanwhile (typed) stays flaggable.
+      if (this.lastCompleted === pinned) this.lastCompleted = undefined;
       if (abort.signal.aborted || this.closed) return; // cancelled by the client
       const code = err instanceof SpeechServiceError ? err.code : "stt_unavailable";
       this.error(code, err instanceof Error ? err.message : "transcription failed", id);
@@ -1017,12 +1018,12 @@ export class Session {
       if (this.transcribing.get(id) === abort) this.transcribing.delete(id);
     }
     if (abort.signal.aborted || this.closed) {
-      this.lastCompleted = undefined; // T28.3: as above (cancelled while transcribed)
+      if (this.lastCompleted === pinned) this.lastCompleted = undefined; // T28.3: as above (cancelled while transcribed)
       return;
     }
     this.emit({ type: "transcript", id, text });
     if (text === "") {
-      this.lastCompleted = undefined; // T28.3: as above (nothing recognized)
+      if (this.lastCompleted === pinned) this.lastCompleted = undefined; // T28.3: as above (nothing recognized)
       this.error("bad_request", "no speech recognized", id);
       return;
     }
