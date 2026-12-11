@@ -13,6 +13,7 @@ import {
   WAKE_SERVICE,
   WAKE_TOOL,
   WAKE_TOOL_TEXT,
+  WAKE_USER_TEXT,
   wakeService,
   wakeServiceDef,
   wakeToolAvailability,
@@ -188,7 +189,7 @@ test("T68.3: agent connected (a call racing the change past the gate): 'zaten a�
   for (const report of [NO_SESSION, FULL]) {
     const s = handlerSetup({ connectedAt: 1 });
     s.tracker.report(report);
-    assert.deepEqual(await s.run(), { text: WAKE_TOOL_TEXT.agentConnected, isError: false });
+    assert.deepEqual(await s.run(), { text: WAKE_TOOL_TEXT.agentConnected, isError: false, user: { text: WAKE_USER_TEXT.alreadyOn, status: "done" } });
     assert.match(WAKE_TOOL_TEXT.agentConnected, /zaten açık \(Shadow ajanı bağlı\)/);
     assert.deepEqual(s.wake.calls, []);
   }
@@ -197,7 +198,7 @@ test("T68.3: agent connected (a call racing the change past the gate): 'zaten a�
 test("T68.3: dev with the agent still there (channel closing): 'zaten açık', nothing sent", async () => {
   const s = handlerSetup({ connectedAt: 1 });
   s.tracker.enterDev();
-  assert.deepEqual(await s.run(), { text: WAKE_TOOL_TEXT.agentConnected, isError: false });
+  assert.deepEqual(await s.run(), { text: WAKE_TOOL_TEXT.agentConnected, isError: false, user: { text: WAKE_USER_TEXT.alreadyOn, status: "done" } });
   assert.deepEqual(s.wake.calls, []);
 });
 
@@ -209,4 +210,13 @@ test("T68.3: not connected (off, dev without the agent): sends as before", async
   dev.tracker.enterDev();
   assert.deepEqual(await dev.run(), wakeToolText({ result: "sent", waitS: 240 }));
   assert.deepEqual(dev.wake.calls, ["tool"]);
+});
+
+test("T36.1: every result carries the user text tier 0 says (the wake message, without the model tail)", () => {
+  for (const result of WAKE_RESULT_CODES) {
+    const r: WakeResult = { result };
+    const ok = result === "sent" || result === "rate_limited";
+    assert.deepEqual(wakeToolText(r).user, { text: wakeMessage(r), status: ok ? "done" : "error" }, result);
+    assert.doesNotMatch(wakeToolText(r).user?.text ?? "", /Tell the user/, result);
+  }
 });

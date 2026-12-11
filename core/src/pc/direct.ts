@@ -24,6 +24,13 @@
  * - the gate allowed but no user text came back (the PC left the channel, the turn
  *   ended): "the command may or may not have run", never a retry.
  *
+ * **Waking (T36.1).** The `pc-wake` rule ("bilgisayarı aç") runs `pc_wake` of `shadow-wake`
+ * the same way (the session hands it that service's gateway call, with the same gate). Its
+ * state check is the other way round: the tool is for the PC being off (or `dev`), so it is
+ * refused only while the PC is on (`wakeToolVisible`), with "Bilgisayar zaten açık."; the
+ * handler's own agent-channel check (T68.3) answers the same. No permission row: `pc_wake`
+ * keeps its code-fixed `write` level (read-only mode refuses it at the gate).
+ *
  * **`‹hedef›` claim** (`claimPcTarget`): "‹hedef› aç / başlat / çalıştır" matches only a
  * name that is the label or an alias of exactly one `open_app` / `open_site` row (on or
  * off). So the first "Steam'i aç" goes to the model, which resolves it and adds the row;
@@ -40,6 +47,7 @@ import { cleanTurkish, fold } from "../turkish.js";
 import { spokenAppForms } from "./apps.js";
 import { siteArgForRow } from "./sites.js";
 import { PC_STATE_TEXT, pcToolVisible } from "./tool-availability.js";
+import { WAKE_TOOL, WAKE_USER_TEXT, wakeToolVisible } from "./wake-tool.js";
 
 /** Tier 0's own texts (Turkish, for the user). */
 export const PC_DIRECT_TEXT = {
@@ -80,7 +88,11 @@ export async function runPcDirectPlan(plan: DirectPlan, deps: PcDirectDeps): Pro
   if (!call) return { kind: "fallback", reason: "pc_no_target" };
   // The gateway checks the PC state too, but its text is for the model; this one is for the user.
   const state = deps.state();
-  if (!pcToolVisible(call.tool, state)) return { kind: "reply", text: PC_DIRECT_TEXT.state(state), status: "error" };
+  if (call.tool === WAKE_TOOL) {
+    if (!wakeToolVisible(state)) return { kind: "reply", text: WAKE_USER_TEXT.alreadyOn, status: "done" };
+  } else if (!pcToolVisible(call.tool, state)) {
+    return { kind: "reply", text: PC_DIRECT_TEXT.state(state), status: "error" };
+  }
   const r = await deps.call(call.tool, call.args, call.expectRowId);
   if (r.aborted) return { kind: "cancelled" };
   const user = userTextOf(r.result);

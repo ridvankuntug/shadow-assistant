@@ -122,6 +122,7 @@ the name back as the user said it ("yatak odası").
 | `humidity-home` / `humidity-place` | "nem ne kadar", "evde nem kaç", "<ad> nemi kaç" | `homeassistant__GetLiveContext` |
 | `pc-lock` | "bilgisayarı / ekranı / PC'yi kilitle", "ekranı kilitler misin" | `shadow-pc` `pc_lock` |
 | `pc-sleep` / `pc-shutdown` / `pc-restart` | "bilgisayarı uyut · uyku moduna al", "bilgisayarı kapat · kapatır mısın", "bilgisayarı yeniden başlat · resetle" | `shadow-pc` `pc_sleep` / `pc_shutdown` / `pc_restart` (ask every time) |
+| `pc-wake` | "bilgisayarı / PC'yi aç · açar mısın" | `shadow-wake` `pc_wake` ("Bilgisayar zaten açık." while it is on) |
 | `pc-open` | "<hedef> aç · başlat · çalıştır", "bilgisayarda <hedef> aç" (only a target with a row) | `shadow-pc` `pc_open_app` / `pc_open_site` |
 
 These go to a model on purpose:

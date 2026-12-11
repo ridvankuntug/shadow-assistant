@@ -33,8 +33,12 @@
  * with the agent still there (closing on the switch) means the PC is on, so it
  * answers "zaten açık" and asks wake-svc nothing. In `dev` without the agent
  * (or without `status` to read it) it cannot tell, so it sends as before.
+ *
+ * Every handler answer also carries a Turkish user text (`LocalToolResult.user`,
+ * kept off the model's result by the gateway) for the tier-0 rule `pc-wake`
+ * ("bilgisayarı aç", T36.1, pc/direct.ts).
  */
-import type { GatewaySource, LocalTool, ToolAvailability } from "../mcp-gateway.js";
+import type { GatewaySource, LocalTool, LocalToolResult, ToolAvailability } from "../mcp-gateway.js";
 import type { PcStateName, PcStateTracker } from "../pc-state.js";
 import type { ServiceDef } from "../services.js";
 import { wakeMessage, type WakeResult } from "../wake.js";
@@ -79,9 +83,16 @@ export const WAKE_TOOL_TEXT = {
   tail: "Tell the user this; do not call the tool again for the same request and do not use another tool instead.",
 } as const;
 
+/** Texts for the user (tier 0, T36.1). */
+export const WAKE_USER_TEXT = {
+  /** The PC is on (the agent channel is up, or the tool is hidden in this state): nothing was sent. */
+  alreadyOn: "Bilgisayar zaten açık.",
+} as const;
+
 /** The tool text of one wake result. `sent` and `rate_limited` are not errors (a wake is under way). */
-export function wakeToolText(r: WakeResult): { text: string; isError: boolean } {
-  return { text: `${wakeMessage(r)} ${WAKE_TOOL_TEXT.tail}`, isError: r.result !== "sent" && r.result !== "rate_limited" };
+export function wakeToolText(r: WakeResult): LocalToolResult {
+  const isError = r.result !== "sent" && r.result !== "rate_limited";
+  return { text: `${wakeMessage(r)} ${WAKE_TOOL_TEXT.tail}`, isError, user: { text: wakeMessage(r), status: isError ? "error" : "done" } };
 }
 
 /** Whether `pc_wake` is offered in `state` (table above). */
@@ -117,7 +128,7 @@ export function wakeTool(o: WakeToolOptions): LocalTool {
     shape: {},
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     async handler() {
-      if (agentConnected(o)) return { text: WAKE_TOOL_TEXT.agentConnected, isError: false };
+      if (agentConnected(o)) return { text: WAKE_TOOL_TEXT.agentConnected, isError: false, user: { text: WAKE_USER_TEXT.alreadyOn, status: "done" } };
       return wakeToolText(await o.wake.wake("tool"));
     },
   };

@@ -23,6 +23,7 @@ import { claimPcTarget, PC_DIRECT_TEXT, pcPlanCall, runPcDirectPlan, type PcCall
 import { PcPermissionStore, pcPermissionView, type PcTargetRef } from "../src/pc/permissions.js";
 import { PC_SERVICE, pcToolAvailability } from "../src/pc/tool-availability.js";
 import { pcService, PC_USER_TEXT, type PcCommandChannel } from "../src/pc/tools.js";
+import { WAKE_SERVICE, WAKE_TOOL, WAKE_USER_TEXT, wakeService, wakeToolAvailability } from "../src/pc/wake-tool.js";
 import { PermissionPolicy } from "../src/permissions.js";
 import type { ServerFrame } from "../src/protocol.js";
 import { compilePattern, loadRouterFile, matchRules, parseRouterConfig, RouterConfigError, type DirectPlan } from "../src/router-config.js";
@@ -30,6 +31,7 @@ import { TieredRouter } from "../src/router.js";
 import { parseServices } from "../src/services.js";
 import { Session } from "../src/session.js";
 import { prepareText } from "../src/turkish.js";
+import { wakeMessage, type WakeResult } from "../src/wake.js";
 
 const ROUTER_FILE = fileURLToPath(new URL("../../router.yaml", import.meta.url));
 const cfg = loadRouterFile(ROUTER_FILE);
@@ -129,6 +131,28 @@ test("‹hedef› without a row is not claimed: the router goes on (HA device-on
   assert.notEqual(route("izinler sayfasında Steam'i aç").rule, "pc-open");
 });
 
+test("T36.1: 'bilgisayarı aç' and its polite / PC forms wake the PC (shadow-wake), before pc-open and HA device-on", () => {
+  for (const text of ["bilgisayarı aç", "bilgisayarımı açar mısın", "lütfen bilgisayarı açabilir misin", "bilgisayar aç", "pc'yi aç", "PC'yi açsana", "pcyi aç"]) {
+    for (const withClaim of [true, false]) {
+      const d = route(text, withClaim);
+      assert.equal(d.tier, 0, text);
+      assert.equal(d.rule, "pc-wake", text);
+      assert.equal(d.direct?.service, WAKE_SERVICE, text);
+      assert.equal(d.direct?.tool, WAKE_TOOL, text);
+    }
+  }
+  // A row named like the PC never turns waking into pc-open.
+  const pcRow: PcRowTarget = { rowId: "p-0000000000000010", action: "open_app", kind: "app", id: "pc_app", label: "Bilgisayar", aliases: [] };
+  const withRow = new TieredRouter({ config: cfg, models: { 1: "m1", 2: "m2", 3: "m3" }, pc: { claim: (x) => claimPcTarget(x, [...ROWS, pcRow]) } });
+  assert.equal(withRow.route({ text: "bilgisayarı aç", source: "text", device: "d" }).rule, "pc-wake");
+  // The neighbours stay where they were.
+  assert.equal(route("bilgisayarı kapat").rule, "pc-shutdown");
+  assert.equal(route("bilgisayarda Steam'i aç").rule, "pc-open");
+  assert.equal(route("Steam'i aç").rule, "pc-open");
+  assert.equal(route("mutfağı aç").rule, "device-on");
+  assert.notEqual(route("bilgisayarı aç ve ışığı kapat").rule, "pc-wake");
+});
+
 test("router.yaml validation: PC rules take no reply / domains / permission, pc_open needs <hedef>, <hedef> nowhere else", () => {
   const problems = (yaml: string) => {
     try {
@@ -154,6 +178,14 @@ test("router.yaml validation: PC rules take no reply / domains / permission, pc_
     /<hedef> is only allowed with pc_open/,
   );
   assert.match(problems('version: 1\nrules:\n  - id: r\n    tier: 2\n    patterns: ["<hedef> aç"]\n').join(), /<hedef> is only allowed with pc_open/);
+  // T36.1: the wake rule is shadow-wake's pc_wake only, under the PC rules' restrictions.
+  assert.deepEqual(problems(rule('    patterns: ["bilgisayarı aç"]\n    service: shadow-wake\n    tool: pc_wake\n')), []);
+  assert.match(problems(rule('    patterns: ["bilgisayarı aç"]\n    service: shadow-wake\n    tool: pc_wake\n    reply: "x"\n')).join(), /not allowed on PC rules/);
+  assert.match(problems(rule('    patterns: ["bilgisayarı aç"]\n    service: shadow-pc\n    tool: pc_wake\n')).join(), /pc_wake needs service shadow-wake/);
+  assert.match(problems(rule('    patterns: ["bilgisayarı aç"]\n    service: home-assistant\n    tool: pc_wake\n')).join(), /pc_wake needs service shadow-wake/);
+  assert.match(problems(rule('    patterns: ["bilgisayarı kilitle"]\n    service: shadow-wake\n    tool: pc_lock\n')).join(), /service shadow-wake takes only pc_wake/);
+  assert.match(problems(rule('    patterns: ["<hedef> aç"]\n    service: shadow-wake\n    tool: pc_wake\n')).join(), /<hedef> is only allowed with pc_open/);
+  assert.match(problems(rule('    patterns: ["<ad> aç"]\n    service: shadow-wake\n    tool: pc_wake\n')).join(), /no <ad> or <sayi>/);
   assert.throws(() => compilePattern("<hedef> <ad> aç", 4), /only one <ad> or <hedef>/);
   assert.throws(() => compilePattern("<hedef> <hedef> aç", 4), /only one <ad> or <hedef>/);
   assert.equal(compilePattern("<hedef> aç", 4).hasTarget, true);
@@ -233,6 +265,29 @@ test("runPcDirectPlan: PC state, cancel, gate refusals and an unanswered allowed
     text: PC_DIRECT_TEXT.unknown,
     status: "error",
   });
+});
+
+test("T36.1 runPcDirectPlan: pc_wake is refused only while the PC is on ('zaten açık', nothing called)", async () => {
+  const calls: string[] = [];
+  const wakePlan = plan(WAKE_TOOL, { service: WAKE_SERVICE });
+  const deps = (state: "off" | "no_session" | "full" | "dev", report?: PcCallReport) => ({
+    state: () => state,
+    call: async (tool: string) => {
+      calls.push(tool);
+      return report ?? { result: result("x", true), aborted: false };
+    },
+  });
+  for (const state of ["no_session", "full"] as const) {
+    assert.deepEqual(await runPcDirectPlan(wakePlan, deps(state)), { kind: "reply", text: WAKE_USER_TEXT.alreadyOn, status: "done" }, state);
+  }
+  assert.deepEqual(calls, []);
+  assert.deepEqual(pcPlanCall(wakePlan), { tool: WAKE_TOOL, args: {} });
+  // Off or dev: the call goes through the gateway (its user text is checked end to end below).
+  const m = cfg.direct.messages;
+  const readOnly = { result: result("denied", true), gate: { behavior: "deny" as const, message: "denied", reason: "read_only" }, aborted: false };
+  assert.deepEqual(await runPcDirectPlan(wakePlan, deps("off", readOnly)), { kind: "reply", text: m.read_only, status: "denied" });
+  assert.deepEqual(await runPcDirectPlan(wakePlan, deps("dev", readOnly)), { kind: "reply", text: m.read_only, status: "denied" });
+  assert.deepEqual(calls, [WAKE_TOOL, WAKE_TOOL]);
 });
 
 // ------------------------------------------------------------------ end to end (acceptance)
@@ -426,4 +481,87 @@ test("review fix: a deny-listed or private-address resolution carries its user t
   assert.equal(!priv.ok && priv.user, SITES_USER_TEXT.privateAddress);
   const none = await resolveSite("nowhere.example.org", { lookup: async () => [] });
   assert.equal(!none.ok && none.user, SITES_USER_TEXT.notFound);
+});
+
+// ------------------------------------------------------------------ T36.1: waking end to end
+
+async function wakeHarness(o: { state?: "off" | "full" | "dev"; readOnly?: boolean; agent?: boolean; wired?: boolean } = {}) {
+  const dir = join(base, `w${++counter}`);
+  mkdirSync(dir, { recursive: true });
+  const tracker = new PcStateTracker();
+  if (o.state === "full") tracker.report({ session: "active", tray: true, pc: { locked: false, fullscreen: false, gameMode: false } });
+  if (o.state === "dev") tracker.enterDev();
+  const wakes: string[] = [];
+  const answer: WakeResult = { result: "sent", waitS: 240 };
+  const wake = wakeService({
+    wake: { wake: async (caller) => (wakes.push(caller), answer) },
+    state: () => tracker.state,
+    status: { snapshot: () => tracker.snapshot(), agent: () => (o.agent ? { connectedAt: 1 } : null), lastSeen: () => null },
+  });
+  const gateway = new McpGateway({ availability: wakeToolAvailability(tracker), sources: [wake.source] });
+  const router = new TieredRouter({ config: cfg, models: { 1: "m1", 2: "m2", 3: "m3" } });
+  const agent = new CountingModel();
+  const frames: ServerFrame[] = [];
+  const session = new Session(
+    {
+      agent,
+      policy: new PermissionPolicy([...HA, wake.def], { readOnly: o.readOnly ?? false }),
+      router,
+      stt: { transcribe: async () => ({ text: "" }) },
+      tts: { synthesize: async () => ({ mime: "audio/wav", data: Buffer.from("RIFF") }), voices: async () => ({ default: "v", voices: ["v"] }) },
+      log: new ConversationLog(dir),
+      logger: { info: () => {}, warn: () => {} },
+      confirmTimeoutMs: 200,
+      ...((o.wired ?? true)
+        ? { wakeDirect: { call: (tool, args, gate, signal) => gateway.call(WAKE_SERVICE, tool, args, gate, { signal }), state: () => tracker.state } }
+        : {}),
+    },
+    { sessionId: `s${counter}`, device: "phone" },
+    (f) => void frames.push(f),
+  );
+  open.push(session);
+  let turn = 0;
+  const say = async (text: string) => {
+    const id = `t${++turn}`;
+    await session.handle({ type: "user_text", id, text });
+    const done = frames.find((f): f is Extract<ServerFrame, { type: "assistant_done" }> => f.type === "assistant_done" && f.id === id);
+    return done?.text;
+  };
+  return { agent, frames, wakes, answer, say };
+}
+
+test("T36.1 acceptance: 'bilgisayarı aç' with the PC off wakes it without a model call and without a confirmation", async () => {
+  const h = await wakeHarness({ state: "off" });
+  assert.equal(await h.say("bilgisayarı aç"), wakeMessage(h.answer));
+  assert.equal(h.agent.calls, 0, "no model call");
+  assert.deepEqual(h.wakes, ["tool"], "one wake through wake-svc");
+  assert.ok(!h.frames.some((f) => f.type === "confirm_request"), "pc_wake keeps its write level: no confirmation");
+  assert.ok(h.frames.some((f) => f.type === "tool" && f.status === "done"), "the tool frame is closed");
+});
+
+test("T36.1: in dev without the agent it sends; with the agent there (T68.3) or the PC on it says 'zaten açık' and sends nothing", async () => {
+  const dev = await wakeHarness({ state: "dev" });
+  assert.equal(await dev.say("pc'yi açar mısın"), wakeMessage(dev.answer));
+  assert.deepEqual(dev.wakes, ["tool"]);
+  const devAgent = await wakeHarness({ state: "dev", agent: true });
+  assert.equal(await devAgent.say("bilgisayarı aç"), WAKE_USER_TEXT.alreadyOn);
+  assert.deepEqual(devAgent.wakes, []);
+  const on = await wakeHarness({ state: "full" });
+  assert.equal(await on.say("bilgisayarı aç"), WAKE_USER_TEXT.alreadyOn);
+  assert.deepEqual(on.wakes, []);
+  for (const h of [dev, devAgent, on]) assert.equal(h.agent.calls, 0);
+});
+
+test("T36.1: read-only mode refuses the wake at the gate (router.yaml text), nothing sent", async () => {
+  const h = await wakeHarness({ state: "off", readOnly: true });
+  assert.equal(await h.say("bilgisayarı aç"), cfg.direct.messages.read_only);
+  assert.equal(h.agent.calls, 0);
+  assert.deepEqual(h.wakes, []);
+});
+
+test("T36.1: without the wake path (no /agent) the rule falls back to the model", async () => {
+  const h = await wakeHarness({ state: "off", wired: false });
+  assert.equal(await h.say("bilgisayarı aç"), "model");
+  assert.equal(h.agent.calls, 1);
+  assert.deepEqual(h.wakes, []);
 });

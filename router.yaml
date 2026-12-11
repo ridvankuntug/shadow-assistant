@@ -230,6 +230,16 @@ rules:
     service: shadow-pc
     tool: pc_restart
 
+  # "bilgisayarı aç" wakes the PC (T36.1), never a Home Assistant plug of that
+  # name and never a pc-open target. pc_wake lives in shadow-wake, so it runs
+  # while the PC is off; with the PC on it answers "Bilgisayar zaten açık."
+  - id: pc-wake
+    tier: 0
+    patterns:
+      - "{@pc} {@open}"
+    service: shadow-wake
+    tool: pc_wake
+
   # "Steam'i aç", "bilgisayarda YouTube'u aç": only a target that already has a
   # row (the first request goes to the model, which resolves it and adds the
   # row). Any other name goes on to device-on and then the model.

@@ -27,6 +27,7 @@ import type { DeviceRegistry } from "./device-registry.js";
 import type { PcPermissionStore } from "./pc/permissions.js";
 import { runPcDirectPlan } from "./pc/direct.js";
 import { PC_SERVICE } from "./pc/tool-availability.js";
+import { WAKE_SERVICE } from "./pc/wake-tool.js";
 import type { PcStateName } from "./pc-state.js";
 import { qualifiedToolName, type GatewayToolResult } from "./mcp-gateway.js";
 import { wakeMessage, type WakeResult } from "./wake.js";
@@ -301,6 +302,12 @@ export interface SessionDeps {
    * model call (pc/direct.ts); absent = every PC rule falls back to the model.
    */
   pcDirect?: SessionPcDirect;
+  /**
+   * The tier-0 wake rule (T36.1, "bilgisayarı aç"): the gateway's `call` for `shadow-wake` and the
+   * PC state, run like `pcDirect` (same gate, pc/direct.ts). Separate because `shadow-wake` exists
+   * whenever /agent is configured, also while the PC is off; absent = the rule falls back to the model.
+   */
+  wakeDirect?: SessionPcDirect;
   /**
    * Confirmed device names (docs/14 Decision 6, feature `names`): the tier-0
    * fallback, gate rule 5, the "Evet, hep bu" offer and `names_list` /
@@ -1187,7 +1194,7 @@ export class Session {
     if (turn.abort.signal.aborted) {
       // Cancelled while it waited for a compaction: nothing is run.
       outcome = { kind: "cancelled" };
-    } else if (plan.service === PC_SERVICE) {
+    } else if (plan.service === PC_SERVICE || plan.service === WAKE_SERVICE) {
       outcome = await this.runPcDirect(turn, plan, tools);
     } else if (!client) {
       outcome = { kind: "fallback", reason: "no_direct_client" };
@@ -1268,13 +1275,15 @@ export class Session {
   }
 
   /**
-   * A PC tier-0 plan (docs/11 D7, T36): through the gateway's PC flow with this turn's gate
+   * A PC tier-0 plan (docs/11 D7, T36; the wake rule, T36.1): through the gateway's PC flow with this turn's gate
    * (tier 0 in the action log), never around it. `tools` gets the tool once the gate allowed it.
    */
   private async runPcDirect(turn: ActiveTurn, plan: DirectPlan, tools: string[]): Promise<DirectOutcome> {
-    const pc = this.deps.pcDirect;
+    // `shadow-wake` (T36.1) or `shadow-pc`: each with its own gateway call.
+    const service = plan.service;
+    const pc = service === WAKE_SERVICE ? this.deps.wakeDirect : this.deps.pcDirect;
     // Service off (no /agent): the model path decides what to tell the user, as for a disabled HA service.
-    if (!pc || !this.deps.policy.serviceNames.includes(PC_SERVICE)) return { kind: "fallback", reason: "service_disabled" };
+    if (!pc || !this.deps.policy.serviceNames.includes(service)) return { kind: "fallback", reason: "service_disabled" };
     return runPcDirectPlan(plan, {
       state: () => pc.state(),
       call: async (tool, args, expectRowId) => {
@@ -1290,7 +1299,7 @@ export class Session {
         );
         const result = await pc.call(tool, args, watched, turn.abort.signal, expectRowId);
         // The gate emitted `started` for an allowed call; this closes it (a refused one was never started).
-        if (decision?.behavior === "allow") this.toolFinished(turn.id, qualifiedToolName(PC_SERVICE, tool), result.isError);
+        if (decision?.behavior === "allow") this.toolFinished(turn.id, qualifiedToolName(service, tool), result.isError);
         return { result, ...(decision ? { gate: decision } : {}), aborted: turn.abort.signal.aborted };
       },
     });

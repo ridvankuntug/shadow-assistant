@@ -443,7 +443,7 @@ describe("parseRouterConfig validation", () => {
   test("real router.yaml loads with the expected rules", () => {
     assert.deepEqual(
       cfg.rules.map((r) => r.rule.id),
-      ["light-on", "light-off", "light-level", "pc-lock", "pc-sleep", "pc-shutdown", "pc-restart", "pc-open", "device-on", "device-off", "temperature-home", "temperature-place", "humidity-home", "humidity-place", "deep-analysis", "long-form"],
+      ["light-on", "light-off", "light-level", "pc-lock", "pc-sleep", "pc-shutdown", "pc-restart", "pc-wake", "pc-open", "device-on", "device-off", "temperature-home", "temperature-place", "humidity-home", "humidity-place", "deep-analysis", "long-form"],
     );
   });
 });
@@ -510,17 +510,17 @@ describe("compilePattern", () => {
 // ------------------------------------------------------------------ I) checkRouterServices
 
 describe("checkRouterServices", () => {
-  test("no warnings when home-assistant and shadow-pc are enabled", () => {
-    assert.deepEqual(checkRouterServices(cfg, ["home-assistant", "shadow-pc"]), []);
+  test("no warnings when home-assistant, shadow-pc and shadow-wake are enabled", () => {
+    assert.deepEqual(checkRouterServices(cfg, ["home-assistant", "shadow-pc", "shadow-wake"]), []);
   });
 
-  test("without shadow-pc (no /agent) only the PC rules warn (T36)", () => {
+  test("without shadow-pc and shadow-wake (no /agent) only the PC rules warn (T36, T36.1)", () => {
     const warnings = checkRouterServices(cfg, ["home-assistant"]);
     assert.deepEqual(
       warnings.map((w) => w.match(/rule '([^']+)'/)?.[1]),
-      ["pc-lock", "pc-sleep", "pc-shutdown", "pc-restart", "pc-open"],
+      ["pc-lock", "pc-sleep", "pc-shutdown", "pc-restart", "pc-wake", "pc-open"],
     );
-    assert.ok(warnings.every((w) => w.includes("shadow-pc")));
+    assert.ok(warnings.every((w) => w.includes("shadow-pc") || w.includes("shadow-wake")));
   });
 
   test("warnings mention rule ids when no service is enabled", () => {
@@ -531,7 +531,7 @@ describe("checkRouterServices", () => {
         id,
       );
     }
-    assert.ok(warnings.every((w) => w.includes("home-assistant") || w.includes("shadow-pc")));
+    assert.ok(warnings.every((w) => w.includes("home-assistant") || w.includes("shadow-pc") || w.includes("shadow-wake")));
     assert.ok(!warnings.some((w) => w.includes("deep-analysis")));
   });
 

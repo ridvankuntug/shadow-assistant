@@ -25,7 +25,9 @@
  * PC rules (T36, docs/11 D7): `service: shadow-pc` with one of PC_RULE_TOOLS;
  * no `reply`, `domains`, `keywords` or `permission` (the PC tool gives its own
  * answer and its code-fixed level). They run through the same PC flow as a
- * model call (pc/direct.ts).
+ * model call (pc/direct.ts). Waking the PC (T36.1) is the one rule of
+ * `service: shadow-wake` (`tool: pc_wake`), with the same restrictions: that
+ * tool lives outside `shadow-pc` because it must work while the PC is off.
  *
  * Learned rules (T7.w.2, docs/08): the `learning` block and its code ceilings
  * (LEARNABLE_TOOLS / LEARNABLE_DOMAINS / NEVER_LEARNABLE_DOMAINS) live here
@@ -37,6 +39,7 @@ import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import type { LiveEntity } from "./live-context.js";
 import { PC_SERVICE } from "./pc/tool-availability.js";
+import { WAKE_SERVICE, WAKE_TOOL } from "./pc/wake-tool.js";
 import type { PermissionLevel } from "./services.js";
 import { cleanTurkish, fold, type PreparedText } from "./turkish.js";
 
@@ -57,6 +60,8 @@ export const PC_OPEN_RULE_TOOL = "pc_open";
 export const PC_RULE_TOOLS = ["pc_lock", "pc_sleep", "pc_shutdown", "pc_restart", PC_OPEN_RULE_TOOL] as const;
 export type PcRuleTool = (typeof PC_RULE_TOOLS)[number];
 export const isPcRuleTool = (t: string | undefined): t is PcRuleTool => t !== undefined && (PC_RULE_TOOLS as readonly string[]).includes(t);
+/** The tool of the one `shadow-wake` rule (T36.1, "bilgisayarı aç"). */
+export type WakeRuleTool = typeof WAKE_TOOL;
 /** The `‹hedef›` slot of a `pc_open` rule. */
 export const TARGET_SLOT = "<hedef>";
 
@@ -196,7 +201,7 @@ const ruleSchema = z
     patterns: z.array(nonEmpty).min(1),
     // tier 0 only
     service: nonEmpty.optional(),
-    tool: z.enum([...DIRECT_TOOLS, ...PC_RULE_TOOLS]).optional(),
+    tool: z.enum([...DIRECT_TOOLS, ...PC_RULE_TOOLS, WAKE_TOOL]).optional(),
     /** Entity domains a switch rule may touch (resolved from the live context). */
     domains: z.array(nonEmpty).min(1).optional(),
     /** Device words that may follow the name in the HA entity name ("ışık", "lamba"). */
@@ -406,10 +411,16 @@ export const routerFileSchema = z
         });
         return;
       }
-      // PC rules (T36): the PC tool gives its own answer and level; a pattern names no HA device.
-      if (r.service === PC_SERVICE || isPcRuleTool(r.tool)) {
-        if (r.service !== PC_SERVICE) ctx.addIssue({ code: "custom", path: at("service"), message: `PC tools need service ${PC_SERVICE}` });
-        if (!isPcRuleTool(r.tool)) ctx.addIssue({ code: "custom", path: at("tool"), message: `service ${PC_SERVICE} takes one of ${PC_RULE_TOOLS.join(", ")}` });
+      // PC rules (T36) and the wake rule (T36.1): the tool gives its own answer and level; a pattern names no HA device.
+      const isWake = r.service === WAKE_SERVICE || r.tool === WAKE_TOOL;
+      if (isWake || r.service === PC_SERVICE || isPcRuleTool(r.tool)) {
+        if (isWake) {
+          if (r.service !== WAKE_SERVICE) ctx.addIssue({ code: "custom", path: at("service"), message: `${WAKE_TOOL} needs service ${WAKE_SERVICE}` });
+          if (r.tool !== WAKE_TOOL) ctx.addIssue({ code: "custom", path: at("tool"), message: `service ${WAKE_SERVICE} takes only ${WAKE_TOOL}` });
+        } else {
+          if (r.service !== PC_SERVICE) ctx.addIssue({ code: "custom", path: at("service"), message: `PC tools need service ${PC_SERVICE}` });
+          if (!isPcRuleTool(r.tool)) ctx.addIssue({ code: "custom", path: at("tool"), message: `service ${PC_SERVICE} takes one of ${PC_RULE_TOOLS.join(", ")}` });
+        }
         for (const k of ["domains", "keywords", "sensor", "default_name", "permission", "reply", "reply_many"] as const) {
           if (r[k] !== undefined) ctx.addIssue({ code: "custom", path: at(k), message: "not allowed on PC rules (the PC tool gives its own answer and level)" });
         }
@@ -546,8 +557,8 @@ export function compilePattern(source: string, maxNameWords: number, groups: Pat
 export interface DirectPlan {
   rule: string;
   service: string;
-  /** A Home Assistant tool, or a PC rule tool (`service: shadow-pc`, T36). */
-  tool: DirectTool | PcRuleTool;
+  /** A Home Assistant tool, a PC rule tool (`service: shadow-pc`, T36) or `pc_wake` (`service: shadow-wake`, T36.1). */
+  tool: DirectTool | PcRuleTool | WakeRuleTool;
   /** Captured name (display form, Turkish letters kept), if the pattern had <ad>. */
   name?: string;
   /** Light-set rules: the captured <sayi>, 0..100 (percent). */
@@ -800,7 +811,7 @@ export function matchRules(cfg: CompiledRouterConfig, text: MatchText, opts: Cap
         plan: {
           rule: rule.id,
           service: rule.service as string,
-          tool: rule.tool as DirectTool | PcRuleTool,
+          tool: rule.tool as DirectTool | PcRuleTool | WakeRuleTool,
           ...cap,
           ...(pcTarget ? { pcTarget } : {}),
           areaAliases: cfg.direct.areaAliases,

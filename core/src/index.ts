@@ -500,8 +500,12 @@ export async function main(): Promise<void> {
   let gateWords: SessionGateWords | undefined;
   if (cfg.router) {
     gateWords = { domainWords: cfg.router.learning.keywords, denyNameWords: cfg.router.learning.denyNameWords };
-    // `shadow-pc` is built in (not in services.yaml): its rules (T36) are live only with /agent configured.
-    const enabled = [...cfg.services.services.filter((s) => s.enabled).map((s) => s.name), ...(pcToolService ? [pcToolService.def.name] : [])];
+    // `shadow-pc` and `shadow-wake` are built in (not in services.yaml): their rules (T36, T36.1) are live only with /agent configured.
+    const enabled = [
+      ...cfg.services.services.filter((s) => s.enabled).map((s) => s.name),
+      ...(pcToolService ? [pcToolService.def.name] : []),
+      ...(wakeToolService ? [wakeToolService.def.name] : []),
+    ];
     for (const w of checkRouterServices(cfg.router, enabled)) logger.warn(`[shadow-core] router.yaml: ${w}`);
     let learned: TieredRouterOptions["learned"];
     if (cfg.router.direct.enabled && cfg.router.learning.enabled) {
@@ -742,6 +746,16 @@ export async function main(): Promise<void> {
                 pcDirect: {
                   call: (tool: string, args: Record<string, unknown>, gate: PermissionCallback, signal: AbortSignal, expectRowId?: string) =>
                     gateway.call(pcToolService.def.name, tool, args, gate, { signal, ...(expectRowId !== undefined ? { expectRowId } : {}) }),
+                  state: () => pcState.state,
+                },
+              }
+            : {}),
+          // T36.1: "bilgisayarı aç" through the gateway's `pc_wake`, with the session's own gate (also while the PC is off).
+          ...(wakeToolService && direct
+            ? {
+                wakeDirect: {
+                  call: (tool: string, args: Record<string, unknown>, gate: PermissionCallback, signal: AbortSignal) =>
+                    gateway.call(wakeToolService.def.name, tool, args, gate, { signal }),
                   state: () => pcState.state,
                 },
               }
