@@ -197,6 +197,19 @@ export interface PcPermissionSetFrame {
   enabled: boolean;
 }
 
+/**
+ * Deletes one PC permission row (T39, feature `pc_permissions_delete`); answered by a fresh
+ * `pc_permissions` frame or `error`. Same rule as `pc_permission_set`: only from a device in
+ * CORE_PC_PERMISSION_DEVICES (else `not_allowed`). The next refused request for the same target
+ * adds the row again, off.
+ */
+export interface PcPermissionDeleteFrame {
+  type: "pc_permission_delete";
+  id: string;
+  /** `rows[].rowId` of a `pc_permissions` frame (`p-` + 16 hex digits). */
+  rowId: string;
+}
+
 /** Marks every PC permission row seen (the page was opened; the badge goes to 0); answered by `pc_permissions` or `error`. */
 export interface PcPermissionsSeenFrame {
   type: "pc_permissions_seen";
@@ -246,6 +259,7 @@ export type ClientFrame =
   | NotificationActionFrame
   | PcPermissionsListFrame
   | PcPermissionSetFrame
+  | PcPermissionDeleteFrame
   | PcPermissionsSeenFrame
   | NamesListFrame
   | NamesDeleteFrame
@@ -339,6 +353,11 @@ export type ProtocolFeature =
   | "ha_urgency_feedback"
   /** T17.2: the PC permission list (`pc_permissions_list` / `pc_permission_set` / `pc_permissions_seen`, `pc_permissions_count`). */
   | "pc_permissions"
+  /**
+   * T39: `pc_permission_delete` (a row's "Kaldır"). Separate from `pc_permissions` so a client shows
+   * the button only to a Core that understands the frame (an older Core answers it `bad_request`).
+   */
+  | "pc_permissions_delete"
   /** T4.4b: confirmed device names (`names_list` / `names_delete` → `names`; docs/14 Decision 8). */
   | "names"
   /** T11.5: the Core runs with CORE_REHEARSAL on (notification producers and urgent speech off); clients show a "prova" band. */
@@ -590,6 +609,13 @@ export interface PcPermissionInfo {
   rowId: string;
   action: string;
   kind: string;
+  /**
+   * T35.1: the page heading, computed by the Core from the target (so clients never need its id):
+   * `power` (lock, sleep, shut down, restart), `apps`, `games` (Steam / Epic / Battle.net), `sites`,
+   * `search` (web, YouTube, YouTube Music), `watch` (Prime Video, HBO Max, Anizium), `audio`
+   * (volume, media keys). Clients show an unknown value under a generic heading.
+   */
+  group: string;
   label: string;
   enabled: boolean;
   /** False while the row was added by a refused request and not yet seen on the page. */
@@ -605,13 +631,13 @@ export interface PcPermissionInfo {
 
 export interface PcPermissionsFrame {
   type: "pc_permissions";
-  /** The `pc_permissions_list` / `pc_permission_set` / `pc_permissions_seen` request id. */
+  /** The `pc_permissions_list` / `pc_permission_set` / `pc_permission_delete` / `pc_permissions_seen` request id. */
   id: string;
   /** Most recently requested first; empty while `available` is false. */
   rows: PcPermissionInfo[];
   /** Badge count: rows not yet seen. */
   unseen: number;
-  /** Whether this device may send `pc_permission_set` (CORE_PC_PERMISSION_DEVICES). */
+  /** Whether this device may send `pc_permission_set` and `pc_permission_delete` (CORE_PC_PERMISSION_DEVICES). */
   canManage: boolean;
   /** False when the Core could not load its permission list: every PC command is refused, nothing is written. */
   available: boolean;
@@ -753,7 +779,7 @@ export type ParseResult =
   | { ok: true; frame: ClientFrame }
   | { ok: false; message: string; id?: string };
 
-/** `pc_permission_set.rowId`: `p-` + 16 lower-case hex digits (core/src/pc/permissions.ts pcRowId). */
+/** `pc_permission_set.rowId` / `pc_permission_delete.rowId`: `p-` + 16 lower-case hex digits (core/src/pc/permissions.ts pcRowId). */
 const PC_ROW_ID_RE = /^p-[0-9a-f]{16}$/;
 
 function isObj(v: unknown): v is Record<string, unknown> {
@@ -912,6 +938,10 @@ export function parseClientFrame(raw: string): ParseResult {
       if (typeof data.rowId !== "string" || !PC_ROW_ID_RE.test(data.rowId)) return bad("pc_permission_set.rowId must be p- and 16 hex digits");
       if (typeof data.enabled !== "boolean") return bad("pc_permission_set.enabled must be a boolean");
       return { ok: true, frame: { type: "pc_permission_set", id: data.id, rowId: data.rowId, enabled: data.enabled } };
+    case "pc_permission_delete":
+      if (!isId(data.id)) return bad("pc_permission_delete.id must be a non-empty string");
+      if (typeof data.rowId !== "string" || !PC_ROW_ID_RE.test(data.rowId)) return bad("pc_permission_delete.rowId must be p- and 16 hex digits");
+      return { ok: true, frame: { type: "pc_permission_delete", id: data.id, rowId: data.rowId } };
     case "pc_permissions_seen":
       if (!isId(data.id)) return bad("pc_permissions_seen.id must be a non-empty string");
       return { ok: true, frame: { type: "pc_permissions_seen", id: data.id } };

@@ -168,7 +168,14 @@ const tier2: Router = { route: () => ({ model: "m2", tier: 2 }) };
 
 let n = 0;
 async function harness(
-  o: { registry?: FakeRegistry | null; memory?: boolean | SessionMemory; router?: Router; devWrites?: DevWriteSink } = {},
+  o: {
+    registry?: FakeRegistry | null;
+    memory?: boolean | SessionMemory;
+    router?: Router;
+    devWrites?: DevWriteSink;
+    pcTurnContext?: () => string | undefined;
+    warnings?: string[];
+  } = {},
 ) {
   const dir = join(base, `case-${++n}`);
   const store = new MemoryStore({ dir: join(dir, "memory"), retryDelaysMs: [] });
@@ -185,8 +192,9 @@ async function harness(
       stt: { transcribe: async () => ({ text: "" }) },
       tts: { synthesize: async () => ({ mime: "audio/wav", data: Buffer.from("") }), voices: async () => ({ default: "v", voices: ["v"] }) },
       log: new ConversationLog(dir),
-      logger: { info: () => {}, warn: () => {} },
+      logger: { info: () => {}, warn: (m: string) => o.warnings?.push(m) },
       ...(o.memory === false ? {} : { memory: typeof o.memory === "object" ? o.memory : store }),
+      ...(o.pcTurnContext ? { pcTurnContext: o.pcTurnContext } : {}),
       ...(o.devWrites ? { devWrites: o.devWrites } : {}),
       maintenance,
     },
@@ -228,6 +236,47 @@ test("persistent turn: relevant notes go in a <hafiza> block once per conversati
   registry.sent.clear();
   await h.say("Otomodos ışığını aç", "t3");
   assert.match(live.attempts[2]?.text ?? "", /<hafiza>/);
+});
+
+test("T35.1: the PC block (open series / film services) goes in every model turn after the memory block; undefined or a failure adds nothing", async () => {
+  const PC = "<dizi_film>\nBilgisayarda açık dizi/film hizmetleri: Anizium (anizium).\n</dizi_film>";
+  let block: string | undefined = PC;
+  let calls = 0;
+  const live = new FakeLive();
+  const h = await harness({
+    registry: new FakeRegistry(live),
+    pcTurnContext: () => {
+      calls++;
+      return block;
+    },
+  });
+  await h.store.add({ kind: "alias", text: "Otomodos = oturma odası", keywords: ["otomodos"] });
+  await h.say("Otomodos'ta dizi aç", "t1");
+  assert.equal(live.attempts[0]?.text, `<hafiza>\n- Otomodos = oturma odası\n</hafiza>\n${PC}\nOtomodos'ta dizi aç`);
+  // Every model turn (the list may have changed on the page meanwhile), not once per conversation.
+  await h.say("bir dizi aç", "t2");
+  assert.equal(live.attempts[1]?.text, `${PC}\nbir dizi aç`);
+  block = undefined; // e.g. the PC is off: `pc_watch` is not offered, no block
+  await h.say("hava nasıl", "t3");
+  assert.equal(live.attempts[2]?.text, "hava nasıl");
+  assert.equal(calls, 3);
+
+  // The legacy runner gets it too; a throwing context only drops the block (warned).
+  const warnings: string[] = [];
+  const legacy = await harness({ registry: null, memory: false, pcTurnContext: () => PC });
+  await legacy.say("dizi aç");
+  assert.equal(legacy.agent.calls[0]?.prompt, `${PC}\ndizi aç`);
+  const broken = await harness({
+    registry: null,
+    memory: false,
+    warnings,
+    pcTurnContext: () => {
+      throw new Error("boom");
+    },
+  });
+  await broken.say("dizi aç");
+  assert.equal(broken.agent.calls[0]?.prompt, "dizi aç");
+  assert.ok(warnings.some((w) => w.includes("pc turn context failed")));
 });
 
 test("no matching entry, memory off, or tier 0: no block", async () => {

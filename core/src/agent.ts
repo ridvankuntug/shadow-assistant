@@ -26,7 +26,7 @@ import { isLoginError } from "./claude-login.js";
 import { gatewayToolGuard } from "./gateway-sdk.js";
 import type { PermissionCallback } from "./model-provider.js";
 import { assertDataWrite } from "./dev-writes.js";
-import { buildTurnEnvelope } from "./turn-envelope.js";
+import { withTier1Marker } from "./turn-envelope.js";
 
 export interface TurnRequest {
   prompt: string;
@@ -265,8 +265,9 @@ export class SdkAgentRunner implements AgentRunner {
     const started = Date.now();
     const stream = new TurnStream(cb);
     try {
-      // tier1.md is conditional on the marker line, so escalatable turns carry it.
-      const prompt = req.escalatable && this.opts.escalationPrompt ? buildTurnEnvelope({ text: req.prompt, escalatable: true }) : req.prompt;
+      // tier1.md is conditional on the marker line, so escalatable turns carry it. req.prompt is
+      // already the built envelope (its Core blocks real), so it is only marked, not rebuilt.
+      const prompt = req.escalatable && this.opts.escalationPrompt ? withTier1Marker(req.prompt) : req.prompt;
       const q = query({ prompt, options: this.buildOptions(req, abortController) });
       for await (const msg of q) stream.consume(msg);
     } catch (err) {

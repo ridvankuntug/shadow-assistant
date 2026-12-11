@@ -67,6 +67,11 @@ test("pc_permissions_list / pc_permission_set / pc_permissions_seen parse; malfo
   for (const rowId of ["", "p-123", "p-0123456789ABCDEF", "r-0123456789abcdef", `${ROW}0`, 7, "x".repeat(129)]) {
     bad({ type: "pc_permission_set", id: "p2", rowId, enabled: true });
   }
+  // T39: pc_permission_delete {id, rowId}; same rowId rule.
+  assert.deepEqual(ok({ type: "pc_permission_delete", id: "p4", rowId: ROW, enabled: true }), { type: "pc_permission_delete", id: "p4", rowId: ROW });
+  assert.equal(bad({ type: "pc_permission_delete", id: "p4" }).id, "p4");
+  bad({ type: "pc_permission_delete", rowId: ROW });
+  for (const rowId of ["", "p-123", "p-0123456789ABCDEF", `${ROW}0`, 7, null]) bad({ type: "pc_permission_delete", id: "p4", rowId });
   // Core frames are not client frames.
   bad({ type: "pc_permissions", id: "p1", rows: [], unseen: 0, canManage: true, available: true });
   bad({ type: "pc_permissions_count", unseen: 1 });
@@ -227,8 +232,95 @@ test("unavailable store (corrupt file): list answers available:false; set and se
 
 test("without the store (feature off) every pc frame is bad_request", async () => {
   const h = await harness({ store: null });
-  for (const f of [{ type: "pc_permissions_list" }, { type: "pc_permissions_seen" }, { type: "pc_permission_set", rowId: ROW, enabled: true }]) {
+  for (const f of [
+    { type: "pc_permissions_list" },
+    { type: "pc_permissions_seen" },
+    { type: "pc_permission_set", rowId: ROW, enabled: true },
+    { type: "pc_permission_delete", rowId: ROW },
+  ]) {
     assert.equal(codeOf(await h.ask(f)), "bad_request");
+  }
+});
+
+// ------------------------------------------------------------------ delete (T39)
+
+test("pc_permission_delete from a listed device removes the row (logged with the device) and answers the fresh list; the badge count follows", async () => {
+  const h = await harness();
+  const steam = await h.store!.recordRefusal(STEAM);
+  const shutdown = await h.store!.recordRefusal(SHUTDOWN);
+  assert.ok(steam.ok && shutdown.ok);
+  const r = await h.ask({ type: "pc_permission_delete", rowId: steam.rowId });
+  assert.ok(r.type === "pc_permissions");
+  if (r.type !== "pc_permissions") return;
+  assert.deepEqual(
+    r.rows.map((x) => x.rowId),
+    [shutdown.rowId],
+  );
+  assert.equal(r.unseen, 1);
+  assert.ok(h.logs.some((l) => l.includes(steam.rowId) && l.includes("deleted") && l.includes("browser")), "logged with the device");
+  // A second delete of the same row: unknown_item.
+  assert.equal(codeOf(await h.ask({ type: "pc_permission_delete", rowId: steam.rowId })), "unknown_item");
+  // The next refused request adds it again, off and unseen.
+  const back = await h.store!.recordRefusal(STEAM);
+  assert.ok(back.ok && back.created);
+  const list = await h.ask({ type: "pc_permissions_list" });
+  assert.ok(list.type === "pc_permissions");
+  if (list.type !== "pc_permissions") return;
+  const again = list.rows.find((x) => x.rowId === steam.rowId);
+  assert.deepEqual({ enabled: again?.enabled, seen: again?.seen, requests: again?.requests }, { enabled: false, seen: false, requests: 1 });
+});
+
+test("pc_permission_delete outside CORE_PC_PERMISSION_DEVICES (or with it unset) is not_allowed; the token's device counts, not hello.client", async () => {
+  for (const o of [
+    { managers: ["browser"], device: "android" },
+    { managers: [], device: "browser" },
+    { managers: ["browser"], device: "android", client: "browser" },
+  ]) {
+    const h = await harness(o);
+    const steam = await h.store!.recordRefusal(STEAM);
+    assert.ok(steam.ok);
+    const before = readFileSync(h.store!.file, "utf8");
+    assert.equal(codeOf(await h.ask({ type: "pc_permission_delete", rowId: steam.rowId })), "not_allowed", JSON.stringify(o));
+    assert.equal(codeOf(await h.ask({ type: "pc_permission_delete", rowId: ROW })), "not_allowed", "before unknown_item");
+    assert.equal(readFileSync(h.store!.file, "utf8"), before);
+    assert.deepEqual(h.store!.lookup(STEAM), { state: "off", rowId: steam.rowId });
+  }
+});
+
+test("pc_permission_delete with the store unavailable → pc_permissions_unavailable (listed device), nothing written", async () => {
+  const dir = join(base, `d${++counter}`);
+  mkdirSync(join(dir, "pc"), { recursive: true });
+  writeFileSync(join(dir, "pc", PC_PERMISSIONS_FILE), "{corrupt");
+  const h = await harness({ dir });
+  const names = readdirSync(join(dir, "pc")).sort();
+  assert.equal(codeOf(await h.ask({ type: "pc_permission_delete", rowId: ROW })), "pc_permissions_unavailable");
+  assert.deepEqual(readdirSync(join(dir, "pc")).sort(), names, "nothing written");
+});
+
+test("server: deleting an unseen row sends pc_permissions_count to every socket; the welcome lists pc_permissions_delete", async () => {
+  const store = new PcPermissionStore({ dir: join(base, `d${++counter}`, "pc"), managers: ["browser"] });
+  await store.load();
+  const server = createCoreServer({
+    tokens: loadDeviceTokens({ DEVICE_TOKEN_BROWSER: TOKEN }),
+    logger: quiet,
+    pcPermissionsCount: store,
+    features: ["pc_permissions", "pc_permissions_delete"],
+    createSession: (info) => ({ info, handle: async () => {}, close: async () => {} }) as unknown as Session,
+  });
+  const { port } = await server.listen(0, "127.0.0.1");
+  try {
+    const a = await wsClient(port);
+    a.ws.send(JSON.stringify({ type: "hello", protocol: 1, token: TOKEN, client: "web" }));
+    const [welcome] = await a.wait(1, "welcome");
+    assert.ok(welcome?.type === "welcome" && welcome.features?.includes("pc_permissions_delete"));
+    const r = await store.recordRefusal(STEAM);
+    assert.ok(r.ok);
+    await a.wait(1, "pc_permissions_count");
+    assert.deepEqual(await store.deleteRow("browser", r.rowId), { ok: true });
+    assert.deepEqual((await a.wait(2, "pc_permissions_count"))[1], { type: "pc_permissions_count", unseen: 0 });
+    a.ws.close();
+  } finally {
+    await server.close();
   }
 });
 

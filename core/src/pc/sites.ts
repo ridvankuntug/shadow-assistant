@@ -38,8 +38,9 @@
  * **Series and films** (`pc_watch`, T35): only the service's search page with the
  * user's text ("‹dizi› ‹sezon› ‹bölüm›"). No episode or title address is ever built
  * from a name, and there is no "not on this service" check: the model uses the
- * service the user named or asks. One row per service (a Prime grant does not
- * cover HBO Max).
+ * service the user named, otherwise one of the services that are open (T35.1:
+ * `watchServicesBlock`, read-only, in the user message of each model turn) and
+ * never a closed one. One row per service (a Prime grant does not cover HBO Max).
  *
  * The query text goes only into `pc_request.target`; the action log keeps the row
  * label, never the query (docs/11 D9), and the Core log line has no arguments.
@@ -48,7 +49,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
 import { domainToUnicode } from "node:url";
 import { z } from "zod";
-import { canonicalHost, type PcAction } from "./permissions.js";
+import { canonicalHost, type PcAction, type PcPermissionView } from "./permissions.js";
 import type { PcResolution, PcToolSpec } from "./tools.js";
 
 // ------------------------------------------------------------------ DNS
@@ -362,6 +363,47 @@ export function normalizeQuery(raw: string): string | undefined {
 export const WATCH_SERVICES = ["prime_video", "hbo_max", "anizium"] as const satisfies readonly SearchServiceId[];
 export type WatchServiceId = (typeof WATCH_SERVICES)[number];
 
+/** The spoken names of the watch services, for the open-services block (T35.1). */
+const WATCH_SERVICE_NAMES: Record<WatchServiceId, string> = { prime_video: "Prime Video", hbo_max: "HBO Max", anizium: "Anizium" };
+
+/** Delimiters of the open-services block (`core/prompts/system.md` explains them to the model). */
+export const WATCH_BLOCK_START = "<dizi_film>";
+export const WATCH_BLOCK_END = "</dizi_film>";
+
+/**
+ * The series / film services the model may use when the user names none (T35.1): a service is
+ * open only when its search template is on (`searchServiceOn`) **and** its permission row exists
+ * and is on. A missing, off or unreadable row counts as closed (fail closed). Read-only: the
+ * permission list is only looked up, never written.
+ */
+export function openWatchServices(
+  permissions: Pick<PcPermissionView, "lookup">,
+  services: Readonly<Record<string, SearchService>> = SEARCH_SERVICES,
+): WatchServiceId[] {
+  return WATCH_SERVICES.filter((id) => {
+    const svc = Object.hasOwn(services, id) ? services[id] : undefined;
+    if (!svc || !searchServiceOn(svc)) return false;
+    return permissions.lookup({ action: svc.action, kind: "search", id: svc.rowId }).state === "on";
+  });
+}
+
+/**
+ * The block for the user message of a model turn (T35.1, turn-envelope.ts `pcBlock`): which
+ * series / film services are open, as "Name (service id)". With none open it says so; the model
+ * then tells the user instead of offering a closed service (system.md, `pc_watch` text).
+ */
+export function watchServicesBlock(
+  permissions: Pick<PcPermissionView, "lookup">,
+  services: Readonly<Record<string, SearchService>> = SEARCH_SERVICES,
+): string {
+  const open = openWatchServices(permissions, services);
+  const line =
+    open.length === 0
+      ? "Bilgisayarda açık dizi/film hizmeti yok."
+      : `Bilgisayarda açık dizi/film hizmetleri: ${open.map((id) => `${WATCH_SERVICE_NAMES[id]} (${id})`).join(", ")}.`;
+  return [WATCH_BLOCK_START, line, WATCH_BLOCK_END].join("\n");
+}
+
 /**
  * The target of a search tool: the service's row, the query as `target`, the service id as a param.
  * `services` is the table (tests pass their own); an id not in it is refused like a disabled one.
@@ -445,7 +487,10 @@ export function siteToolSpecs(o: SiteResolveOptions = {}): PcToolSpec[] {
       description:
         "Kullanıcının Windows bilgisayarında Prime Video, HBO Max ya da Anizium'un arama sonuçları sayfasını açar. " +
         "'Bilgisayarda Prime'da X'i aç', 'HBO'da X'in 2. sezon 3. bölümünü aç', 'Anizium'da X'i aç' için. `service`: " +
-        "kullanıcının söylediği hizmet; söylemediyse tahmin etme, sor ('Prime'da mı, HBO'da mı, Anizium'da mı?'). " +
+        "kullanıcının söylediği hizmet (kapalı olsa da onu ver; sistem izinli olmadığını söyler). Söylemediyse yalnız " +
+        "mesajdaki <dizi_film> satırında açık görünen hizmetleri kullan: tek açık hizmet varsa onu, birden çoksa yalnız " +
+        "onlar arasından sor; orada olmayan (kapalı) bir hizmeti önerme ya da kullanma; açık hizmet yoksa kullanıcıya " +
+        "'açık dizi/film hizmeti yok' de ve bu aracı çağırma. " +
         "`query`: dizi ya da film adı, istendiyse sezon ve bölümle ('X 2. sezon 3. bölüm'). Bölümü ya da filmi kendisi " +
         "açmaz ve oynatmaz, içeriğin o hizmette olup olmadığını da bilmez; açıldıysa kullanıcıya 'arama sayfasını açtım' " +
         `de, asla 'oynatıyorum' deme. ${NOT_HA_SITES}`,

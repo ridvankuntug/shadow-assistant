@@ -186,9 +186,9 @@ export const TAIL_WAIT_MS = 3_000;
 
 const LEVEL_RANK: Record<PermissionLevel, number> = { read: 0, write: 1, confirm: 2 };
 
-/** Error messages of a refused `pc_permission_set` (never names a device or a target). */
+/** Error messages of a refused `pc_permission_set` / `pc_permission_delete` (never names a device or a target). */
 const PC_SET_MESSAGES: Record<"not_allowed" | "unknown_item" | "pc_permissions_unavailable" | "internal", string> = {
-  not_allowed: "this device may not switch pc permissions (CORE_PC_PERMISSION_DEVICES)",
+  not_allowed: "this device may not change pc permissions (CORE_PC_PERMISSION_DEVICES)",
   unknown_item: "unknown pc permission row",
   pc_permissions_unavailable: "the pc permission list could not be read",
   internal: "the pc permission list could not be stored",
@@ -278,11 +278,19 @@ export interface SessionDeps {
   notifications?: Pick<NotificationCenter, "attach" | "turnStarted" | "speechOn" | "list" | "act" | "quietNow">;
   /**
    * The PC permission list (T17.2, feature `pc_permissions`, docs/11 D3):
-   * `pc_permissions_list` / `pc_permission_set` / `pc_permissions_seen`; absent = `bad_request`.
-   * Only handlePcPermissions() uses it: no turn, router rule, tool or learned
-   * rule reaches `setEnabled` (pinned by test/pc-permissions-separation.test.ts).
+   * `pc_permissions_list` / `pc_permission_set` / `pc_permission_delete` (T39) /
+   * `pc_permissions_seen`; absent = `bad_request`. Only handlePcPermissions() uses
+   * it: no turn, router rule, tool or learned rule reaches `setEnabled` or
+   * `deleteRow` (pinned by test/pc-permissions-separation.test.ts).
    */
-  pcPermissions?: Pick<PcPermissionStore, "list" | "setEnabled" | "markAllSeen" | "canManage">;
+  pcPermissions?: Pick<PcPermissionStore, "list" | "setEnabled" | "deleteRow" | "markAllSeen" | "canManage">;
+  /**
+   * T35.1: a short read-only block for the user message of every model turn (the turn envelope,
+   * after the memory block), today the PC's open series / film services (pc/sites.ts
+   * `watchServicesBlock`); undefined = nothing added. Called once per model turn. It only reads
+   * the permission list (through the narrow view in index.ts); the model cannot change it.
+   */
+  pcTurnContext?: () => string | undefined;
   /**
    * Confirmed device names (docs/14 Decision 6, feature `names`): the tier-0
    * fallback, gate rule 5, the "Evet, hep bu" offer and `names_list` /
@@ -584,6 +592,9 @@ export class Session {
       case "pc_permission_set":
         await this.handlePcPermissions(frame.id, { rowId: frame.rowId, enabled: frame.enabled });
         return;
+      case "pc_permission_delete":
+        await this.handlePcPermissions(frame.id, { rowId: frame.rowId, delete: true });
+        return;
       case "pc_permissions_seen":
         await this.handlePcPermissions(frame.id, "seen");
         return;
@@ -671,13 +682,17 @@ export class Session {
   // ------------------------------------------------------------ PC permission list (T17.2)
 
   /**
-   * `pc_permissions_list`, `pc_permission_set` and `pc_permissions_seen`:
-   * answered with a fresh `pc_permissions` frame to this socket only, or an
-   * `error` with the request id. The device is the one from the token
-   * (`info.device`), never `hello.client`; the store checks it against
-   * CORE_PC_PERMISSION_DEVICES itself. This is the only caller of `setEnabled`.
+   * `pc_permissions_list`, `pc_permission_set`, `pc_permission_delete` (T39)
+   * and `pc_permissions_seen`: answered with a fresh `pc_permissions` frame to
+   * this socket only, or an `error` with the request id. The device is the one
+   * from the token (`info.device`), never `hello.client`; the store checks it
+   * against CORE_PC_PERMISSION_DEVICES itself. This is the only caller of
+   * `setEnabled` and of `deleteRow`.
    */
-  private async handlePcPermissions(id: string, op: "list" | "seen" | { rowId: string; enabled: boolean }): Promise<void> {
+  private async handlePcPermissions(
+    id: string,
+    op: "list" | "seen" | { rowId: string; enabled: boolean } | { rowId: string; delete: true },
+  ): Promise<void> {
     const store = this.deps.pcPermissions;
     if (!store) {
       this.error("bad_request", "pc permissions are disabled", id);
@@ -688,6 +703,12 @@ export class Session {
         const r = await store.markAllSeen();
         if (!r.ok) {
           this.error(r.code, r.code === "internal" ? "the pc permission list could not be stored" : "the pc permission list could not be read", id);
+          return;
+        }
+      } else if (op !== "list" && "delete" in op) {
+        const r = await store.deleteRow(this.info.device, op.rowId);
+        if (!r.ok) {
+          this.error(r.code, PC_SET_MESSAGES[r.code], id);
           return;
         }
       } else if (op !== "list") {
@@ -1497,6 +1518,16 @@ export class Session {
     }
   }
 
+  /** T35.1: the PC block of this model turn (`deps.pcTurnContext`); a failure only drops the block. */
+  private pcTurnBlock(): string | undefined {
+    try {
+      return this.deps.pcTurnContext?.();
+    } catch (err) {
+      this.deps.logger.warn(`[shadow-core] pc turn context failed: ${(err as Error)?.name ?? "error"}`);
+      return undefined;
+    }
+  }
+
   private finishCancelledBeforeModel(turn: ActiveTurn, tier: ModelTier, model: string): void {
     this.emit({ type: "assistant_done", id: turn.id, text: "" });
     void this.slog.append({ kind: "assistant", id: turn.id, text: "", cancelled: true });
@@ -1527,7 +1558,7 @@ export class Session {
       return undefined;
     }
     const notes = this.directNotes.splice(0).map((n) => n.text);
-    const prompt = buildTurnEnvelope({ text, notes: seed ? [seed, ...notes] : notes, memoryBlock: memory.block });
+    const prompt = buildTurnEnvelope({ text, notes: seed ? [seed, ...notes] : notes, memoryBlock: memory.block, pcBlock: this.pcTurnBlock() });
     memory.commit();
     seedDelivered();
 
@@ -1652,7 +1683,13 @@ export class Session {
       return true;
     }
     const noteTexts = notes.map((n) => n.text);
-    const envelope = buildTurnEnvelope({ text, escalatable, notes: seed ? [seed, ...noteTexts] : noteTexts, memoryBlock: memory.block });
+    const envelope = buildTurnEnvelope({
+      text,
+      escalatable,
+      notes: seed ? [seed, ...noteTexts] : noteTexts,
+      memoryBlock: memory.block,
+      pcBlock: this.pcTurnBlock(),
+    });
     let model = decision.model;
     let callTier: ModelTier = tier;
 

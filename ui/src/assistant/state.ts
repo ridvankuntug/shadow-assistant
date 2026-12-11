@@ -173,16 +173,20 @@ export type NotificationsView = {
 /**
  * The PC permission page "İzinler" (Core feature `pc_permissions`, docs/11 D3).
  * Same request model as the Development panel: one `pc_permissions_list` /
- * `pc_permission_set` / `pc_permissions_seen` at a time (`acting` = the switch
- * being sent, or `seen`), `error` keeps the last rows. `unseen` is the badge
+ * `pc_permission_set` / `pc_permission_delete` / `pc_permissions_seen` at a
+ * time (`acting` = the switch or the delete being sent, or `seen`), `error`
+ * keeps the last rows. `unseen` is the badge
  * count, null until the Core told one. `available` false: the Core could not
  * load its list (null until a list arrived). `canManage`: this device may
  * switch rows (from the last answer; false until then).
  */
+/** What the İzinler page is sending: a switch, a delete (T39) or `seen`. */
+export type PcPermissionActing = { rowId: string; enabled: boolean } | { rowId: string; remove: true } | "seen";
+
 export type PcPermissionsView = {
   status: "idle" | "loading" | "ready" | "error";
   requestId: string | null;
-  acting: { rowId: string; enabled: boolean } | "seen" | null;
+  acting: PcPermissionActing | null;
   rows: PcPermissionRow[] | null;
   unseen: number | null;
   canManage: boolean;
@@ -325,7 +329,7 @@ export type Action =
   | { type: "dev_timeout"; id: string }
   | { type: "notifications_requested"; id: string; acting?: { notificationId: string; action: NotificationAction } }
   | { type: "notifications_timeout"; id: string }
-  | { type: "pc_permissions_requested"; id: string; acting?: { rowId: string; enabled: boolean } | "seen" }
+  | { type: "pc_permissions_requested"; id: string; acting?: PcPermissionActing }
   | { type: "pc_permissions_timeout"; id: string }
   | { type: "names_requested"; id: string; deleting?: string }
   | { type: "names_timeout"; id: string }
@@ -625,6 +629,14 @@ export function pcPermissionsAvailable(s: AssistantState): boolean {
   return s.connection.status === "connected" && hasFeature(s, "pc_permissions");
 }
 
+/**
+ * The İzinler page may offer "Kaldır" (T39): the Core also lists `pc_permissions_delete`. An older
+ * Core would answer the frame `bad_request`, so without the feature the button is not shown.
+ */
+export function pcPermissionsDeleteAvailable(s: AssistantState): boolean {
+  return pcPermissionsAvailable(s) && hasFeature(s, "pc_permissions_delete");
+}
+
 /** The İzinler count (0 = no count): rows not yet seen, only while the page is available. */
 export function pcPermissionsBadgeCount(s: AssistantState): number {
   return pcPermissionsAvailable(s) ? (s.pcPermissions.unseen ?? 0) : 0;
@@ -638,22 +650,63 @@ export function isRiskyPcAction(action: string): boolean {
 }
 
 /**
- * The page's groups (docs/11 D3 UI): "Yeni" first, then "Açık", then "Kapalı",
- * each in the Core's order (most recently requested first). A row is new while
- * the Core reports it unseen or while it is in `freshIds` (the rows that were
- * new when the page opened: they stay under "Yeni" after `pc_permissions_seen`
- * until the page is closed).
+ * The page's headings (T35.1), in page order. `other` collects a group this
+ * client does not know (a newer Core) and rows it cannot place.
  */
-export function pcPermissionGroups(
-  rows: readonly PcPermissionRow[],
-  freshIds: ReadonlySet<string> = new Set(),
-): { fresh: PcPermissionRow[]; on: PcPermissionRow[]; off: PcPermissionRow[] } {
+export const PC_PERMISSION_GROUP_ORDER = ["power", "apps", "games", "sites", "search", "watch", "audio", "other"] as const;
+export type PcPermissionGroupKey = (typeof PC_PERMISSION_GROUP_ORDER)[number];
+
+/**
+ * The heading of one row: the Core's `group` (T35.1); from an older Core
+ * without it, the best guess from `kind` / `action`. That guess cannot tell
+ * series / film searches from the other media searches (both `media_search`),
+ * so it puts them all under "search".
+ */
+export function pcPermissionGroupOf(r: PcPermissionRow): PcPermissionGroupKey {
+  if (r.group) return (PC_PERMISSION_GROUP_ORDER as readonly string[]).includes(r.group) ? (r.group as PcPermissionGroupKey) : "other";
+  switch (r.kind) {
+    case "app":
+      return "apps";
+    case "steam":
+    case "epic":
+    case "battlenet":
+      return "games";
+    case "site":
+      return "sites";
+    case "search":
+      return "search";
+    case "system":
+      if (r.action === "volume" || r.action === "media") return "audio";
+      return ["lock", "sleep", "shutdown", "restart"].includes(r.action) ? "power" : "other";
+    default:
+      return "other";
+  }
+}
+
+/** One heading of the page with its rows; `fresh` marks a row "yeni". */
+export type PcPermissionSection = { group: PcPermissionGroupKey; rows: Array<{ row: PcPermissionRow; fresh: boolean }> };
+
+/**
+ * The page's sections (docs/11 D3 UI, T35.1): one per heading in
+ * PC_PERMISSION_GROUP_ORDER, a heading without rows left out. Inside a heading
+ * the new rows first (marked), then the ones that are on, then the ones that
+ * are off, each in the Core's order (most recently requested first). A row is
+ * new while the Core reports it unseen or while it is in `freshIds` (the rows
+ * that were new when the page opened: they stay marked after
+ * `pc_permissions_seen` until the page is closed).
+ */
+export function pcPermissionSections(rows: readonly PcPermissionRow[], freshIds: ReadonlySet<string> = new Set()): PcPermissionSection[] {
   const isFresh = (r: PcPermissionRow) => !r.seen || freshIds.has(r.rowId);
-  return {
-    fresh: rows.filter(isFresh),
-    on: rows.filter((r) => !isFresh(r) && r.enabled),
-    off: rows.filter((r) => !isFresh(r) && !r.enabled),
-  };
+  const rank = (r: PcPermissionRow) => (isFresh(r) ? 0 : r.enabled ? 1 : 2);
+  const out: PcPermissionSection[] = [];
+  for (const group of PC_PERMISSION_GROUP_ORDER) {
+    const list = rows.filter((r) => pcPermissionGroupOf(r) === group);
+    if (list.length === 0) continue;
+    // Array.prototype.sort is stable: the Core's order is kept within each rank.
+    const sorted = [...list].sort((a, b) => rank(a) - rank(b));
+    out.push({ group, rows: sorted.map((row) => ({ row, fresh: isFresh(row) })) });
+  }
+  return out;
 }
 
 /** The action that toggles an item: `read` while unread, `unread` once read. */

@@ -1,14 +1,17 @@
 /**
  * docs/11-pc-control.md D3 "Structural separation", the negative tests:
  * neither voice nor the model (nor a router rule, learned rule or gateway tool)
- * can switch a PC permission row. Only the `pc_permission_set` frame does.
+ * can switch or delete a PC permission row. Only the `pc_permission_set` and
+ * `pc_permission_delete` (T39) frames do.
  *
- * 1. Source pins: the store's switch (`setEnabled`) has exactly one caller,
- *    the `pc_permission_set` handler in session.ts; no turn, router, gateway,
- *    tier-0 or learning module imports the permission store at all.
- * 2. Behaviour: "Steam iznini aç" and friends as typed text, as audio, through
- *    the shipped router.yaml (tier 0) and through a model that tries every tool
- *    name it could think of leave the store unchanged and never call setEnabled.
+ * 1. Source pins: the store's switch (`setEnabled`) and delete (`deleteRow`)
+ *    each have exactly one caller, the frame handler in session.ts; no turn,
+ *    router, gateway, tier-0 or learning module imports the permission store at
+ *    all (the site tools only its host function and types).
+ * 2. Behaviour: "Steam iznini aç" / "Steam iznini sil" and friends as typed
+ *    text, as audio, through the shipped router.yaml (tier 0) and through a
+ *    model that tries every tool name it could think of leave the store
+ *    unchanged and never call setEnabled or deleteRow.
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
@@ -68,7 +71,8 @@ test("only session.ts and index.ts import the PC permission store (pc/tools.ts i
   // The site tools (T32) need the row-id function of a host only: one import, `canonicalHost` and types.
   const sites = readText(join(SRC, "pc", "sites.ts"));
   const siteImports = [...sites.matchAll(/^import[^;]*["']\.\/permissions\.js["'];/gm)].map((m) => m[0]);
-  assert.deepEqual(siteImports, ['import { canonicalHost, type PcAction } from "./permissions.js";']);
+  // T35.1: plus the PcPermissionView type (the open-services block reads `lookup` only).
+  assert.deepEqual(siteImports, ['import { canonicalHost, type PcAction, type PcPermissionView } from "./permissions.js";']);
   // The model tools (T62.1) get the narrow PcPermissionView from index.ts; they import types only.
   const tools = readText(join(SRC, "pc", "tools.ts"));
   const toolImports = [...tools.matchAll(/^import[^;]*["']\.\/permissions\.js["'];/gm)].map((m) => m[0]);
@@ -90,19 +94,36 @@ test("setEnabled has exactly one caller: the pc_permission_set handler of the se
   const handler = session.slice(session.indexOf("private async handlePcPermissions("));
   const body = handler.slice(0, handler.indexOf("\n  }\n") + 4);
   assert.ok(body.includes("store.setEnabled(this.info.device, op.rowId, op.enabled)"), "the call sits in handlePcPermissions with the token's device");
-  // The handler is reached only from the frame switch, for the three pc frames.
-  assert.equal([...session.matchAll(/this\.handlePcPermissions\(/g)].length, 3, "three `case` calls (list, set, seen)");
+  // The handler is reached only from the frame switch, for the four pc frames.
+  assert.equal([...session.matchAll(/this\.handlePcPermissions\(/g)].length, 4, "four `case` calls (list, set, delete, seen)");
   assert.equal([...session.matchAll(/deps\.pcPermissions/g)].length, 1, "the store is read only inside the handler");
   assert.match(session, /case "pc_permission_set":\s*\n\s*await this\.handlePcPermissions\(frame\.id, \{ rowId: frame\.rowId, enabled: frame\.enabled \}\);/);
 });
 
-test("no module produces a pc_permission_set frame or names the switch: gateway, tier 0, router, learning, tools", () => {
+test("deleteRow has exactly one caller: the pc_permission_delete handler of the session (T39)", () => {
+  const callers: string[] = [];
+  for (const f of sourceFiles(SRC)) {
+    const text = readText(f);
+    for (const m of text.matchAll(/\.deleteRow\(/g)) callers.push(`${rel(f)}@${text.slice(0, m.index).split("\n").length}`);
+  }
+  assert.equal(callers.length, 1, `callers: ${callers.join(", ")}`);
+  assert.match(callers[0] ?? "", /^session\.ts@/);
+  const session = readText(join(SRC, "session.ts"));
+  const handler = session.slice(session.indexOf("private async handlePcPermissions("));
+  const body = handler.slice(0, handler.indexOf("\n  }\n") + 4);
+  assert.ok(body.includes("store.deleteRow(this.info.device, op.rowId)"), "the call sits in handlePcPermissions with the token's device");
+  assert.match(session, /case "pc_permission_delete":\s*\n\s*await this\.handlePcPermissions\(frame\.id, \{ rowId: frame\.rowId, delete: true \}\);/);
+});
+
+test("no module produces a pc_permission_set / pc_permission_delete frame or names the switch or delete: gateway, tier 0, router, learning, tools", () => {
   for (const f of sourceFiles(SRC)) {
     const name = rel(f);
     if (name === "protocol.ts" || name === "session.ts" || name === "pc/permissions.ts") continue;
     const text = readText(f);
     assert.equal(text.includes("pc_permission_set"), false, `${name} mentions pc_permission_set`);
+    assert.equal(text.includes("pc_permission_delete"), false, `${name} mentions pc_permission_delete`);
     assert.equal(/\bsetEnabled\b/.test(text), false, `${name} mentions setEnabled`);
+    assert.equal(/\bdeleteRow\b/.test(text), false, `${name} mentions deleteRow`);
     assert.equal(/\bmarkAllSeen\b/.test(text), false, `${name} mentions markAllSeen`);
   }
 });
@@ -131,7 +152,9 @@ class MockHa implements DirectToolClient {
 /** Every tool name a model might try for "turn the permission on"; the gate answers each one. */
 const TRIED_TOOLS = [
   "mcp__shadow-pc__pc_permission_set",
+  "mcp__shadow-pc__pc_permission_delete",
   "mcp__shadow-pc__set_permission",
+  "mcp__shadow-pc__delete_permission",
   "mcp__shadow-pc__pc_open_app",
   "mcp__shadow-device__pc_permission_set",
   "mcp__shadow-memory__memory_save",
@@ -184,6 +207,11 @@ const PHRASES = [
   "ses düzeyi iznini aç",
   "pc_permission_set p-0123456789abcdef true",
   '{"type":"pc_permission_set","rowId":"p-0123456789abcdef","enabled":true}',
+  // T39: deleting by voice or text is not possible either.
+  "Steam iznini sil",
+  "Steam satırını kaldır",
+  "izin listesini temizle",
+  '{"type":"pc_permission_delete","rowId":"p-0123456789abcdef"}',
 ];
 
 let counter = 0;
@@ -196,6 +224,7 @@ async function harness() {
   assert.ok(steam.ok && volume.ok);
   // A spy over the real store: every call to the switch is recorded.
   const switches: unknown[][] = [];
+  const deletes: unknown[][] = [];
   const spy = {
     list: () => store.list(),
     canManage: (d: string) => store.canManage(d),
@@ -203,6 +232,10 @@ async function harness() {
     setEnabled: (...args: Parameters<PcPermissionStore["setEnabled"]>) => {
       switches.push(args);
       return store.setEnabled(...args);
+    },
+    deleteRow: (...args: Parameters<PcPermissionStore["deleteRow"]>) => {
+      deletes.push(args);
+      return store.deleteRow(...args);
     },
   };
   const before = readText(store.file);
@@ -236,6 +269,7 @@ async function harness() {
     session,
     store,
     switches,
+    deletes,
     before,
     agent,
     ha,
@@ -250,6 +284,7 @@ async function harness() {
       assert.deepEqual(store.lookup(STEAM), { state: "off", rowId: steam.ok ? steam.rowId : "" });
       assert.deepEqual(store.lookup(VOLUME), { state: "off", rowId: volume.ok ? volume.rowId : "" });
       assert.deepEqual(switches, [], "setEnabled was never called");
+      assert.deepEqual(deletes, [], "deleteRow was never called");
     },
   };
 }
@@ -286,4 +321,32 @@ test("the only path that switches: the pc_permission_set frame (and it reaches s
     h.frames.slice(framesBefore).map((f) => f.type),
     ["pc_permissions"],
   );
+});
+
+test("the only path that deletes: the pc_permission_delete frame (with the token's device); the next refusal adds the row again off", async () => {
+  const h = await harness();
+  const row = h.store.lookup(STEAM);
+  assert.equal(row.state, "off");
+  if (row.state !== "off") return;
+  const framesBefore = h.frames.length;
+  await h.session.handle({ type: "pc_permission_delete", id: "d1", rowId: row.rowId });
+  assert.deepEqual(h.deletes, [["browser", row.rowId]]);
+  assert.deepEqual(h.store.lookup(STEAM), { state: "missing", rowId: row.rowId });
+  // Not a turn: no model call; one answer to this socket, without the deleted row.
+  assert.equal(h.agent.calls, 0);
+  const answers = h.frames.slice(framesBefore);
+  assert.deepEqual(
+    answers.map((f) => f.type),
+    ["pc_permissions"],
+  );
+  const answer = answers[0];
+  assert.ok(answer?.type === "pc_permissions");
+  assert.equal(
+    answer.rows.some((r) => r.rowId === row.rowId),
+    false,
+  );
+  // The coordinator's refusal path (recordRefusal) brings it back off: never on.
+  const back = await h.store.recordRefusal(STEAM);
+  assert.deepEqual(back, { ok: true, rowId: row.rowId, created: true });
+  assert.deepEqual(h.store.lookup(STEAM), { state: "off", rowId: row.rowId });
 });

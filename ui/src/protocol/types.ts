@@ -87,6 +87,11 @@ export type PcPermissionsListMessage = { type: "pc_permissions_list"; id: string
  * device in the Core's CORE_PC_PERMISSION_DEVICES may (else `not_allowed`).
  */
 export type PcPermissionSetMessage = { type: "pc_permission_set"; id: string; rowId: string; enabled: boolean };
+/**
+ * Deletes one PC permission row (T39, Core feature `pc_permissions_delete`); same device rule as
+ * `pc_permission_set`. The next refused request for that target adds the row again, off.
+ */
+export type PcPermissionDeleteMessage = { type: "pc_permission_delete"; id: string; rowId: string };
 /** Marks every PC permission row seen (the page was opened). */
 export type PcPermissionsSeenMessage = { type: "pc_permissions_seen"; id: string };
 /** Asks for the confirmed device names (Core feature `names`, docs/02 §Device names). */
@@ -118,6 +123,7 @@ export type ClientMessage =
   | NotificationActionMessage
   | PcPermissionsListMessage
   | PcPermissionSetMessage
+  | PcPermissionDeleteMessage
   | PcPermissionsSeenMessage
   | NamesListMessage
   | NamesDeleteMessage
@@ -136,6 +142,8 @@ export type CoreFeature =
   | "notifications_suppress"
   | "ha_urgency_feedback"
   | "pc_permissions"
+  /** T39: the Core understands `pc_permission_delete`: the İzinler page shows "Kaldır" only with it. */
+  | "pc_permissions_delete"
   | "names"
   /** T11.5: the Core runs in rehearsal mode (notification producers and urgent speech off): the UI shows the "prova" band. */
   | "rehearsal"
@@ -312,6 +320,11 @@ export type PcPermissionRow = {
   rowId: string;
   action: string;
   kind: string;
+  /**
+   * T35.1: the page heading the Core computed (`power`, `apps`, `games`, `sites`, `search`,
+   * `watch`, `audio`); absent from older Cores (the page then guesses from `kind` / `action`).
+   */
+  group?: string;
   label: string;
   enabled: boolean;
   seen: boolean;
@@ -692,6 +705,7 @@ function toPcPermissionRow(v: unknown): PcPermissionRow | null {
     lastRequestedAt: v.lastRequestedAt as string,
   };
   if (str(v, "changedAt")) row.changedAt = v.changedAt as string;
+  if (str(v, "group")) row.group = (v.group as string).slice(0, 32);
   return row;
 }
 

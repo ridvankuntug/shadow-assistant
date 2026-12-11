@@ -209,7 +209,7 @@ must not be able to lower a level). The **row** is the permission-list key
 | `pc_open_site` | `site` (name or host) | write | `open_site · site:<host>` | Opens `https://<host>/` only; see D5. |
 | `pc_web_search` | `query` (≤ 200) | write | `web_search · search:web` | Default engine's results page (decision Q12). |
 | `pc_youtube` | `query`, `service` (`youtube`\|`youtube_music`) | write | `media_search · search:youtube` / `search:youtube-music` | Opens the search results page (D6). |
-| `pc_watch` | `query` (≤ 200; "‹dizi› ‹sezon› ‹bölüm›" text), `service` (`prime_video`\|`hbo_max`\|`anizium`) | write | `media_search · search:prime-video` / `search:hbo-max` / `search:anizium` | v1 = search page; episode links only after verification (D6). T35: `query` instead of `title` + `season?` / `episode?` (season and episode go in the text, like the other search tools); the service / tray schema still accepts `season?` / `episode?`, unused. |
+| `pc_watch` | `query` (≤ 200; "‹dizi› ‹sezon› ‹bölüm›" text), `service` (`prime_video`\|`hbo_max`\|`anizium`) | write | `media_search · search:prime-video` / `search:hbo-max` / `search:anizium` | v1 = search page; episode links only after verification (D6). T35: `query` instead of `title` + `season?` / `episode?` (season and episode go in the text, like the other search tools); the service / tray schema still accepts `season?` / `episode?`, unused. T35.1: with no service named, the model uses only the open services (row on and template on), given read-only in the user message of each model turn (`<dizi_film>` block, D3 "Who may switch"). |
 | `pc_volume` | `op` (`set`\|`up`\|`down`\|`mute`\|`unmute`), `percent?` (0–100, `set` only) | write | `volume · system:volume` | Core Audio on the default output; `up`/`down` = ±10. |
 | `pc_media` | `op` (`play_pause`\|`next`\|`previous`\|`stop`) | write | `media · system:media` | Media keys (`SendInput`), work while a game has focus. |
 | `pc_lock` | – | write | `lock · system:lock` | `LockWorkStation`. Already locked: "zaten kilitli", nothing run. |
@@ -255,8 +255,10 @@ another. Labels are "**‹target› · ‹verb›**" so the Core never has to bu
 Turkish case suffixes ("Steam'i", "YouTube'u") from arbitrary names.
 
 A target whose id changes (an app reinstalled to another folder) is a new
-row, off; the old row stays until the user deletes it (Q6). Permission never
-moves from a display name to a different program.
+row, off; the old row stays until the user deletes it ("Kaldır", T39; Q6).
+Permission never moves from a display name to a different program. A deleted
+row is not remembered: the next refused request for its target adds it again,
+off and unseen.
 
 #### Store
 
@@ -298,16 +300,26 @@ written through:
 |---|---|---|
 | client → Core | `pc_permissions_list` | `id` |
 | client → Core | `pc_permission_set` | `id`, `rowId`, `enabled` (boolean; an explicit value, never "toggle", so a repeat is harmless) |
+| client → Core | `pc_permission_delete` | `id`, `rowId` (T39, feature `pc_permissions_delete`: deletes the row, "Kaldır") |
 | client → Core | `pc_permissions_seen` | `id` (marks every row seen; the badge goes to 0) |
 | Core → client | `pc_permissions` | `id`, `rows[]`, `unseen`, `canManage`, `available` |
 | Core → every authenticated socket | `pc_permissions_count` | `unseen` (sent when it changes) |
 
-`rows[]`: `{rowId, action, kind, label, enabled, seen, requests, createdAt,
-lastRequestedAt, changedAt?}`; never ids of the target, aliases, search
-texts or device names. Errors (with `id`): unknown `rowId` → `unknown_item`;
-`pc_permission_set` from a device that may not manage → `not_allowed`; store
-unavailable → new code `pc_permissions_unavailable` (clients treat unknown codes
-as generic); malformed → `bad_request`. `pc_permissions_list` and
+`rows[]`: `{rowId, action, kind, group, label, enabled, seen, requests,
+createdAt, lastRequestedAt, changedAt?}`; never ids of the target, aliases,
+search texts or device names. `group` (T35.1, additive) is the page heading the
+Core computes from the stored target: `power` (lock, sleep, shutdown,
+restart), `apps`, `games` (Steam / Epic / Battle.net), `sites`, `search` (web,
+YouTube, YouTube Music), `watch` (Prime Video, HBO Max, Anizium), `audio`
+(volume, media); a client without it (older Core) guesses from `kind` /
+`action`. Errors (with `id`): unknown `rowId` → `unknown_item`;
+`pc_permission_set` / `pc_permission_delete` from a device that may not manage
+→ `not_allowed`; store unavailable → new code `pc_permissions_unavailable`
+(clients treat unknown codes as generic); malformed → `bad_request`. The
+delete is a separate feature (`pc_permissions_delete`) so a client shows
+"Kaldır" only to a Core that understands the frame (an older Core answers it
+`bad_request`; the vault plan's T51 "Kaldır" error of an old UI on an old Core
+is the same class of mismatch). `pc_permissions_list` and
 `pc_permissions_seen` are open to every authenticated device (they do not change
 what the PC does). Loopback `GET /health` `inbox` gets `pc: <unseen>` so the
 tray can show "İzinler (N)" (same rule as `dev`).
@@ -321,17 +333,27 @@ tray can show "İzinler (N)" (same rule as `dev`).
 - **Structural separation** (the guarantee, not a convention):
   1. The only code that can set `enabled: true` is
      `PcPermissionStore.setEnabled()`, and the only caller is the WebSocket
-     handler of `pc_permission_set`. The PC coordinator (model tools and tier 0)
+     handler of `pc_permission_set`. The same holds for deleting a row (T39):
+     `PcPermissionStore.deleteRow()`, only from the `pc_permission_delete`
+     handler. The PC coordinator (model tools and tier 0)
      receives a narrower interface, `PcPermissionView`: `lookup(row)` and
      `recordRefusal(row)` (creates a row **off** or bumps its counter). It has no
-     way to switch.
-  2. `pc_permission_set` is a frame, not a turn. `user_text` and `audio` only
-     start turns; no router rule, tool or learned rule produces this frame.
+     way to switch or delete.
+  2. `pc_permission_set` and `pc_permission_delete` are frames, not turns.
+     `user_text` and `audio` only start turns; no router rule, tool or learned
+     rule produces these frames.
   3. No gateway tool reads or changes the list (the model only sees "not
-     allowed").
+     allowed"). T35.1 exception, read-only: the Core puts the open series /
+     film services (rows `search:prime-video` / `hbo-max` / `anizium` that
+     exist and are on, with their search template on) into the user message of
+     each model turn as a `<dizi_film>` block (through `PcPermissionView.lookup`,
+     only while `pc_watch` is offered), so a service the user switched off
+     (a lapsed subscription) is not offered when no service is named. The model
+     cannot change that list; a closed service named explicitly still goes
+     through the tool and is refused ("bu komut izinli değil").
   4. Tests pin this: a test walks every gateway tool and every tier-0 rule kind
-     and asserts none reaches `setEnabled`; "Steam iznini aç" as text and as
-     audio leaves the store unchanged.
+     and asserts none reaches `setEnabled` or `deleteRow`; "Steam iznini aç" /
+     "Steam iznini sil" as text and as audio leave the store unchanged.
 - **Limit, stated plainly:** the Core cannot prove a physical tap. A stolen
   token of a trusted device can send `pc_permission_set`. That is the threat
   model's top item (D9), handled by keeping trusted devices few and tokens
@@ -343,8 +365,19 @@ tray can show "İzinler (N)" (same rule as `dev`).
 from the ⋮ menu (`AppMenu` item "İzinler", with the `unseen` count) and from the
 URL hash `#permissions` (tray). Shown only with feature `pc_permissions`.
 
-- Groups: "Yeni" (unseen) first, then "Açık", then "Kapalı"; each row the label,
-  "N kez istendi", the last request time and a switch.
+- Headings by `rows[].group` (T35.1, replacing the old "Yeni" / "Açık" /
+  "Kapalı" groups): "Güç ve kilit", "Uygulamalar", "Oyunlar", "Siteler",
+  "Arama", "Dizi ve film", "Ses ve medya" (and "Diğer" for a value the client
+  does not know); a heading without rows is not shown. Inside a heading the
+  unseen rows first, marked "yeni" (they stay marked until the page closes),
+  then the rows that are on, then the ones that are off, each most recently
+  requested first. Each row: the label, "N kez istendi", the last request
+  time and a switch.
+- "Kaldır" on each row (T39) only with the feature `pc_permissions_delete`;
+  disabled like the switch (`canManage: false`, list unavailable, offline, a
+  request in flight); asks first ("Bu satır silinsin mi? Bir sonraki istekte
+  kapalı olarak yeniden eklenir.", "Evet, kaldır" / "Vazgeç", the DevPanel
+  pattern).
 - Opening the page sends `pc_permissions_seen` after the list arrived.
 - With `canManage: false` the switches are disabled with the hint "Bu cihaz
   izinleri değiştiremez. Çekirdekte CORE_PC_PERMISSION_DEVICES ayarına bu
@@ -698,7 +731,8 @@ Kept 90 days (pruned at startup). The Core log gets one short line per action
 - **Core session/protocol:** `pc_permissions_list` / `set` / `seen`, `not_allowed`
   outside `CORE_PC_PERMISSION_DEVICES` and when unset, `pc_permissions_count`
   broadcast, feature flag, `/health` `inbox.pc` loopback only. The **negative
-  tests** of D3 (no tool, no rule, no text or audio turn reaches `setEnabled`).
+  tests** of D3 (no tool, no rule, no text or audio turn reaches `setEnabled`
+  or, since T39, `deleteRow`).
 - **Gateway:** `prepare` runs before the gate; a refusal never calls the gate;
   other local services unchanged; `services.yaml` `shadow-pc` fails startup.
 - **Tier 0:** `‹hedef›` slot claims only row targets; off row answers without a
@@ -727,7 +761,7 @@ user decides.
 | Q3 | Fullscreen game: should window-opening actions ask first? | Yes, ask. Volume and media never ask. |
 | Q4 | Voice during game mode: typing only, or later Android's own recognizer? | Typing only in T17; Android recognizer as a separate later task. No CPU whisper. |
 | Q5 | "müziği durdur" without a device name: PC or an HA speaker? | The PC; HA speakers by name ("‹ad›'ı durdur") as today. |
-| Q6 | Can rows be deleted on the page? | Not in v1 (switch only; cap 300). Add "Kaldır" later if the list gets long. |
+| Q6 | Can rows be deleted on the page? | Not in v1 (switch only; cap 300). Add "Kaldır" later if the list gets long. **Done in T39 (2026-12-11):** "Kaldır" per row with a confirmation; a deleted row comes back off on its next request. |
 | Q7 | One row for all volume changes and one for all media keys? | Yes (as in your example "ses düzeyini değiştir"). |
 | Q8 | May every authenticated device *run* allowed actions, or only a list? | Every authenticated device (there are two); only switching is limited. |
 | Q9 | Prime → HBO fallback: how is "not on Prime" decided? | v1: the service you name, or Shadow asks; remembered per title if you say so. Automatic check only with T19. |
@@ -912,3 +946,40 @@ The open tasks carry their v0.2 plan number: T17.3 → T16, T17.4–T17.11 → T
   browser restart (steps 2-3) not checked: episode links stay out. The off path
   (disabled or no template) stays and is tested with test tables; the tray
   executor takes an optional template table for that test.
+- 2026-12-11: v0.2 T35.1 and T39 (İzinler page by kind, closed services not
+  offered, row delete), one change. **Headings (T35.1):** `rows[].group`
+  (additive), computed by the Core from the stored target
+  (`pcPermissionGroup()` in `core/src/pc/permissions.ts`), because the page
+  cannot tell series / film searches from YouTube ones (both `media_search`) and
+  rows never carry the target id. The UI (`pcPermissionSections()` in
+  `ui/src/assistant/state.ts`) shows one heading per group in a fixed order, an
+  empty heading not at all; the separate "Yeni" group is gone: unseen rows come
+  first under their own heading, marked "yeni", then on, then off (closest to the
+  old order; a reversible default). Without `group` (older Core) the UI guesses
+  from `kind` / `action` (all media searches under "Arama"). **Closed services
+  (T35.1):** the refusal path is unchanged (a closed or missing row: "bu komut
+  izinli değil", the row added or counted, off). New: `watchServicesBlock()`
+  (`core/src/pc/sites.ts`) lists the series / film services whose template is on
+  and whose row exists and is on, read through `PcPermissionView.lookup` only;
+  `index.ts` hands it to the session as `pcTurnContext` while `pc_watch` is
+  offered (PC state `full`), and the session puts it into the user message of
+  every model turn after the memory block (`turn-envelope.ts` `pcBlock`), so the
+  cached system prompt does not change with a switch. `system.md` and the
+  `pc_watch` text: with no service named, use the only open one or ask among the
+  open ones, never offer a closed one, say "açık dizi/film hizmeti yok" when none
+  is open; a closed service named explicitly is still called (and refused). Site
+  rows are not listed for the model (a closed site is refused as before).
+  **Delete (T39):** `pc_permission_delete {id, rowId}` (feature
+  `pc_permissions_delete`, listed next to `pc_permissions`), only for
+  `CORE_PC_PERMISSION_DEVICES` (else `not_allowed`, checked first), store
+  unavailable → `pc_permissions_unavailable`, unknown row → `unknown_item`,
+  malformed → `bad_request`; `PcPermissionStore.deleteRow()` on the store's one
+  mutex, memory changed only after the atomic write; answered with the fresh
+  list, the badge follows through `pc_permissions_count`. Logged as one Core log
+  line with the device (switches are not in the D9 action log either; a
+  `kind:"switch"` / `"delete"` action-log line stays open, as in the T30 entry).
+  The UI shows "Kaldır" only with the feature (an old UI never sends the frame,
+  a new UI on an old Core shows no button) and asks first. The D3 negative tests
+  cover `deleteRow` and `pc_permission_delete` (one caller, no module names it,
+  "Steam iznini sil" as text / audio and a model trying delete tools change
+  nothing).

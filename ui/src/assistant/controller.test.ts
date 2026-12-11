@@ -2380,6 +2380,43 @@ describe("İzinler page (T17.2, feature pc_permissions)", () => {
     expect([...viewer.sent, ...broken.sent]).toEqual([]);
   });
 
+  it("delete (T39): pc_permission_delete only with pc_permissions_delete, for a listed row, canManage and an available list", () => {
+    // An older Core (no pc_permissions_delete): nothing is sent.
+    const old = ready();
+    expect(old.controller.deletePcPermission("p-0123456789abcdef")).toBe(false);
+    expect(old.sent).toEqual([]);
+
+    const withDelete = (answer?: ServerMessage) => {
+      const t = setup(undefined, ["pc_permissions", "pc_permissions_delete"]);
+      t.receive(answer ?? frame("t1"));
+      t.sent.length = 0;
+      return t;
+    };
+    const t = withDelete();
+    expect(t.controller.deletePcPermission("p-ffffffffffffffff")).toBe(false); // not listed
+    expect(t.controller.deletePcPermission("p-0123456789abcdef")).toBe(true);
+    expect(t.sent).toEqual([{ type: "pc_permission_delete", id: "t2", rowId: "p-0123456789abcdef" }]);
+    expect(t.controller.getState().pcPermissions.acting).toEqual({ rowId: "p-0123456789abcdef", remove: true });
+    expect(t.controller.deletePcPermission("p-0123456789abcdef")).toBe(false); // one request at a time
+    t.receive(frame("t2", { rows: [] }));
+    expect(t.controller.getState().pcPermissions).toMatchObject({ status: "ready", acting: null, rows: [] });
+    expect(t.sentTypes()).not.toContain("pc_permissions_seen"); // a delete answer is not a list
+
+    const viewer = withDelete(frame("t1", { canManage: false }));
+    expect(viewer.controller.deletePcPermission("p-0123456789abcdef")).toBe(false);
+    const broken = withDelete(frame("t1", { rows: [], available: false }));
+    expect(broken.controller.deletePcPermission("p-0123456789abcdef")).toBe(false);
+    expect([...viewer.sent, ...broken.sent]).toEqual([]);
+
+    // An error stays on the page and keeps the row.
+    const e = withDelete();
+    e.controller.deletePcPermission("p-0123456789abcdef");
+    e.receive({ type: "error", id: "t2", code: "unknown_item", message: "x" });
+    expect(e.controller.getState().pcPermissions).toMatchObject({ status: "error", errorCode: "unknown_item", acting: null });
+    expect(e.controller.getState().pcPermissions.rows).toHaveLength(1);
+    expect(e.controller.getState().notice).toBeNull();
+  });
+
   it("errors stay on the page (not_allowed, pc_permissions_unavailable), never a chat notice; a timeout fails the request", () => {
     const t = ready();
     t.controller.setPcPermission("p-0123456789abcdef", true);

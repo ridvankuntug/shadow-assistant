@@ -19,11 +19,13 @@
  *   after a restart while the file is missing and a `.corrupt-<ts>` copy is
  *   next to it: recovery is restoring the file by hand (or deleting the copies
  *   to start empty on purpose), then a restart.
- * - **Who may switch:** `setEnabled()` is the only code that changes `enabled`
- *   and it checks the device itself (CORE_PC_PERMISSION_DEVICES; empty =
- *   nobody). Its only caller is the WebSocket handler of `pc_permission_set`
- *   (session.ts); `pcPermissionView()` hands out `lookup` + `recordRefusal`
- *   only, and `recordRefusal()` only ever creates a row **off**.
+ * - **Who may switch or delete:** `setEnabled()` is the only code that changes
+ *   `enabled` and `deleteRow()` the only one that removes a row (T39); both
+ *   check the device themselves (CORE_PC_PERMISSION_DEVICES; empty = nobody).
+ *   Their only callers are the WebSocket handlers of `pc_permission_set` and
+ *   `pc_permission_delete` (session.ts); `pcPermissionView()` hands out
+ *   `lookup` + `recordRefusal` only, and `recordRefusal()` only ever creates a
+ *   row **off** (so a deleted row comes back off on its next request).
  * - At most MAX_PC_PERMISSION_ROWS rows; at the limit no row is added.
  *
  * The file holds action, target kind / id / label, the spoken aliases that
@@ -72,6 +74,35 @@ export type PcTargetKind = (typeof PC_TARGET_KINDS)[number];
 
 /** Actions that ask every time, even with the switch on (decision 5, Q1). */
 export const RISKY_PC_ACTIONS: ReadonlySet<PcAction> = new Set<PcAction>(["force_close_app", "sleep", "shutdown", "restart"]);
+
+/**
+ * The headings of the "İzinler" page (vault plan T35.1), computed here from the stored target so
+ * clients never need the target id: `rows[].group` (docs/02, docs/11 D3 "Protocol"). Clients show
+ * an unknown value under a generic heading; a group without rows is not shown.
+ */
+export const PC_PERMISSION_GROUPS = ["power", "apps", "games", "sites", "search", "watch", "audio"] as const;
+export type PcPermissionGroup = (typeof PC_PERMISSION_GROUPS)[number];
+
+/** Search rows of series and films (`pc_watch`, T35); the other search rows are "search". */
+const WATCH_SEARCH_IDS: readonly string[] = ["prime-video", "hbo-max", "anizium"];
+
+/** The page heading of one row (action, target kind and canonical id). */
+export function pcPermissionGroup(action: PcAction, kind: PcTargetKind, id: string): PcPermissionGroup {
+  switch (kind) {
+    case "app":
+      return "apps";
+    case "steam":
+    case "epic":
+    case "battlenet":
+      return "games";
+    case "site":
+      return "sites";
+    case "search":
+      return WATCH_SEARCH_IDS.includes(id) ? "watch" : "search";
+    case "system":
+      return action === "volume" || action === "media" ? "audio" : "power";
+  }
+}
 
 /** Which target kinds (and, for fixed targets, which ids) each action may have. */
 const ACTION_TARGETS: Record<PcAction, { kinds: readonly PcTargetKind[]; ids?: readonly string[] }> = {
@@ -209,6 +240,10 @@ export type PcRefusalResult =
 
 export type PcSetResult =
   | { ok: true; changed: boolean }
+  | { ok: false; code: "not_allowed" | "unknown_item" | "pc_permissions_unavailable" | "internal" };
+
+export type PcDeleteResult =
+  | { ok: true }
   | { ok: false; code: "not_allowed" | "unknown_item" | "pc_permissions_unavailable" | "internal" };
 
 export type PcSeenResult = { ok: true; changed: boolean } | { ok: false; code: "pc_permissions_unavailable" | "internal" };
@@ -368,6 +403,24 @@ export class PcPermissionStore {
     });
   }
 
+  /**
+   * Deletes one row, by `device` (from the token): vault plan T39, docs/11 Q6. The ONLY code that
+   * removes a row; the only caller is the `pc_permission_delete` handler (session.ts). Same order
+   * and checks as setEnabled(): device (not_allowed, also while unavailable) → store unavailable →
+   * unknown row → write. Memory changes only after the write succeeded. The next refused request
+   * for the same target adds the row again through recordRefusal(), **off** and unseen.
+   */
+  deleteRow(device: string, rowId: string): Promise<PcDeleteResult> {
+    return this.serial(async (): Promise<PcDeleteResult> => {
+      if (!this.canManage(device)) return { ok: false, code: "not_allowed" };
+      if (!this.rows) return { ok: false, code: "pc_permissions_unavailable" };
+      if (!this.rows.some((r) => r.id === rowId)) return { ok: false, code: "unknown_item" };
+      if (!(await this.commit(this.rows.filter((r) => r.id !== rowId)))) return { ok: false, code: "internal" };
+      this.o.log?.(`[shadow-core] pc permission ${rowId} deleted by device ${device}`);
+      return { ok: true };
+    });
+  }
+
   /** Marks every row seen (the page was opened); the badge goes to 0. Any device. */
   markAllSeen(): Promise<PcSeenResult> {
     return this.serial(async (): Promise<PcSeenResult> => {
@@ -522,6 +575,7 @@ function rowInfo(r: PcPermissionRow): PcPermissionInfo {
     rowId: r.id,
     action: r.action,
     kind: r.target.kind,
+    group: pcPermissionGroup(r.action, r.target.kind, r.target.id),
     label: r.target.label,
     enabled: r.enabled,
     seen: r.seen,

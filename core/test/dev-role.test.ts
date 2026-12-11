@@ -129,7 +129,7 @@ test("hello.role is parsed as a string; dev frames are strict, every other frame
     const r = parseDevClientFrame(JSON.stringify(f));
     assert.ok(!r.ok && r.code === "bad_request", JSON.stringify(f));
   }
-  for (const type of ["user_text", "audio", "confirm_response", "ping", "speech_prefs", "memory_delete", "dev_action", "notification_action", "pc_permission_set", "names_delete", "hello", "whatever"]) {
+  for (const type of ["user_text", "audio", "confirm_response", "ping", "speech_prefs", "memory_delete", "dev_action", "notification_action", "pc_permission_set", "pc_permission_delete", "names_delete", "hello", "whatever"]) {
     const r = parseDevClientFrame(JSON.stringify({ type, id: "x-1", text: "kapat" }));
     assert.ok(!r.ok && r.code === "not_allowed", type);
     assert.equal(!r.ok && r.id, "x-1");

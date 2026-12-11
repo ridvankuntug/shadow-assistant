@@ -14,7 +14,9 @@ import {
   canonicalHost,
   canonicalTargetId,
   MAX_PC_ALIASES,
+  PC_PERMISSION_GROUPS,
   PC_PERMISSIONS_FILE,
+  pcPermissionGroup,
   pcPermissionView,
   pcRowId,
   PcPermissionStore,
@@ -147,7 +149,23 @@ test("list: display fields only (no target id, aliases or device), newest reques
     ["Ses düzeyi", "Steam"],
   );
   const row = v.rows[1];
-  assert.deepEqual(Object.keys(row ?? {}).sort(), ["action", "changedAt", "createdAt", "enabled", "kind", "label", "lastRequestedAt", "requests", "rowId", "seen"]);
+  assert.deepEqual(Object.keys(row ?? {}).sort(), [
+    "action",
+    "changedAt",
+    "createdAt",
+    "enabled",
+    "group",
+    "kind",
+    "label",
+    "lastRequestedAt",
+    "requests",
+    "rowId",
+    "seen",
+  ]);
+  assert.deepEqual(
+    v.rows.map((r) => r.group),
+    ["audio", "apps"],
+  );
   assert.equal(JSON.stringify(v).includes("steam_app_id"), false, "no target id");
   assert.equal(JSON.stringify(v).includes("browser"), false, "no device name");
   assert.equal("changedAt" in (v.rows[0] ?? {}), false, "changedAt only after a switch");
@@ -273,6 +291,122 @@ test("a failed write changes nothing in memory: internal, the row stays off; the
   assert.equal(fileOf(s).rows[0]?.enabled, true);
 });
 
+// ------------------------------------------------------------------ delete (T39)
+
+test("deleteRow: a listed device deletes (logged with the device, written at once); the next refusal adds the row again OFF and unseen", async () => {
+  const dir = newDir();
+  const { s, logs } = await loaded({ dir });
+  const steam = await s.recordRefusal(STEAM);
+  const volume = await s.recordRefusal(VOLUME);
+  assert.ok(steam.ok && volume.ok);
+  await s.setEnabled("browser", steam.rowId, true);
+  assert.deepEqual(await s.deleteRow("android", steam.rowId), { ok: true });
+  assert.ok(logs.some((l) => l.includes(steam.rowId) && l.includes("deleted") && l.includes("android")));
+  assert.deepEqual(s.lookup(STEAM), { state: "missing", rowId: steam.rowId });
+  assert.deepEqual(
+    fileOf(s).rows.map((r) => r.id),
+    [volume.rowId],
+    "written through",
+  );
+  // A Core restart sees the deletion.
+  const again = await loaded({ dir });
+  assert.deepEqual(again.s.lookup(STEAM), { state: "missing", rowId: steam.rowId });
+  // Deleting a row that was on does not leave the grant anywhere: the next refusal adds it off, unseen, counter 1.
+  const back = await s.recordRefusal(STEAM);
+  assert.deepEqual(back, { ok: true, rowId: steam.rowId, created: true });
+  assert.deepEqual(s.lookup(STEAM), { state: "off", rowId: steam.rowId });
+  const row = (await s.list()).rows.find((r) => r.rowId === steam.rowId);
+  assert.equal(row?.seen, false);
+  assert.equal(row?.requests, 1);
+  assert.equal("changedAt" in (row ?? {}), false);
+  // Unknown (or already deleted) row.
+  assert.deepEqual(await s.deleteRow("browser", "p-0000000000000000"), { ok: false, code: "unknown_item" });
+});
+
+test("deleteRow: a device outside the list, and anyone with the list empty → not_allowed (before unknown_item), nothing changes", async () => {
+  for (const managers of [["browser"], []]) {
+    const { s } = await loaded({ managers });
+    const r = await s.recordRefusal(STEAM);
+    assert.ok(r.ok);
+    const before = readFileSync(s.file, "utf8");
+    assert.deepEqual(await s.deleteRow("android", r.rowId), { ok: false, code: "not_allowed" });
+    if (managers.length === 0) assert.deepEqual(await s.deleteRow("browser", r.rowId), { ok: false, code: "not_allowed" });
+    assert.deepEqual(await s.deleteRow("android", "p-0000000000000000"), { ok: false, code: "not_allowed" });
+    assert.equal(readFileSync(s.file, "utf8"), before);
+    assert.deepEqual(s.lookup(STEAM), { state: "off", rowId: r.rowId });
+  }
+});
+
+test("deleteRow: a failed write changes nothing in memory (internal); deleting an unseen row moves the badge", async () => {
+  let failRename = false;
+  const fs: AtomicFs = {
+    mkdir: (p, o) => nodeFs.mkdir(p, o),
+    open: (p, f, m) => nodeFs.open(p, f, m),
+    rename: async (a, b) => {
+      if (failRename) throw Object.assign(new Error("denied"), { code: "EIO" });
+      return nodeFs.rename(a, b);
+    },
+    unlink: (p) => nodeFs.unlink(p),
+    readFile: (p, e) => nodeFs.readFile(p, e),
+    readdir: (p) => nodeFs.readdir(p),
+  };
+  const { s } = await loaded({ fs });
+  const counts: number[] = [];
+  s.subscribe((n) => counts.push(n));
+  const r = await s.recordRefusal(STEAM);
+  assert.ok(r.ok);
+  failRename = true;
+  assert.deepEqual(await s.deleteRow("browser", r.rowId), { ok: false, code: "internal" });
+  assert.deepEqual(s.lookup(STEAM), { state: "off", rowId: r.rowId });
+  assert.equal(s.unseen, 1);
+  failRename = false;
+  assert.deepEqual(await s.deleteRow("browser", r.rowId), { ok: true });
+  assert.equal(s.unseen, 0);
+  assert.deepEqual(counts, [1, 0], "the badge count follows the deletion");
+});
+
+test("one mutex: parallel deletes, switches and refusals of the same row end consistent with the file", async () => {
+  const { s } = await loaded();
+  const r = await s.recordRefusal(STEAM);
+  assert.ok(r.ok);
+  const results = await Promise.all([s.deleteRow("browser", r.rowId), s.setEnabled("browser", r.rowId, true), s.deleteRow("browser", r.rowId)]);
+  assert.deepEqual(results, [{ ok: true }, { ok: false, code: "unknown_item" }, { ok: false, code: "unknown_item" }]);
+  assert.deepEqual(fileOf(s).rows, []);
+});
+
+// ------------------------------------------------------------------ page headings (T35.1)
+
+test("pcPermissionGroup: power, apps, games, sites, search, watch, audio from the stored target", () => {
+  assert.deepEqual([...PC_PERMISSION_GROUPS], ["power", "apps", "games", "sites", "search", "watch", "audio"]);
+  for (const a of ["lock", "sleep", "shutdown", "restart"] as const) assert.equal(pcPermissionGroup(a, "system", a), "power");
+  assert.equal(pcPermissionGroup("volume", "system", "volume"), "audio");
+  assert.equal(pcPermissionGroup("media", "system", "media"), "audio");
+  for (const a of ["open_app", "close_app", "force_close_app"] as const) assert.equal(pcPermissionGroup(a, "app", "x"), "apps");
+  for (const k of ["steam", "epic", "battlenet"] as const) assert.equal(pcPermissionGroup("play_game", k, "1"), "games");
+  assert.equal(pcPermissionGroup("open_site", "site", "youtube.com"), "sites");
+  assert.equal(pcPermissionGroup("web_search", "search", "web"), "search");
+  for (const id of ["youtube", "youtube-music"]) assert.equal(pcPermissionGroup("media_search", "search", id), "search");
+  for (const id of ["prime-video", "hbo-max", "anizium"]) assert.equal(pcPermissionGroup("media_search", "search", id), "watch");
+});
+
+test("list rows carry the heading; the search target id itself is still never listed", async () => {
+  const { s } = await loaded();
+  await s.recordRefusal({ action: "media_search", kind: "search", id: "prime-video", label: "Prime Video araması" });
+  await s.recordRefusal({ action: "media_search", kind: "search", id: "youtube", label: "YouTube araması" });
+  await s.recordRefusal(SITE);
+  await s.recordRefusal({ action: "play_game", kind: "battlenet", id: "WoW", label: "World of Warcraft" });
+  await s.recordRefusal({ action: "shutdown", kind: "system", id: "shutdown", label: "Bilgisayarı kapat" });
+  const v = await s.list();
+  assert.deepEqual(Object.fromEntries(v.rows.map((r) => [r.label, r.group])), {
+    "Prime Video araması": "watch",
+    "YouTube araması": "search",
+    "youtube.com": "sites",
+    "World of Warcraft": "games",
+    "Bilgisayarı kapat": "power",
+  });
+  assert.equal(JSON.stringify(v).includes("prime-video"), false, "no target id");
+});
+
 // ------------------------------------------------------------------ seen and the badge
 
 test("markAllSeen: every row seen, badge 0; the count goes to listeners only when it changes", async () => {
@@ -332,6 +466,8 @@ test("corrupt file → quarantined, unavailable, and NOTHING is written (list, r
     assert.deepEqual(await s.recordRefusal(STEAM), { ok: false, reason: "unavailable" });
     assert.deepEqual(await s.setEnabled("browser", pcRowId("open_app", "app", "steam_app_id"), true), { ok: false, code: "pc_permissions_unavailable" });
     assert.deepEqual(await s.markAllSeen(), { ok: false, code: "pc_permissions_unavailable" });
+    assert.deepEqual(await s.deleteRow("browser", pcRowId("open_app", "app", "steam_app_id")), { ok: false, code: "pc_permissions_unavailable" });
+    assert.deepEqual(await s.deleteRow("tv", pcRowId("open_app", "app", "steam_app_id")), { ok: false, code: "not_allowed" });
     assert.deepEqual(s.lookup(STEAM), { state: "unavailable" });
     assert.equal(s.unseen, 0);
     assert.deepEqual(readdirSync(dir).sort(), names.sort(), "no new file in the folder");
@@ -417,6 +553,7 @@ test("pcPermissionView exposes lookup and recordRefusal only; nothing reachable 
   assert.deepEqual(Object.keys(view).sort(), ["lookup", "recordRefusal"]);
   assert.equal(Object.isFrozen(view), true);
   assert.equal("setEnabled" in view, false);
+  assert.equal("deleteRow" in view, false);
   assert.equal("markAllSeen" in view, false);
   assert.equal(Object.getPrototypeOf(view), Object.prototype, "a plain object, not the store");
   const r = await view.recordRefusal(STEAM);

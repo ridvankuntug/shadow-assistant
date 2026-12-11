@@ -21,6 +21,7 @@ import {
   checkHost,
   isPublicAddress,
   normalizeSiteName,
+  openWatchServices,
   resolveSearch,
   resolveSite,
   SEARCH_SERVICES,
@@ -31,6 +32,9 @@ import {
   siteLabel,
   SITES_TEXT,
   type SiteLookup,
+  WATCH_BLOCK_END,
+  WATCH_BLOCK_START,
+  watchServicesBlock,
 } from "../src/pc/sites.js";
 import { PC_SERVICE, pcToolAvailability } from "../src/pc/tool-availability.js";
 import { MAX_NEW_PC_ROWS_PER_TURN, PC_TOOLS_TEXT, pcTools, type PcCommandChannel } from "../src/pc/tools.js";
@@ -523,4 +527,61 @@ test("pc_watch while the PC is locked: refused, no row, nothing sent (docs/11 D8
   // With a disabled (not verified) service, a locked PC still answers "not verified" first: the target is resolved first.
   const off = await setup({ state: report({ locked: true }), services: withDisabled("anizium") });
   assert.equal(textOf(await off.call("pc_watch", { query: "dizi", service: "anizium" })), SITES_TEXT.serviceOff);
+});
+
+// ------------------------------------------------------------------ T35.1: open series / film services for the model
+
+test("open watch services: only rows that exist AND are on, with an enabled template; none → 'yok'; the block is read-only", async () => {
+  const s = await setup();
+  const view = pcPermissionView(s.store);
+  const block = (services?: Record<string, SearchService>) => watchServicesBlock(view, services);
+  // No rows at all: nothing is open (a missing row is closed).
+  assert.deepEqual(openWatchServices(view), []);
+  assert.equal(block(), `${WATCH_BLOCK_START}\nBilgisayarda açık dizi/film hizmeti yok.\n${WATCH_BLOCK_END}`);
+  // Prime switched on, HBO Max refused (row off), Anizium never asked (no row).
+  await s.allow("pc_watch", { query: "x", service: "prime_video" });
+  assert.equal(textOf(await s.call("pc_watch", { query: "x", service: "hbo_max" })), PC_TOOLS_TEXT.notAllowed(true));
+  assert.deepEqual(openWatchServices(view), ["prime_video"]);
+  assert.equal(block(), `${WATCH_BLOCK_START}\nBilgisayarda açık dizi/film hizmetleri: Prime Video (prime_video).\n${WATCH_BLOCK_END}`);
+  // HBO Max switched on too (on the page): both, in the tool's enum order.
+  const hbo = (await s.store.list()).rows.find((r) => r.label === "HBO Max araması");
+  assert.ok(hbo);
+  await s.store.setEnabled(MANAGER, hbo.rowId, true);
+  assert.equal(block(), `${WATCH_BLOCK_START}\nBilgisayarda açık dizi/film hizmetleri: Prime Video (prime_video), HBO Max (hbo_max).\n${WATCH_BLOCK_END}`);
+  // A service whose template is off is not open, whatever its row says.
+  assert.deepEqual(openWatchServices(view, withDisabled("prime_video")), ["hbo_max"]);
+  // Prime switched off again: gone from the block (a lapsed subscription).
+  const prime = (await s.store.list()).rows.find((r) => r.label === "Prime Video araması");
+  assert.ok(prime);
+  await s.store.setEnabled(MANAGER, prime.rowId, false);
+  assert.deepEqual(openWatchServices(view), ["hbo_max"]);
+  // Reading never writes: the file is the same after many reads.
+  const before = (await s.store.list()).rows;
+  for (let i = 0; i < 3; i++) block();
+  assert.deepEqual((await s.store.list()).rows, before);
+});
+
+test("open watch services: an unavailable list counts as nothing open (fail closed); other search rows never count", () => {
+  assert.deepEqual(openWatchServices({ lookup: () => ({ state: "unavailable" }) }), []);
+  const asked: string[] = [];
+  const allOn = {
+    lookup: (ref: { action: string; kind: string; id: string }) => {
+      asked.push(`${ref.action}|${ref.kind}|${ref.id}`);
+      return { state: "on" as const, rowId: "p-0000000000000000" };
+    },
+  };
+  assert.deepEqual(openWatchServices(allOn), ["prime_video", "hbo_max", "anizium"]);
+  assert.deepEqual(asked, ["media_search|search|prime-video", "media_search|search|hbo-max", "media_search|search|anizium"]);
+});
+
+test("the pc_watch text: use the open services of <dizi_film>, never offer a closed one, still call the named one (the refusal says 'izinli değil')", () => {
+  const watch = pcTools({ channel: () => undefined, permissions: { lookup: () => ({ state: "unavailable" }), recordRefusal: async () => ({ ok: false, reason: "unavailable" }) } }).find(
+    (t) => t.name === "pc_watch",
+  );
+  assert.ok(watch);
+  assert.ok(watch.description.includes(WATCH_BLOCK_START));
+  assert.match(watch.description, /kapalı olsa da onu ver/);
+  assert.match(watch.description, /orada olmayan \(kapalı\) bir hizmeti önerme/);
+  assert.match(watch.description, /açık dizi\/film hizmeti yok/);
+  assert.match(PC_TOOLS_TEXT.notAllowed(false), /bu komut izinli değil/);
 });

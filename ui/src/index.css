@@ -827,6 +827,15 @@ input {
   height: 22px;
   accent-color: var(--interface);
 }
+/* İzinler (T35.1): "yeni" after the label of a row not yet seen; text, no animation. */
+.permission-new {
+  flex: none;
+  padding: 0 var(--space-xs);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--interface) 30%, transparent);
+  font-size: var(--font-xs);
+  line-height: 16px;
+}
 .hint {
   margin: 0;
   overflow-wrap: anywhere;

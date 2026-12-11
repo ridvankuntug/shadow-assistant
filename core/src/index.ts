@@ -46,7 +46,8 @@ import { buildOneShotOptions } from "./one-shot.js";
 import { PermissionPolicy } from "./permissions.js";
 import { PC_DIR, PcPermissionStore, pcPermissionView } from "./pc/permissions.js";
 import { PcStateTracker } from "./pc-state.js";
-import { combineAvailability, pcToolAvailability } from "./pc/tool-availability.js";
+import { watchServicesBlock } from "./pc/sites.js";
+import { combineAvailability, pcToolAvailability, pcToolVisible } from "./pc/tool-availability.js";
 import { pcService } from "./pc/tools.js";
 import { PcActionLog } from "./pc/action-log.js";
 import { trackPcLastSeen } from "./pc/status-tool.js";
@@ -276,6 +277,10 @@ export async function main(): Promise<void> {
         log: (level, m) => (level === "warn" ? logger.warn(m) : logger.info(m)),
       })
     : undefined;
+  // T35.1: which series / film services the model may use when the user names none; read-only through the narrow
+  // view (docs/11 D3), in the user message of each model turn while `pc_watch` is offered (PC state `full`).
+  const pcWatchView = pcPermissionView(pcPermissions);
+  const pcWatchContext = () => (pcToolVisible("pc_watch", pcState.state) ? watchServicesBlock(pcWatchView) : undefined);
   // Waking the PC through wake-svc on this box (T65.1, docs/13 §4.4 option C). The token file is read per wake,
   // never logged. Without CORE_WAKE_URL / CORE_WAKE_TOKEN_FILE every wake answers `not_configured`.
   const wakeConfig = loadWakeConfig(env);
@@ -700,6 +705,8 @@ export async function main(): Promise<void> {
           dev: devTab,
           notifications: notificationCenter,
           pcPermissions,
+          // T35.1: the open series / film services, only while the model can use `pc_watch` at all.
+          ...(pcToolService ? { pcTurnContext: pcWatchContext } : {}),
           names: confirmedNames,
           gateWords,
           modelLogin: claudeLogin,
@@ -723,6 +730,7 @@ export async function main(): Promise<void> {
       "notifications_suppress",
       "ha_urgency_feedback",
       "pc_permissions",
+      "pc_permissions_delete",
       "names",
       ...rehearsalFeatures(cfg.rehearsal),
       // Role dev (T21.1): clients show the "GELİŞTİRME" band.

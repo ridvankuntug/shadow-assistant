@@ -1,5 +1,5 @@
 /** User-facing Turkish strings. */
-import type { Notice, Phase } from "../assistant/state.ts";
+import type { Notice, PcPermissionGroupKey, Phase } from "../assistant/state.ts";
 import type { ConnectionStatus } from "../protocol/client.ts";
 import type { DevAction, DevRuleInfo, DeviceNameItem, MemoryWarning, NotificationAction } from "../protocol/types.ts";
 import type { ShellUpdateError } from "../platform/types.ts";
@@ -549,7 +549,30 @@ export function pcPermissionsUnseenText(unseen: number): string {
   return `${unseen} yeni izin satırı`;
 }
 
-export const PC_PERMISSIONS_GROUP = { fresh: "Yeni", on: "Açık", off: "Kapalı" } as const;
+/** The page's headings (T35.1), by the Core's `rows[].group`; a heading without rows is not shown. */
+export const PC_PERMISSIONS_GROUP: Record<PcPermissionGroupKey, string> = {
+  power: "Güç ve kilit",
+  apps: "Uygulamalar",
+  games: "Oyunlar",
+  sites: "Siteler",
+  search: "Arama",
+  watch: "Dizi ve film",
+  audio: "Ses ve medya",
+  other: "Diğer",
+};
+
+/** The mark of a row added by a refused request and not yet seen (it is listed first under its heading). */
+export const PC_PERMISSION_NEW = "yeni";
+
+/** "Kaldır" on a row (T39) and its confirmation. */
+export const PC_PERMISSION_DELETE = {
+  button: "Kaldır",
+  acting: "Kaldırılıyor…",
+  question: "Bu satır silinsin mi? Bir sonraki istekte kapalı olarak yeniden eklenir.",
+  yes: "Evet, kaldır",
+  cancel: "Vazgeç",
+  label: "İzin satırı silme onayı",
+} as const;
 
 export const PC_PERMISSIONS_INTRO =
   "Shadow'un bilgisayarda yapabilecekleri. Her şey kapalı başlar; izinli olmayan bir komut istendiğinde satır kapalı olarak buraya eklenir. Anahtarları yalnız buradan sen değiştirirsin; ses ya da model değiştiremez.";

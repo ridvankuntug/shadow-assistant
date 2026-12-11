@@ -37,6 +37,8 @@ import {
   notificationsSuppressAvailable,
   notificationsUrgencyFeedbackAvailable,
   pcPermissionsAvailable,
+  pcPermissionsDeleteAvailable,
+  type PcPermissionActing,
   pcWakeOffered,
   urgencyFeedbackOffered,
   reducer,
@@ -724,9 +726,22 @@ export class AssistantController {
     return this.sendPcPermissions((id) => ({ type: "pc_permission_set", id, rowId, enabled }), { rowId, enabled });
   }
 
+  /**
+   * "Kaldır" on the page, after its confirmation (T39): deletes one row. Only
+   * with the Core feature `pc_permissions_delete`, for a listed row, while the
+   * list is available and this device may change it (`canManage`); the Core
+   * checks the device again. Never called for a turn.
+   */
+  deletePcPermission(rowId: string): boolean {
+    const p = this.state.pcPermissions;
+    if (!pcPermissionsDeleteAvailable(this.state)) return false;
+    if (!p.rows?.some((r) => r.rowId === rowId) || !p.canManage || p.available !== true) return false;
+    return this.sendPcPermissions((id) => ({ type: "pc_permission_delete", id, rowId }), { rowId, remove: true });
+  }
+
   private sendPcPermissions(
-    frame: (id: string) => Extract<ClientMessage, { type: "pc_permissions_list" | "pc_permission_set" | "pc_permissions_seen" }>,
-    acting?: { rowId: string; enabled: boolean } | "seen",
+    frame: (id: string) => Extract<ClientMessage, { type: "pc_permissions_list" | "pc_permission_set" | "pc_permission_delete" | "pc_permissions_seen" }>,
+    acting?: PcPermissionActing,
   ): boolean {
     if (!pcPermissionsAvailable(this.state) || this.state.pcPermissions.status === "loading") return false;
     const id = this.newId();

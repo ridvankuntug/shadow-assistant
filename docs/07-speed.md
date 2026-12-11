@@ -158,6 +158,7 @@ Per user turn (tiers 1-3; tier 0 is unchanged and does not touch the agent):
    ```
    [mod:hizli]            ← only for escalatable tier-1 turns
    <memory block, 06>     ← only when memory selected entries
+   <dizi_film> block      ← T35.1: open series / film services, while `pc_watch` is offered
    <user text>
    ```
 

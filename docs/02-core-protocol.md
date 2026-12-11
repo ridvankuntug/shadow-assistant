@@ -123,6 +123,7 @@ the client protocol above.
 | `{"type":"notification_action","id":"q2","notificationId":"n-…","action":"read"\|"unread"\|"delete"\|"suppress"\|"urgent_yes"\|"urgent_no"}` | One action on one notification (feature `notifications`; `suppress` only with `notifications_suppress`; `urgent_yes` / `urgent_no` only with `ha_urgency_feedback`). See *Notifications*. |
 | `{"type":"pc_permissions_list","id":"p1"}` | Ask for the PC permission list (feature `pc_permissions`). See *PC permissions*. |
 | `{"type":"pc_permission_set","id":"p2","rowId":"p-3f9a1c2e5b7d0a11","enabled":true}` | Switch one PC permission row (feature `pc_permissions`; only devices in `CORE_PC_PERMISSION_DEVICES`). See *PC permissions*. |
+| `{"type":"pc_permission_delete","id":"p4","rowId":"p-3f9a1c2e5b7d0a11"}` | Delete one PC permission row ("Kaldır"; feature `pc_permissions_delete`, T39; only devices in `CORE_PC_PERMISSION_DEVICES`). See *PC permissions*. |
 | `{"type":"pc_permissions_seen","id":"p3"}` | Mark every PC permission row seen (feature `pc_permissions`). See *PC permissions*. |
 | `{"type":"names_list","id":"n1"}` | Ask for the confirmed device names (feature `names`). See *Device names*. |
 | `{"type":"names_delete","id":"n2","ids":["n-3f9a1c"]}` | Delete confirmed device names (feature `names`). See *Device names*. |
@@ -132,7 +133,7 @@ the client protocol above.
 
 | Frame | Meaning |
 |---|---|
-| `{"type":"welcome","protocol":1,"sessionId":"…","device":"browser","features"?:["speech_stream","usage_limit","memory","dev","notifications","notifications_suppress","ha_urgency_feedback","pc_permissions","names","rehearsal","dev_core","dev_role","pc_status"],"version"?:"0.2.61","warnings"?:["version_base"]}` | Authenticated. `features`: see *Features* (`memory` only while memory is enabled, `rehearsal` only while CORE_REHEARSAL is on, `dev_core` only in role dev, `dev_role` only while the development Core link is on, `pc_status` only while the agent channel is configured). `version`, `warnings`: see *Protocol versioning* (T12.3). |
+| `{"type":"welcome","protocol":1,"sessionId":"…","device":"browser","features"?:["speech_stream","usage_limit","memory","dev","notifications","notifications_suppress","ha_urgency_feedback","pc_permissions","pc_permissions_delete","names","rehearsal","dev_core","dev_role","pc_status"],"version"?:"0.2.61","warnings"?:["version_base"]}` | Authenticated. `features`: see *Features* (`memory` only while memory is enabled, `rehearsal` only while CORE_REHEARSAL is on, `dev_core` only in role dev, `dev_role` only while the development Core link is on, `pc_status` only while the agent channel is configured). `version`, `warnings`: see *Protocol versioning* (T12.3). |
 | `{"type":"state","state":"idle"\|"thinking"\|"awaiting_confirm"}` | Server-side state. `listening` and `speaking` are client-local states. |
 | `{"type":"transcript","id":"t2","text":"…"}` | Result of speech-to-text for an `audio` frame. |
 | `{"type":"assistant_delta","id":"t1","text":"<chunk>"}` | Streaming answer chunk. |
@@ -148,7 +149,7 @@ the client protocol above.
 | `{"type":"notifications","id":"q1","items":[…],"unread":1}` | Reply to `notifications_list` / `notification_action`. See *Notifications*. |
 | `{"type":"notification","item":{…},"speak"?:true}` | A notification was raised or changed (every authenticated socket; `speak` on at most one). See *Notifications*. |
 | `{"type":"notification_removed","notificationId":"n-…"}` | A notification was deleted or resolved (every authenticated socket). See *Notifications*. |
-| `{"type":"pc_permissions","id":"p1","rows":[…],"unseen":1,"canManage":true,"available":true}` | Reply to `pc_permissions_list` / `pc_permission_set` / `pc_permissions_seen`. See *PC permissions*. |
+| `{"type":"pc_permissions","id":"p1","rows":[…],"unseen":1,"canManage":true,"available":true}` | Reply to `pc_permissions_list` / `pc_permission_set` / `pc_permission_delete` / `pc_permissions_seen`. See *PC permissions*. |
 | `{"type":"pc_permissions_count","unseen":1}` | The PC permission badge count changed (every authenticated socket; feature `pc_permissions`). See *PC permissions*. |
 | `{"type":"pc","state":"off"\|"no_session"\|"full"\|"dev","since":<epoch ms>}` | The PC state (feature `pc_status`): after `welcome` + `state` (+ `services`) and to every authenticated socket on change. See *PC state*. |
 | `{"type":"pc_wake_result","id":"w1","result":"sent"\|"locked"\|"rate_limited"\|"unreachable"\|"not_configured"\|"rejected"\|"failed"\|"read_only","message":"…","retryAfterS"?:30,"waitS"?:240}` | Reply to `pc_wake`, to the requesting socket only. See *Waking the PC*. |
@@ -180,6 +181,7 @@ The protocol number stays 1.
 | `notifications_suppress` | `notification_action` also accepts `action:"suppress"` ("Tekrar gösterme", see *Notifications*). Without it clients offer only `delete` (an older Core answers `suppress` with `bad_request`). |
 | `ha_urgency_feedback` | Learned urgency of Home Assistant alerts (T7.w.11.10): `notification_action` also accepts `urgent_yes` / `urgent_no` ("Bu acildi" / "Acil değildi") on `source:"ha"` items, and the Development tab may list `kind:"ha_urgency"` suggestions that take `dev_action` `accept` ("Kabul") or `ignore` ("Yok say"). Without it clients offer neither (an older Core answers both actions with `bad_request`). |
 | `pc_permissions` | The PC permission list (T17.2, docs/11 D3): `pc_permissions_list` / `pc_permission_set` / `pc_permissions_seen` are answered and `pc_permissions_count` is sent. Without it clients hide the İzinler page and its count. |
+| `pc_permissions_delete` | `pc_permission_delete` is answered (T39, a row's "Kaldır"; see *PC permissions*). Without it clients show no "Kaldır" (an older Core answers the frame with `bad_request`). Listed together with `pc_permissions`. |
 | `names` | Confirmed device names (T4.4b, docs/14 Decisions 6-8): `names_list` / `names_delete` are answered with `names`. Without it clients hide the "Cihaz adları" panel. (`confirm_request.remember` needs no feature: it is optional and old clients ignore it.) |
 | `rehearsal` | The Core runs in rehearsal mode (T11.5, CORE_REHEARSAL on): its notification producers are not started (except the Claude login check, T20) and urgent notifications are not spoken; the inbox still works. Clients show a "prova" band while it is listed. Old clients ignore it. |
 | `dev_core` | The Core is the development Core (T21.1, docs/13 §7.7, `SHADOW_ROLE=dev`): its log lines and its own notification titles carry `[dev] ` and urgent notifications are not spoken. Clients show a "dev" band while it is listed. It also sends `dev_link` (T21.4, see *Development Core link*). Not the same as `dev` (the Development tab). Old clients ignore it. |
@@ -206,10 +208,10 @@ Agent SDK's `mcp__<service>__` prefix.
 | `model_login` | The model turn failed because the Core's Claude login was rejected (not logged in, expired or revoked; T20). `message` is a Turkish text the client can show as is (clients without this code show it as an unknown error with its message). The Core also keeps a `claude-login` inbox item while the login is down (docs/09 *(d)*). Otherwise like `model_error`. |
 | `busy` | A turn is already running (one turn per session at a time). On the development Core link: too many frames (see *Development Core link*). |
 | `usage_limit` | The subscription's usage limit is reached. Optional `retryAt` (epoch ms) is when it resets. The turn is not retried or escalated. The client should show the reset time when it is known. |
-| `unknown_item` | `dev_action` names an `itemId` that is not (or no longer) listed; `notification_action` names a `notificationId` that does not exist (or was deleted); `pc_permission_set` names a `rowId` that is not in the list. |
-| `not_allowed` | `dev_action`: the action is not valid for the item (e.g. `fixed` on a rule), or this device may not do it (`add_rule` / `remove_rule` outside `CORE_DEV_DEVICES`). Any frame other than `dev_write` / `dev_notify` on the development Core link. `notification_action` `urgent_yes` / `urgent_no`: the item's Home Assistant alert type is not known yet (a repair the Core has not listed from HA since it started; try again later). `pc_permission_set` from a device not in `CORE_PC_PERMISSION_DEVICES` (unset = nobody). |
+| `unknown_item` | `dev_action` names an `itemId` that is not (or no longer) listed; `notification_action` names a `notificationId` that does not exist (or was deleted); `pc_permission_set` / `pc_permission_delete` names a `rowId` that is not in the list. |
+| `not_allowed` | `dev_action`: the action is not valid for the item (e.g. `fixed` on a rule), or this device may not do it (`add_rule` / `remove_rule` outside `CORE_DEV_DEVICES`). Any frame other than `dev_write` / `dev_notify` on the development Core link. `notification_action` `urgent_yes` / `urgent_no`: the item's Home Assistant alert type is not known yet (a repair the Core has not listed from HA since it started; try again later). `pc_permission_set` / `pc_permission_delete` from a device not in `CORE_PC_PERMISSION_DEVICES` (unset = nobody). |
 | `notifications_unavailable` | `notifications_list` / `notification_action` while the Core cannot read its notifications file (see *Notifications*): the inbox is unknown, not empty. |
-| `pc_permissions_unavailable` | `pc_permission_set` / `pc_permissions_seen` while the PC permission list could not be loaded (see *PC permissions*); nothing is changed. Added in protocol 1 (T17.2). |
+| `pc_permissions_unavailable` | `pc_permission_set` / `pc_permission_delete` / `pc_permissions_seen` while the PC permission list could not be loaded (see *PC permissions*); nothing is changed. Added in protocol 1 (T17.2). |
 | `internal` | Unexpected server error. |
 
 Clients must treat unknown `code` values as generic errors.
@@ -629,12 +631,13 @@ With the feature `pc_permissions` (T17.2). Design:
 [`docs/11-pc-control.md` §D3](11-pc-control.md#d3-permission-list-store-row-identity-protocol-who-may-switch).
 One row per PC action + target with a switch; everything is off by default. A
 row is added (off) only by a refused PC request (from T17.4 on); the page never
-adds rows, and there is no delete in v1. Display plus one switch, never a push
-or a sound. Nothing in T17.2 runs a PC action.
+adds rows. With the feature `pc_permissions_delete` (T39) a row can be deleted
+("Kaldır"); the next refused request for the same target adds it again, off.
+Display plus one switch (and "Kaldır"), never a push or a sound.
 
 ```json
 {"type":"pc_permissions","id":"p1","unseen":1,"canManage":true,"available":true,
- "rows":[{"rowId":"p-3f9a1c2e5b7d0a11","action":"open_app","kind":"app","label":"Steam",
+ "rows":[{"rowId":"p-3f9a1c2e5b7d0a11","action":"open_app","kind":"app","group":"apps","label":"Steam",
           "enabled":false,"seen":false,"requests":2,
           "createdAt":"2026-11-14T18:00:00.000Z","lastRequestedAt":"2026-11-14T18:05:00.000Z",
           "changedAt"?:"…"}]}
@@ -645,11 +648,12 @@ or a sound. Nothing in T17.2 runs a PC action.
 | `rowId` | `p-` + 16 hex digits (deterministic for action + target); send it back as `pc_permission_set.rowId`. |
 | `action` | `open_app`, `close_app`, `force_close_app`, `open_site`, `web_search`, `media_search`, `volume`, `media`, `lock`, `sleep`, `shutdown`, `restart`, `play_game`. Clients show unknown values as-is. |
 | `kind` | Target kind: `app`, `steam`, `epic`, `battlenet`, `site`, `search`, `system`. |
+| `group` | The page heading (T35.1), computed by the Core from the target: `power` (lock, sleep, shut down, restart), `apps`, `games` (Steam / Epic / Battle.net), `sites`, `search` (web, YouTube, YouTube Music), `watch` (Prime Video, HBO Max, Anizium), `audio` (volume, media keys). Additive: older Cores do not send it (clients then guess from `kind` / `action`); clients show an unknown value under a generic heading. |
 | `label` | The target's display name (`Steam`, `youtube.com`, `Ses düzeyi`); the client adds the verb of `action` ("Steam · aç"). |
 | `enabled`, `seen` | The switch; `seen: false` = added by a refused request and not yet seen on the page. |
 | `requests`, `createdAt`, `lastRequestedAt`, `changedAt` | How often it was asked for, ISO 8601 times; `changedAt` only after a switch. |
 | `unseen` | Badge count: rows with `seen: false`. |
-| `canManage` | Whether this device may send `pc_permission_set`. |
+| `canManage` | Whether this device may send `pc_permission_set` and `pc_permission_delete`. |
 | `available` | `false` when the Core could not load its list (then `rows` is empty and `unseen` 0). |
 
 Rows never carry the target id, spoken aliases, search texts or device names.
@@ -661,23 +665,30 @@ Rows are sorted most recently requested first.
   toggle: a repeat changes nothing and answers the fresh list) and marks the
   row seen; answered with a fresh `pc_permissions`. Every change is logged with
   the device.
+- `pc_permission_delete` (feature `pc_permissions_delete`, T39) removes the
+  row; answered with a fresh `pc_permissions` (without it). Every delete is
+  logged with the device. The row is not remembered anywhere: the next refused
+  request for the same target adds it again through the normal refusal path,
+  **off** and unseen, counter 1 ("izinli değil"). Deleting an unseen row moves
+  the badge (`pc_permissions_count`).
 - `pc_permissions_seen` marks every row seen (the UI sends it after the list
   arrived on the open page); answered with a fresh `pc_permissions`.
-- Errors (with `id`): `pc_permission_set` from a device not listed in
+- Errors (with `id`): `pc_permission_set` / `pc_permission_delete` from a device not listed in
   `CORE_PC_PERMISSION_DEVICES` (unset or empty = nobody) → `not_allowed`, checked
   first; list unavailable → `pc_permissions_unavailable`; unknown `rowId` →
   `unknown_item`; the file could not be written → `internal` (nothing changed);
-  malformed frame (`rowId` not `p-` + 16 hex digits, `enabled` not a boolean) →
+  malformed frame (`rowId` not `p-` + 16 hex digits, `enabled` not a boolean, or
+  a missing `id`) →
   `bad_request`. `pc_permissions_seen` while unavailable →
   `pc_permissions_unavailable`.
 - `pc_permissions_list` and `pc_permissions_seen` are open to every authenticated
   device (they do not change what the PC does).
 - The device is the one from the token, never `hello.client`.
-- **Only this frame switches a row.** `user_text` and `audio` only start turns;
-  no router rule, model tool or learned rule produces `pc_permission_set` or
-  reaches the store's switch (docs/11 D3 "Structural separation", pinned by
-  core tests). A stolen token of a listed device can still send it: keep the
-  list short.
+- **Only these frames switch or delete a row.** `user_text` and `audio` only
+  start turns; no router rule, model tool or learned rule produces
+  `pc_permission_set` / `pc_permission_delete` or reaches the store's switch or
+  delete (docs/11 D3 "Structural separation", pinned by core tests). A stolen
+  token of a listed device can still send them: keep the list short.
 - `pc_permissions_count` is sent to every authenticated socket when the unseen
   count changes, only by a Core with the feature `pc_permissions`.
   `pc_permissions` frames go only to the requesting socket.

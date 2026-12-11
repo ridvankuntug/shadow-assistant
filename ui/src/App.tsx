@@ -26,6 +26,7 @@ import {
   notificationsUnavailable,
   pcPermissionsAvailable,
   pcPermissionsBadgeCount,
+  pcPermissionsDeleteAvailable,
   pcBand,
   pcBandOffersWake,
   pcWakeOffered,
@@ -749,6 +750,9 @@ export default function App({ adapter, controller }: Props) {
           connected={connected}
           onRefresh={() => controller.requestPcPermissions()}
           onSwitch={(rowId, enabled) => controller.setPcPermission(rowId, enabled)}
+          // T39: "Kaldır" only with the Core feature `pc_permissions_delete` (an older Core would refuse the frame).
+          canDelete={pcPermissionsDeleteAvailable(state)}
+          onDelete={(rowId) => controller.deletePcPermission(rowId)}
           onClose={closePanel}
         />
       )}

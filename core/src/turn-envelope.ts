@@ -23,9 +23,47 @@ export const ESCALATION_CONTINUE =
 export const DIRECT_NOTES_START = "<bilgi>";
 export const DIRECT_NOTES_END = "</bilgi>";
 
-/** Wraps tier-0 exchange records (`Kullanıcı: … / Shadow: …`) in the delimiters; "" when there are none. */
+/**
+ * Names of the tags only Core writes into a turn envelope: `<bilgi>` (above),
+ * `<hafiza>` (memory/match.ts `renderMemoryBlock`) and `<dizi_film>`
+ * (pc/sites.ts `WATCH_BLOCK_START`). `system.md` treats their content as
+ * system facts, so the same tags typed by the user must not reach the model as tags.
+ */
+export const RESERVED_TAG_NAMES = ["bilgi", "hafiza", "dizi_film"] as const;
+
+/**
+ * Opening / closing / self-closing forms of a reserved tag, with spacing,
+ * attributes and any case. Every "i" also matches "ı"/"İ"/"I", so Turkish
+ * case variants (`</DİZİ_FİLM>`) are caught as well. The lookahead after the
+ * name keeps longer names (`<bilgiler>`) untouched.
+ */
+const RESERVED_TAG = new RegExp(
+  `<\\s*(?:\\/\\s*)?(?:${RESERVED_TAG_NAMES.map((n) => n.replace(/i/g, "[iıİI]")).join("|")})(?=[\\s/>])[^<>]*>`,
+  "giu",
+);
+
+/**
+ * Text from the user (or a record holding it) with the reserved tags made
+ * inert: only their angle brackets are replaced by `‹`/`›`, the way
+ * `renderMemoryBlock` does it, so a typed `</dizi_film>` cannot close or fake a
+ * Core block. Other `<`/`>` (e.g. "3 < 5", `<div>`) are left as they are.
+ */
+export function neutralizeReservedTags(text: string): string {
+  return text.replace(RESERVED_TAG, (tag) => tag.replace(/</g, "‹").replace(/>/g, "›"));
+}
+
+/** Prefixes the tier-1 marker line to an already built turn envelope (agent.ts). */
+export function withTier1Marker(prompt: string): string {
+  return `${TIER1_MARKER}\n${prompt}`;
+}
+
+/**
+ * Wraps tier-0 exchange records (`Kullanıcı: … / Shadow: …`) in the
+ * delimiters; "" when there are none. Records hold user text, so reserved tags
+ * in them are neutralized.
+ */
 export function wrapDirectNotes(notes: readonly string[]): string {
-  const body = notes.map((n) => n.trim()).filter((n) => n !== "");
+  const body = notes.map((n) => neutralizeReservedTags(n.trim())).filter((n) => n !== "");
   if (body.length === 0) return "";
   return [DIRECT_NOTES_START, ...body, DIRECT_NOTES_END].join("\n");
 }
@@ -33,14 +71,26 @@ export function wrapDirectNotes(notes: readonly string[]): string {
 /**
  * The user message of one model turn: the tier-1 marker line (escalatable
  * turns only), delimited tier-0 records, an optional memory block (docs/06),
- * then the user's text.
+ * an optional PC block (T35.1: the open series / film services, `pc/sites.ts`
+ * `watchServicesBlock`), then the user's text. Per-turn facts go here, not in
+ * the system prompt, so the cached prompt prefix stays the same. The user's
+ * text has its reserved tags neutralized, so the Core blocks above stay the
+ * only real ones (T35.1 review). The text must be the raw user text: to mark
+ * an already built envelope use `withTier1Marker`.
  */
-export function buildTurnEnvelope(e: { text: string; escalatable?: boolean; notes?: readonly string[]; memoryBlock?: string }): string {
+export function buildTurnEnvelope(e: {
+  text: string;
+  escalatable?: boolean;
+  notes?: readonly string[];
+  memoryBlock?: string;
+  pcBlock?: string;
+}): string {
   const parts: string[] = [];
   if (e.escalatable) parts.push(TIER1_MARKER);
   const notes = wrapDirectNotes(e.notes ?? []);
   if (notes) parts.push(notes);
   if (e.memoryBlock?.trim()) parts.push(e.memoryBlock.trim());
-  parts.push(e.text);
+  if (e.pcBlock?.trim()) parts.push(e.pcBlock.trim());
+  parts.push(neutralizeReservedTags(e.text));
   return parts.join("\n");
 }
