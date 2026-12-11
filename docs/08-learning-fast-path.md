@@ -890,6 +890,253 @@ target; never across domains; every use resolves the entity again and goes throu
 the same gate; the answer names the device ("Salon lambası yüzde 50"); no rule is
 ever learned from such a turn.
 
+## T28.3 Misunderstood turns: speech recognition vs understanding
+
+Status: design (T28.3 in the vault plan; plan decision 7.1.6). Written by the
+software-architect after a Codex review of the same code. No code yet; the tasks
+below are for the implementer.
+
+### Current state
+
+- **There is no "misunderstood" record today.** No command, phrase, button, frame
+  or note kind for it exists in the Core, the UI (the Android app is a WebView of
+  the same UI), the Android native code or the tray (searched for "anlad",
+  "misunder", "misheard", "feedback"; the only feedback path is the HA urgency
+  "Bu acildi" / "Acil değildi"). So "add two fields to the record" means: create
+  the narrowest record path, with the two fields built in.
+- **What exists to build on.** The conversation log's `user` entry already keeps
+  the turn text and `source: "text" | "voice"` (`conversation-log.ts`); a voice
+  turn's text is the whisper-svc transcript (`Session` → `stt.transcribe` →
+  `transcript` frame → `startTurn(…, "voice")`). Turn dev-notes
+  ([T7.w.3](#t7w3-turn-dev-notes)) already keep a clipped copy of the turn's
+  command (`commands`, T69, an approved privacy exception), are listed in the
+  Development tab with `ignore` / `fixed`, and appear in `Gelistirme-Notlari.md`.
+
+### Decision
+
+A **new turn-note kind `misunderstood`**, created when the user says or types a
+short fixed correction phrase right after a turn. The note carries the flagged
+turn's recognized text (the existing `commands` copy), how it was entered
+(`input`) and the error source (`cause`). The Development tab lists these notes
+as their own group, split by cause. No model call, no automatic learning or
+correction.
+
+Alternatives considered:
+
+- **A "yanlış anladı" button per message in the conversation view.** Needs a new
+  request frame, message ids mapped to turns in the UI history, and UI work in a
+  view that is mostly used hands-free. The phrase covers voice and text in one
+  place. Rejected for v1; it can be added later on top of the same note.
+- **A `router.yaml` tier-0 rule.** Tier-0 rules map text to a tool call and know
+  nothing of the session's previous turn; the flag needs exactly that. Rejected.
+- **Aggregating flags (one note per phrasing or per rule).** Each misunderstanding
+  is a different utterance; the developer needs each text. Rejected: one note per
+  flagged turn.
+
+### Creation: the correction phrase
+
+- **Where.** In the `Session`, at the point where typed text and a finished
+  transcript meet (`startTurn`), **before the router** and after the existing
+  voice-confirmation intercept (`parseVoiceConfirm` keeps its priority; a yes/no
+  answer is never a flag). A small parser `parseMisunderstood(text)` in its own
+  module, like `parseVoiceConfirm`.
+- **Phrases (exact whole-utterance match, after `normalizeTurkish`, also
+  compared ASCII-folded so a typed "yanlis anladin" matches):** "yanlış anladın",
+  "beni yanlış anladın", "yanlış anlaşıldı", "yanlış duydun", "beni yanlış
+  duydun", "öyle demedim", "ben öyle demedim". Exact match, not a word search:
+  "yanlış anladın, salonu kapat" is a normal turn. The list is a constant in the
+  parser (not a config key in v1).
+- **Which turn is flagged.** Each `Session` (one socket) keeps a snapshot of its
+  **last completed turn** in memory: Core-side turn reference, the client's turn
+  id, text, `source`, start time, the final tier that answered (updated on a
+  tier-0 fallback and on an escalation) and the route source / rule id (same
+  values the `wandering` note uses).
+  - Set when a turn ends normally (`assistant_done`, not cancelled, not an
+    error). A tier-0 fallback that the model completed counts as completed.
+  - Cleared when any new turn starts, and when a turn is cancelled (Durdur,
+    barge-in) or ends in an error. There is no falling back to an older turn: if
+    the user flags right after a cancelled turn, nothing is flagged. Only the
+    speech of a completed answer being cut off does not clear it.
+  - Pinned at frame arrival: the `audio` / `user_text` frame takes the snapshot
+    it would flag when it arrives; if a turn starts or ends while the transcript
+    is being made, the flag is not applied to another turn.
+  - Not kept across sockets or reconnects (a v1 limit).
+- **Answer.** No model call. A fixed short reply sent like a tier-0 direct reply
+  under the flag frame's own id (`assistant_delta` / `assistant_done`, and the
+  streamed speech when `speech_prefs` is on; the UI does not send `speak` for
+  streamed turns):
+
+  | Case | Reply |
+  |---|---|
+  | flagged | "Tamam, yanlış anladığımı not ettim." |
+  | the same turn flagged again | "Bunu zaten not ettim." (idempotent: no count change, no reopen) |
+  | no completed turn to flag | "İşaretlenecek bir önceki komut yok." |
+  | a turn is running | the existing `error busy` (unchanged) |
+  | development Core (role dev) | "Geliştirme çekirdeğinde bu kayıt tutulmuyor." (no note; see *Development Core* below) |
+
+- **Logging.** The flag utterance is logged as a `user` entry (with its own
+  `source`) and the reply as an `assistant` entry; it enters the write gate's
+  utterance window (`pushUtterance`) like any utterance. It is not a turn: no
+  `route`, `usage` or `timing` entry, it is never learned from, never handed to
+  the model (`addDirectNote` not called), and it does not replace the snapshot.
+
+### The note (`turns.json`, version stays 1)
+
+| Field | Value |
+|---|---|
+| `kind` | `misunderstood` |
+| key | kind + `ref`: an opaque Core-made reference, the first 16 hex characters of SHA-256 over `sessionId + ":" + turnId` (client turn ids like `t1` repeat across sessions; the key must not) |
+| `input` | `voice` (the turn came as `audio` and was transcribed by the Core) or `text` (`user_text`) |
+| `cause` | `stt` \| `understanding` \| `unknown` (who sets it: below) |
+| `causeAt` | ISO time the user last set `cause`; absent while automatic |
+| `tier`, `route` | the snapshot's final tier and route source / rule id (enum values and ids only, as for `wandering`) |
+| `commands` | exactly one entry: the flagged turn's text (the STT output for a voice turn) and its **original** start time, clipped by the T69 rules (120 code points); never the correction phrase |
+| `message` | "yanlış anlaşılan komut (sesli)" / "yanlış anlaşılan komut (yazılı)" |
+| `count`, `firstSeen`, `lastSeen`, `lastTurnId`, `status`, `statusAt` | as for every turn note; `count` stays 1 |
+
+- **Who sets `cause`.** A `text` turn had no speech recognition, so its cause is
+  `understanding`, set automatically and not changeable. A `voice` turn starts as
+  `unknown`; the user sets `stt` or `understanding` in the Development tab (the
+  user saw what was transcribed; the Core cannot tell). The phrase wording
+  ("yanlış duydun" vs "yanlış anladın") does **not** set the cause: people use them
+  interchangeably ([Kullanıcı kararı A](#t283-kullanıcı-kararı-user-decisions)). Setting the cause
+  changes neither `status`, `count` nor `lastSeen`, and can be changed again
+  between `stt` and `understanding`.
+- **Recording.** Recording a flag that is already stored (same key) is a no-op,
+  not an observation: `observeNote`'s count bump and reopen-after-`fixed` do not
+  apply to this kind.
+- **Cap.** Own cap of 100 inside the 500-note total, least recently seen dropped
+  (same pattern as `unknown_name`). No time-based expiry, like every note.
+- **Reading.** A `misunderstood` note with an `input` other than `voice` / `text`
+  or without a `ref` is dropped; an unknown `cause` reads as `unknown` (as
+  `understanding` for `text`). A Core older than T28.3 drops the unknown kind on
+  read, so a downgrade loses these notes (accepted; nothing else breaks).
+- **Later Android recognition (T40.1).** When the phone recognizes speech itself
+  and sends `user_text`, the Core can no longer tell voice from text by the frame.
+  T40.1 must then add a source marker to `user_text`; until then such turns would
+  be noted as `text` / `understanding`. Not part of T28.3.
+
+### Privacy and storage
+
+- The recognized text is conversation content. It is stored exactly like the T69
+  command copy: only in the local `dev-notes/turns.json` (under the self-ignoring
+  data dir), clipped, never logged (logger, stdout, action log), never forwarded
+  over the development Core's write link. It is shown in the Development tab and
+  in `Gelistirme-Notlari.md` like other turn notes, so it can reach the vault's
+  private git repository ([Kullanıcı kararı B](#t283-kullanıcı-kararı-user-decisions)).
+- The conversation log and the memory are unchanged: the flag adds nothing to the
+  memory and no new log kind.
+- The privacy test of `turns.json` gets the new fields (`input`, `cause`, `tier`,
+  `route` are enums / ids; `commands` is the one approved text field).
+
+### Development Core
+
+The development Core (role dev) does not write `turns.json` locally; it forwards
+key fields over the write link, and T69 forbids forwarding command texts. A
+`misunderstood` note without its text is useless, so the development Core
+answers the phrase with the fixed sentence above and records nothing; `cause_*`
+actions on it answer `not_allowed`. No new `DevNoteOp`.
+
+### Development tab (UI)
+
+- A separate group **"Yanlış anlaşılan komutlar"** in `DevPanel`, below the rule
+  candidates and above the other notes, with three sub-lists in this order:
+  **"Belirlenmedi"** (`unknown`), **"Ses tanıma hatası"** (`stt`), **"Anlama
+  hatası"** (`understanding`). Each row: the recognized text ("tanınan metin:
+  “…”", marked as possibly shortened when it ends in "…"), "Sesli" / "Yazılı",
+  the time, the tier / rule as small secondary text, and the existing "Yok say" /
+  "Düzeltildi". A voice row also has two buttons, "Ses tanıma" and "Anlama"
+  (the one matching the current cause shown as selected); no confirmation dialog
+  (cheap and reversible).
+- Open `misunderstood` notes count in the badge `open` like other open notes.
+- Any authenticated device may set the cause (it changes no home behaviour);
+  `canManage` is not needed.
+- `Gelistirme-Notlari.md` (`assistant-content.ts`): the subject of a
+  `misunderstood` row is "yanlış anlaşılan komut: sesli, ses tanıma hatası" (input
+  and cause in Turkish); the "Son komut" column already shows the text.
+
+### Protocol (additive, protocol stays 1)
+
+- Feature `dev_misunderstood` in `welcome.features` (a Core that records the kind
+  and takes the cause actions; the development Core lists it too, since its
+  actions answer `not_allowed` there anyway).
+- `dev_action.action` gets `cause_stt` and `cause_understanding`, only with the
+  feature. Valid only on a `misunderstood` note with `input: "voice"`; on any
+  other item, on a `text` note and on the development Core → `not_allowed`. They
+  are idempotent and answered with a fresh `dev` frame.
+- `DevItem` gets optional `input` and `cause` (only on `misunderstood` items) and
+  the kind value `misunderstood`. An older client shows the item as an unknown
+  note kind with its `commands` and a working "Yok say" / "Düzeltildi"; clients
+  drop unknown `input` / `cause` values.
+- `actOnNote` today turns every accepted non-`ignore` action into `fixed`; the
+  cause actions must be handled before that branch.
+- docs/02 *Development* and *Features* are updated in the same task.
+
+### What needs live speech
+
+Only whether whisper-svc transcribes the correction phrases reliably (and
+whether the user finds the reply natural). That is checked in the T28.1 / T28.2
+sessions; if a phrase is often mis-transcribed, add its common transcript to the
+list. Everything else is code with unit tests: a fake STT returns fixed text, so
+voice flags, pinning, cancel and busy cases run in session tests.
+
+### Tests
+
+- Parser: every phrase matches (with Turkish and ASCII letters, punctuation,
+  case); longer utterances containing a phrase do not; yes/no answers do not.
+- Session: text turn → flag → note with `input: text`, `cause: understanding`,
+  the turn's text and original start; voice turn (fake STT) → `voice` /
+  `unknown`; flag twice → one note, count 1, second reply; flag after a cancelled
+  turn, after an error turn and on a fresh socket → no note, "no previous"
+  reply; a turn starting while the flag's transcript is made → not applied;
+  pending confirmation + "evet" still resolves the confirmation; the flag writes
+  `user` + `assistant` log entries and no `route` / `usage`; no model call (the
+  router is never asked); role dev → fixed sentence, no note.
+- Store: idempotent record, own cap 100, read validation, a `fixed` note is not
+  reopened by a repeat flag, privacy test with the new fields, `cause_*` keeps
+  `status` / `count` / `lastSeen`.
+- Protocol and UI: frame validation of the new action values and item fields;
+  the panel groups by cause, shows the cause buttons only on voice rows and only
+  with the feature; strings for the kind, inputs and causes.
+
+### T28.3 Kullanıcı kararı (user decisions)
+
+Each has a reversible default; implementation goes ahead with it.
+
+- **A. The phrase does not set the cause.** "Yanlış duydun" also starts as
+  `unknown`. Alternative: "yanlış duydun" / "beni yanlış duydun" set `stt` as a
+  hint (one line in the parser).
+- **B. Flagged texts in `Gelistirme-Notlari.md`.** Default: shown like every turn
+  note's command (T69 approval), so they may reach the vault's private git.
+  Alternative: list `misunderstood` notes in the Development tab only.
+- **C. The phrase list and the replies** (above). Default as written; the list is
+  a constant, easy to extend after the live check.
+- **D. Development Core.** Default: no record there, fixed sentence. Alternative:
+  a local `turns.json` for the development Core (new write path, more work).
+
+### Implementation tasks (T28.3)
+
+| Task | Files | After | Data |
+|---|---|---|---|
+| T28.3a protocol | `core/src/protocol.ts`, `core/test/protocol.test.ts`, `ui/src/protocol/types.ts`, `ui/src/protocol/protocol.test.ts`, `docs/02-core-protocol.md` | – | – |
+| T28.3b store | `core/src/dev-notes.ts`, `core/test/dev-notes.test.ts` | – | `dev-notes/turns.json` (new kind, optional fields) |
+| T28.3c parser | `core/src/misunderstood.ts` (new), `core/test/misunderstood.test.ts` (new) | – | – |
+| T28.3d session | `core/src/session.ts`, `core/src/index.ts` (only if wiring is needed), `core/test/session-misunderstood.test.ts` (new) | a, b, c | `dev-notes/turns.json` |
+| T28.3e summary | `core/src/assistant-content.ts`, `core/test/assistant-content.test.ts` | b | – |
+| T28.3f UI | `ui/src/assistant/controller.ts`, `ui/src/assistant/state.ts`, `ui/src/ui/DevPanel.tsx`, `ui/src/ui/strings.ts`, `ui/src/ui/devPanel.test.ts`, `ui/src/ui/strings.test.ts` | a | – |
+
+- [ ] T28.3a — feature `dev_misunderstood`, `cause_stt` / `cause_understanding`, `DevItem.input` / `cause`, kind `misunderstood`; docs/02
+- [ ] T28.3b — `misunderstood` kind: Core-made `ref` key, idempotent record (no count bump, no reopen), cap 100, read validation, `setCause`, privacy test
+- [ ] T28.3c — `parseMisunderstood`: exact phrases, Turkish and ASCII-folded
+- [ ] T28.3d — last-completed-turn snapshot (set, clear, pin at frame arrival), intercept before the router, fixed replies with streamed speech, log entries, role-dev sentence, cause actions handled before `actOnNote`'s `fixed` branch
+- [ ] T28.3e — `Gelistirme-Notlari.md` subject for the kind
+- [ ] T28.3f — "Yanlış anlaşılan komutlar" group with three sub-lists, cause buttons on voice rows, feature-gated
+- [ ] T28.3g — live check (needs the user): the phrases through whisper-svc in the T28.1 / T28.2 sessions
+
+Not changed: `permissions.ts`, `conversation-log.ts`, `router.yaml`, the Android
+native code, the tray. Out of scope: a per-message button, automatic correction
+or learning from flags, a source marker for Android recognition (T40.1).
+
 ## Failure modes
 
 | Failure | Behaviour |
@@ -940,6 +1187,9 @@ block.
    context read after each eligible model turn; nothing becomes active without
    approval. Default: on. **Kararlaştırıldı (kullanıcı, 2026-11-22):** the default
    as written.
+9. **T28.3 misunderstood turns** (phrase does not set the cause, flagged texts
+   in `Gelistirme-Notlari.md`, phrase list, no record on the development Core):
+   defaults in [T28.3 Kullanıcı kararı](#t283-kullanıcı-kararı-user-decisions).
 
 ## Out of scope and deferred
 
@@ -1322,3 +1572,6 @@ T7.w.7 has no task (deferred).
   `timeout` though HA was never called; every JSON-RPC error from the gateway reads as
   `invalid_value`; `unknown_name` notes share the 500-note cap with rarer kinds; the `itemId` hash
   of an `unknown_name` note is unsalted; the UI has no Turkish label for `unknown_name`.
+- 2026-12-12: T28.3 design written (software-architect, after a Codex review of the
+  same code): `misunderstood` turn note from a fixed correction phrase, `input` and
+  `cause` fields, own group in the Development tab. Not implemented.
