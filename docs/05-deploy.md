@@ -334,12 +334,17 @@ All optional, set in `.env` (defaults in `.env.example`; details in
   restart.
 
 Data lives in the data folder (see "Data folder" above):
-`sessions/devices.json`, `memory/brief.md`, `memory/notes/*.md`,
-`memory/index.json`, `memory/state.json`, `memory/forget-pending.json`. All of
-it is inside the encrypted backup (section 4); nothing extra to configure.
+`sessions/devices.json`, `memory/brief.md`, `memory/notes/*.md` (the lessons
+of T5 included, `memory/notes/dersler.md`), `memory/index.json`,
+`memory/state.json`, `memory/forget-pending.json`. All of it is inside the
+encrypted backup (on the Pi: section 7, "Backups on the Pi"; the PC backup of
+section 4 is disabled); nothing extra to configure.
 
 View or delete memory in the UI (Ayarlar → Hafıza), or by voice/text: "neyi
-hatırlıyorsun" lists it, "bunu unut" deletes an entry.
+hatırlıyorsun" lists it, "bunu unut" deletes an entry, "not al" / "bunu
+hatırla" stores one at once. A mistake the user corrects ("bunu bir daha
+yapma") is stored as a lesson that only makes the assistant more careful
+(shown under "Dersler"; docs/06 §Behaviour lessons).
 
 Redeploy: `npm run build` in `core/` (rebuilds `core/dist`), restart the Core
 (tray → Yeniden başlat), then rebuild `ui`.
