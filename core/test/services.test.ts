@@ -185,3 +185,17 @@ test("target_check: parsed as a boolean, absent = off; the repo file sets it on 
     ["home-assistant"],
   );
 });
+
+test("T43.2: services.yaml cannot declare the built-in shadow-weather service", () => {
+  assert.throws(
+    () => parseServices(["services:", "  - name: shadow-weather", "    kind: mcp", "    url: http://localhost:1/sse", "    permission: write"].join("\n"), {}),
+    (err: unknown) =>
+      err instanceof ServicesConfigError &&
+      err.problems.some((p) => p === "service 'shadow-weather': the name is reserved for the Core's built-in weather tool"),
+  );
+  // the kind is Core-internal too
+  assert.throws(
+    () => parseServices(["services:", "  - name: my-weather", "    kind: weather"].join("\n"), {}),
+    (err: unknown) => err instanceof ServicesConfigError && err.problems.some((p) => p.includes("kind must be one of")),
+  );
+});

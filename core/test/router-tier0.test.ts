@@ -776,3 +776,35 @@ describe("confirmed names on tier 0", () => {
     assert.deepEqual(await runDirectPlan(planOf("fıskiyeyi kapat"), call, { fallbackOnError: true }), { kind: "fallback", reason: "name_not_found" });
   });
 });
+
+// ------------------------------------------------------------------ T43.2: outdoor weather (docs/16 D6)
+
+describe("decision path: weather (T43.2)", () => {
+  const cases: Array<[text: string, rule: string, when: string, rain: boolean]> = [
+    ["Hava nasıl?", "weather-now", "now", false],
+    ["Dışarısı kaç derece?", "weather-now", "now", false],
+    ["Bugün hava nasıl olacak?", "weather-today", "today", false],
+    ["Yarın hava nasıl?", "weather-tomorrow", "tomorrow", false],
+    ["Yarın yağmur var mı?", "weather-rain-tomorrow", "tomorrow", true],
+    ["Lütfen yağmur yağacak mı", "weather-rain-today", "today", true],
+  ];
+  for (const [text, rule, when, rain] of cases) {
+    test(text, (t) => {
+      t.diagnostic(decisionPath(text));
+      const d = route(text);
+      assert.equal(d.tier, 0, decisionPath(text));
+      assert.equal(d.rule, rule);
+      assert.equal(d.direct?.service, "shadow-weather");
+      assert.deepEqual(d.direct?.weather, { when, rain });
+      // router.yaml `direct.on_tool_error: fallback`: a tool error goes to the model.
+      assert.equal(d.fallbackOnError, true);
+    });
+  }
+  test("Sıcaklık kaç? stays the home sensor", (t) => {
+    t.diagnostic(decisionPath("Sıcaklık kaç?"));
+    assert.equal(route("Sıcaklık kaç?").rule, "temperature-home");
+  });
+  test("Hafta sonu hava nasıl? goes to the model", () => {
+    assert.notEqual(route("Hafta sonu hava nasıl?").tier, 0);
+  });
+});

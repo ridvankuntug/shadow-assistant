@@ -335,11 +335,11 @@ may touch. W* belong to vault plan task T43.2, S* to T43.3.
 | W5 | this doc (results) | W3, W4 | – |
 | S1–S4 | `core/src/web-search.ts` (new), `core/src/agent.ts` / `one-shot.ts` (options), `core/src/usage-log.ts`, `core/src/services.ts`, `core/src/index.ts`, `core/prompts/system.md`, `.env.example`, tests | user approval | `usage/*` |
 
-- **T43.2 — Weather (no key)** — Durum: Başlanmadı
-  - [ ] W1 — REST caller + parser + Turkish formatter. First verify `?return_response` on the live HA (Not verified list). Acceptance: `weather.test.ts` green; only the two fixed requests are possible; no URL/token in any text.
-  - [ ] W2 — `shadow-weather` service and `weather` tool (level `read`), wired only with `HA_URL` + `HA_CORE_TOKEN` + `HA_WEATHER_ENTITY`. Acceptance: tool listed for the model, no confirm card; service absent with one info line when the variable is missing; `services.yaml` cannot declare the name.
-  - [ ] W3 — System prompt line (D7) and deploy doc. Acceptance: model uses `weather` for outside weather and the sensors for inside (manual, W5).
-  - [ ] W4 — Tier-0 rules (D6). Acceptance: the patterns in D6 answer without a model; "sıcaklık kaç" still hits `temperature-home`; tool error falls back to the model.
+- **T43.2 — Weather (no key)** — Durum: Başlandı
+  - [x] W1 — REST caller + parser + Turkish formatter. First verify `?return_response` on the live HA (Not verified list). Acceptance: `weather.test.ts` green; only the two fixed requests are possible; no URL/token in any text. — code and tests done (`core/src/weather.ts`); `?return_response` not checked on the live HA (no access at night): stays in *Not verified*, checked in W5.
+  - [x] W2 — `shadow-weather` service and `weather` tool (level `read`), wired only with `HA_URL` + `HA_CORE_TOKEN` + `HA_WEATHER_ENTITY`. Acceptance: tool listed for the model, no confirm card; service absent with one info line when the variable is missing; `services.yaml` cannot declare the name. — `core/src/weather-tool.ts`, wired in `index.ts` with the shared HA auth gate.
+  - [x] W3 — System prompt line (D7) and deploy doc. Acceptance: model uses `weather` for outside weather and the sensors for inside (manual, W5). — prompt line and `HA_WEATHER_ENTITY` in `docs/05-deploy.md` done; the model behaviour itself is checked in W5.
+  - [x] W4 — Tier-0 rules (D6). Acceptance: the patterns in D6 answer without a model; "sıcaklık kaç" still hits `temperature-home`; tool error falls back to the model. — five `weather-*` rules in `router.yaml` (rain split into today / tomorrow), `runWeatherDirectPlan`; tests in `router-matcher`, `router-tier0`, `session-weather`.
   - [ ] W5 — Morning check with the user (Test strategy, Manual). Acceptance: four voice questions answered correctly against the HA weather card; result written here.
 - **T43.3 — Web search** (ertelendi: user approval, D8 and decisions 5–7) — Durum: Başlanmadı
   - [ ] S1 — Verify `WebSearch` with the Pi's login in an isolated one-shot test; record how it counts.

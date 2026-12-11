@@ -18,17 +18,18 @@ export type ToolRuleLevel = PermissionLevel | "deny";
 export const TOOL_RULE_LEVELS: readonly ToolRuleLevel[] = [...PERMISSION_LEVELS, "deny"];
 
 /**
- * `device` and `pc` are Core-internal (the built-in `shadow-device` service, device-state.ts, and
- * `shadow-pc`, pc/tools.ts, and `shadow-wake`, pc/wake-tool.ts); services.yaml cannot declare either kind.
+ * `device`, `pc` and `weather` are Core-internal (the built-in `shadow-device` service, device-state.ts,
+ * `shadow-pc`, pc/tools.ts, `shadow-wake`, pc/wake-tool.ts, and `shadow-weather`, weather-tool.ts);
+ * services.yaml cannot declare any of these kinds.
  */
-export type ServiceKind = "mcp" | "http" | "vault" | "memory" | "device" | "pc";
+export type ServiceKind = "mcp" | "http" | "vault" | "memory" | "device" | "pc" | "weather";
 
 /**
  * Names services.yaml may not use: the PC tools' levels are fixed in code (docs/11 D2; the wake
- * tool's too, T65.1), so a file entry must not be able to change them. Unlike `shadow-device`,
- * this is a start error.
+ * tool's too, T65.1; the weather tool's too, T43.2, docs/16 D4), so a file entry must not be able
+ * to change them. Unlike `shadow-device`, this is a start error.
  */
-export const RESERVED_SERVICE_NAMES: readonly string[] = ["shadow-pc", "shadow-wake"];
+export const RESERVED_SERVICE_NAMES: readonly string[] = ["shadow-pc", "shadow-wake", "shadow-weather"];
 export type McpTransport = "sse" | "http";
 
 export interface ToolRule {
@@ -156,7 +157,7 @@ export function parseServices(text: string, env: NodeJS.ProcessEnv = process.env
     }
     const at = `service '${name}'`;
     if (RESERVED_SERVICE_NAMES.includes(name)) {
-      problems.push(`${at}: the name is reserved for the Core's built-in PC tools`);
+      problems.push(`${at}: the name is reserved for the Core's built-in ${name === "shadow-weather" ? "weather tool" : "PC tools"}`);
       return;
     }
     if (seen.has(name)) problems.push(`${at}: duplicate name`);

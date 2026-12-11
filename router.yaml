@@ -276,6 +276,62 @@ rules:
     domains: [light, switch, fan]
     reply: "Tamam, {ad} kapatıldı."
 
+  # ---------------------------------------------------------------- tier 0: outdoor weather
+  # The built-in `weather` tool (service shadow-weather, docs/16 D6): its own
+  # Turkish text is the answer; `when` (default now) and `rain` are its
+  # arguments. Only the most common fixed phrasings; anything else (other days,
+  # "akşam", "hafta sonu", another city) goes to the model. Above the sensor
+  # rules, so "dışarısı kaç derece" is not taken as a place by temperature-place;
+  # "sıcaklık kaç" stays the home sensor. Off (falls back to the model) without
+  # HA_WEATHER_ENTITY.
+  - id: weather-now
+    tier: 0
+    patterns:
+      - "hava nasıl"
+      - "hava durumu {nasıl|ne|}"
+      - "{dışarısı|dışarıda|dışarıda hava|dışarıdaki hava} nasıl"
+      - "{dışarısı|dışarıda|hava|dışarıdaki hava} kaç derece"
+    service: shadow-weather
+    tool: weather
+    when: now
+
+  - id: weather-today
+    tier: 0
+    patterns:
+      - "bugün {hava|hava durumu} {nasıl|nasıl olacak}"
+      - "bugünkü hava durumu"
+    service: shadow-weather
+    tool: weather
+    when: today
+
+  - id: weather-tomorrow
+    tier: 0
+    patterns:
+      - "yarın {hava|hava durumu} {nasıl|nasıl olacak}"
+      - "yarınki hava durumu"
+    service: shadow-weather
+    tool: weather
+    when: tomorrow
+
+  - id: weather-rain-today
+    tier: 0
+    patterns:
+      - "bugün yağmur {var mı|yağacak mı|yağar mı}"
+      - "yağmur yağacak mı"
+    service: shadow-weather
+    tool: weather
+    when: today
+    rain: true
+
+  - id: weather-rain-tomorrow
+    tier: 0
+    patterns:
+      - "yarın yağmur {var mı|yağacak mı|yağar mı}"
+    service: shadow-weather
+    tool: weather
+    when: tomorrow
+    rain: true
+
   # ---------------------------------------------------------------- tier 0: sensors
   - id: temperature-home
     tier: 0

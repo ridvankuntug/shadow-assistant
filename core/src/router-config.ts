@@ -29,6 +29,11 @@
  * `service: shadow-wake` (`tool: pc_wake`), with the same restrictions: that
  * tool lives outside `shadow-pc` because it must work while the PC is off.
  *
+ * Weather rules (T43.2, docs/16 D6): `service: shadow-weather`, `tool: weather`,
+ * with the tool's arguments `when` (default `now`) and `rain` (default false);
+ * the same restrictions as PC rules (no `reply` etc.: the tool's text is the
+ * answer) and no slot in the patterns.
+ *
  * Learned rules (T7.w.2, docs/08): the `learning` block and its code ceilings
  * (LEARNABLE_TOOLS / LEARNABLE_DOMAINS / NEVER_LEARNABLE_DOMAINS) live here
  * too, and a learned rule's token array is compiled with the same
@@ -42,6 +47,8 @@ import { PC_SERVICE } from "./pc/tool-availability.js";
 import { WAKE_SERVICE, WAKE_TOOL } from "./pc/wake-tool.js";
 import type { PermissionLevel } from "./services.js";
 import { cleanTurkish, fold, type PreparedText } from "./turkish.js";
+import { WEATHER_WHENS, type WeatherWhen } from "./weather.js";
+import { WEATHER_SERVICE, WEATHER_TOOL } from "./weather-tool.js";
 
 export const LIVE_CONTEXT_TOOL = "homeassistant__GetLiveContext";
 /** Brightness in percent (`brightness` 0..100); HA exposes it as `light__HassLightSet`. */
@@ -62,6 +69,8 @@ export type PcRuleTool = (typeof PC_RULE_TOOLS)[number];
 export const isPcRuleTool = (t: string | undefined): t is PcRuleTool => t !== undefined && (PC_RULE_TOOLS as readonly string[]).includes(t);
 /** The tool of the one `shadow-wake` rule (T36.1, "bilgisayarı aç"). */
 export type WakeRuleTool = typeof WAKE_TOOL;
+/** The tool of the `shadow-weather` rules (T43.2). */
+export type WeatherRuleTool = typeof WEATHER_TOOL;
 /** The `‹hedef›` slot of a `pc_open` rule. */
 export const TARGET_SLOT = "<hedef>";
 
@@ -201,7 +210,10 @@ const ruleSchema = z
     patterns: z.array(nonEmpty).min(1),
     // tier 0 only
     service: nonEmpty.optional(),
-    tool: z.enum([...DIRECT_TOOLS, ...PC_RULE_TOOLS, WAKE_TOOL]).optional(),
+    tool: z.enum([...DIRECT_TOOLS, ...PC_RULE_TOOLS, WAKE_TOOL, WEATHER_TOOL]).optional(),
+    /** Weather rules only (T43.2): the `weather` tool's arguments. */
+    when: z.enum(WEATHER_WHENS).optional(),
+    rain: z.boolean().optional(),
     /** Entity domains a switch rule may touch (resolved from the live context). */
     domains: z.array(nonEmpty).min(1).optional(),
     /** Device words that may follow the name in the HA entity name ("ışık", "lamba"). */
@@ -400,7 +412,7 @@ export const routerFileSchema = z
       const at = (key: string) => ["rules", i, key];
       if (ids.has(r.id)) ctx.addIssue({ code: "custom", path: at("id"), message: `duplicate rule id '${r.id}'` });
       ids.add(r.id);
-      const directKeys = ["service", "tool", "domains", "keywords", "sensor", "default_name", "permission", "reply", "reply_many"] as const;
+      const directKeys = ["service", "tool", "domains", "keywords", "sensor", "default_name", "permission", "reply", "reply_many", "when", "rain"] as const;
       if (r.tier !== 0) {
         for (const k of directKeys) {
           if (r[k] !== undefined) ctx.addIssue({ code: "custom", path: at(k), message: "only allowed on tier 0 rules" });
@@ -410,6 +422,24 @@ export const routerFileSchema = z
           if (p.includes(TARGET_SLOT)) ctx.addIssue({ code: "custom", path: ["rules", i, "patterns", j], message: `${TARGET_SLOT} is only allowed with ${PC_OPEN_RULE_TOOL}` });
         });
         return;
+      }
+      // Weather rules (T43.2): the tool's text is the answer, its level code-fixed `read`; a pattern has no slot.
+      const isWeather = r.service === WEATHER_SERVICE || r.tool === WEATHER_TOOL;
+      if (isWeather) {
+        if (r.service !== WEATHER_SERVICE) ctx.addIssue({ code: "custom", path: at("service"), message: `${WEATHER_TOOL} needs service ${WEATHER_SERVICE}` });
+        if (r.tool !== WEATHER_TOOL) ctx.addIssue({ code: "custom", path: at("tool"), message: `service ${WEATHER_SERVICE} takes only ${WEATHER_TOOL}` });
+        for (const k of ["domains", "keywords", "sensor", "default_name", "permission", "reply", "reply_many"] as const) {
+          if (r[k] !== undefined) ctx.addIssue({ code: "custom", path: at(k), message: "not allowed on weather rules (the tool gives its own answer and level)" });
+        }
+        r.patterns.forEach((p, j) => {
+          if (p.includes("<ad>") || p.includes("<sayi>") || p.includes(TARGET_SLOT)) {
+            ctx.addIssue({ code: "custom", path: ["rules", i, "patterns", j], message: "weather patterns take no <ad>, <sayi> or <hedef>" });
+          }
+        });
+        return;
+      }
+      for (const k of ["when", "rain"] as const) {
+        if (r[k] !== undefined) ctx.addIssue({ code: "custom", path: at(k), message: `only allowed on weather rules (service ${WEATHER_SERVICE})` });
       }
       // PC rules (T36) and the wake rule (T36.1): the tool gives its own answer and level; a pattern names no HA device.
       const isWake = r.service === WAKE_SERVICE || r.tool === WAKE_TOOL;
@@ -557,8 +587,13 @@ export function compilePattern(source: string, maxNameWords: number, groups: Pat
 export interface DirectPlan {
   rule: string;
   service: string;
-  /** A Home Assistant tool, a PC rule tool (`service: shadow-pc`, T36) or `pc_wake` (`service: shadow-wake`, T36.1). */
-  tool: DirectTool | PcRuleTool | WakeRuleTool;
+  /**
+   * A Home Assistant tool, a PC rule tool (`service: shadow-pc`, T36), `pc_wake` (`service: shadow-wake`, T36.1)
+   * or `weather` (`service: shadow-weather`, T43.2).
+   */
+  tool: DirectTool | PcRuleTool | WakeRuleTool | WeatherRuleTool;
+  /** Weather rules (T43.2): the `weather` tool's arguments, defaults filled in. */
+  weather?: { when: WeatherWhen; rain: boolean };
   /** Captured name (display form, Turkish letters kept), if the pattern had <ad>. */
   name?: string;
   /** Light-set rules: the captured <sayi>, 0..100 (percent). */
@@ -811,9 +846,10 @@ export function matchRules(cfg: CompiledRouterConfig, text: MatchText, opts: Cap
         plan: {
           rule: rule.id,
           service: rule.service as string,
-          tool: rule.tool as DirectTool | PcRuleTool | WakeRuleTool,
+          tool: rule.tool as DirectTool | PcRuleTool | WakeRuleTool | WeatherRuleTool,
           ...cap,
           ...(pcTarget ? { pcTarget } : {}),
+          ...(rule.tool === WEATHER_TOOL ? { weather: { when: rule.when ?? "now", rain: rule.rain === true } } : {}),
           areaAliases: cfg.direct.areaAliases,
           domains: rule.domains ?? [],
           keywords: rule.keywords ?? [],

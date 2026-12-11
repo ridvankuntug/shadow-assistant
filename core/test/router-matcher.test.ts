@@ -226,7 +226,8 @@ describe("not tier 0", () => {
     "hepsini kapat",
     "salon ışığı açık mı",
     "salon ışığını açtın mı",
-    "bugün hava nasıl",
+    // "bugün hava nasıl" is tier 0 since T43.2 (weather-today); another day still goes to the model.
+    "hafta sonu hava nasıl",
     "merhaba",
     "",
     "   ",
@@ -443,7 +444,7 @@ describe("parseRouterConfig validation", () => {
   test("real router.yaml loads with the expected rules", () => {
     assert.deepEqual(
       cfg.rules.map((r) => r.rule.id),
-      ["light-on", "light-off", "light-level", "pc-lock", "pc-sleep", "pc-shutdown", "pc-restart", "pc-wake", "pc-open", "device-on", "device-off", "temperature-home", "temperature-place", "humidity-home", "humidity-place", "deep-analysis", "long-form"],
+      ["light-on", "light-off", "light-level", "pc-lock", "pc-sleep", "pc-shutdown", "pc-restart", "pc-wake", "pc-open", "device-on", "device-off", "weather-now", "weather-today", "weather-tomorrow", "weather-rain-today", "weather-rain-tomorrow", "temperature-home", "temperature-place", "humidity-home", "humidity-place", "deep-analysis", "long-form"],
     );
   });
 });
@@ -510,12 +511,20 @@ describe("compilePattern", () => {
 // ------------------------------------------------------------------ I) checkRouterServices
 
 describe("checkRouterServices", () => {
-  test("no warnings when home-assistant, shadow-pc and shadow-wake are enabled", () => {
-    assert.deepEqual(checkRouterServices(cfg, ["home-assistant", "shadow-pc", "shadow-wake"]), []);
+  test("no warnings when home-assistant, shadow-pc, shadow-wake and shadow-weather are enabled", () => {
+    assert.deepEqual(checkRouterServices(cfg, ["home-assistant", "shadow-pc", "shadow-wake", "shadow-weather"]), []);
+  });
+
+  test("without shadow-weather (no HA_WEATHER_ENTITY) only the weather rules warn (T43.2)", () => {
+    const warnings = checkRouterServices(cfg, ["home-assistant", "shadow-pc", "shadow-wake"]);
+    assert.deepEqual(
+      warnings.map((w) => w.match(/rule '([^']+)'/)?.[1]),
+      ["weather-now", "weather-today", "weather-tomorrow", "weather-rain-today", "weather-rain-tomorrow"],
+    );
   });
 
   test("without shadow-pc and shadow-wake (no /agent) only the PC rules warn (T36, T36.1)", () => {
-    const warnings = checkRouterServices(cfg, ["home-assistant"]);
+    const warnings = checkRouterServices(cfg, ["home-assistant", "shadow-weather"]);
     assert.deepEqual(
       warnings.map((w) => w.match(/rule '([^']+)'/)?.[1]),
       ["pc-lock", "pc-sleep", "pc-shutdown", "pc-restart", "pc-wake", "pc-open"],
@@ -531,7 +540,7 @@ describe("checkRouterServices", () => {
         id,
       );
     }
-    assert.ok(warnings.every((w) => w.includes("home-assistant") || w.includes("shadow-pc") || w.includes("shadow-wake")));
+    assert.ok(warnings.every((w) => w.includes("home-assistant") || w.includes("shadow-pc") || w.includes("shadow-wake") || w.includes("shadow-weather")));
     assert.ok(!warnings.some((w) => w.includes("deep-analysis")));
   });
 
@@ -682,5 +691,84 @@ describe("learned patterns (T7.w.2a)", () => {
     const a = compileLearnedRule({ ...def, id: "lr-0000000a", tool: "intent__HassTurnOn" }, 4);
     const b = compileLearnedRule({ ...def, id: "lr-0000000b", tool: "intent__HassTurnOff" }, 4);
     assert.equal(matchLearnedRules(cfg, [a, b], textOf("mutfak fişini tak"))?.plan.rule, "learned:lr-0000000a");
+  });
+});
+
+// ------------------------------------------------------------------ T43.2: outdoor weather (docs/16 D6)
+
+describe("weather rules", () => {
+  const cases: [text: string, rule: string, when: string, rain: boolean][] = [
+    ["hava nasıl", "weather-now", "now", false],
+    ["Hava nasıl?", "weather-now", "now", false],
+    ["hava durumu", "weather-now", "now", false],
+    ["hava durumu nasıl", "weather-now", "now", false],
+    ["dışarısı nasıl", "weather-now", "now", false],
+    ["dışarıda hava nasıl", "weather-now", "now", false],
+    ["dışarısı kaç derece", "weather-now", "now", false],
+    ["dışarıda kaç derece", "weather-now", "now", false],
+    ["hava kaç derece", "weather-now", "now", false],
+    ["bugün hava nasıl", "weather-today", "today", false],
+    ["bugün hava nasıl olacak", "weather-today", "today", false],
+    ["yarın hava nasıl", "weather-tomorrow", "tomorrow", false],
+    ["yarın hava nasıl olacak", "weather-tomorrow", "tomorrow", false],
+    ["yarın hava durumu nasıl", "weather-tomorrow", "tomorrow", false],
+    ["bugün yağmur var mı", "weather-rain-today", "today", true],
+    ["bugün yağmur yağacak mı", "weather-rain-today", "today", true],
+    ["yağmur yağacak mı", "weather-rain-today", "today", true],
+    ["yarın yağmur var mı", "weather-rain-tomorrow", "tomorrow", true],
+    ["Yarın yağmur yağacak mı?", "weather-rain-tomorrow", "tomorrow", true],
+  ];
+  for (const [text, rule, when, rain] of cases) {
+    test(`'${text}' → ${rule}`, () => {
+      const d = direct(text);
+      assert.equal(d.rule, rule);
+      assert.equal(d.plan.service, "shadow-weather");
+      assert.equal(d.plan.tool, "weather");
+      assert.deepEqual(d.plan.weather, { when, rain });
+      assert.equal(d.plan.name, undefined);
+    });
+  }
+
+  test("'dışarısı kaç derece' is not a place for temperature-place; the home sensor rules stay", () => {
+    assert.equal(direct("dışarısı kaç derece").rule, "weather-now");
+    assert.equal(direct("sıcaklık kaç").rule, "temperature-home");
+    assert.equal(direct("evde sıcaklık kaç").rule, "temperature-home");
+    assert.equal(direct("nem kaç").rule, "humidity-home");
+    assert.equal(direct("salon kaç derece").rule, "temperature-place");
+    assert.equal(direct("salon kaç derece").plan.weather, undefined);
+  });
+
+  test("other weather questions go to the model", () => {
+    for (const text of ["hafta sonu hava nasıl", "akşam yağmur yağacak mı", "İstanbul'da hava nasıl", "şemsiye alayım mı", "cumartesi hava nasıl olacak"]) {
+      const hit = m(text);
+      assert.ok(!hit || hit.tier !== 0, `'${text}' matched ${hit?.rule}`);
+    }
+  });
+
+  test("router.yaml validation: weather rules take only service, tool, when, rain; when/rain nowhere else", () => {
+    const problems = (yaml: string) => {
+      try {
+        parseRouterConfig(yaml);
+        return [];
+      } catch (err) {
+        assert.ok(err instanceof RouterConfigError);
+        return err.problems;
+      }
+    };
+    const rule = (body: string) => `version: 1\nrules:\n  - id: r\n    tier: 0\n${body}`;
+    const ok = '    patterns: ["hava nasıl"]\n    service: shadow-weather\n    tool: weather\n';
+    assert.deepEqual(problems(rule(ok)), []);
+    assert.deepEqual(problems(rule(`${ok}    when: next_days\n    rain: true\n`)), []);
+    assert.match(problems(rule(`${ok}    when: yesterday\n`)).join(), /when/);
+    assert.match(problems(rule(`${ok}    reply: "x"\n`)).join(), /not allowed on weather rules/);
+    assert.match(problems(rule(`${ok}    permission: write\n`)).join(), /not allowed on weather rules/);
+    assert.match(problems(rule('    patterns: ["<ad> hava nasıl"]\n    service: shadow-weather\n    tool: weather\n')).join(), /weather patterns take no <ad>/);
+    assert.match(problems(rule('    patterns: ["hava nasıl"]\n    service: home-assistant\n    tool: weather\n')).join(), /weather needs service shadow-weather/);
+    assert.match(problems(rule('    patterns: ["hava nasıl"]\n    service: shadow-weather\n    tool: pc_wake\n')).join(), /takes only weather/);
+    assert.match(
+      problems(rule('    patterns: ["<ad> aç"]\n    service: home-assistant\n    tool: intent__HassTurnOn\n    domains: [light]\n    reply: "x"\n    when: now\n')).join(),
+      /only allowed on weather rules/,
+    );
+    assert.match(problems('version: 1\nrules:\n  - id: r\n    tier: 2\n    patterns: ["hava"]\n    rain: true\n').join(), /only allowed on tier 0 rules/);
   });
 });

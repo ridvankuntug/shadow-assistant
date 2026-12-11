@@ -322,6 +322,16 @@ All optional, set in `.env` (defaults in `.env.example`; details in
   login check (T20, "Claude login") still runs. An invalid
   value stops the Core.
 - `SHADOW_PRONUNCIATIONS_FILE`: alternative pronunciation lexicon.
+- Weather (T43.2, [16-current-info.md](16-current-info.md)):
+  `HA_WEATHER_ENTITY=weather.<id>`, the Home Assistant weather entity (the
+  default Met.no integration; its id is in HA under Settings → Entities). With
+  `HA_URL` and `HA_CORE_TOKEN` set, the assistant gets the read-only `weather`
+  tool (outdoor weather and forecast for the home's location, no confirmation).
+  Empty = the tool is off and the startup log has one info line
+  (`shadow-weather off: HA_WEATHER_ENTITY not set`); a value that is not
+  `weather.<a-z0-9_>` turns it off with one warning. Not a secret: on the Pi it
+  goes into `/etc/shadow-assistant/core.env` (section 7), followed by a Core
+  restart.
 
 Data lives in the data folder (see "Data folder" above):
 `sessions/devices.json`, `memory/brief.md`, `memory/notes/*.md`,

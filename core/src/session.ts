@@ -25,9 +25,10 @@ import {
 } from "./dev-notes.js";
 import type { DeviceRegistry } from "./device-registry.js";
 import type { PcPermissionStore } from "./pc/permissions.js";
-import { runPcDirectPlan } from "./pc/direct.js";
+import { runPcDirectPlan, type PcCallReport } from "./pc/direct.js";
 import { PC_SERVICE } from "./pc/tool-availability.js";
 import { WAKE_SERVICE } from "./pc/wake-tool.js";
+import { WEATHER_SERVICE, WEATHER_TOOL, runWeatherDirectPlan } from "./weather-tool.js";
 import type { PcStateName } from "./pc-state.js";
 import { qualifiedToolName, type GatewayToolResult } from "./mcp-gateway.js";
 import { wakeMessage, type WakeResult } from "./wake.js";
@@ -309,6 +310,11 @@ export interface SessionDeps {
    */
   wakeDirect?: SessionPcDirect;
   /**
+   * The tier-0 weather rules (T43.2, docs/16 D6): the gateway's `call` for `shadow-weather`, run with
+   * this session's gate like `wakeDirect`. Absent (the service is off) = the rules fall back to the model.
+   */
+  weatherDirect?: SessionWeatherDirect;
+  /**
    * Confirmed device names (docs/14 Decision 6, feature `names`): the tier-0
    * fallback, gate rule 5, the "Evet, hep bu" offer and `names_list` /
    * `names_delete`; absent = none of these (`names_*` get `bad_request`).
@@ -426,6 +432,10 @@ export interface SessionPcDirect {
   /** `McpGateway.call(PC_SERVICE, tool, args, gate, {signal})`; never throws. */
   call(tool: string, args: Record<string, unknown>, gate: PermissionCallback, signal: AbortSignal, expectRowId?: string): Promise<GatewayToolResult>;
   state(): PcStateName;
+}
+export interface SessionWeatherDirect {
+  /** `McpGateway.call(WEATHER_SERVICE, tool, args, gate, {signal})`; never throws. */
+  call(tool: string, args: Record<string, unknown>, gate: PermissionCallback, signal: AbortSignal): Promise<GatewayToolResult>;
 }
 /** The level the gate applied (`deny`: built-in tool or a services.yaml `deny` rule). */
 type GateLevel = PermissionLevel | "deny";
@@ -1202,6 +1212,8 @@ export class Session {
       outcome = { kind: "cancelled" };
     } else if (plan.service === PC_SERVICE || plan.service === WAKE_SERVICE) {
       outcome = await this.runPcDirect(turn, plan, tools);
+    } else if (plan.service === WEATHER_SERVICE) {
+      outcome = await this.runWeatherDirect(turn, plan, tools, decision.fallbackOnError === true);
     } else if (!client) {
       outcome = { kind: "fallback", reason: "no_direct_client" };
     } else if (!this.deps.policy.serviceNames.includes(plan.service)) {
@@ -1298,23 +1310,48 @@ export class Session {
     if (!pc || !this.deps.policy.serviceNames.includes(service)) return { kind: "fallback", reason: "service_disabled" };
     return runPcDirectPlan(plan, {
       state: () => pc.state(),
-      call: async (tool, args, expectRowId) => {
-        const gate = this.gate(turn, undefined, 0);
-        let decision: PermissionDecision | undefined;
-        const watched: PermissionCallback = Object.assign(
-          async (name: string, input: Record<string, unknown>, opts: GateCallOptions) => {
-            decision = await gate(name, input, opts);
-            if (decision.behavior === "allow") tools.push(tool);
-            return decision;
-          },
-          { turnId: gate.turnId, ...(gate.origin ? { origin: gate.origin } : {}), ...(gate.turnCommand ? { turnCommand: gate.turnCommand } : {}) },
-        );
-        const result = await pc.call(tool, args, watched, turn.abort.signal, expectRowId);
-        // The gate emitted `started` for an allowed call; this closes it (a refused one was never started).
-        if (decision?.behavior === "allow") this.toolFinished(turn.id, qualifiedToolName(service, tool), result.isError);
-        return { result, ...(decision ? { gate: decision } : {}), aborted: turn.abort.signal.aborted };
-      },
+      call: (tool, args, expectRowId) =>
+        this.gatewayDirectCall(turn, service, tool, tools, (gate) => pc.call(tool, args, gate, turn.abort.signal, expectRowId)),
     });
+  }
+
+  /** A weather tier-0 plan (T43.2): through the gateway with this turn's gate, as the wake rule. */
+  private async runWeatherDirect(turn: ActiveTurn, plan: DirectPlan, tools: string[], fallbackOnError: boolean): Promise<DirectOutcome> {
+    const weather = this.deps.weatherDirect;
+    // Service off (no HA_WEATHER_ENTITY): the model path decides what to tell the user.
+    if (!weather || !this.deps.policy.serviceNames.includes(WEATHER_SERVICE)) return { kind: "fallback", reason: "service_disabled" };
+    return runWeatherDirectPlan(
+      plan,
+      (args) => this.gatewayDirectCall(turn, WEATHER_SERVICE, WEATHER_TOOL, tools, (gate) => weather.call(WEATHER_TOOL, args, gate, turn.abort.signal)),
+      fallbackOnError,
+    );
+  }
+
+  /**
+   * One tier-0 gateway call of a built-in service (PC, wake, weather) with this turn's gate (tier 0):
+   * `tools` gets the tool once the gate allowed it, and an allowed call is closed in the tool events.
+   */
+  private async gatewayDirectCall(
+    turn: ActiveTurn,
+    service: string,
+    tool: string,
+    tools: string[],
+    invoke: (gate: PermissionCallback) => Promise<GatewayToolResult>,
+  ): Promise<PcCallReport> {
+    const gate = this.gate(turn, undefined, 0);
+    let decision: PermissionDecision | undefined;
+    const watched: PermissionCallback = Object.assign(
+      async (name: string, input: Record<string, unknown>, opts: GateCallOptions) => {
+        decision = await gate(name, input, opts);
+        if (decision.behavior === "allow") tools.push(tool);
+        return decision;
+      },
+      { turnId: gate.turnId, ...(gate.origin ? { origin: gate.origin } : {}), ...(gate.turnCommand ? { turnCommand: gate.turnCommand } : {}) },
+    );
+    const result = await invoke(watched);
+    // The gate emitted `started` for an allowed call; this closes it (a refused one was never started).
+    if (decision?.behavior === "allow") this.toolFinished(turn.id, qualifiedToolName(service, tool), result.isError);
+    return { result, ...(decision ? { gate: decision } : {}), aborted: turn.abort.signal.aborted };
   }
 
   /**

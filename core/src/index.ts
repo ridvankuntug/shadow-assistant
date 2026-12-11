@@ -55,6 +55,7 @@ import { PcActionLog } from "./pc/action-log.js";
 import { loadPcProbeConfig, PcReachProbe } from "./pc/reach-probe.js";
 import { trackPcLastSeen } from "./pc/status-tool.js";
 import { wakeService, wakeToolAvailability } from "./pc/wake-tool.js";
+import { weatherService } from "./weather-tool.js";
 import { loadWakeConfig, WakeClient } from "./wake.js";
 import { checkRouterServices } from "./router-config.js";
 import { rehearsalFeatures, startNotificationProducers } from "./rehearsal.js";
@@ -323,19 +324,27 @@ export async function main(): Promise<void> {
         },
       })
     : undefined;
+  // One hold-off for a rejected HA_CORE_TOKEN (T20.1), shared by every user of that token: the MCP client,
+  // the HA health check, the HA WebSocket client and the weather tool. HA counts each rejected token as a
+  // failed login (ip_ban), so none of them retries it on every call or round.
+  const haAuthGate = new AuthGate();
+  // Outdoor weather (T43.2, docs/16): the read-only `weather` tool over HA's REST API; on only with
+  // HA_URL, HA_CORE_TOKEN and HA_WEATHER_ENTITY (otherwise one info line). Level code-fixed `read`.
+  const weatherToolService = weatherService({
+    env,
+    authGate: haAuthGate,
+    log: (level, m) => (level === "warn" ? logger.warn(m) : logger.info(m)),
+  });
   const policy = new PermissionPolicy(
     [
       ...cfg.services.services,
       ...(deviceService ? [deviceService.def] : []),
       ...(pcToolService ? [pcToolService.def] : []),
       ...(wakeToolService ? [wakeToolService.def] : []),
+      ...(weatherToolService ? [weatherToolService.def] : []),
     ],
     { readOnly: cfg.readOnly },
   );
-  // One hold-off for a rejected HA_CORE_TOKEN (T20.1), shared by every user of that token: the MCP client,
-  // the HA health check and the HA WebSocket client. HA counts each rejected token as a failed login
-  // (ip_ban), so none of them retries it on every call or round.
-  const haAuthGate = new AuthGate();
   const authGates: ReadonlyMap<string, AuthGate> = new Map([["HA_CORE_TOKEN", haAuthGate]]);
   // One MCP client per remote service, shared by tier 0 and the gateway (one SSE connection).
   const mcpClient = new McpDirectClient(cfg.services.services, env, { authGates });
@@ -361,6 +370,7 @@ export async function main(): Promise<void> {
       ...(deviceService ? [deviceService.source] : []),
       ...(pcToolService ? [pcToolService.source] : []),
       ...(wakeToolService ? [wakeToolService.source] : []),
+      ...(weatherToolService ? [weatherToolService.source] : []),
     ],
     classifier: policy,
     devNotes: {
@@ -502,11 +512,13 @@ export async function main(): Promise<void> {
   let gateWords: SessionGateWords | undefined;
   if (cfg.router) {
     gateWords = { domainWords: cfg.router.learning.keywords, denyNameWords: cfg.router.learning.denyNameWords };
-    // `shadow-pc` and `shadow-wake` are built in (not in services.yaml): their rules (T36, T36.1) are live only with /agent configured.
+    // `shadow-pc` and `shadow-wake` are built in (not in services.yaml): their rules (T36, T36.1) are live only with /agent configured;
+    // `shadow-weather` (T43.2) only with HA_WEATHER_ENTITY.
     const enabled = [
       ...cfg.services.services.filter((s) => s.enabled).map((s) => s.name),
       ...(pcToolService ? [pcToolService.def.name] : []),
       ...(wakeToolService ? [wakeToolService.def.name] : []),
+      ...(weatherToolService ? [weatherToolService.def.name] : []),
     ];
     for (const w of checkRouterServices(cfg.router, enabled)) logger.warn(`[shadow-core] router.yaml: ${w}`);
     let learned: TieredRouterOptions["learned"];
@@ -759,6 +771,15 @@ export async function main(): Promise<void> {
                   call: (tool: string, args: Record<string, unknown>, gate: PermissionCallback, signal: AbortSignal) =>
                     gateway.call(wakeToolService.def.name, tool, args, gate, { signal }),
                   state: () => pcState.state,
+                },
+              }
+            : {}),
+          // T43.2: the weather tier-0 rules through the gateway's `weather`, with the session's own gate.
+          ...(weatherToolService && direct
+            ? {
+                weatherDirect: {
+                  call: (tool: string, args: Record<string, unknown>, gate: PermissionCallback, signal: AbortSignal) =>
+                    gateway.call(weatherToolService.def.name, tool, args, gate, { signal }),
                 },
               }
             : {}),

@@ -117,6 +117,9 @@ the name back as the user said it ("yatak odası").
 | `light-on` / `light-off` | "<ad> ışığını / ışığı / lambasını / ışıklarını aç · yak · açar mısın · yakabilir misin · yakmayı dener misin", "… kapat · söndür · kapatır mısın · söndürür müsün"; also verb first ("yak salonun ışığını") and name last ("ışığı kapat oturma odasının") | `intent__HassTurnOn` / `Off` |
 | `light-level` | "<ad> ışığını %50 yap", "<ad> ışığın seviyesini yüzde 30'a ayarla", "ışığın seviyesini %50 yap <ad>" (yap · ayarla · getir, polite forms too) | `light__HassLightSet` (`brightness`, lights only) |
 | `device-on` / `device-off` | "<ad>'ı aç", "<ad>u kapat", "<ad>i çalıştır", "<ad> durdur" | `intent__HassTurnOn` / `Off` |
+| `weather-now` | "hava nasıl", "hava durumu", "dışarısı nasıl", "dışarısı / dışarıda / hava kaç derece" | `shadow-weather` `weather` (`when: now`) |
+| `weather-today` / `weather-tomorrow` | "bugün / yarın hava nasıl (olacak)", "bugünkü / yarınki hava durumu" | `shadow-weather` `weather` (`when: today` / `tomorrow`) |
+| `weather-rain-today` / `weather-rain-tomorrow` | "bugün / yarın yağmur var mı · yağacak mı · yağar mı", "yağmur yağacak mı" (= bugün) | `shadow-weather` `weather` (`rain: true`) |
 | `temperature-home` | "evde sıcaklık kaç", "ev sıcaklığı nedir", "sıcaklık ne kadar" | `homeassistant__GetLiveContext` |
 | `temperature-place` | "<ad> sıcaklığı kaç", "<ad>da sıcaklık kaç", "<ad> kaç derece" | `homeassistant__GetLiveContext` |
 | `humidity-home` / `humidity-place` | "nem ne kadar", "evde nem kaç", "<ad> nemi kaç" | `homeassistant__GetLiveContext` |
@@ -349,6 +352,28 @@ The PC tools give the Turkish text beside the model text
 (`pc_volume`, `pc_media`) come once the PC runs those tools; free-text commands
 (searches, YouTube, series) stay with the model. PC rules are never learned
 (T37).
+
+## Weather rules (T43.2, docs/16 D6)
+
+The weather rules name `service: shadow-weather`, `tool: weather` and the
+tool's arguments `when` (`now` | `today` | `tomorrow` | `next_days` |
+`next_hours`, default `now`) and `rain` (default false); `when` and `rain` are
+allowed on no other rule. Like PC rules they take no `reply`, `domains`,
+`keywords`, `sensor`, `default_name` or `permission` (startup error) and no
+`<ad>`, `<sayi>` or `<hedef>`: the tool's Turkish text is the answer and its
+level is code-fixed `read` (`core/src/weather-tool.ts`). They sit above the
+sensor rules, so "dışarısı kaç derece" is the outdoor weather and not a place
+for `temperature-place`; "sıcaklık kaç" stays `temperature-home`.
+
+The session calls the gateway's `weather` tool with the turn's own gate (as the
+wake rule, `runWeatherDirectPlan`). A tool error (HA unreachable, timeout,
+entity unavailable, a rejected token) follows `direct.on_tool_error`:
+`fallback` hands the turn to the model, `reply` says the tool's error text. A
+refused gate answers with `direct.messages` (`read_only`, `failed`). Without
+`HA_WEATHER_ENTITY` the service does not exist: one startup warning per rule
+(`checkRouterServices`) and the rules fall back to the model. Other weather
+questions (another day, "akşam", "hafta sonu", another city) are not tier 0;
+the model calls the same tool. Weather rules are never learned.
 
 ## Learned tier-0 rules (T7.w.2)
 
