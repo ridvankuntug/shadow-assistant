@@ -1007,6 +1007,8 @@ export class Session {
     try {
       ({ text } = await this.deps.stt.transcribe(audio, mime, AbortSignal.any([this.side.signal, abort.signal])));
     } catch (err) {
+      // T28.3: the user's last utterance did not complete, so a following "yanlış anladın" must not flag the turn before it.
+      this.lastCompleted = undefined;
       if (abort.signal.aborted || this.closed) return; // cancelled by the client
       const code = err instanceof SpeechServiceError ? err.code : "stt_unavailable";
       this.error(code, err instanceof Error ? err.message : "transcription failed", id);
@@ -1014,9 +1016,13 @@ export class Session {
     } finally {
       if (this.transcribing.get(id) === abort) this.transcribing.delete(id);
     }
-    if (abort.signal.aborted || this.closed) return;
+    if (abort.signal.aborted || this.closed) {
+      this.lastCompleted = undefined; // T28.3: as above (cancelled while transcribed)
+      return;
+    }
     this.emit({ type: "transcript", id, text });
     if (text === "") {
+      this.lastCompleted = undefined; // T28.3: as above (nothing recognized)
       this.error("bad_request", "no speech recognized", id);
       return;
     }
@@ -1088,16 +1094,21 @@ export class Session {
     this.fixedReply(id, reply);
   }
 
-  /** A fixed short reply under `id`, sent like a tier-0 answer (state, text, streamed speech when on). */
+  /**
+   * A fixed short reply under `id`, sent like a tier-0 answer (state, text, streamed speech when on).
+   * Without the `state` frames while a turn runs (one may have started while the note was stored):
+   * its client would take our `idle` as the end of that turn.
+   */
   private fixedReply(id: string, text: string): void {
     const speech = this.openSpeechFor(id, [this.side.signal]);
-    this.emit({ type: "state", state: "thinking" });
+    const stateFrames = this.turn === null;
+    if (stateFrames) this.emit({ type: "state", state: "thinking" });
     this.emit({ type: "assistant_delta", id, text });
     speech?.push(text);
     this.emit({ type: "assistant_done", id, text });
     void this.slog.append({ kind: "assistant", id, text });
     if (speech) void speech.end();
-    this.emit({ type: "state", state: "idle" });
+    if (stateFrames && this.turn === null) this.emit({ type: "state", state: "idle" });
   }
 
   private startTurn(id: string, text: string, source: "text" | "voice"): Promise<void> {
@@ -2738,7 +2749,6 @@ interface NoteLike {
   input?: MisunderstoodInput;
   cause?: MisunderstoodCause;
   tier?: number;
-  routeSource?: string;
   routeRule?: string;
 }
 
@@ -2767,9 +2777,9 @@ function noteItem(itemId: string, n: NoteLike): DevItem {
   };
 }
 
-/** T28.3: the item fields of a `misunderstood` note; `route` is the rule id, else the route source. */
+/** T28.3: the item fields of a `misunderstood` note; `route` is the rule id (absent without a rule). */
 function misunderstoodFields(n: NoteLike): Pick<DevItem, "input" | "cause" | "tier" | "route"> {
-  const route = n.routeRule ?? n.routeSource;
+  const route = n.routeRule;
   return {
     ...(n.input !== undefined ? { input: n.input } : {}),
     ...(n.cause !== undefined ? { cause: n.cause } : {}),

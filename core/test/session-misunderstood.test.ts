@@ -302,6 +302,74 @@ test("a longer utterance containing the phrase is an ordinary turn", async () =>
   assert.deepEqual(await h.misunderstood(), []);
 });
 
+test("a failed, empty or cancelled utterance after a completed turn clears the snapshot", async () => {
+  for (const outcome of ["stt_error", "empty", "cancel"] as const) {
+    const held = heldStt();
+    const h = harness({ stt: held.stt });
+    await h.send({ type: "user_text", id: "t1", text: "ışığı aç" });
+    if (outcome === "stt_error") {
+      h.session["deps"].stt = { transcribe: async () => Promise.reject(new Error("down")) };
+      await h.send(audio("t2"));
+      h.session["deps"].stt = held.stt;
+    } else {
+      const v = h.send(audio("t2"));
+      await tick();
+      if (outcome === "cancel") await h.send({ type: "cancel", id: "t2" });
+      else held.release("");
+      await v;
+    }
+    await h.send({ type: "user_text", id: "t3", text: "yanlış anladın" });
+    assert.deepEqual(h.doneText("t3"), [MISUNDERSTOOD_REPLIES.none], outcome);
+    assert.deepEqual(await h.misunderstood(), [], outcome);
+  }
+});
+
+test("cutting off the speech of a completed answer keeps the snapshot", async () => {
+  const h = harness();
+  await h.send({ type: "speech_prefs", enabled: true, mode: "text" });
+  await h.send({ type: "user_text", id: "t1", text: "ışığı aç" });
+  await h.send({ type: "cancel", id: "t1" });
+  await h.send({ type: "user_text", id: "t2", text: "yanlış anladın" });
+  assert.deepEqual(h.doneText("t2"), [MISUNDERSTOOD_REPLIES.flagged]);
+});
+
+test("a cancel right behind an ordinary user_text still finds the turn (no await added before it starts)", async () => {
+  const h = harness({ script: (req) => new Promise((res) => req.signal.addEventListener("abort", () => res({ text: "" }), { once: true })) });
+  const turn = h.send({ type: "user_text", id: "t1", text: "ışığı aç" });
+  await h.send({ type: "cancel", id: "t1" });
+  await turn;
+  // Ended as cancelled (with an await before startTurn, the cancel would find no turn and this would hang).
+  assert.deepEqual(h.doneText("t1"), [""]);
+  assert.ok(h.agent.calls.every((c) => c.signal.aborted));
+});
+
+test("two flags at once: the first notes it, the second hears it was noted", async () => {
+  const h = harness();
+  await h.send({ type: "user_text", id: "t1", text: "ışığı aç" });
+  await Promise.all([h.send({ type: "user_text", id: "t2", text: "yanlış anladın" }), h.send({ type: "user_text", id: "t3", text: "yanlış anladın" })]);
+  assert.deepEqual([...h.doneText("t2"), ...h.doneText("t3")].sort(), [MISUNDERSTOOD_REPLIES.again, MISUNDERSTOOD_REPLIES.flagged].sort());
+  assert.equal((await h.misunderstood()).length, 1);
+});
+
+test("a turn that starts while the flag is stored gets no state frames from the flag's reply", async () => {
+  let release: () => void = () => {};
+  const h = harness({ script: () => new Promise((res) => (release = () => res({ text: "ok" }))) });
+  h.agent.script = async () => ({ text: "ok" });
+  await h.send({ type: "user_text", id: "t1", text: "ışığı aç" });
+  h.agent.script = () => new Promise((res) => (release = () => res({ text: "ok" })));
+  const flag = h.send({ type: "user_text", id: "t2", text: "yanlış anladın" });
+  // The flag is waiting for the store; a new turn starts on the same socket.
+  const turn = h.send({ type: "user_text", id: "t3", text: "saat kaç" });
+  await flag;
+  const afterFlag = h.frames.length;
+  assert.deepEqual(h.doneText("t2"), [MISUNDERSTOOD_REPLIES.flagged]);
+  const states = h.frames.filter((f) => f.type === "state").map((f) => (f as { state: string }).state);
+  assert.equal(states.at(-1), "thinking", "the running turn t3 is not told idle by the flag's reply");
+  release();
+  await turn;
+  assert.ok(h.frames.slice(afterFlag).some((f) => f.type === "state" && f.state === "idle"));
+});
+
 // ---------------------------------------------------------------------------
 // Development tab
 
@@ -323,7 +391,8 @@ test("dev tab: misunderstood items carry input / cause / tier / route; cause act
   const text = item(v.items, "text")!;
   assert.equal(v.open, 2);
   assert.deepEqual([voice.cause, voice.tier, voice.route, voice.message], ["unknown", 0, "lights", "yanlış anlaşılan komut (sesli)"]);
-  assert.deepEqual([text.cause, text.tier, text.route], ["understanding", 2, "default"]);
+  // No rule: no `route` (a route source is not a rule).
+  assert.deepEqual([text.cause, text.tier, text.route], ["understanding", 2, undefined]);
   assert.deepEqual(voice.commands, [{ text: "ışığı aç", at: new Date(1_700_000_000_000).toISOString() }]);
 
   assert.deepEqual(await tab.act("phone", voice.itemId, "cause_stt"), { ok: true });

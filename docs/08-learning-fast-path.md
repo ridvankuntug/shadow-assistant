@@ -961,6 +961,10 @@ Alternatives considered:
     it would flag when it arrives; if a turn starts or ends while the transcript
     is being made, the flag is not applied to another turn.
   - Not kept across sockets or reconnects (a v1 limit).
+  - Also cleared when an utterance fails before it becomes a turn (STT error, nothing
+    recognized, cancelled while transcribed): the user's last utterance did not
+    complete, so a following phrase must not flag the turn before it (added during
+    implementation; a spoken yes/no to a confirmation does not clear it).
 - **Answer.** No model call. A fixed short reply sent like a tier-0 direct reply
   under the flag frame's own id (`assistant_delta` / `assistant_done`, and the
   streamed speech when `speech_prefs` is on; the UI does not send `speak` for
@@ -1066,8 +1070,8 @@ actions on it answer `not_allowed`. No new `DevNoteOp`.
   are idempotent and answered with a fresh `dev` frame.
 - `DevItem` gets optional `input` and `cause` (only on `misunderstood` items) and
   the kind value `misunderstood`. It also gets optional `tier` and `route` (the
-  rule id, else the route source) on these items, so the panel can show the tier /
-  rule line (added during implementation: the item had no field for it). An older client shows the item as an unknown
+  rule id; absent when no rule routed the turn) on these items, so the panel can show
+  the tier / rule line (added during implementation: the item had no field for it). An older client shows the item as an unknown
   note kind with its `commands` and a working "Yok say" / "Düzeltildi"; clients
   drop unknown `input` / `cause` values.
 - `actOnNote` today turns every accepted non-`ignore` action into `fixed`; the

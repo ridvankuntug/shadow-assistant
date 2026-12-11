@@ -293,7 +293,7 @@ export type DevItem = {
   cause?: DevCause;
   /** `misunderstood` notes only (T28.3): the tier (0..3) that handled the flagged turn. */
   tier?: number;
-  /** `misunderstood` notes only (T28.3): rule id or route source of the flagged turn. */
+  /** `misunderstood` notes only (T28.3): the rule id that routed the flagged turn (absent without a rule). */
   route?: string;
 };
 export type DevMessage = { type: "dev"; id: string; items: DevItem[]; open: number; canManage: boolean };

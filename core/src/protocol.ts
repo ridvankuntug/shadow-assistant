@@ -518,7 +518,7 @@ export interface DevItem {
   cause?: DevCause;
   /** `misunderstood` notes only (T28.3): the final tier that answered the flagged turn. */
   tier?: number;
-  /** `misunderstood` notes only (T28.3): the rule id that routed the flagged turn, else its route source. */
+  /** `misunderstood` notes only (T28.3): the rule id that routed the flagged turn (absent without a rule). */
   route?: string;
 }
 
