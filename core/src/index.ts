@@ -311,7 +311,7 @@ export async function main(): Promise<void> {
   // The `pc_wake` tool follows the PC state, so it exists only with /agent (without it the state is always `off`).
   // It also carries `pc_status` (T68.1): "is the PC on?" from the channel, shown in every state.
   const pcLastSeen = trackPcLastSeen(pcState);
-  // T68.2: with CORE_PC_PROBE_ADDR, `pc_status` tries the PC's LAN address (ping, optional TCP port) while the
+  // T68.2: with CORE_PC_PROBE_ADDR, `pc_status` tries the PC's LAN address (a TCP attempt to CORE_PC_PROBE_PORT) while the
   // channel is down, to tell "on but Shadow not connected" apart. Unset: no network check, as before.
   const pcProbeConfig = loadPcProbeConfig(env);
   for (const w of pcProbeConfig.warnings) logger.warn(`[shadow-core] ${w}`);

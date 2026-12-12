@@ -6,21 +6,13 @@
  * off or asleep (the two cannot be told apart from here).
  *
  * How (the Core runs on the Pi under systemd as a normal user, with
- * NoNewPrivileges=yes and an empty capability set — no raw sockets):
- * - Always: the system `ping` (one echo, `-W 1`), started with `execFile` and
- *   an argument array, never a shell; a minimal environment, killed after the
- *   time limit. It needs no capability where the kernel allows unprivileged
- *   ICMP datagram sockets for the service's group (net.ipv4.ping_group_range);
- *   otherwise it fails ("unavailable", one warning) — it cannot gain
- *   cap_net_raw under NoNewPrivileges. Unverified on the Pi and likely to fail
- *   there as the unit stands: iputils `ping` calls capset() at start, which
- *   SystemCallFilter=~@privileged denies (EPERM). Hence the TCP check below.
- * - Optionally (CORE_PC_PROBE_PORT, the recommended setup): a TCP connection
- *   attempt to that port in parallel. An accepted connection or a refusal
- *   (RST) both mean the PC answered. Needs no privilege and no extra system
- *   call; plain Node sockets (AF_INET). Also works when Windows' firewall drops
- *   ICMP echo, as long as the port is allowed through.
- * "No answer" is never proof of off: a firewall that drops both checks gives
+ * NoNewPrivileges=yes and an empty capability set — no raw sockets, so no ICMP
+ * `ping`: it fails there with "cap_set_proc: Operation not permitted"):
+ * only a TCP connection attempt to CORE_PC_PROBE_PORT. An accepted connection
+ * or a refusal (RST) both mean the PC answered. Needs no privilege and no
+ * extra system call; plain Node sockets (AF_INET). The port must be one the
+ * PC's firewall lets through from the Pi.
+ * "No answer" is never proof of off: a firewall that drops the port gives
  * the same result, so the tool's wording stays hedged (status-tool.ts).
  * The ARP table (/proc/net/arp) is not used: an entry stays "complete" for a
  * while after the PC went to sleep, and a sleeping NIC with ARP offload still
@@ -29,13 +21,13 @@
  * Configuration (env, `.env` or the Pi's core.env; addresses never in the repo):
  * - CORE_PC_PROBE_ADDR: the PC's LAN IPv4 address, a private (RFC 1918)
  *   literal. Unset: no check, `pc_status` answers as before.
- * - CORE_PC_PROBE_PORT: optional TCP port (1-65535) for the extra check.
+ * - CORE_PC_PROBE_PORT: the TCP port (1-65535) to try. Required: with an
+ *   address but no port there is nothing to check, so the check is off (one
+ *   startup warning) and `pc_status` answers as before.
  * Invalid values: off plus one startup warning naming the variable (never the value).
  *
- * The whole check ends within PC_PROBE_TIMEOUT_MS (+ a small guard): the first
- * positive answer ends it early.
+ * The whole check ends within PC_PROBE_TIMEOUT_MS (+ a small guard).
  */
-import { execFile } from "node:child_process";
 import { connect, isIP } from "node:net";
 
 /** The time limit of one check (the tool's answer waits for it). */
@@ -46,8 +38,8 @@ const GUARD_MS = 250;
 export interface PcProbeConfig {
   /** The PC's LAN IPv4 address (validated private literal). */
   host: string;
-  /** Optional TCP port for the connection attempt. */
-  port?: number;
+  /** TCP port for the connection attempt. */
+  port: number;
   timeoutMs: number;
 }
 
@@ -57,18 +49,16 @@ export interface PcProbeConfigResult {
 }
 
 /**
- * - `reachable`: the PC answered (echo reply, or TCP accepted/refused).
+ * - `reachable`: the PC answered (TCP accepted or refused).
  * - `no_answer`: at least one check ran and nothing answered in time.
- * - `unavailable`: no check could run (ping missing / not permitted, ...): say nothing about the network.
+ * - `unavailable`: no check could run (socket error, ...): say nothing about the network.
  */
 export type PcProbeResult = "reachable" | "no_answer" | "unavailable";
 
-/** One primitive's outcome; `error` carries a short reason for the log (never an address). */
-export type PingOutcome = { kind: "reply" } | { kind: "no_reply" } | { kind: "error"; reason: string };
+/** The TCP attempt's outcome; `error` carries a short reason for the log (never an address). */
 export type TcpOutcome = { kind: "open" } | { kind: "refused" } | { kind: "no_answer" } | { kind: "error"; reason: string };
 
 export interface PcProbeDeps {
-  ping?: (host: string, timeoutMs: number) => Promise<PingOutcome>;
   tcp?: (host: string, port: number, timeoutMs: number) => Promise<TcpOutcome>;
   log?: (message: string) => void;
 }
@@ -87,53 +77,10 @@ export function loadPcProbeConfig(env: NodeJS.ProcessEnv): PcProbeConfigResult {
   if (addr === "") return rawPort === "" ? { warnings: [] } : off("CORE_PC_PROBE_PORT is set but CORE_PC_PROBE_ADDR is not");
   // isIP() === 4 accepts only a dotted-quad literal: no host name, no leading "-", nothing a command line could read as an option.
   if (isIP(addr) !== 4 || !privateIpv4(addr)) return off("CORE_PC_PROBE_ADDR must be a private IPv4 address literal");
-  let port: number | undefined;
-  if (rawPort !== "") {
-    port = /^\d{1,5}$/.test(rawPort) ? Number(rawPort) : NaN;
-    if (!(port >= 1 && port <= 65535)) return off("CORE_PC_PROBE_PORT must be a TCP port number (1-65535)");
-  }
-  return { config: { host: addr, ...(port !== undefined ? { port } : {}), timeoutMs: PC_PROBE_TIMEOUT_MS }, warnings: [] };
-}
-
-/** First line of a child's stderr, short and printable (for the log). */
-function firstLine(s: string): string {
-  return (s.split("\n")[0] ?? "").replace(/[^\x20-\x7e]/g, "?").slice(0, 120);
-}
-
-/**
- * The system `ping` (iputils, Linux): one echo, `-W` whole seconds (`-n` is not
- * passed: the address is already numeric, and busybox would refuse it).
- * A child still running at the guard's end counts as no answer (a timeout).
- * Exit 0 = reply, 1 = no reply, killed by the time limit = no reply; anything
- * else (2, ENOENT, EACCES, ...) = could not ping.
- */
-export function systemPing(host: string, timeoutMs: number): Promise<PingOutcome> {
-  if (process.platform === "win32") return Promise.resolve({ kind: "error", reason: "ping check is for Linux only" });
-  const waitS = String(Math.max(1, Math.floor(timeoutMs / 1000)));
-  return new Promise((resolve) => {
-    execFile(
-      "ping",
-      ["-q", "-c", "1", "-W", waitS, host],
-      {
-        timeout: timeoutMs,
-        killSignal: "SIGKILL",
-        windowsHide: true,
-        maxBuffer: 16 * 1024,
-        // Only what ping needs: no secrets or other settings of the Core reach the child.
-        env: { PATH: process.env.PATH ?? "/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL: "C" },
-      },
-      (err, _stdout, stderr) => {
-        if (!err) return resolve({ kind: "reply" });
-        // ExecFileException: `code` is the exit status (number) or a spawn error code (string, e.g. ENOENT).
-        const e = err as { code?: unknown; killed?: boolean };
-        if (e.killed) return resolve({ kind: "no_reply" });
-        if (e.code === 1) return resolve({ kind: "no_reply" });
-        const why = typeof e.code === "string" ? e.code : `exit ${String(e.code ?? "?")}`;
-        const line = firstLine(String(stderr ?? ""));
-        resolve({ kind: "error", reason: line ? `${why}: ${line}` : why });
-      },
-    );
-  });
+  if (rawPort === "") return off("CORE_PC_PROBE_ADDR is set but CORE_PC_PROBE_PORT is not (the check is a TCP attempt and needs a port)");
+  const port = /^\d{1,5}$/.test(rawPort) ? Number(rawPort) : NaN;
+  if (!(port >= 1 && port <= 65535)) return off("CORE_PC_PROBE_PORT must be a TCP port number (1-65535)");
+  return { config: { host: addr, port, timeoutMs: PC_PROBE_TIMEOUT_MS }, warnings: [] };
 }
 
 /** A TCP connection attempt: accepted or refused (RST) both mean the host answered. */
@@ -160,55 +107,47 @@ export function tcpProbe(host: string, port: number, timeoutMs: number): Promise
   });
 }
 
-/** Runs the configured checks (see the module comment). `probe()` never rejects. */
+/** Runs the configured TCP check (see the module comment). `probe()` never rejects. */
 export class PcReachProbe {
-  private readonly ping: NonNullable<PcProbeDeps["ping"]>;
   private readonly tcp: NonNullable<PcProbeDeps["tcp"]>;
-  /** Reasons already logged (a handful at most: error codes and ping's first stderr line). */
+  /** Reasons already logged (a handful at most: error codes). */
   private readonly warned = new Set<string>();
 
   constructor(
     private readonly config: PcProbeConfig,
     private readonly deps: PcProbeDeps = {},
   ) {
-    this.ping = deps.ping ?? systemPing;
     this.tcp = deps.tcp ?? tcpProbe;
   }
 
-  probe(): Promise<PcProbeResult> {
+  async probe(): Promise<PcProbeResult> {
     const { host, port, timeoutMs } = this.config;
-    return new Promise((resolve) => {
-      let settled = false;
-      let pending = port !== undefined ? 2 : 1;
-      let anyNoAnswer = false;
-      const finish = (r: PcProbeResult) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(guard);
-        resolve(r);
-      };
-      // Belt and braces: each primitive ends at its own limit; this bounds the whole check anyway.
-      const guard = setTimeout(() => finish(anyNoAnswer || pending > 0 ? "no_answer" : "unavailable"), timeoutMs + GUARD_MS);
-      const one = (positive: boolean, noAnswer: boolean, error?: string) => {
-        pending--;
-        if (error !== undefined) this.warn(error);
-        if (noAnswer) anyNoAnswer = true;
-        if (positive) return finish("reachable");
-        if (pending === 0) finish(anyNoAnswer ? "no_answer" : "unavailable");
-      };
-      const failed = (what: string) => (e: unknown) => one(false, false, `${what} failed (${e instanceof Error ? e.message : String(e)})`);
-      this.ping(host, timeoutMs).then((o) => {
-        one(o.kind === "reply", o.kind === "no_reply", o.kind === "error" ? `ping cannot run (${o.reason})` : undefined);
-      }, failed("ping"));
-      if (port !== undefined) {
-        this.tcp(host, port, timeoutMs).then((o) => {
-          one(o.kind === "open" || o.kind === "refused", o.kind === "no_answer", o.kind === "error" ? `TCP check error (${o.reason})` : undefined);
-        }, failed("TCP check"));
-      }
+    // Belt and braces: the attempt ends at its own limit; this bounds the whole check anyway.
+    let timer: NodeJS.Timeout | undefined;
+    const guard = new Promise<PcProbeResult>((resolve) => {
+      timer = setTimeout(() => resolve("no_answer"), timeoutMs + GUARD_MS);
     });
+    const attempt = this.tcp(host, port, timeoutMs).then(
+      (o): PcProbeResult => {
+        if (o.kind === "error") {
+          this.warn(`TCP check error (${o.reason})`);
+          return "unavailable";
+        }
+        return o.kind === "no_answer" ? "no_answer" : "reachable";
+      },
+      (e: unknown): PcProbeResult => {
+        this.warn(`TCP check failed (${e instanceof Error ? e.message : String(e)})`);
+        return "unavailable";
+      },
+    );
+    try {
+      return await Promise.race([attempt, guard]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
-  /** One warning per distinct reason (a broken ping would otherwise log on every question). */
+  /** One warning per distinct reason (a broken check would otherwise log on every question). */
   private warn(reason: string): void {
     if (this.warned.has(reason) || this.warned.size >= 32) return;
     this.warned.add(reason);

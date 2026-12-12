@@ -1,13 +1,10 @@
 /**
  * T68.2 / T68.4: the LAN check of `pc_status` (pc/reach-probe.ts) and how the
- * tool words its result. The ping and TCP primitives are injected; the real
- * `tcpProbe` is tried against local sockets only. No real ping is run.
+ * tool words its result. The TCP primitive is injected; the real
+ * `tcpProbe` is tried against local sockets only.
  */
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 import { McpGateway, type GatewayGate } from "../src/mcp-gateway.js";
 import { PcStateTracker, type AgentStateReport } from "../src/pc-state.js";
@@ -15,11 +12,9 @@ import {
   loadPcProbeConfig,
   PC_PROBE_TIMEOUT_MS,
   PcReachProbe,
-  systemPing,
   tcpProbe,
   type PcProbeConfig,
   type PcProbeResult,
-  type PingOutcome,
   type TcpOutcome,
 } from "../src/pc/reach-probe.js";
 import { PC_STATUS_TEXT, PC_STATUS_TOOL, pcStatusText, trackPcLastSeen, type PcAgentView } from "../src/pc/status-tool.js";
@@ -36,14 +31,14 @@ test("config: unset = off without warning", () => {
   assert.deepEqual(loadPcProbeConfig({ CORE_PC_PROBE_ADDR: "  " }), { warnings: [] });
 });
 
-test("config: a private IPv4 literal, optional port, fixed short timeout", () => {
-  assert.deepEqual(loadPcProbeConfig({ CORE_PC_PROBE_ADDR: ` ${ADDR} ` }).config, { host: ADDR, timeoutMs: PC_PROBE_TIMEOUT_MS });
+test("config: a private IPv4 literal plus a port, fixed short timeout", () => {
+  assert.deepEqual(loadPcProbeConfig({ CORE_PC_PROBE_ADDR: ` ${ADDR} `, CORE_PC_PROBE_PORT: " 22 " }).config, { host: ADDR, port: 22, timeoutMs: PC_PROBE_TIMEOUT_MS });
   assert.deepEqual(loadPcProbeConfig({ CORE_PC_PROBE_ADDR: "10.1.2.3", CORE_PC_PROBE_PORT: "3389" }).config, {
     host: "10.1.2.3",
     port: 3389,
     timeoutMs: PC_PROBE_TIMEOUT_MS,
   });
-  assert.ok(loadPcProbeConfig({ CORE_PC_PROBE_ADDR: "172.16.0.1" }).config);
+  assert.ok(loadPcProbeConfig({ CORE_PC_PROBE_ADDR: "172.16.0.1", CORE_PC_PROBE_PORT: "22" }).config);
   assert.ok(PC_PROBE_TIMEOUT_MS <= 1_500);
 });
 
@@ -63,7 +58,7 @@ test("config: invalid address is off with a warning naming the variable, never t
     "192.168.0.50:3389",
   ];
   for (const v of bad) {
-    const r = loadPcProbeConfig({ CORE_PC_PROBE_ADDR: v });
+    const r = loadPcProbeConfig({ CORE_PC_PROBE_ADDR: v, CORE_PC_PROBE_PORT: "22" });
     assert.equal(r.config, undefined, v);
     assert.equal(r.warnings.length, 1, v);
     assert.match(r.warnings[0]!, /CORE_PC_PROBE_ADDR must be a private IPv4 address literal/);
@@ -71,7 +66,12 @@ test("config: invalid address is off with a warning naming the variable, never t
   }
 });
 
-test("config: invalid port or port without address is off with a warning", () => {
+test("config: address without a port (no ping fallback), invalid port, or port without address is off with a warning", () => {
+  const noPort = loadPcProbeConfig({ CORE_PC_PROBE_ADDR: ADDR });
+  assert.equal(noPort.config, undefined);
+  assert.equal(noPort.warnings.length, 1);
+  assert.match(noPort.warnings[0]!, /CORE_PC_PROBE_ADDR is set but CORE_PC_PROBE_PORT is not/);
+  assert.ok(!noPort.warnings[0]!.includes(ADDR));
   for (const p of ["0", "65536", "-1", "80a", "1e3", "99999"]) {
     const r = loadPcProbeConfig({ CORE_PC_PROBE_ADDR: ADDR, CORE_PC_PROBE_PORT: p });
     assert.equal(r.config, undefined, p);
@@ -84,72 +84,42 @@ test("config: invalid port or port without address is off with a warning", () =>
 
 // ---------------------------------------------------------------- probe
 
-const cfg = (o: Partial<PcProbeConfig> = {}): PcProbeConfig => ({ host: ADDR, timeoutMs: 100, ...o });
-const after = <T>(ms: number, v: T) => new Promise<T>((r) => setTimeout(() => r(v), ms));
+const cfg = (o: Partial<PcProbeConfig> = {}): PcProbeConfig => ({ host: ADDR, port: 3389, timeoutMs: 100, ...o });
 
-test("probe: ping reply -> reachable; no reply -> no_answer; the address goes to ping as given", async () => {
-  const seen: Array<[string, number]> = [];
-  const ping = async (h: string, t: number): Promise<PingOutcome> => (seen.push([h, t]), { kind: "reply" });
-  assert.equal(await new PcReachProbe(cfg(), { ping }).probe(), "reachable");
-  assert.deepEqual(seen, [[ADDR, 100]]);
-  assert.equal(await new PcReachProbe(cfg(), { ping: async () => ({ kind: "no_reply" }) }).probe(), "no_answer");
+test("probe: TCP open or refused -> reachable; no answer -> no_answer; host and port go to the TCP check as given", async () => {
+  const seen: Array<[string, number, number]> = [];
+  for (const kind of ["open", "refused"] as const) {
+    const tcp = async (h: string, p: number, t: number): Promise<TcpOutcome> => (seen.push([h, p, t]), { kind });
+    assert.equal(await new PcReachProbe(cfg(), { tcp }).probe(), "reachable", kind);
+  }
+  assert.deepEqual(seen, [[ADDR, 3389, 100], [ADDR, 3389, 100]]);
+  assert.equal(await new PcReachProbe(cfg(), { tcp: async () => ({ kind: "no_answer" }) }).probe(), "no_answer");
 });
 
-test("probe: ping cannot run -> unavailable, one warning per distinct reason", async () => {
+test("probe: a TCP error -> unavailable, one warning per distinct reason, never the address", async () => {
   const logs: string[] = [];
-  const p = new PcReachProbe(cfg(), { ping: async () => ({ kind: "error", reason: "exit 2: ping: socket: Operation not permitted" }), log: (m) => logs.push(m) });
-  assert.equal(await p.probe(), "unavailable");
-  assert.equal(await p.probe(), "unavailable");
+  const p = new PcReachProbe(cfg(), { tcp: async () => ({ kind: "error", reason: "EPERM" }), log: (m) => logs.push(m) });
+  for (let i = 0; i < 3; i++) assert.equal(await p.probe(), "unavailable");
   assert.equal(logs.length, 1);
-  assert.match(logs[0]!, /pc_status network check: ping cannot run \(exit 2: .*Operation not permitted\)/);
+  assert.match(logs[0]!, /pc_status network check: TCP check error \(EPERM\)/);
   assert.ok(!logs[0]!.includes(ADDR));
 });
 
-test("probe: two failing checks warn once each, not on every call", async () => {
-  const logs: string[] = [];
-  const p = new PcReachProbe(cfg({ port: 3389 }), {
-    ping: async () => ({ kind: "error", reason: "exit 2: cap_set_proc: Operation not permitted" }),
-    tcp: async () => ({ kind: "error", reason: "EPERM" }),
-    log: (m) => logs.push(m),
-  });
-  for (let i = 0; i < 3; i++) assert.equal(await p.probe(), "unavailable");
-  assert.equal(logs.length, 2);
-});
-
 test("probe: a rejecting primitive is unavailable, never a rejection", async () => {
-  const p = new PcReachProbe(cfg(), { ping: () => Promise.reject(new Error("boom")) });
+  const p = new PcReachProbe(cfg(), { tcp: () => Promise.reject(new Error("boom")) });
   assert.equal(await p.probe(), "unavailable");
 });
 
-test("probe: with a port, TCP open or refused counts as an answer even when ping gets none", async () => {
-  const noPing = async (): Promise<PingOutcome> => ({ kind: "no_reply" });
-  for (const kind of ["open", "refused"] as const) {
-    const tcp = async (): Promise<TcpOutcome> => ({ kind });
-    assert.equal(await new PcReachProbe(cfg({ port: 3389 }), { ping: noPing, tcp }).probe(), "reachable", kind);
-  }
-  const silent = async (): Promise<TcpOutcome> => ({ kind: "no_answer" });
-  assert.equal(await new PcReachProbe(cfg({ port: 3389 }), { ping: noPing, tcp: silent }).probe(), "no_answer");
-  // ping unusable, TCP silent: the TCP check ran, so "no answer".
-  const err = async (): Promise<PingOutcome> => ({ kind: "error", reason: "ENOENT" });
-  assert.equal(await new PcReachProbe(cfg({ port: 3389 }), { ping: err, tcp: silent }).probe(), "no_answer");
-  // without a port TCP is never tried
-  let tcpCalls = 0;
-  await new PcReachProbe(cfg(), { ping: noPing, tcp: async () => (tcpCalls++, { kind: "open" }) }).probe();
-  assert.equal(tcpCalls, 0);
-});
-
-test("probe: the first positive answer ends the check without waiting for the other", async () => {
-  const slowPing = () => after<PingOutcome>(1_500, { kind: "no_reply" });
-  const t0 = Date.now();
-  const r = await new PcReachProbe(cfg({ port: 1, timeoutMs: 2_000 }), { ping: slowPing, tcp: async () => ({ kind: "refused" }) }).probe();
-  assert.equal(r, "reachable");
-  assert.ok(Date.now() - t0 < 1_000);
+test("probe: no ping is run (only the TCP check is called)", async () => {
+  let calls = 0;
+  await new PcReachProbe(cfg(), { tcp: async () => (calls++, { kind: "open" }) }).probe();
+  assert.equal(calls, 1);
 });
 
 test("probe: timeout — a primitive that never settles is bounded by the guard (no_answer)", async () => {
-  const never = () => new Promise<PingOutcome>(() => undefined);
+  const never = () => new Promise<TcpOutcome>(() => undefined);
   const t0 = Date.now();
-  assert.equal(await new PcReachProbe(cfg({ timeoutMs: 50 }), { ping: never }).probe(), "no_answer");
+  assert.equal(await new PcReachProbe(cfg({ timeoutMs: 50 }), { tcp: never }).probe(), "no_answer");
   const took = Date.now() - t0;
   assert.ok(took >= 50 && took < 1_000, `took ${took} ms`);
 });
@@ -165,41 +135,6 @@ test("tcpProbe: accepted -> open, refused -> refused (local sockets; the silent 
   }
   // The port was just freed: nothing listens there now.
   assert.deepEqual(await tcpProbe("127.0.0.1", port, 1_000), { kind: "refused" });
-});
-
-test("systemPing: exit codes of a stand-in ping on PATH (Linux only)", { skip: process.platform === "win32" }, async () => {
-  const root = mkdtempSync(join(tmpdir(), "pc-probe-"));
-  const fake = (name: string, body: string) => {
-    const dir = join(root, name);
-    mkdirSync(dir);
-    writeFileSync(join(dir, "ping"), `#!/bin/sh\n${body}\n`);
-    chmodSync(join(dir, "ping"), 0o755);
-    return dir;
-  };
-  const oldPath = process.env.PATH;
-  const withPath = async (dir: string, ms = 1_000) => {
-    process.env.PATH = dir;
-    try {
-      return await systemPing(ADDR, ms);
-    } finally {
-      process.env.PATH = oldPath;
-    }
-  };
-  try {
-    // The arguments arrive one by one, the address last, no shell in between.
-    const args = join(root, "args");
-    assert.deepEqual(await withPath(fake("ok", `printf '%s\\n' "$@" > '${args}'; exit 0`)), { kind: "reply" });
-    assert.deepEqual(readFileSync(args, "utf8").trim().split("\n"), ["-q", "-c", "1", "-W", "1", ADDR]);
-    assert.deepEqual(await withPath(fake("none", "exit 1")), { kind: "no_reply" });
-    assert.deepEqual(await withPath(fake("perm", "echo 'ping: cap_set_proc: Operation not permitted' >&2; exit 2")), {
-      kind: "error",
-      reason: "exit 2: ping: cap_set_proc: Operation not permitted",
-    });
-    assert.deepEqual(await withPath(fake("slow", "exec /bin/sleep 5"), 200), { kind: "no_reply" });
-    assert.deepEqual(await withPath(join(root, "missing")), { kind: "error", reason: "ENOENT" });
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
 });
 
 // ---------------------------------------------------------------- the tool with the check
