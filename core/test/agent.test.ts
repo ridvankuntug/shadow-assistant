@@ -319,6 +319,13 @@ test("prompts: system.md names the <dizi_film> block and asks only among the ope
   assert.match(system, /açık dizi\/film hizmeti yok/);
 });
 
+test("prompts: system.md reports an action as done only on this turn's tool result; a repeat calls the tool again (T78.6)", () => {
+  const system = readFileSync(join(import.meta.dirname, "..", "prompts", "system.md"), "utf8");
+  assert.match(system, /yalnızca o işin aracını bu turda çağırdıysan ve araç başarılı döndüyse söyle/);
+  assert.match(system, /Önceki turlardaki araç sonuçları bu turun sonucu değildir/);
+  assert.match(system, /"tekrar"[^\n]*aracı yeniden çağır; çağırmadan "açtım", "başlattım" ya da "yaptım" deme/);
+});
+
 test("prompts: tier1.md is conditional on the marker; system.md hides control lines", () => {
   const dir = join(import.meta.dirname, "..", "prompts");
   const tier1 = readFileSync(join(dir, "tier1.md"), "utf8");
