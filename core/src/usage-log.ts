@@ -67,6 +67,7 @@ export class UsageLog {
           services: record.services,
           tools: record.tools,
           outcome: record.outcome,
+          webSearchRequests: optCount(record.webSearchRequests),
         })}\n`;
         await this.ensureDir();
         const file = join(this.dataDir, "usage", `${dayStamp(at)}.jsonl`);

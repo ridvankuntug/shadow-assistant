@@ -137,3 +137,16 @@ test("non-finite numbers are sanitized", async () => {
   assert.equal(line?.durationMs, 0);
   assert.ok(!("costUsd" in (line ?? {})));
 });
+
+test("T43.3: webSearchRequests is written for a web search sub-query and absent otherwise", async () => {
+  const dir = join(base, "web");
+  const now = new Date(2026, 0, 2, 10, 0, 0);
+  const log = new UsageLog(dir, () => now);
+  await log.append(rec({ services: ["shadow-web"], tools: ["web_search"], outcome: "done", webSearchRequests: 2 }));
+  await log.append(rec({ webSearchRequests: Number.NaN }));
+  await log.append(rec());
+  const [web, nan, plain] = readLines(join(dir, "usage", "2026-01-02.jsonl"));
+  assert.equal(web?.webSearchRequests, 2);
+  assert.equal(nan?.webSearchRequests, 0, "a non-finite count is sanitized");
+  assert.equal("webSearchRequests" in (plain ?? {}), false);
+});

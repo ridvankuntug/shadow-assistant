@@ -49,6 +49,8 @@ export interface LocalCallContext {
   /** Who made the call (the Core gate's `origin`; empty when the gate has none). */
   origin: ToolCallOrigin;
   toolUseID: string;
+  /** The Core turn id the call is bound to (`BoundGate.turnId`), when known (a per-turn limit, T43.3). */
+  turnId?: string;
   /**
    * The call's cancel signal (set by the gateway; absent when a handler is called directly). The
    * handler's also aborts when the availability hook interrupts the call (the PC left the channel,
@@ -155,7 +157,7 @@ export interface ToolClassifier {
 export interface BoundGate {
   gate: PermissionCallback;
   isCurrent(): boolean;
-  /** The Core turn id of that turn, if known (only for turn dev-notes). */
+  /** The Core turn id of that turn, if known (turn dev-notes; local tools get it as `LocalCallContext.turnId`). */
   turnId?: string;
   /** That turn's command, if known (only copied into turn dev-notes, T69; never logged). */
   turnCommand?: TurnCommand;
@@ -688,6 +690,7 @@ export class McpGateway {
     const lctx: LocalCallContext = {
       origin: bound.origin ?? {},
       toolUseID,
+      ...(bound.turnId !== undefined ? { turnId: bound.turnId } : {}),
       signal,
       isCurrent: () => bound.isCurrent(),
       ...(deadline !== undefined || bound.timeLeftMs

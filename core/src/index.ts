@@ -42,7 +42,7 @@ import { McpGateway, serviceSecrets, type GatewaySource } from "./mcp-gateway.js
 import { formatQuietHours, NOTIFICATIONS_DIR, NotificationStore } from "./notifications.js";
 import { SuppressionStore } from "./notification-suppressions.js";
 import { HaUrgencyStore, haUrgencyFeedback } from "./ha-urgency.js";
-import { buildOneShotOptions } from "./one-shot.js";
+import { buildOneShotOptions, buildWebSearchOptions } from "./one-shot.js";
 import { PermissionPolicy } from "./permissions.js";
 import { PC_DIR, PcPermissionStore, pcPermissionView } from "./pc/permissions.js";
 import { PcStateTracker } from "./pc-state.js";
@@ -56,6 +56,7 @@ import { loadPcProbeConfig, PcReachProbe } from "./pc/reach-probe.js";
 import { trackPcLastSeen } from "./pc/status-tool.js";
 import { wakeService, wakeToolAvailability } from "./pc/wake-tool.js";
 import { weatherService } from "./weather-tool.js";
+import { webSearchRunner, webSearchService, webSearchSettings, webSearchSystemPrompt } from "./web-search.js";
 import { loadWakeConfig, WakeClient } from "./wake.js";
 import { checkRouterServices } from "./router-config.js";
 import { rehearsalFeatures, startNotificationProducers } from "./rehearsal.js";
@@ -235,7 +236,12 @@ export async function main(): Promise<void> {
       })
     : undefined;
 
-  const systemPrompt = readFileSync(cfg.systemPromptFile, "utf8");
+  // Web search (T43.3, docs/16 D8): on unless CORE_WEB_SEARCH turns it off. Off, the system prompt keeps
+  // its "no internet" line, so it never promises a tool the session does not have.
+  const webSearch = webSearchSettings(env);
+  const webPrompt = webSearchSystemPrompt(readFileSync(cfg.systemPromptFile, "utf8"), webSearch.on);
+  if (webPrompt.missing) logger.warn("[shadow-core] system prompt: the web search line was not found; the prompt is used unchanged");
+  const systemPrompt = webPrompt.prompt;
   const escalationPrompt = readFileSync(join(cfg.systemPromptFile, "..", "tier1.md"), "utf8");
   const log = new ConversationLog(layout.stateDir, undefined, (m) => logger.warn(m), layout.extraConversationDirs);
   await log.ensureDir();
@@ -335,6 +341,17 @@ export async function main(): Promise<void> {
     authGate: haAuthGate,
     log: (level, m) => (level === "warn" ? logger.warn(m) : logger.info(m)),
   });
+  const agentCwd = join(layout.stateDir, "agent");
+  const agentEnv = subprocessEnv(process.env);
+  const usageLog = new UsageLog(layout.stateDir, undefined, (m) => logger.warn(m));
+  // The `web_search` tool: a quarantined one-shot sub-query with only WebSearch, the tier-1 (fast) model,
+  // the agent's environment (the machine's Claude login, or ANTHROPIC_API_KEY if set). Level code-fixed `read`.
+  const webToolService = webSearchService({
+    settings: webSearch,
+    run: webSearchRunner({ queryFn: query, buildOptions: buildWebSearchOptions(agentCwd, agentEnv), model: cfg.models[1] }),
+    usage: usageLog,
+    log: (level, m) => (level === "warn" ? logger.warn(m) : logger.info(m)),
+  });
   const policy = new PermissionPolicy(
     [
       ...cfg.services.services,
@@ -342,6 +359,7 @@ export async function main(): Promise<void> {
       ...(pcToolService ? [pcToolService.def] : []),
       ...(wakeToolService ? [wakeToolService.def] : []),
       ...(weatherToolService ? [weatherToolService.def] : []),
+      ...(webToolService ? [webToolService.def] : []),
     ],
     { readOnly: cfg.readOnly },
   );
@@ -376,6 +394,7 @@ export async function main(): Promise<void> {
       ...(pcToolService ? [pcToolService.source] : []),
       ...(wakeToolService ? [wakeToolService.source] : []),
       ...(weatherToolService ? [weatherToolService.source] : []),
+      ...(webToolService ? [webToolService.source] : []),
     ],
     classifier: policy,
     devNotes: {
@@ -385,8 +404,6 @@ export async function main(): Promise<void> {
     log: (level, m) => (level === "warn" ? logger.warn(m) : logger.info(m)),
   });
   const gatewayTimeoutMs = gatewayCallTimeoutMs(cfg);
-  const agentCwd = join(layout.stateDir, "agent");
-  const agentEnv = subprocessEnv(process.env);
   const agent = new SdkAgentRunner({
     systemPrompt,
     escalationPrompt,
@@ -471,7 +488,6 @@ export async function main(): Promise<void> {
       );
     }
   }
-  const usageLog = new UsageLog(layout.stateDir, undefined, (m) => logger.warn(m));
 
   // Background extraction and compaction (docs/06), through the provider interface only.
   const background = new AbortController();
@@ -518,12 +534,13 @@ export async function main(): Promise<void> {
   if (cfg.router) {
     gateWords = { domainWords: cfg.router.learning.keywords, denyNameWords: cfg.router.learning.denyNameWords };
     // `shadow-pc` and `shadow-wake` are built in (not in services.yaml): their rules (T36, T36.1) are live only with /agent configured;
-    // `shadow-weather` (T43.2) only with HA_WEATHER_ENTITY.
+    // `shadow-weather` (T43.2) only with HA_WEATHER_ENTITY; `shadow-web` (T43.3) unless CORE_WEB_SEARCH=off.
     const enabled = [
       ...cfg.services.services.filter((s) => s.enabled).map((s) => s.name),
       ...(pcToolService ? [pcToolService.def.name] : []),
       ...(wakeToolService ? [wakeToolService.def.name] : []),
       ...(weatherToolService ? [weatherToolService.def.name] : []),
+      ...(webToolService ? [webToolService.def.name] : []),
     ];
     for (const w of checkRouterServices(cfg.router, enabled)) logger.warn(`[shadow-core] router.yaml: ${w}`);
     let learned: TieredRouterOptions["learned"];

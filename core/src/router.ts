@@ -100,6 +100,11 @@ export interface UsageRecord {
   tools?: string[];
   /** done | escalated | fallback | error | denied (tier 0: permission/confirmation refused) | cancelled */
   outcome?: UsageOutcome;
+  /**
+   * Server-side web searches of this call (the API's `server_tool_use.web_search_requests`; T43.3,
+   * docs/16 D8). Only the quarantined `web_search` sub-query sets it; absent elsewhere.
+   */
+  webSearchRequests?: number;
 }
 
 export type UsageOutcome = "done" | "escalated" | "fallback" | "error" | "denied" | "cancelled";

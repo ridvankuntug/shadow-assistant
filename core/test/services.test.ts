@@ -199,3 +199,16 @@ test("T43.2: services.yaml cannot declare the built-in shadow-weather service", 
     (err: unknown) => err instanceof ServicesConfigError && err.problems.some((p) => p.includes("kind must be one of")),
   );
 });
+
+test("T43.3: services.yaml cannot declare the built-in shadow-web service or the web kind", () => {
+  assert.throws(
+    () => parseServices(["services:", "  - name: shadow-web", "    kind: mcp", "    url: http://localhost:1/sse", "    permission: write"].join("\n"), {}),
+    (err: unknown) =>
+      err instanceof ServicesConfigError &&
+      err.problems.some((p) => p === "service 'shadow-web': the name is reserved for the Core's built-in web search tool"),
+  );
+  assert.throws(
+    () => parseServices(["services:", "  - name: my-web", "    kind: web"].join("\n"), {}),
+    (err: unknown) => err instanceof ServicesConfigError && err.problems.some((p) => p.includes("kind must be one of")),
+  );
+});

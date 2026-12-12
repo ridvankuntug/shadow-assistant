@@ -18,18 +18,22 @@ export type ToolRuleLevel = PermissionLevel | "deny";
 export const TOOL_RULE_LEVELS: readonly ToolRuleLevel[] = [...PERMISSION_LEVELS, "deny"];
 
 /**
- * `device`, `pc` and `weather` are Core-internal (the built-in `shadow-device` service, device-state.ts,
- * `shadow-pc`, pc/tools.ts, `shadow-wake`, pc/wake-tool.ts, and `shadow-weather`, weather-tool.ts);
- * services.yaml cannot declare any of these kinds.
+ * `device`, `pc`, `weather` and `web` are Core-internal (the built-in `shadow-device` service, device-state.ts,
+ * `shadow-pc`, pc/tools.ts, `shadow-wake`, pc/wake-tool.ts, `shadow-weather`, weather-tool.ts, and
+ * `shadow-web`, web-search.ts); services.yaml cannot declare any of these kinds.
  */
-export type ServiceKind = "mcp" | "http" | "vault" | "memory" | "device" | "pc" | "weather";
+export type ServiceKind = "mcp" | "http" | "vault" | "memory" | "device" | "pc" | "weather" | "web";
 
 /**
  * Names services.yaml may not use: the PC tools' levels are fixed in code (docs/11 D2; the wake
- * tool's too, T65.1; the weather tool's too, T43.2, docs/16 D4), so a file entry must not be able
- * to change them. Unlike `shadow-device`, this is a start error.
+ * tool's too, T65.1; the weather tool's too, T43.2, docs/16 D4; the web search tool's too, T43.3,
+ * docs/16 D8), so a file entry must not be able to change them. Unlike `shadow-device`, this is a
+ * start error.
  */
-export const RESERVED_SERVICE_NAMES: readonly string[] = ["shadow-pc", "shadow-wake", "shadow-weather"];
+export const RESERVED_SERVICE_NAMES: readonly string[] = ["shadow-pc", "shadow-wake", "shadow-weather", "shadow-web"];
+
+/** What a reserved name belongs to, for the start error. */
+const RESERVED_FOR: Readonly<Record<string, string>> = { "shadow-weather": "weather tool", "shadow-web": "web search tool" };
 export type McpTransport = "sse" | "http";
 
 export interface ToolRule {
@@ -157,7 +161,7 @@ export function parseServices(text: string, env: NodeJS.ProcessEnv = process.env
     }
     const at = `service '${name}'`;
     if (RESERVED_SERVICE_NAMES.includes(name)) {
-      problems.push(`${at}: the name is reserved for the Core's built-in ${name === "shadow-weather" ? "weather tool" : "PC tools"}`);
+      problems.push(`${at}: the name is reserved for the Core's built-in ${RESERVED_FOR[name] ?? "PC tools"}`);
       return;
     }
     if (seen.has(name)) problems.push(`${at}: duplicate name`);
