@@ -54,7 +54,7 @@ import type { PermissionCallback } from "./model-provider.js";
 import { PcActionLog } from "./pc/action-log.js";
 import { loadPcProbeConfig, PcReachProbe } from "./pc/reach-probe.js";
 import { trackPcLastSeen } from "./pc/status-tool.js";
-import { wakeService, wakeToolAvailability } from "./pc/wake-tool.js";
+import { wakeService, wakeToolAvailability, type WakeNotice } from "./pc/wake-tool.js";
 import { weatherService } from "./weather-tool.js";
 import { webSearchRunner, webSearchService, webSearchSettings, webSearchSystemPrompt } from "./web-search.js";
 import { loadWakeConfig, WakeClient } from "./wake.js";
@@ -316,12 +316,17 @@ export async function main(): Promise<void> {
   const pcProbeConfig = loadPcProbeConfig(env);
   for (const w of pcProbeConfig.warnings) logger.warn(`[shadow-core] ${w}`);
   const pcProbe = pcProbeConfig.config ? new PcReachProbe(pcProbeConfig.config, { log: (m) => logger.warn(m) }) : undefined;
+  let wakeNotify: ((notice: WakeNotice) => Promise<unknown>) | undefined = undefined;
   const wakeToolService = agentConfig.config
     ? wakeService({
         wake: wakeClient,
         state: () => pcState.state,
         // T68.3: after a sent wake the tool waits (~2 min at most) for the agent channel and says whether the PC came up.
         subscribe: (listener) => pcState.subscribe(listener),
+        // T78.1: a wait cut off (the phone's socket closed, a cancel) tells its outcome through the inbox instead.
+        // The center is built further down (before any session opens); until then a notice is dropped.
+        notify: async (notice) => wakeNotify?.(notice),
+        log: (m) => logger.warn(m),
         status: {
           snapshot: () => pcState.snapshot(),
           agent: () => pcChannel.current?.agent() ?? null,
@@ -611,6 +616,7 @@ export async function main(): Promise<void> {
     ...(devWrites ? { onRaised: devNotifyForwarder(devWrites) } : {}),
   });
   await notificationCenter.refresh(); // the first unread count, for /health `inbox`
+  wakeNotify = (notice) => notificationCenter.raise(notice); // T78.1 (wake tool above)
   // Confirmed device names (docs/14 Decision 6, T4.4b): "Evet, hep bu" entries used by tier 0 and the
   // write gate, listed and deleted in the "Cihaz adları" panel. Independent of memory. A corrupt file is
   // quarantined (the Core starts with no confirmed names); the log carries ids and counts only.

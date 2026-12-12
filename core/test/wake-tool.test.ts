@@ -13,6 +13,7 @@ import {
   WAKE_SERVICE,
   WAKE_TOOL,
   WAKE_CONNECT_WAIT_MS,
+  WAKE_NOTIFICATION,
   WAKE_TOOL_TEXT,
   WAKE_TURN_CHECK_MS,
   WAKE_USER_TEXT,
@@ -22,6 +23,7 @@ import {
   wakeToolAvailability,
   wakeToolDescription,
   wakeToolText,
+  type WakeNotice,
   type WakeRequester,
 } from "../src/pc/wake-tool.js";
 import { PermissionPolicy } from "../src/permissions.js";
@@ -225,7 +227,9 @@ test("T36.1: every result carries the user text tier 0 says (the wake message, w
 });
 
 // T68.3 (second half): after a `sent` the handler waits for the agent channel. Short limits only.
-function waitSetup(o: { waitMs?: number; connectAfterWake?: boolean; answer?: WakeResult } = {}) {
+function waitSetup(
+  o: { waitMs?: number; connectAfterWake?: boolean; answer?: WakeResult; notify?: (n: WakeNotice) => Promise<unknown>; log?: (m: string) => void } = {},
+) {
   const tracker = new PcStateTracker();
   let listeners = 0;
   const wake: WakeRequester & { calls: string[] } = {
@@ -245,6 +249,8 @@ function waitSetup(o: { waitMs?: number; connectAfterWake?: boolean; answer?: Wa
       return () => (listeners--, off());
     },
     ...(o.waitMs !== undefined ? { connectWaitMs: o.waitMs } : {}),
+    ...(o.notify ? { notify: o.notify } : {}),
+    ...(o.log ? { log: o.log } : {}),
   });
   const tool = svc.source.kind === "local" ? svc.source.tools.find((t) => t.name === WAKE_TOOL) : undefined;
   assert.ok(tool);
@@ -376,4 +382,100 @@ test("T68.3: the agent connecting after the turn ended does not answer 'açıld�
   setTimeout(() => ((current = false), s.tracker.report(NO_SESSION)), 5);
   assert.deepEqual(await p, wakeToolText(sent));
   assert.equal(s.listeners(), 0);
+});
+
+// T78.1: a wait cut off (the phone's socket closed -> session closed -> turn cancelled) tells its outcome via the inbox.
+function noticeSink() {
+  const got: WakeNotice[] = [];
+  let wake: (() => void) | undefined;
+  const next = () => new Promise<void>((resolve) => (wake = resolve));
+  let pending = next();
+  return {
+    got,
+    notify: async (n: WakeNotice) => {
+      got.push(n);
+      wake?.();
+      return { ok: true };
+    },
+    nextNotice: async () => {
+      await pending;
+      pending = next();
+    },
+  };
+}
+
+test("T78.1: a cancelled wait answers at once, goes on detached and raises 'açıldı' when the agent connects", async () => {
+  const sink = noticeSink();
+  const s = waitSetup({ waitMs: 60_000, notify: sink.notify });
+  const ac = new AbortController();
+  const p = s.tool.handler({}, { origin: {}, toolUseID: "t", signal: ac.signal });
+  setTimeout(() => ac.abort(), 5);
+  assert.deepEqual(await p, wakeToolText(sent), "the call itself still ends at once");
+  assert.equal(sink.got.length, 0);
+  assert.equal(s.listeners(), 1, "the detached wait listens on");
+  s.tracker.report(NO_SESSION);
+  await sink.nextNotice();
+  assert.deepEqual(sink.got, [{ ...WAKE_NOTIFICATION, body: WAKE_USER_TEXT.connected, renotify: true }]);
+  assert.equal(s.listeners(), 0);
+  assert.equal(s.wake.calls.length, 1, "no second wake");
+});
+
+test("T78.1: an ended turn's wait raises 'henüz bağlanmadı' when the rest of the limit passes without the agent", async () => {
+  const sink = noticeSink();
+  const s = waitSetup({ waitMs: 80, notify: sink.notify });
+  let current = true;
+  const started = Date.now();
+  const p = s.tool.handler({}, { origin: {}, toolUseID: "t", isCurrent: () => current });
+  setTimeout(() => ((current = false), s.tracker.enterDev()), 5);
+  assert.deepEqual(await p, wakeToolText(sent));
+  await sink.nextNotice();
+  assert.ok(Date.now() - started < 5_000, "only the rest of the limit, counted from the send");
+  assert.deepEqual(sink.got, [{ ...WAKE_NOTIFICATION, body: WAKE_USER_TEXT.notYet(240), renotify: true }]);
+  assert.equal(s.listeners(), 0);
+});
+
+test("T78.1: already cancelled when the wake returns: the detached wait still reports", async () => {
+  const sink = noticeSink();
+  const s = waitSetup({ waitMs: 60_000, notify: sink.notify, connectAfterWake: true });
+  const done = new AbortController();
+  done.abort();
+  assert.deepEqual(await s.tool.handler({}, { origin: {}, toolUseID: "t", signal: done.signal }), wakeToolText(sent));
+  await sink.nextNotice();
+  assert.equal(sink.got[0]?.body, WAKE_USER_TEXT.connected);
+});
+
+test("T78.1: no notice when the call itself told the outcome, or did not wait at all", async () => {
+  const sink = noticeSink();
+  // Connected during the call: the call answers 'açıldı'.
+  const a = waitSetup({ waitMs: 60_000, connectAfterWake: true, notify: sink.notify });
+  assert.deepEqual((await a.tool.handler({}, { origin: {}, toolUseID: "t" })).user?.text, WAKE_USER_TEXT.connected);
+  // Timed out during the call: the call answers 'henüz bağlanmadı'.
+  const b = waitSetup({ waitMs: 20, notify: sink.notify });
+  assert.deepEqual((await b.tool.handler({}, { origin: {}, toolUseID: "t" })).user?.text, WAKE_USER_TEXT.notYet(240));
+  // No time for a wait (the model answers 'gönderildi'), and results other than sent.
+  const c = waitSetup({ waitMs: 60_000, notify: sink.notify });
+  await c.gw.call(WAKE_SERVICE, WAKE_TOOL, {}, c.gate, { ...ctx(), timeoutMs: WAKE_WAIT_MARGIN_MS });
+  const d = waitSetup({ waitMs: 60_000, notify: sink.notify, answer: { result: "unreachable" } });
+  await d.tool.handler({}, { origin: {}, toolUseID: "t", signal: AbortSignal.abort() });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(sink.got.length, 0);
+  assert.equal(a.listeners() + b.listeners() + c.listeners() + d.listeners(), 0);
+});
+
+test("T78.1: a failing notice is logged without the user's text and never throws", async () => {
+  const logs: string[] = [];
+  let logged: (() => void) | undefined;
+  const seen = new Promise<void>((r) => (logged = r));
+  const s = waitSetup({
+    waitMs: 20,
+    notify: async () => {
+      throw new Error("store down");
+    },
+    log: (m) => (logs.push(m), logged?.()),
+  });
+  const ac = new AbortController();
+  ac.abort();
+  assert.deepEqual(await s.tool.handler({}, { origin: {}, toolUseID: "t", signal: ac.signal }), wakeToolText(sent));
+  await seen;
+  assert.deepEqual(logs, ["[shadow-core] wake (tool): outcome notice failed: Error"]);
 });

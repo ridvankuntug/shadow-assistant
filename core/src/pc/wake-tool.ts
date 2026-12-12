@@ -49,6 +49,16 @@
  * boots into development mode connects to the development Core, not this
  * one, so it ends as "henüz bağlanmadı".
  *
+ * A wait stopped that way leaves the user without an outcome: the phone's
+ * socket closing mid-wait closes its session, which cancels the turn, and the
+ * SDK records the cut call as "rejected" (T78.1, seen live). With `notify` the
+ * wait then goes on detached from the call, until the same ~2 min from the
+ * `sent` are over, and its outcome ("açıldı" / "henüz bağlanmadı") is raised
+ * once to the home inbox (`WAKE_NOTIFICATION`, keyed: a later wake replaces
+ * it), which the reconnected app shows. The call itself still answers at once
+ * (a closing session waits for its turn). Nothing else runs: no retry, no
+ * second wake, no gate; only the read of the PC state.
+ *
  * Every handler answer also carries a Turkish user text (`LocalToolResult.user`,
  * kept off the model's result by the gateway) for the tier-0 rule `pc-wake`
  * ("bilgisayarı aç", T36.1, pc/direct.ts).
@@ -69,6 +79,18 @@ export const WAKE_CONNECT_WAIT_MS = 120_000;
 export const WAKE_WAIT_MARGIN_MS = 15_000;
 /** How often the wait checks that its turn is still the running one (an ended turn does not always abort the call). */
 export const WAKE_TURN_CHECK_MS = 1_000;
+
+/** The inbox item a wait cut off by a cancel ends in (T78.1, header): one keyed item, raised again as unread. */
+export const WAKE_NOTIFICATION = { source: "pc-wake", key: "wake", title: "Bilgisayarı uyandırma" } as const;
+
+/** What a detached wait raises (`NotificationCenter.raise`'s input, the part it uses). */
+export interface WakeNotice {
+  source: string;
+  key: string;
+  title: string;
+  body: string;
+  renotify: true;
+}
 
 /** What the tool needs of the wake client (`WakeClient.wake`). */
 export interface WakeRequester {
@@ -138,6 +160,15 @@ export interface WakeToolOptions {
   subscribe?: PcStateTracker["subscribe"];
   /** The wait's limit (ms); default `WAKE_CONNECT_WAIT_MS`. For tests. */
   connectWaitMs?: number;
+  /**
+   * With it a wait stopped by a cancel or an ended turn goes on detached and raises its outcome
+   * to the inbox (T78.1, header). Its errors are swallowed (logged by `log`).
+   */
+  notify?: (notice: WakeNotice) => Promise<unknown>;
+  /** Warnings of the detached wait (no texts of the user, no addresses). */
+  log?: (message: string) => void;
+  /** Clock for the detached wait's remaining time; default `Date.now`. For tests. */
+  now?: () => number;
 }
 
 /**
@@ -164,6 +195,8 @@ function waitConnected(
     };
     const onAbort = () => end("stopped");
     const timer = setTimeout(() => end(ctx?.isCurrent?.() === false ? "stopped" : "timeout"), limitMs);
+    // A detached wait (no call, T78.1) never holds the process open at shutdown.
+    if (!ctx) timer.unref?.();
     const check = ctx?.isCurrent ? setInterval(() => ctx.isCurrent?.() === false && end("stopped"), WAKE_TURN_CHECK_MS) : undefined;
     signal?.addEventListener("abort", onAbort, { once: true });
     const unsubscribe = o.subscribe((snap) => {
@@ -179,6 +212,27 @@ function wakeWaitText(r: WakeResult, outcome: "connected" | "timeout"): LocalToo
   const user = outcome === "connected" ? WAKE_USER_TEXT.connected : WAKE_USER_TEXT.notYet(r.waitS ?? WAKE_BOOT_WAIT_S);
   const model = outcome === "connected" ? "Uyandırma isteği gönderildi ve bilgisayar açıldı (Shadow ajanı bağlandı)." : user;
   return { text: `${model} ${WAKE_TOOL_TEXT.tail}`, isError: false, user: { text: user, status: "done" } };
+}
+
+/**
+ * The detached rest of a stopped wait (T78.1, header): waits up to `restMs` more (no call, no turn
+ * to stop it) and raises the outcome once. Never throws.
+ */
+async function notifyLater(
+  o: WakeToolOptions,
+  subscribe: NonNullable<WakeToolOptions["subscribe"]>,
+  r: WakeResult,
+  restMs: number,
+  notify: NonNullable<WakeToolOptions["notify"]>,
+): Promise<void> {
+  try {
+    const outcome = await waitConnected({ subscribe, state: o.state }, restMs, undefined);
+    if (outcome === "stopped") return; // not reachable without a call context; kept for the type
+    const body = wakeWaitText(r, outcome).user?.text ?? "";
+    await notify({ ...WAKE_NOTIFICATION, body, renotify: true });
+  } catch (err) {
+    o.log?.(`[shadow-core] wake (tool): outcome notice failed: ${(err as Error)?.name ?? "error"}`);
+  }
 }
 
 /**
@@ -205,11 +259,17 @@ export function wakeTool(o: WakeToolOptions): LocalTool {
       const r = await o.wake.wake("tool");
       if (r.result !== "sent" || !o.subscribe) return wakeToolText(r);
       // T68.3: wait for the agent channel, ended before the call's time limits (SDK call, model turn; header).
+      const now = o.now ?? Date.now;
+      const sentAt = now();
+      const full = o.connectWaitMs ?? WAKE_CONNECT_WAIT_MS;
       const left = ctx?.timeLeftMs ? ctx.timeLeftMs() - WAKE_WAIT_MARGIN_MS : Infinity;
-      const limit = Math.min(o.connectWaitMs ?? WAKE_CONNECT_WAIT_MS, left);
+      const limit = Math.min(full, left);
       if (limit <= 0) return wakeToolText(r);
       const outcome = await waitConnected({ subscribe: o.subscribe, state: o.state }, limit, ctx);
-      return outcome === "stopped" ? wakeToolText(r) : wakeWaitText(r, outcome);
+      if (outcome !== "stopped") return wakeWaitText(r, outcome);
+      // T78.1: nobody reads this answer any more (cancelled / turn over); tell the outcome through the inbox.
+      if (o.notify) void notifyLater(o, o.subscribe, r, Math.max(0, full - (now() - sentAt)), o.notify);
+      return wakeToolText(r);
     },
   };
 }
