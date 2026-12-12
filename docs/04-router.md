@@ -119,7 +119,7 @@ the name back as the user said it ("yatak odası").
 | `device-on` / `device-off` | "<ad>'ı aç", "<ad>u kapat", "<ad>i çalıştır", "<ad> durdur" | `intent__HassTurnOn` / `Off` |
 | `weather-now` | "hava nasıl", "hava durumu", "dışarısı nasıl", "dışarısı / dışarıda / hava kaç derece" | `shadow-weather` `weather` (`when: now`) |
 | `weather-today` / `weather-tomorrow` | "bugün / yarın hava nasıl (olacak)", "bugünkü / yarınki hava durumu" | `shadow-weather` `weather` (`when: today` / `tomorrow`) |
-| `weather-rain-today` / `weather-rain-tomorrow` | "bugün / yarın yağmur var mı · yağacak mı · yağar mı", "yağmur yağacak mı" (= bugün) | `shadow-weather` `weather` (`rain: true`) |
+| `weather-rain-today` / `weather-rain-tomorrow` | "bugün / yarın yağmur var mı · yağacak mı · yağar mı", "bugün / yarın yağış var mı · olacak mı", "yağmur yağacak mı" / "yağmur var mı" / "yağış var mı · olacak mı" (= bugün) | `shadow-weather` `weather` (`rain: true`) |
 | `temperature-home` | "evde sıcaklık kaç", "ev sıcaklığı nedir", "sıcaklık ne kadar" | `homeassistant__GetLiveContext` |
 | `temperature-place` | "<ad> sıcaklığı kaç", "<ad>da sıcaklık kaç", "<ad> kaç derece" | `homeassistant__GetLiveContext` |
 | `humidity-home` / `humidity-place` | "nem ne kadar", "evde nem kaç", "<ad> nemi kaç" | `homeassistant__GetLiveContext` |

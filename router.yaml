@@ -318,6 +318,9 @@ rules:
     patterns:
       - "bugün yağmur {var mı|yağacak mı|yağar mı}"
       - "yağmur yağacak mı"
+      - "yağmur var mı"
+      - "bugün yağış {var mı|olacak mı}"
+      - "yağış {var mı|olacak mı}"
     service: shadow-weather
     tool: weather
     when: today
@@ -327,6 +330,7 @@ rules:
     tier: 0
     patterns:
       - "yarın yağmur {var mı|yağacak mı|yağar mı}"
+      - "yarın yağış {var mı|olacak mı}"
     service: shadow-weather
     tool: weather
     when: tomorrow

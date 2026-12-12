@@ -717,6 +717,16 @@ describe("weather rules", () => {
     ["yağmur yağacak mı", "weather-rain-today", "today", true],
     ["yarın yağmur var mı", "weather-rain-tomorrow", "tomorrow", true],
     ["Yarın yağmur yağacak mı?", "weather-rain-tomorrow", "tomorrow", true],
+    ["yağmur var mı", "weather-rain-today", "today", true],
+    ["yağış var mı", "weather-rain-today", "today", true],
+    ["yağış olacak mı", "weather-rain-today", "today", true],
+    ["bugün yağış var mı", "weather-rain-today", "today", true],
+    ["Bugün yağış olacak mı?", "weather-rain-today", "today", true],
+    ["yarın yağış var mı", "weather-rain-tomorrow", "tomorrow", true],
+    ["yarın yağış olacak mı", "weather-rain-tomorrow", "tomorrow", true],
+    ["yarin yagis var mi", "weather-rain-tomorrow", "tomorrow", true],
+    ["yarin yagmur yagacak mi", "weather-rain-tomorrow", "tomorrow", true],
+    ["yagis olacak mi", "weather-rain-today", "today", true],
   ];
   for (const [text, rule, when, rain] of cases) {
     test(`'${text}' → ${rule}`, () => {
