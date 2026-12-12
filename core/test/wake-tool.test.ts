@@ -385,6 +385,16 @@ test("T68.3: the agent connecting after the turn ended does not answer 'açıld�
 });
 
 // T78.1: a wait cut off (the phone's socket closed -> session closed -> turn cancelled) tells its outcome via the inbox.
+// The detached wait's timer is unref'd (never holds the Core open): a ref'd keep-alive holds the test's loop while it waits.
+async function keepAlive<T>(p: Promise<T>): Promise<T> {
+  const hold = setInterval(() => {}, 1_000);
+  try {
+    return await p;
+  } finally {
+    clearInterval(hold);
+  }
+}
+
 function noticeSink() {
   const got: WakeNotice[] = [];
   let wake: (() => void) | undefined;
@@ -398,7 +408,7 @@ function noticeSink() {
       return { ok: true };
     },
     nextNotice: async () => {
-      await pending;
+      await keepAlive(pending);
       pending = next();
     },
   };
@@ -476,6 +486,6 @@ test("T78.1: a failing notice is logged without the user's text and never throws
   const ac = new AbortController();
   ac.abort();
   assert.deepEqual(await s.tool.handler({}, { origin: {}, toolUseID: "t", signal: ac.signal }), wakeToolText(sent));
-  await seen;
+  await keepAlive(seen);
   assert.deepEqual(logs, ["[shadow-core] wake (tool): outcome notice failed: Error"]);
 });
