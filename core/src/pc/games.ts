@@ -5,7 +5,7 @@
  *
  * | Tool           | Level | Row (docs/11 D3)                                  | Opens a window (D8) |
  * |----------------|-------|---------------------------------------------------|---------------------|
- * | `pc_play_game` | write | `play_game · steam:<appid>` / `battlenet:<code>`  | yes; never while locked |
+ * | `pc_play_game` | write | `play_game · steam:<appid>` / `battlenet:<code>`  | yes; tried while locked (D8) |
  *
  * **Inventory** (`PcGameInventory`): the tray answers `pc_request` `op:"games"` (docs/11 D1) with
  * `data: {games: [{launcher, id, name}]}`: the **installed** games it found on the PC at that moment
@@ -330,7 +330,6 @@ export function gameToolSpecs(source: GameInventorySource): PcToolSpec[] {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       shape: { game: GAME_ARG },
       opensWindow: true,
-      refuseWhileLocked: true,
       codes: { not_found: "Oyun bilgisayarda artık bulunamadı; başlatılmadı. Tell the user exactly this; do not use another tool instead." },
       userCodes: { not_found: "Oyun bilgisayarda artık bulunamadı; başlatılmadı." },
       resolve: (args) => resolveGame(String(args.game ?? ""), source),

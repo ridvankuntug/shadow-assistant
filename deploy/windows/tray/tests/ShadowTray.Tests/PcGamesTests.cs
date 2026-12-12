@@ -402,11 +402,29 @@ public sealed class PcGamesTests : IDisposable
     }
 
     [Fact]
-    public async Task Never_started_while_locked_even_with_opening_while_locked_on()
+    public async Task Started_while_locked_like_apps_T33()
     {
         _locked = true;
-        Assert.Equal(new PipePcResponse("r-1", false, "locked"), await Executor(openWhileLocked: true).ExecuteAsync(Play("steam:892970")));
+        Assert.Equal(new PipePcResponse("r-1", true, "done"), await Executor().ExecuteAsync(Play("steam:892970")));
+        Assert.Equal([("steam://rungameid/892970", (string?)null)], _launcher.Launched.ToArray());
+    }
+
+    [Fact]
+    public async Task A_launch_that_failed_while_locked_is_answered_locked()
+    {
+        _locked = true;
+        _launcher.Result = false;
+        Assert.Equal(new PipePcResponse("r-1", false, "locked"), await Executor().ExecuteAsync(Play("steam:892970")));
+        Assert.Single(_launcher.Launched);
+    }
+
+    [Fact]
+    public async Task Refused_while_locked_and_nothing_started_with_the_policy_off()
+    {
+        _locked = true;
+        Assert.Equal(new PipePcResponse("r-1", false, "locked"), await Executor(openWhileLocked: false).ExecuteAsync(Play("steam:892970")));
         Assert.Empty(_launcher.Launched);
+        Assert.Equal(0, _games.Calls);
     }
 
     [Fact]

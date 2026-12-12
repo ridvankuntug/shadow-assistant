@@ -31,7 +31,7 @@ import {
 } from "../src/pc/games.js";
 import { PcPermissionStore, pcPermissionView } from "../src/pc/permissions.js";
 import { PC_SERVICE, pcToolAvailability } from "../src/pc/tool-availability.js";
-import { PC_TOOLS_TEXT, pcTools } from "../src/pc/tools.js";
+import { PC_TOOLS_TEXT, PC_USER_TEXT, pcTools } from "../src/pc/tools.js";
 
 const base = mkdtempSync(join(tmpdir(), "shadow-pc-games-test-"));
 after(() => rmSync(base, { recursive: true, force: true }));
@@ -325,22 +325,39 @@ test("pc_play_game: a game not installed or not found adds no row and runs nothi
   assert.equal(s.records[0]?.decision, "not_found");
 });
 
-test("pc_play_game: never started while the PC is locked, even with opening while locked on (docs/11 D8); fullscreen asks", async () => {
-  const s = await setup({ state: report({ locked: true }), openWhileLocked: true });
-  // The row exists and is on: the lock alone refuses.
+test("pc_play_game: started while the PC is locked like apps (docs/11 D8, T33 2026-12-12; done notes the lock); refused with the switch off; fullscreen asks", async () => {
+  const s = await setup({ state: report({ locked: true }) });
   const rec = await s.store.recordRefusal({ action: "play_game", kind: "steam", id: "892970", label: "Valheim" });
   assert.ok(rec.ok);
   await s.store.setEnabled(MANAGER, rec.rowId, true);
   const r = await s.call("pc_play_game", { game: "Valheim" });
-  assert.equal(textOf(r), PC_TOOLS_TEXT.desktopLocked);
-  assert.deepEqual(s.runs(), []);
-  assert.equal(s.records.at(-1)?.decision, "locked");
+  assert.equal(textOf(r), `Oyunu başlattım. ${PC_USER_TEXT.openedWhileLocked}`);
+  assert.equal(r.isError, false);
+  assert.deepEqual(s.runs(), [{ op: "run", action: "pc_play_game", target: "steam:892970" }]);
+  assert.equal(s.records.at(-1)?.decision, "done");
+
+  // The tray could not start it while locked: its `locked` answer, no lock note.
+  s.channel.run = { ok: false, code: "locked" };
+  const failed = await s.call("pc_play_game", { game: "Valheim" });
+  assert.equal(textOf(failed), PC_TOOLS_TEXT.codes.locked);
+  assert.equal(failed.isError, true);
+  s.channel.run = { ok: true, code: "done" };
+
+  // PC_OPEN_WHILE_LOCKED off: the earlier refusal, nothing sent.
+  const old = await setup({ state: report({ locked: true }), openWhileLocked: false });
+  const rec2 = await old.store.recordRefusal({ action: "play_game", kind: "steam", id: "892970", label: "Valheim" });
+  assert.ok(rec2.ok);
+  await old.store.setEnabled(MANAGER, rec2.rowId, true);
+  assert.equal(textOf(await old.call("pc_play_game", { game: "Valheim" })), PC_TOOLS_TEXT.desktopLocked);
+  assert.deepEqual(old.runs(), []);
+  assert.equal(old.records.at(-1)?.decision, "locked");
 
   s.tracker.report(report({ fullscreen: true }));
   await s.call("pc_play_game", { game: "Valheim" });
   assert.equal(s.asked.at(-1)?.opts.confirm, true, "fullscreen: asked first");
   assert.equal(s.asked.at(-1)?.opts.summary, PC_TOOLS_TEXT.fullscreenAsk("Valheim"));
-  assert.deepEqual(s.runs(), [{ op: "run", action: "pc_play_game", target: "steam:892970" }]);
+  assert.deepEqual(s.runs().at(-1), { op: "run", action: "pc_play_game", target: "steam:892970" });
+  assert.equal(s.runs().length, 3);
 });
 
 test("pc_play_game: the tray's not_found and an old tray's unsupported keep their texts", async () => {

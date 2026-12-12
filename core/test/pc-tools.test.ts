@@ -120,9 +120,8 @@ test("the tools are the actions the PC runs today (T62.1 lock + power, T31 apps,
   for (const s of PC_TOOL_SPECS) {
     assert.match(s.description, /Home Assistant'taki 'Bilgisayar'/, `${s.name} tells the model not to use the HA device`);
     assert.equal(s.action, actions[s.name] ?? s.name.slice(3), "the row action (docs/11 D2)");
-    // docs/11 D8: exactly the window-opening tools have a lock rule (tried while locked, T31.1); games are refused (T33).
+    // docs/11 D8: exactly the window-opening tools have a lock rule (tried while locked, T31.1; games too since T33 2026-12-12).
     assert.equal(s.opensWindow === true, ["pc_open_app", "pc_open_site", "pc_web_search", "pc_youtube", "pc_watch", "pc_play_game"].includes(s.name), s.name);
-    assert.equal(s.refuseWhileLocked === true, s.name === "pc_play_game", s.name);
   }
 });
 

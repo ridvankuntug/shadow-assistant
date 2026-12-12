@@ -216,7 +216,7 @@ must not be able to lower a level). The **row** is the permission-list key
 | `pc_sleep` | – | **confirm** (Q1) | `sleep · system:sleep` | Confirm text "Bilgisayar uyku moduna alınsın mı?" (T34; v0.2: the Core runs on the Pi, so Shadow stays up and the former "Shadow da kapanacak" warning is gone). |
 | `pc_shutdown` | – | **confirm** | `shutdown · system:shutdown` | "Bilgisayar kapatılsın mı? Açık programlar kapanır; kaydedilmemiş işler kaybolabilir." (the service closes the user's apps without asking them, docs/13 §1.7). |
 | `pc_restart` | – | **confirm** | `restart · system:restart` | "Bilgisayar yeniden başlatılsın mı?" + the same unsaved-work sentence. Power and lock come back with the service at boot; desktop actions after sign-in. |
-| `pc_play_game` | `game` (name) | write | `play_game · <launcher>:<id>` | Launcher URI / command per D5. T33: `pc_request.target` `steam:<appid>` / `battlenet:<code>`; never while locked (D8). |
+| `pc_play_game` | `game` (name) | write | `play_game · <launcher>:<id>` | Launcher URI / command per D5. T33: `pc_request.target` `steam:<appid>` / `battlenet:<code>`; tried while locked like apps (D8; 2026-12-12, before: refused). |
 
 Out of v1 (on purpose): typing text into windows, window management, file
 access, clipboard, arbitrary URLs with paths, killing system processes, any
@@ -534,8 +534,10 @@ and Classic are separate targets (separate product codes).
   `steam://rungameid/<appid>`; Battle.net: `Battle.net.exe` with
   `--exec="launch <code>"`, the code taken from the table. Both through
   `ShellLauncher` (explorer's ShellExecute, out of the tray's job; no fallback to
-  starting from the tray). Never while the session is locked (`locked`; the
-  opener re-checks on the UI thread).
+  starting from the tray). Tried while the session is locked too (D8, user
+  decision 2026-12-12, as apps under T31.1); with `PcLockPolicy.OpenWhileLocked`
+  off it is refused (`locked`) and the opener re-checks on the UI thread; a
+  launch that fails while locked is answered `locked`.
 
 #### Sites
 
@@ -742,7 +744,7 @@ rule in Development enables a phrasing, **never a permission row**. Design (T37)
 
 | State | Allowed | Refused (nothing queued for later) |
 |---|---|---|
-| Locked | `pc_volume` (Core Audio does not need the desktop), `pc_lock` (no-op), `pc_sleep` / `pc_shutdown` / `pc_restart` (with confirm), closing apps, reads; **opening apps, sites, searches (T31.1, user decision 2026-12-11): tried anyway** on the signed-in user's desktop, the lock stays; `done` → "‹açtım›. Bilgisayar kilitli; kilidi açınca görürsün." (**verify**, see "Not verified") | Games; `pc_media` (injected keys do not reach the secure desktop; **verify**) → "Bilgisayar kilitli; açınca tekrar söyle." |
+| Locked | `pc_volume` (Core Audio does not need the desktop), `pc_lock` (no-op), `pc_sleep` / `pc_shutdown` / `pc_restart` (with confirm), closing apps, reads; **opening apps, sites, searches (T31.1, user decision 2026-12-11) and games (T33, user decision 2026-12-12): tried anyway** on the signed-in user's desktop, the lock stays; `done` → "‹açtım› / ‹başlattım›. Bilgisayar kilitli; kilidi açınca görürsün." (**verify**, see "Not verified") | `pc_media` (injected keys do not reach the secure desktop; **verify**) → "Bilgisayar kilitli; açınca tekrar söyle." |
 | Fullscreen (D3D full screen or "busy") | volume, media, lock, power, reads | Window-opening actions **ask first** (Q3): "Oyun tam ekranda; açarsam öne gelir. Açayım mı?" through the normal confirmation. |
 | No session (no `pc-svc` connected) | Nothing on the PC: "Bilgisayarda oturum açık değil"; home devices and chat work, **typed only** (no Docker, so no whisper-svc) | Every PC action; no row added |
 | Game mode (whisper-svc stopped) | Everything, by **typing** on the phone or PC | Voice from any client (no speech-to-text; existing behaviour). |
@@ -755,7 +757,11 @@ rule in Development enables a phrasing, **never a permission row**. Design (T37)
   not opened. A `done` answer while the PC is still locked adds "Bilgisayar
   kilitli; kilidi açınca görürsün."; a launch that fails while locked is answered
   `locked` ("Bilgisayar kilitli; komut çalıştırılmadı."). Closing was already
-  allowed while locked and is unchanged. **Switch back** if the live check
+  allowed while locked and is unchanged. **Games too (T33, user decision
+  2026-12-12):** `pc_play_game` follows the same rule (it was refused while
+  locked before; the separate game refusal is gone, so the switches below
+  cover games as well): "Oyunu başlattım. Bilgisayar kilitli; kilidi açınca
+  görürsün.". **Switch back** if the live check
   fails: `PC_OPEN_WHILE_LOCKED = false` in `core/src/pc/tools.ts` restores the
   earlier refusal ("Bilgisayar kilitli; açınca tekrar söyle.", nothing sent);
   `PcLockPolicy.OpenWhileLocked = false` in the tray restores the tray's own
@@ -856,7 +862,7 @@ user decides.
 | Q7 | One row for all volume changes and one for all media keys? | Yes (as in your example "ses düzeyini değiştir"). |
 | Q8 | May every authenticated device *run* allowed actions, or only a list? | Every authenticated device (there are two); only switching is limited. |
 | Q9 | Prime → HBO fallback: how is "not on Prime" decided? | v1: the service you name, or Shadow asks; remembered per title if you say so. Automatic check only with T19. |
-| Q10 | Locked PC and "X'i aç": refuse, or open after unlock? | Refuse with "kilitli; açınca tekrar söyle"; nothing queued. **Changed by T31.1 (2026-12-11):** tried while locked (D8), nothing queued; the refusal comes back if the live check fails. |
+| Q10 | Locked PC and "X'i aç": refuse, or open after unlock? | Refuse with "kilitli; açınca tekrar söyle"; nothing queued. **Changed by T31.1 (2026-12-11):** tried while locked (D8), nothing queued; the refusal comes back if the live check fails. **Games too since 2026-12-12 (T33).** |
 | Q11 | "YouTube'da X aç": results page in v1, direct play only with T19? | Yes. |
 | Q12 | Search engine for "web'de ara"? | Google. |
 | Q13 | Site rows per exact host (`music.youtube.com` ≠ `youtube.com`) or per registrable domain? | Exact host. |
@@ -882,9 +888,10 @@ user decides.
 - Media keys via `SendInput` while locked and while a fullscreen game has focus;
   Core Audio volume while locked (T17.4).
 - **D8 verification (T31.1, with the user):** while the PC is locked, does a
-  `ShellExecute` app (Win32), a Store app (`shell:AppsFolder`) and a site /
-  search page really open on the user's desktop (seen after unlocking), with
-  nothing on the lock screen? If not: switch `PC_OPEN_WHILE_LOCKED` (Core) and
+  `ShellExecute` app (Win32), a Store app (`shell:AppsFolder`), a site /
+  search page and a game (`steam://rungameid/<appid>` and `Battle.net.exe
+  --exec`, added 2026-12-12) really open on the user's desktop (seen after
+  unlocking), with nothing on the lock screen? If not: switch `PC_OPEN_WHILE_LOCKED` (Core) and
   `PcLockPolicy.OpenWhileLocked` (tray) back to `false`; the answer is then
   "Bilgisayar kilitli; açınca tekrar söyle." as before.
 - `SetSuspendState` may hibernate instead of sleep when hibernation is on;
@@ -985,7 +992,7 @@ task starts before the gate task T37.0 is ticked.
    (Kullanıcı kararı K1 for sites).
 3. **The path never skips the gate or the row.** A learned PC rule runs through
    `runPcDirectPlan` like static `pc-open`: PC state, resolution, D8 (games
-   refused while locked, fullscreen asks), permission row (off or missing →
+   tried while locked like apps since 2026-12-12, fullscreen asks), permission row (off or missing →
    "Bu komut izinli değil.", terminal), code level, confirmation, re-check, log.
    Learned rules have no `permission` key and never touch a row: "Kuralı ekle"
    enables a phrasing, never a permission row (D7).
@@ -1047,7 +1054,7 @@ task starts before the gate task T37.0 is ticked.
   three `done` turns with different apps → one candidate.
 - Slot: row id mismatch, label word as literal, digit, two targets → refused;
   round trip; app rule does not claim a game or site row.
-- Run: off row → "Bu komut izinli değil." with no model; locked game refused;
+- Run: off row → "Bu komut izinli değil." with no model; locked game started with the lock note;
   fullscreen asks; `expectRowId` mismatch → failure count; neutral outcomes
   leave the count; suspension after 3.
 - Store: `pc-rules.json` corrupt → quarantined, HA rules still load; HA
@@ -1356,3 +1363,16 @@ task starts before the gate task T37.0 is ticked.
   with a row-id cross-check, separate `fast-path/pc-rules.json`, gate and row
   never skipped, no auto-suspend from `misunderstood` notes. Not started: gate
   T37.0 (T36 in daily use) is open.
+- 2026-12-12: T33 change, games open while the PC is locked (user decision
+  2026-12-12). Code only; the live check is part of the open D8 verification
+  ("Not verified"). Core: the `refuseWhileLocked` spec field is removed, so
+  `pc_play_game` follows the T31.1 rule of `PC_OPEN_WHILE_LOCKED` like apps,
+  sites and searches (also tier 0 `pc-open` / `runPcDirectPlan`, which run the
+  same tool): a `done` answer while still locked says "Oyunu başlattım.
+  Bilgisayar kilitli; kilidi açınca görürsün."; with the switch off, the
+  earlier refusal. Tray: `PcRequestExecutor` refuses `pc_play_game` while
+  locked only with `PcLockPolicy.OpenWhileLocked` off (a failed launch while
+  locked still answers `locked`); the game opener no longer forces the lock
+  check (`openWhileLocked: false` dropped in `TrayApp`). `pc_media` and the
+  rest of D8 are unchanged. The T33 log entry above describes the refusal as
+  it was.

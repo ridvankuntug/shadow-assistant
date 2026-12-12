@@ -148,15 +148,15 @@ public sealed class TrayApp : ApplicationContext
         _desktop = new WindowsDesktopProbe();
         _pcState = new PcStateMonitor(_desktop, () => _gameMode.On, _log.Info);
         // Sites and searches (T32), apps (T31) and games (T33) open on the UI thread through the shell (ShellLauncher
-        // needs STA); an app or game is never started from the tray itself (it would die with the tray's job). A game
-        // is never started on a locked session (docs/11 D8): its opener checks the lock again on the UI thread.
+        // needs STA); an app or game is never started from the tray itself (it would die with the tray's job). All of
+        // them are tried on a locked session too (docs/11 D8, T31.1; games since T33 2026-12-12; PcLockPolicy).
         var executor = new PcRequestExecutor(new Win32WorkstationLock(), () => _pcState.Current.Locked, _log.Info,
             urls: new DesktopUrlOpener(_sync, () => _pcState.Current.Locked, _log.Info),
             apps: new ShellAppsFolder(),
             appLauncher: new DesktopUrlOpener(_sync, () => _pcState.Current.Locked, _log.Info, fallbackToTray: false),
             processes: new Win32AppProcesses(),
             games: LocalGameCatalog.FromSystem(_log.Info),
-            gameLauncher: new DesktopUrlOpener(_sync, () => _pcState.Current.Locked, _log.Info, fallbackToTray: false, openWhileLocked: false));
+            gameLauncher: new DesktopUrlOpener(_sync, () => _pcState.Current.Locked, _log.Info, fallbackToTray: false));
         _dispatcher = new PcRequestDispatcher(_pipe, executor, _log.Info);
         _reporter = new TrayStateReporter(_pipe, _pcState, _log.Info);
         _mirror = MirrorCoordinator.Connect(_pipe, new MirrorWriter(mirrorTarget, _log.Info), _log.Info);

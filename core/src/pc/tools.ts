@@ -27,10 +27,10 @@
  *    confirmation:
  *    a. target: the spec's `resolve` hook (T31 apps, T32 sites), otherwise the
  *       fixed system row. Not found: no row.
- *    b. D8 desktop state, for `opensWindow` actions only: locked → tried anyway
- *       (T31.1, `PC_OPEN_WHILE_LOCKED`; the lock is not opened, the secure desktop
- *       untouched; a `done` answer while locked says so). With the switch off, and
- *       always for `refuseWhileLocked` (games, D8 table):
+ *    b. D8 desktop state, for `opensWindow` actions only (apps, sites, searches,
+ *       games): locked → tried anyway (T31.1, games since 2026-12-12 (T33);
+ *       `PC_OPEN_WHILE_LOCKED`; the lock is not opened, the secure desktop
+ *       untouched; a `done` answer while locked says so). With the switch off:
  *       "Bilgisayar kilitli; açınca tekrar söyle." (nothing queued, no row).
  *       Fullscreen → the call goes on but must ask (`plan.confirm`, "Oyun tam
  *       ekranda…"). Lock, close and power never open a window, so they run while locked.
@@ -133,8 +133,8 @@ export interface PcToolsOptions {
 }
 
 /**
- * docs/11 D8 (T31.1, user decision 2026-12-11): a window-opening action (app, site, search) is
- * tried while the PC is locked too; nothing unlocks the PC or touches the secure desktop, the tray
+ * docs/11 D8 (T31.1, user decision 2026-12-11; games too since 2026-12-12, T33): a window-opening
+ * action (app, site, search, game) is tried while the PC is locked too; nothing unlocks the PC or touches the secure desktop, the tray
  * starts it on the signed-in user's desktop as usual, and a `done` answer while still locked adds
  * `PC_USER_TEXT.openedWhileLocked`. Set to `false` to bring back the earlier refusal ("Bilgisayar
  * kilitli; açınca tekrar söyle.", nothing sent); the tray has the same switch (`PcLockPolicy`).
@@ -202,16 +202,11 @@ export interface PcToolSpec {
   /** Arguments (zod); none when absent. */
   shape?: z.ZodRawShape;
   /**
-   * docs/11 D8: the action brings a window to the front (apps, sites, searches).
+   * docs/11 D8: the action brings a window to the front (apps, sites, searches, games).
    * Asks first while a game is fullscreen; while the PC is locked it is tried anyway
    * (`PC_OPEN_WHILE_LOCKED`; refused when that is off).
    */
   opensWindow?: boolean;
-  /**
-   * docs/11 D8 table: an `opensWindow` action that is refused while the PC is locked even with
-   * `PC_OPEN_WHILE_LOCKED` on (games, T33: T31.1 covered apps, sites and searches only).
-   */
-  refuseWhileLocked?: boolean;
   /**
    * Target resolution (docs/11 D4 "resolve target"; T31 apps, T32 sites).
    * Absent: the fixed system row of `action` with `label`. May be async (DNS).
@@ -456,8 +451,8 @@ export function pcTools(
   };
   return specs.map((spec): LocalTool => {
     const power = PC_POWER_TOOLS.includes(spec.name);
-    /** docs/11 D8: a locked PC refuses this window-opening action (the switch is off, or it is a game). */
-    const refuseLocked = !openWhileLocked || spec.refuseWhileLocked === true;
+    /** docs/11 D8: a locked PC refuses window-opening actions only with the switch off. */
+    const refuseLocked = !openWhileLocked;
     /** One action-log line (docs/11 D9). Never throws; the sink warns on its own failures. */
     /**
      * `rowId`: known by the caller (null = none); undefined = looked up from `ref` (read only, never creates one).
@@ -541,8 +536,8 @@ export function pcTools(
             return { text: PC_USER_TEXT.targetChanged, isError: true, user: userText(PC_USER_TEXT.targetChanged, "error") };
           }
         }
-        // b. Desktop state (docs/11 D8), window-opening actions only. Locked: tried anyway (T31.1) unless switched off
-        // or the action is never tried while locked (games).
+        // b. Desktop state (docs/11 D8), window-opening actions only. Locked: tried anyway (T31.1; games too since T33
+        // 2026-12-12) unless switched off.
         const pc = desktop();
         if (spec.opensWindow && pc?.locked && refuseLocked) {
           log("info", `${spec.name}: refused, PC locked`);

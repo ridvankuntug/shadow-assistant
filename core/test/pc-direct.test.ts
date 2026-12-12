@@ -491,7 +491,7 @@ test("T33: 'WoW'u aç' with its game row on starts it through pc_play_game witho
   assert.equal(h.actions[0]?.tool, "pc_play_game");
 });
 
-test("T33: a game row off, a game no longer installed, a locked PC: terminal at tier 0, nothing sent", async () => {
+test("T33: a game row off, a game no longer installed: terminal at tier 0, nothing sent; a locked PC starts it with the lock note", async () => {
   const off = await harness({ off: [WOW] });
   assert.equal(await off.say("WoW'u başlat"), PC_USER_TEXT.notAllowed);
   assert.equal(off.agent.calls, 0);
@@ -501,8 +501,9 @@ test("T33: a game row off, a game no longer installed, a locked PC: terminal at 
   assert.equal(gone.agent.calls, 0);
   assert.deepEqual(gone.channel.sent, []);
   const locked = await harness({ on: [WOW], locked: true });
-  assert.equal(await locked.say("WoW'u aç"), PC_USER_TEXT.desktopLocked, "games are not started while locked (docs/11 D8)");
-  assert.deepEqual(locked.channel.sent, []);
+  assert.equal(await locked.say("WoW'u aç"), `Oyunu başlattım. ${PC_USER_TEXT.openedWhileLocked}`, "games are started while locked (docs/11 D8, T33 2026-12-12)");
+  assert.equal(locked.agent.calls, 0);
+  assert.deepEqual(locked.channel.sent, [{ op: "run", action: "pc_play_game", target: "battlenet:WoW" }]);
 });
 
 test("review fix: a claimed row whose app is gone is 'bulamadım' at tier 0, terminal, never the model", async () => {

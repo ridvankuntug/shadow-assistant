@@ -35,8 +35,8 @@ public static class PcResponseCodes
 }
 
 /// <summary>
-/// docs/11 D8 (vault plan T31.1, user decision 2026-12-11): whether an app, site or search is opened
-/// while the session is locked. True: it is tried on the signed-in user's desktop as usual; nothing
+/// docs/11 D8 (vault plan T31.1, user decision 2026-12-11; games too since 2026-12-12, T33): whether an
+/// app, site, search or game is opened while the session is locked. True: it is tried on the signed-in user's desktop as usual; nothing
 /// unlocks the session or touches the secure desktop (the user sees it after unlocking). False brings
 /// back the earlier refusal (<c>locked</c>, nothing queued). The Core has the same switch
 /// (<c>PC_OPEN_WHILE_LOCKED</c>, core/src/pc/tools.ts), which alone restores the refusal the user hears;
@@ -266,10 +266,11 @@ public static partial class PcRequestRules
 /// <para>
 /// Games (T33): <c>games</c> answers the installed games (<see cref="IGameCatalog"/>, without one
 /// <c>unsupported</c>); <c>pc_play_game</c> takes <c>steam:&lt;appid&gt;</c> / <c>battlenet:&lt;code&gt;</c>
-/// (anything else <c>rejected</c>), which must be in the current list (else <c>not_found</c>), is never
-/// started while the session is locked (<c>locked</c>, docs/11 D8: T31.1 covers apps, sites and
-/// searches only) and starts the command <see cref="PcGameRules.LaunchCommand"/> builds through
-/// <see cref="IGameLauncher"/>.
+/// (anything else <c>rejected</c>), which must be in the current list (else <c>not_found</c>), is
+/// started while the session is locked too (docs/11 D8, T33 2026-12-12, like apps under T31.1; with
+/// <see cref="PcLockPolicy"/> off: refused with <c>locked</c>, nothing queued; a launch that failed while
+/// locked is answered <c>locked</c>) and starts the command <see cref="PcGameRules.LaunchCommand"/> builds
+/// through <see cref="IGameLauncher"/>.
 /// </para>
 /// <para>
 /// Everything else of the docs/11 catalogue (media, volume) is a later task (Group F): such a
@@ -639,7 +640,8 @@ public sealed class PcRequestExecutor
 
     /// <summary>
     /// <c>pc_play_game</c> (T33, docs/11 D1 "a game id is in its manifest list"): the target must name a game of a
-    /// list read now (a game removed since the cached list is not started); never while the session is locked (D8); the launch
+    /// list read now (a game removed since the cached list is not started); tried while the session is locked too (D8, T33
+    /// 2026-12-12; refused with <see cref="PcLockPolicy"/> off); the launch
     /// command is built here from the list entry and the code table, never from the request.
     /// </summary>
     private PipePcResponse PlayGame(PipePcRequest r)
@@ -655,7 +657,7 @@ public sealed class PcRequestExecutor
             _log($"warning: pc_request {r.RequestId} {what} rejected: target is not steam:<appid> or battlenet:<known code>");
             return Answer(r.RequestId, false, PcResponseCodes.Rejected);
         }
-        if (_isLocked())
+        if (!_openWhileLocked && _isLocked())
         {
             _log($"pc_request {r.RequestId} {what}: refused, the session is locked");
             return Answer(r.RequestId, false, PcResponseCodes.Locked);
