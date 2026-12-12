@@ -210,8 +210,8 @@ must not be able to lower a level). The **row** is the permission-list key
 | `pc_web_search` | `query` (≤ 200) | write | `web_search · search:web` | Default engine's results page (decision Q12). |
 | `pc_youtube` | `query`, `service` (`youtube`\|`youtube_music`) | write | `media_search · search:youtube` / `search:youtube-music` | Opens the search results page (D6). |
 | `pc_watch` | `query` (≤ 200; "‹dizi› ‹sezon› ‹bölüm›" text), `service` (`prime_video`\|`hbo_max`\|`anizium`) | write | `media_search · search:prime-video` / `search:hbo-max` / `search:anizium` | v1 = search page; episode links only after verification (D6). T35: `query` instead of `title` + `season?` / `episode?` (season and episode go in the text, like the other search tools); the service / tray schema still accepts `season?` / `episode?`, unused. T35.1: with no service named, the model uses only the open services (row on and template on), given read-only in the user message of each model turn (`<dizi_film>` block, D3 "Who may switch"). |
-| `pc_volume` | `op` (`set`\|`up`\|`down`\|`mute`\|`unmute`), `percent?` (0–100, `set` only) | write | `volume · system:volume` | Core Audio on the default output; `up`/`down` = ±10. |
-| `pc_media` | `op` (`play_pause`\|`next`\|`previous`\|`stop`) | write | `media · system:media` | Media keys (`SendInput`), work while a game has focus. |
+| `pc_volume` | `op` (`set`\|`up`\|`down`\|`mute`\|`unmute`), `percent?` (0–100, `set` only) | write; `up`/`down` **confirm** (T77) | `volume · system:volume` | Core Audio on the default output; `up`/`down` = ±10. T77: relative asks (T38 rule). |
+| `pc_media` | `op` (`play_pause`\|`next`\|`previous`\|`stop`); T77: `pause`\|`play`\|`next`\|`previous` | write | `media · system:media` | Media keys (`SendInput`), work while a game has focus. **Superseded by T77:** SMTC, no media keys ([T77](#t77-pc-media-and-volume-pc_media-pc_volume--design)). |
 | `pc_lock` | – | write | `lock · system:lock` | `LockWorkStation`. Already locked: "zaten kilitli", nothing run. |
 | `pc_sleep` | – | **confirm** (Q1) | `sleep · system:sleep` | Confirm text "Bilgisayar uyku moduna alınsın mı?" (T34; v0.2: the Core runs on the Pi, so Shadow stays up and the former "Shadow da kapanacak" warning is gone). |
 | `pc_shutdown` | – | **confirm** | `shutdown · system:shutdown` | "Bilgisayar kapatılsın mı? Açık programlar kapanır; kaydedilmemiş işler kaybolabilir." (the service closes the user's apps without asking them, docs/13 §1.7). |
@@ -719,7 +719,8 @@ to a model (as `declined` today).
   `direct.stop_names` for `pc-open`.
 - **As built (T36, 2026-12-11):** `pc-power` is three rules (`pc-sleep`,
   `pc-shutdown`, `pc-restart`); the volume and media rules wait for their tools
-  (`pc_volume`, `pc_media` are not run by the PC yet); `pc-open` claims app and
+  (`pc_volume`, `pc_media` are not run by the PC yet; design and rules:
+  [T77](#t77-pc-media-and-volume-pc_media-pc_volume--design)); `pc-open` claims app and
   site rows, and game rows since T33 (`pc_play_game`, a game row first when
   several rows fit). See the progress log.
 - **As built (T36.1, 2026-12-11):** `pc-wake` ("bilgisayarı aç") comes before
@@ -744,7 +745,7 @@ rule in Development enables a phrasing, **never a permission row**. Design (T37)
 
 | State | Allowed | Refused (nothing queued for later) |
 |---|---|---|
-| Locked | `pc_volume` (Core Audio does not need the desktop), `pc_lock` (no-op), `pc_sleep` / `pc_shutdown` / `pc_restart` (with confirm), closing apps, reads; **opening apps, sites, searches (T31.1, user decision 2026-12-11) and games (T33, user decision 2026-12-12): tried anyway** on the signed-in user's desktop, the lock stays; `done` → "‹açtım› / ‹başlattım›. Bilgisayar kilitli; kilidi açınca görürsün." (**verify**, see "Not verified") | `pc_media` (injected keys do not reach the secure desktop; **verify**) → "Bilgisayar kilitli; açınca tekrar söyle." |
+| Locked | `pc_volume` (Core Audio does not need the desktop), `pc_lock` (no-op), `pc_sleep` / `pc_shutdown` / `pc_restart` (with confirm), closing apps, reads; **opening apps, sites, searches (T31.1, user decision 2026-12-11) and games (T33, user decision 2026-12-12): tried anyway** on the signed-in user's desktop, the lock stays; `done` → "‹açtım› / ‹başlattım›. Bilgisayar kilitli; kilidi açınca görürsün." (**verify**, see "Not verified") | `pc_media` (injected keys do not reach the secure desktop; **verify**) → "Bilgisayar kilitli; açınca tekrar söyle." **T77:** SMTC instead of keys, so `pc_media` runs while locked (**verify**); this refusal goes. |
 | Fullscreen (D3D full screen or "busy") | volume, media, lock, power, reads | Window-opening actions **ask first** (Q3): "Oyun tam ekranda; açarsam öne gelir. Açayım mı?" through the normal confirmation. |
 | No session (no `pc-svc` connected) | Nothing on the PC: "Bilgisayarda oturum açık değil"; home devices and chat work, **typed only** (no Docker, so no whisper-svc) | Every PC action; no row added |
 | Game mode (whisper-svc stopped) | Everything, by **typing** on the phone or PC | Voice from any client (no speech-to-text; existing behaviour). |
@@ -855,7 +856,7 @@ user decides.
 |---|---|---|
 | Q1 | Does **sleep** also ask every time? (Your risky list names shut down, restart, force-close; a warning without a confirmation cannot be acted on.) | Yes, sleep asks too; the confirm text carries "Shadow da kapanacak". (v0.2, T34: sleep still asks; the warning is dropped, see D2.) |
 | Q2 | Which devices may switch rows (`CORE_PC_PERMISSION_DEVICES`)? | The PC browser and the phone (`browser`, `android`). |
-| Q3 | Fullscreen game: should window-opening actions ask first? | Yes, ask. Volume and media never ask. |
+| Q3 | Fullscreen game: should window-opening actions ask first? | Yes, ask. Volume and media never ask. (T77: relative volume `up` / `down` asks always, by the T38 level rule; not a fullscreen ask.) |
 | Q4 | Voice during game mode: typing only, or later Android's own recognizer? | Typing only in T17; Android recognizer as a separate later task. No CPU whisper. |
 | Q5 | "müziği durdur" without a device name: PC or an HA speaker? | The PC; HA speakers by name ("‹ad›'ı durdur") as today. |
 | Q6 | Can rows be deleted on the page? | Not in v1 (switch only; cap 300). Add "Kaldır" later if the list gets long. **Done in T39 (2026-12-11):** "Kaldır" per row with a confirmation; a deleted row comes back off on its next request. |
@@ -964,6 +965,8 @@ The open tasks carry their v0.2 plan number: T17.3 → T16, T17.4–T17.11 → T
   scenario 8 path (typed) without a model call; off row answers without a model.
 - [ ] **T17.11 — Learning for PC phrasings (later).** (v0.2 plan: T37) Only after T17.10 has been
   in daily use. Design: [T37 / T17.11](#t37--t1711-learning-for-pc-phrasings--design).
+- [ ] **T77 — PC media and volume.** (v0.2 plan: T77) Design:
+  [T77](#t77-pc-media-and-volume-pc_media-pc_volume--design); build T77.2a–e.
 
 ## T37 / T17.11 learning for PC phrasings — design
 
@@ -990,7 +993,7 @@ task starts before the gate task T37.0 is ticked.
    `pc_find`. A site phrasing is learned only from a turn whose
    `pc_open_site` call succeeded (answer `done`), with the spoken site name as
    `<hedef>`, under the same conditions as apps. Not in T37 (free text or no
-   tool yet): `pc_web_search`, `pc_youtube`, `pc_watch`, `pc_volume`, `pc_media`; D7's
+   tool yet; T77 designs `pc_volume` / `pc_media`, [T77](#t77-pc-media-and-volume-pc_media-pc_volume--design)): `pc_web_search`, `pc_youtube`, `pc_watch`, `pc_volume`, `pc_media`; D7's
    wider list (`pc_volume`, `pc_media`) is a later step once those tools run
    (K1 decided 2026-12-12).
 3. **The path never skips the gate or the row.** A learned PC rule runs through
@@ -1098,6 +1101,153 @@ task starts before the gate task T37.0 is ticked.
 - [ ] **T37.5 — Development tab.** Acceptance: `lp-` rules listed as
   "‹hedef› başlatır mısın"; add / remove work under `CORE_DEV_DEVICES`.
 - [ ] **T37.6 — Docs.** Acceptance: docs/08 and docs/04 describe PC rules.
+
+## T77 PC media and volume (`pc_media`, `pc_volume`) — design
+
+Design only (2026-12-12, vault plan T77.1); nothing is built. Trigger (live,
+2026-12-12): YouTube Music played in the PC browser and "duraklat" / "müziği
+durdur" had no tool (the tray answers `unsupported`). Home Assistant has no
+media device, so the PC is the only target. Levels follow the T38 user
+decision for HA media (docs/02 levels table): the simple controls `write`,
+the relative volume `confirm`.
+
+### Decisions
+
+1. **Transport: SMTC only, no media keys.** The tray uses
+   `GlobalSystemMediaTransportControlsSessionManager` (Windows.Media.Control):
+   it reads the sessions and their `PlaybackStatus` and has separate
+   `TryPauseAsync` / `TryPlayAsync` / `TrySkipNextAsync` /
+   `TrySkipPreviousAsync`. So `pause` and `play` are **separate and
+   idempotent**: nothing playing → `pause` answers `done` with
+   `data.already: true` and sends nothing. Media keys are rejected:
+   `VK_MEDIA_PLAY_PAUSE` is a stateless toggle ("duraklat" with nothing playing
+   would *start* playback) and injected keys need the input desktop (lock).
+   **No key fallback** either: it would bring the toggle risk back exactly when
+   SMTC sees nothing. Chromium browsers (YouTube, YouTube Music) and the usual
+   players register an SMTC session; an app without one answers `no_media`.
+   - Session choice: `pause` pauses **every** session in `Playing` ("stop what
+     plays"); `play` resumes the current session (`GetCurrentSession()`, the one
+     the Windows media flyout shows), else the most recently paused one;
+     `next` / `previous` act on the playing session, else the current one.
+   - `stop` is dropped from the D2 ops: "müziği durdur" means pause (a browser
+     stop can end the session; "devam et" would have nothing to resume).
+     `play_pause` is dropped too (toggle). No Core ever sent either.
+   - Cost: the tray target framework goes from `net10.0-windows` to
+     `net10.0-windows10.0.19041.0` (the WinRT projection; adds
+     `Microsoft.Windows.SDK.NET.dll`, a few MB; framework-dependent publish
+     stays). No NuGet package. The agent (service) stays `net10.0-windows`:
+     it only validates and forwards.
+2. **Volume: Core Audio**, `IAudioEndpointVolume` on the default render
+   endpoint (COM interop, no package): `SetMasterVolumeLevelScalar`, `SetMute`,
+   and the current level for steps. Absolute and mute are idempotent and need
+   no input desktop. Volume keys are rejected (2-point steps, no absolute
+   level, need the input desktop). `up` / `down` = ±10 points, clamped 0–100
+   (D2); `up` while muted also unmutes ("sesi aç" means "I want to hear it").
+3. **Tool shape: keep the two D2 tools, ops changed.**
+
+   | Tool | Parameters | Level | Row |
+   |---|---|---|---|
+   | `pc_media` | `op` (`pause`\|`play`\|`next`\|`previous`) | write | `media · system:media` |
+   | `pc_volume` | `op` (`set`\|`up`\|`down`\|`mute`\|`unmute`), `percent` (0–100, `set` only, then required) | write; **`up` / `down` confirm** | `volume · system:volume` |
+
+   The relative ops ask through the existing per-call path: `pc_volume`'s
+   `prepare` returns `plan.confirm: true` for `up` / `down` (as the fullscreen
+   ask, D8) with "Bilgisayarın sesi 10 puan kısılsın mı?" / "… açılsın mı?";
+   the action log records `confirm: "level"`. This is T38 one to one
+   (Pause / Unpause / Next / Previous / SetVolume / Mute / Unmute `write`,
+   SetVolumeRelative `confirm`; SearchAndPlay has no PC counterpart here, it is
+   `pc_youtube`). Rejected: one tool with all nine ops (two rows behind one
+   schema, row chosen by op); a separate `pc_volume_step` tool (a third tool
+   and row for one confirm flag). Q7 (one row each) holds; Q3 ("volume and
+   media never ask") changes for `up` / `down` only, by the T38 rule.
+4. **Locked and fullscreen: both tools run.** `pc_volume` was already allowed
+   while locked (D8). `pc_media`: SMTC is a per-user WinRT API of the signed-in
+   session, not input, so it is expected to work while locked (**verify**,
+   "Not verified"); D8's `pc_media` refusal (about injected keys) goes. An SMTC
+   call that fails while locked answers `locked` ("Bilgisayar kilitli; komut
+   çalıştırılmadı."). No "kilidi açınca görürsün" note: the effect is heard.
+   Consistent with T31.1 (the user wants actions to run while locked where they
+   can). Fullscreen game: runs, no ask (nothing opens, focus unchanged); the
+   relative-volume confirm is the level, not a fullscreen ask.
+5. **Tier 0** (router.yaml, with the PC rules, before `pc-open` and HA
+   `device-on` / `device-off`; exact patterns in T77.2):
+
+   | Rule | Examples | Call |
+   |---|---|---|
+   | `pc-media-pause` | "duraklat", "müziği / şarkıyı / videoyu durdur / duraklat" | `pc_media pause` |
+   | `pc-media-play` | "müziğe / şarkıya devam et", "müziği devam ettir", "müziği oynat" | `pc_media play` |
+   | `pc-media-next` | "sonraki şarkı / parça", "şarkıyı geç" | `pc_media next` |
+   | `pc-media-previous` | "önceki şarkı / parça", "önceki şarkıya dön" | `pc_media previous` |
+   | `pc-volume-set` | "sesi yüzde 30 yap", "ses düzeyini %50'ye ayarla" | `pc_volume set` (`<sayi>` 0–100; outside: not claimed) |
+   | `pc-volume-step` | "sesi kıs / azalt", "sesi aç / artır / yükselt" | `pc_volume down/up` (asks) |
+   | `pc-mute` | "sesi kapat", "sessize al" | `pc_volume mute` |
+   | `pc-unmute` | "sesi geri aç", "sessizden çıkar" | `pc_volume unmute` |
+
+   - Bare "devam et" is **not** a rule (a chat continuation); the play rule
+     needs a media word.
+   - A rule names fixed args (`op`) and, for `set`, `percent` from `<sayi>`:
+     `router-config` gains a fixed-args field for PC rules
+     (`PC_RULE_TOOLS` + `pc_media`, `pc_volume`).
+   - Confirm at tier 0 works as for power: the same gate asks
+     (`runPcDirectPlan`), a declined ask uses `direct.messages`.
+   - HA overlap: Q5 stands (unnamed media wording → the PC; an HA speaker by
+     name goes to the model as today). `ses` / `sesi` are already in
+     `direct.stop_names`, so "sesi aç" is never `pc-open` or `device-on`.
+   - PC off / agent not connected: the existing tier-0 PC path answers
+     "Bilgisayar kapalı. Bu komut şu an çalışmıyor." without a model, no row.
+     **Kullanıcı kararı: varsayılan** this (with no HA media device the model
+     could do no better); revisit when an HA media player is added (then the
+     unnamed phrases could fall back to the model while the PC is off).
+   - Learning: not in T77 (T37 decision 2; a later step once these tools run).
+6. **Contract.** `pc_request op:"run"` `{action: "pc_media", params: {op}}` /
+   `{action: "pc_volume", params: {op, percent?}}`, no target. The agent
+   routes both to the tray (desktop route, like `pc_lock`); agent and tray
+   re-validate the new enums (D1). `pc_response` codes:
+
+   | Code | When | Turkish (Core) |
+   |---|---|---|
+   | `done` | ran; `data` media `{already?}`, volume `{percent, muted}` after the call | "Duraklattım." / "Zaten duraklatılmış." · "Devam ettiriyorum." / "Zaten çalıyor." · "Sonraki parçaya geçtim." · "Önceki parçaya döndüm." · "Bilgisayarın sesi yüzde N." · "Bilgisayarın sesini kapattım." / "Ses zaten kapalı." · "Bilgisayarın sesini açtım." |
+   | `no_media` (new) | no SMTC session fits | "Bilgisayarda çalan bir şey yok." |
+   | `locked` | failed while locked | "Bilgisayar kilitli; komut çalıştırılmadı." |
+   | `unsupported` | older tray, or no SMTC / audio endpoint | the existing `unsupported` text |
+   | `failed` / `rejected` | SMTC returned false, COM error / validation | the existing texts |
+
+   `no_session` is **not** reused: in the agent it already means "nobody
+   signed in at the console". Version skew: an older agent answers `rejected`
+   to the new ops; Core, agent and tray ship together.
+7. **"No tool yet" lines** (D7 "As built", T37 decision 2) now point here.
+
+### Tests
+
+- Tray: rules accept the new enums only (`play_pause`, `stop` refused);
+  session choice and idempotence against a fake session interface (pause with
+  nothing playing, two playing sessions, play with none → `no_media`); volume
+  clamp, `up` unmutes, mute idempotent; `locked` mapping.
+- Agent: enum, desktop route, `no_media` passes through.
+- Core: levels (`up` / `down` ask, the rest not), confirm texts, code → text
+  map, row ids, PC off answer; tier 0: each rule, "devam et" not claimed,
+  `<sayi>` 101 not claimed, "sesi aç" not `pc-open` / `device-on`, step ask
+  declined → `direct.messages`.
+
+### Tasks (T77.2)
+
+| Task | Files | After |
+|---|---|---|
+| T77.2a Tray | `deploy/windows/tray/src/ShadowTray/ShadowTray.csproj` (TFM), `PcMedia.cs` (new, SMTC behind an interface), `PcVolume.cs` (new, Core Audio), `PcRequestExecutor.cs` (enums, kinds, codes), `TrayApp.cs` (wiring); `tests/ShadowTray.Tests` | – |
+| T77.2b Agent | `deploy/windows/agent/src/ShadowAgent/PcCommands.cs` (enum, desktop route), `deploy/windows/agent/src/Shadow.Pipe/PipeMessages.cs` (`no_media`); `PcCommandRulesTests.cs` | – |
+| T77.2c Core tools | `core/src/pc/media.ts` (new: both specs, `prepare` confirm for `up` / `down`, texts), `core/src/pc/tools.ts` (registration, `no_media`), core tests | T77.2a-b contract |
+| T77.2d Tier 0 | `core/src/router-config.ts` (`PC_RULE_TOOLS`, fixed args), `core/src/pc/direct.ts` (args), `router.yaml` (rules, vocabulary); router tests | T77.2c |
+| T77.2e Docs + live | this doc (D2, D7, D8, Q3 "as built", log), docs/04 PC rules, docs/13 §8.5 enum; live: YouTube Music in the browser pause / play / next, locked, fullscreen game | T77.2d |
+
+- [ ] **T77.2a — Tray.** Acceptance: tray tests green; SMTC pause / play on a
+  playing browser tab by hand.
+- [ ] **T77.2b — Agent.** Acceptance: new ops forwarded, old ones rejected.
+- [ ] **T77.2c — Core tools.** Acceptance: "sesi kıs" via the model asks,
+  "duraklat" via the model does not.
+- [ ] **T77.2d — Tier 0.** Acceptance: the table above runs without a model;
+  "devam et" goes to the model.
+- [ ] **T77.2e — Docs and live check.** Acceptance: the live items ticked
+  in "Not verified".
 
 ## Progress log
 
@@ -1379,3 +1529,10 @@ task starts before the gate task T37.0 is ticked.
   check (`openWhileLocked: false` dropped in `TrayApp`). `pc_media` and the
   rest of D8 are unchanged. The T33 log entry above describes the refusal as
   it was.
+- 2026-12-12: T77.1 design written ([T77](#t77-pc-media-and-volume-pc_media-pc_volume--design)):
+  `pc_media` over SMTC only (separate, idempotent `pause` / `play`, `next`,
+  `previous`; no media keys, no key fallback; `play_pause` and `stop`
+  dropped), `pc_volume` over Core Audio; levels as T38 (relative `up` /
+  `down` confirm through `plan.confirm`, the rest `write`); both run while
+  locked and fullscreen; tier-0 rules, new code `no_media`. Tray TFM moves to
+  `net10.0-windows10.0.19041.0`. Not started: T77.2a–e.
