@@ -58,6 +58,23 @@ import { readCoreVersion, versionBaseDiffers } from "./version.js";
 
 export const HELLO_TIMEOUT_MS = 5_000;
 
+/** Longest close reason echoed into the log (a peer's reason is up to 123 bytes, untrusted). */
+const CLOSE_REASON_LOG_CHARS = 64;
+
+/**
+ * The tail of a device socket's "disconnected" log line (T79.1): close code, the peer's reason
+ * (quoted, so control characters cannot forge log lines), who closed it and how long it lived.
+ * 1006 is what `ws` reports when the TCP connection ended without a close frame (network drop,
+ * the phone's OS cutting the socket); otherwise the side that sent the first close frame.
+ */
+export function describeSocketClose(code: number, reason: string, byServer: boolean, lifetimeMs: number): string {
+  const parts = [`code ${code}`];
+  if (reason !== "") parts.push(`reason ${JSON.stringify(reason.slice(0, CLOSE_REASON_LOG_CHARS))}`);
+  parts.push(byServer ? "closed by server" : code === 1006 ? "connection lost without a close frame" : "closed by client");
+  parts.push(`after ${Math.max(0, Math.round(lifetimeMs / 1000))} s`);
+  return parts.join(", ");
+}
+
 export interface CoreServerOptions {
   tokens: DeviceTokens;
   createSession: (info: SessionInfo, send: (frame: ServerFrame) => void) => Session;
@@ -525,8 +542,12 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
     const send = (frame: ServerFrame) => {
       if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(frame));
     };
+    const openedAt = now();
+    /** Set when this side sends the first close frame, so the close log names the initiator. */
+    let closedByServer = false;
     const reject = (code: number, frame: ServerFrame) => {
       send(frame);
+      closedByServer = true;
       ws.close(code, frame.type === "error" ? frame.code : "closing");
     };
 
@@ -546,6 +567,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
         if (rawByteLength(data) > MAX_DEV_FRAME_BYTES) {
           opts.logger.warn(`[shadow-core] dev link (device '${devLink.info.device}'): frame over ${MAX_DEV_FRAME_BYTES} bytes; closing`);
           void devLink.close();
+          closedByServer = true;
           ws.close(1009, "frame too large");
           return;
         }
@@ -667,17 +689,19 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
       });
     });
 
-    ws.on("close", () => {
+    ws.on("close", (code: number, reason: Buffer) => {
       clearTimeout(helloTimer);
       authed.delete(send);
+      // close() sends 1001 to every client; shuttingDown is set before that.
+      const how = describeSocketClose(code, reason.toString("utf8"), closedByServer || shuttingDown, now() - openedAt);
       if (devLink) {
         const l = devLink;
-        opts.logger.info(`[shadow-core] device '${l.info.device}' (write link) disconnected`);
+        opts.logger.info(`[shadow-core] device '${l.info.device}' (write link) disconnected (${how})`);
         void l.close().finally(() => sessions.delete(l));
       }
       if (session) {
         const s = session;
-        opts.logger.info(`[shadow-core] device '${s.info.device}' disconnected`);
+        opts.logger.info(`[shadow-core] device '${s.info.device}' disconnected (${how})`);
         void s.close("socket_closed").finally(() => sessions.delete(s));
       }
     });

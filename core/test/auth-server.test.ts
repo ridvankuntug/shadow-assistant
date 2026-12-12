@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { WebSocket } from "ws";
 import { authenticate, loadDeviceTokens } from "../src/auth.js";
-import { createCoreServer, type CoreServer } from "../src/server.js";
+import { createCoreServer, describeSocketClose, type CoreServer } from "../src/server.js";
 import { readCoreVersion } from "../src/version.js";
 import type { Session } from "../src/session.js";
 import type { ServerFrame } from "../src/protocol.js";
@@ -185,4 +185,45 @@ test("close(): refuses new hellos/upgrades, terminates stragglers, does not hang
     closing,
     new Promise((_, rej) => setTimeout(() => rej(new Error("close() hung")), 3000).unref()),
   ]);
+});
+
+test("describeSocketClose: code, quoted reason, initiator and lifetime (T79.1)", () => {
+  assert.equal(describeSocketClose(1000, "client stop", false, 12_400), 'code 1000, reason "client stop", closed by client, after 12 s');
+  assert.equal(describeSocketClose(1006, "", false, 49_000), "code 1006, connection lost without a close frame, after 49 s");
+  assert.equal(describeSocketClose(4401, "unauthorized", true, 150), 'code 4401, reason "unauthorized", closed by server, after 0 s');
+  // A peer's reason cannot break the log line and is cut short.
+  assert.equal(describeSocketClose(4000, "a\nb", false, 0), 'code 4000, reason "a\\nb", closed by client, after 0 s');
+  assert.equal(describeSocketClose(1000, "x".repeat(100), false, 0).includes("x".repeat(65)), false);
+});
+
+test("a session's disconnect log carries the close code, reason and initiator (T79.1)", async () => {
+  const infos: string[] = [];
+  let closedWith: string | undefined;
+  const s = createCoreServer({
+    tokens: loadDeviceTokens({ DEVICE_TOKEN_BROWSER: TOKEN }),
+    logger: { info: (m: string) => infos.push(m), warn: () => {} },
+    createSession: (info) =>
+      ({
+        info,
+        handle: async () => {},
+        close: async (why: string) => {
+          closedWith = why;
+        },
+      }) as unknown as Session,
+  });
+  const { port: p } = await s.listen(0, "127.0.0.1");
+  try {
+    const c = await connect(p);
+    c.ws.send(JSON.stringify({ type: "hello", protocol: 1, token: TOKEN, client: "web" }));
+    await c.next("welcome");
+    c.ws.close(4000, "no pong");
+    await c.closed;
+    const deadline = Date.now() + 2000;
+    while (!infos.some((m) => m.includes("disconnected")) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+    const line = infos.find((m) => m.includes("disconnected"));
+    assert.match(line ?? "", /^\[shadow-core\] device 'browser' disconnected \(code 4000, reason "no pong", closed by client, after \d+ s\)$/);
+    assert.equal(closedWith, "socket_closed");
+  } finally {
+    await s.close();
+  }
 });
