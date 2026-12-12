@@ -183,18 +183,18 @@ test("tool: no channel + LAN answer -> 'açık ama Shadow servisi bağlı değil
   assert.ok(text.endsWith(PC_STATUS_TEXT.tailChecked));
 });
 
-test("tool: no channel + no LAN answer -> off or asleep, says sleep and off cannot be told apart", async () => {
+test("tool: no channel + no LAN answer -> short off-or-asleep answer", async () => {
   const s = setup(async () => "no_answer");
   const text = await s.call();
-  assert.match(text, /^Bilgisayar: büyük olasılıkla kapalı veya uykuda \(ajan bağlı değil ve yerel ağdaki kısa erişim denemesine de yanıt vermedi; açık olup güvenlik duvarı yanıtı engelliyor da olabilir\)\./);
-  assert.match(text, /ayırt edilemez/);
+  assert.match(text, /^Bilgisayar: büyük olasılıkla kapalı veya uykuda \(Shadow ajanı bağlı değil, yerel ağda da yanıt vermedi\)\./);
+  assert.doesNotMatch(text, /ayırt edilemez/);
   assert.ok(text.endsWith(PC_STATUS_TEXT.tailChecked));
 });
 
 test("tool: check unavailable or throwing -> the old answer", async () => {
   for (const r of [async () => "unavailable" as const, () => Promise.reject(new Error("x"))]) {
     const text = await setup(r).call();
-    assert.match(text, /^Bilgisayar: kapalı veya uykuda olabilir \(ajan bağlı değil; açık ama ajan çalışmıyor da olabilir\)\./);
+    assert.match(text, /^Bilgisayar: büyük olasılıkla kapalı veya uykuda \(Shadow ajanı bağlı değil\)\./);
     assert.ok(text.endsWith(PC_STATUS_TEXT.tail));
   }
 });
@@ -232,7 +232,7 @@ test("tool: no address configured (no probe) -> old answer, old description; wit
   const desc = (svc: typeof plain) => (svc.source.kind === "local" ? svc.source.tools.find((t) => t.name === PC_STATUS_TOOL)!.description : "");
   assert.equal(desc(plain), PC_STATUS_TEXT.description);
   assert.equal(desc(probed), PC_STATUS_TEXT.descriptionProbe);
-  assert.match(pcStatusText(base), /kapalı veya uykuda olabilir/);
+  assert.match(pcStatusText(base), /büyük olasılıkla kapalı veya uykuda \(Shadow ajanı bağlı değil\)\./);
   // A result passed for a non-off state is ignored.
   tracker.report(FULL);
   assert.match(pcStatusText(base, "reachable"), /^Bilgisayar: açık \(Shadow ajanı bağlı\)\./);

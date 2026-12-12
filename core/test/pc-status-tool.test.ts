@@ -77,11 +77,11 @@ test("pc_status is listed in every PC state (pc_wake only while off / dev)", asy
   assert.deepEqual(await names(), [WAKE_TOOL, PC_STATUS_TOOL], "dev");
 });
 
-test("never seen since start: off-or-asleep summary, says it cannot tell sleep from off", async () => {
+test("never seen since start: short off-or-asleep summary", async () => {
   const s = setup();
   const text = await s.call();
-  assert.match(text, /^Bilgisayar: kapalı veya uykuda olabilir \(ajan bağlı değil; açık ama ajan çalışmıyor da olabilir\)\./);
-  assert.match(text, /ayırt edilemez/);
+  assert.match(text, /^Bilgisayar: büyük olasılıkla kapalı veya uykuda \(Shadow ajanı bağlı değil\)\./);
+  assert.doesNotMatch(text, /ayırt edilemez/);
   assert.match(text, /hiç bağlanmadı/);
   assert.match(text, /Geliştirme kipi: hayır\./);
   assert.doesNotMatch(text, /Ajan sürümü/);
@@ -119,7 +119,7 @@ test("disconnected after being seen: last-seen time; the agent view is not used 
   s.tracker.disconnected();
   s.advance(2 * 60 * MIN);
   const text = await s.call();
-  assert.match(text, /^Bilgisayar: kapalı veya uykuda olabilir/);
+  assert.match(text, /^Bilgisayar: büyük olasılıkla kapalı veya uykuda \(Shadow ajanı bağlı değil\)\./);
   assert.match(text, /Ajan kanalı: bağlı değil\. Son görülme: \d{4}-\d{2}-\d{2} \d{2}:\d{2} \(2 saat önce\)\./);
   assert.doesNotMatch(text, /Ajan sürümü/);
 });

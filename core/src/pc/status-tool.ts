@@ -73,29 +73,28 @@ export const PC_STATUS_TEXT = {
   description:
     "Bilgisayarın (Windows PC) şu anki durumunu okur: açık mı, Shadow ajanı bağlı mı, son görülme zamanı, ajan sürümü, " +
     "kilitli / tam ekran / oyun kipi / geliştirme kipi. 'Bilgisayar açık mı?', 'PC ne durumda?' için. Yan etkisi yok; " +
-    "ağ yoklaması yapmaz, yalnız çekirdeğin ajan kanalından bildiklerini söyler. Uyku ile kapalıyı ayırt edemez.",
+    "ağ yoklaması yapmaz, yalnız çekirdeğin ajan kanalından bildiklerini söyler.",
   /** The description when the LAN check is configured (T68.2). */
   descriptionProbe:
     "Bilgisayarın (Windows PC) şu anki durumunu okur: açık mı, Shadow ajanı bağlı mı, son görülme zamanı, ajan sürümü, " +
     "kilitli / tam ekran / oyun kipi / geliştirme kipi. 'Bilgisayar açık mı?', 'PC ne durumda?' için. Yan etkisi yok; " +
     "ajan bağlı değilse bilgisayarın yerel ağ adresine kısa bir erişim denemesi yapar (açık ama Shadow bağlı değil mi, " +
-    "yoksa kapalı/uykuda mı). Uyku ile kapalıyı ayırt edemez.",
+    "yoksa kapalı/uykuda mı).",
   on: "açık (Shadow ajanı bağlı)",
-  offOrAsleep:
-    "kapalı veya uykuda olabilir (ajan bağlı değil; açık ama ajan çalışmıyor da olabilir). " +
-    "Uykuda mı kapalı mı olduğu buradan ayırt edilemez.",
+  offOrAsleep: "büyük olasılıkla kapalı veya uykuda (Shadow ajanı bağlı değil)",
   /** `off`, the LAN check got an answer (T68.2). */
   onNoAgent:
     "açık ama Shadow servisi bağlı değil (yerel ağda yanıt veriyor; Shadow ajanı çalışmıyor ya da çekirdeğe bağlanamıyor)",
   /** `off`, the LAN check got no answer (T68.2). */
-  offOrAsleepChecked:
-    "büyük olasılıkla kapalı veya uykuda (ajan bağlı değil ve yerel ağdaki kısa erişim denemesine de yanıt vermedi; " +
-    "açık olup güvenlik duvarı yanıtı engelliyor da olabilir). Uykuda mı kapalı mı olduğu buradan ayırt edilemez.",
+  offOrAsleepChecked: "büyük olasılıkla kapalı veya uykuda (Shadow ajanı bağlı değil, yerel ağda da yanıt vermedi)",
   dev: "geliştirme kipinde (büyük olasılıkla açık; ajan geliştirme çekirdeğine geçiyor ya da geçti)",
-  tail: "Answer the user from this; do not claim more than it says (no network check was made).",
+  tail:
+    "Answer the user in one short sentence from this; do not claim more than it says, and do not explain " +
+    "what cannot be checked or told apart (no network check was made).",
   /** The tail when the LAN check ran and gave an answer either way (T68.2). */
   tailChecked:
-    "Answer the user from this; do not claim more than it says (a short LAN check was made; sleep and off cannot be told apart).",
+    "Answer the user in one short sentence from this; do not claim more than it says, and do not explain " +
+    "what cannot be checked or told apart (a short LAN check was made).",
 } as const;
 
 /** "2026-12-10 14:03 (5 dakika önce)" in the Core's local time. */
