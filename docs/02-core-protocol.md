@@ -591,6 +591,17 @@ them or the producer resolves them.
   it is read or changed without a new reminder. Being spoken does not mark an
   item read. Added within protocol 1 (T7.w.11.4): no new frame; a client that
   already speaks `speak:true` and records shown items needs no change.
+- **Only a socket that can say it speaks it (T80.1).** A socket whose
+  `hello.client` is `android` (the app has its own TextToSpeech fallback) is
+  preferred over any other socket with speech on; among them the turn order
+  above applies. A socket of any other client (the web page) only plays tts-svc
+  audio, so it gets `"speak":true` (on a raise or a speech-on) only when no
+  `android` socket has speech on and tts-svc answers at that moment; otherwise
+  the item stays pending speech for the next socket that can say it. When a
+  non-`android` socket turns speech on while an `android` socket has speech
+  on, the pending items go to the `android` socket instead. A pending
+  item older than 12 hours (since the raise that made it pending) is dropped
+  unspoken; it stays in the inbox. No new frame or field.
 - **Quiet hours** (T7.w.11.9; Core setting `CORE_QUIET_HOURS`, default
   00:00-09:00 Core host local time, `off` disables): inside the window no
   socket gets `"speak":true`. An urgent item raised then is broadcast and

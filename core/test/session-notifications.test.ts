@@ -15,6 +15,9 @@
  * - quiet hours (T7.w.11.9, fake clock): urgent items in the window are
  *   broadcast without `speak` and kept pending; a speech-on inside the window
  *   speaks nothing; the first speech-on after it speaks them once;
+ * - who can say it (T80.1): the Android app first; a web page only while
+ *   tts-svc answers, else the item stays pending for the phone; a pending
+ *   item older than 12 hours is dropped unspoken;
  * - the producer's dedupe key never leaves the Core.
  */
 import assert from "node:assert/strict";
@@ -52,7 +55,7 @@ type Frame<T extends ServerFrame["type"]> = Extract<ServerFrame, { type: T }>;
 let counter = 0;
 
 /** One home: a store, a center, and sockets (sessions) attached to it. */
-function home(o: { withCenter?: boolean; fs?: AtomicFs; quietHours?: QuietHours | null; now?: () => Date } = {}) {
+function home(o: { withCenter?: boolean; fs?: AtomicFs; quietHours?: QuietHours | null; now?: () => Date; coreSpeechReady?: () => Promise<boolean> } = {}) {
   const dir = join(base, `h${++counter}`);
   const store = new NotificationStore({ dir: join(dir, "notifications"), log: () => {}, ...(o.fs ? { fs: o.fs, retryDelaysMs: [] } : {}) });
   const infos: string[] = [];
@@ -62,11 +65,13 @@ function home(o: { withCenter?: boolean; fs?: AtomicFs; quietHours?: QuietHours 
     logger: { info: (m) => infos.push(m), warn: (m) => warns.push(m) },
     ...(o.quietHours !== undefined ? { quietHours: o.quietHours } : {}),
     ...(o.now ? { now: o.now } : {}),
+    ...(o.coreSpeechReady ? { coreSpeechReady: o.coreSpeechReady } : {}),
   });
   let sessions = 0;
   let req = 0;
 
-  function connect(device: string) {
+  /** `client`: `hello.client` ("android" = the app with its own voice, T80.1); absent like an old test client. */
+  function connect(device: string, client?: string) {
     const frames: ServerFrame[] = [];
     const session = new Session(
       {
@@ -79,7 +84,7 @@ function home(o: { withCenter?: boolean; fs?: AtomicFs; quietHours?: QuietHours 
         logger: { info: () => {}, warn: () => {} },
         ...(o.withCenter === false ? {} : { notifications: center }),
       },
-      { sessionId: `s${counter}-${++sessions}`, device },
+      { sessionId: `s${counter}-${++sessions}`, device, ...(client !== undefined ? { client } : {}) },
       (f) => frames.push(f),
     );
     open.push(session);
@@ -518,6 +523,187 @@ test("pending speech: a socket that closes or turns speech off while the file is
   const browser = h.connect("browser");
   await browser.speechOn();
   assert.deepEqual(browser.spoken().map((f) => f.item.id), [a.item.id]);
+});
+
+// --- T80.1: only a socket that can say it speaks an urgent item ----------------
+
+test("T80.1: a web page with speech on while tts-svc is down does not use the item up; the phone connecting later says it once", async () => {
+  let ttsUp = false;
+  const h = home({ coreSpeechReady: async () => ttsUp });
+  const browser = h.connect("browser", "web");
+  await browser.speechOn();
+  await browser.say();
+
+  const r = await h.center.raise({ source: "test", urgency: "urgent", title: "Acil", body: "Ayrıntı" });
+  assert.ok(r.ok);
+  assert.equal(browser.of("notification").length, 1, "the page still shows it");
+  assert.equal(browser.spoken().length, 0, "not asked to speak: it could not play it");
+  // Speech off/on again on the page while tts-svc is still down: not used up there either.
+  await browser.speechOff();
+  await browser.speechOn();
+  assert.equal(browser.spoken().length, 0);
+
+  // The phone comes to the front later: its speech-on says it, once.
+  const phone = h.connect("phone", "android");
+  await phone.speechOn();
+  assert.deepEqual(phone.spoken().map((f) => f.item.id), [r.item.id]);
+  await phone.session.close("socket_closed");
+  const again = h.connect("phone", "android");
+  await again.speechOn();
+  ttsUp = true;
+  await browser.speechOff();
+  await browser.speechOn();
+  assert.equal(again.spoken().length + browser.spoken().length, 0, "spoken once: never again");
+});
+
+test("T80.1: the phone is the speaker over a web page with the latest turn; without a phone the page speaks only while tts-svc answers", async () => {
+  let ttsUp = true;
+  let asked = 0;
+  const h = home({
+    coreSpeechReady: async () => {
+      asked++;
+      return ttsUp;
+    },
+  });
+  const phone = h.connect("phone", "android");
+  const browser = h.connect("browser", "web");
+  await phone.speechOn();
+  await browser.speechOn();
+  await phone.say();
+  await browser.say(); // the page had the latest turn
+
+  await h.center.raise({ source: "test", urgency: "urgent", title: "Bir" });
+  assert.equal(phone.spoken().length, 1);
+  assert.equal(browser.spoken().length, 0);
+  assert.equal(asked, 0, "a phone can say it: tts-svc is not asked");
+
+  // The phone turns speech off: the page speaks while tts-svc answers.
+  await phone.speechOff();
+  await h.center.raise({ source: "test", urgency: "urgent", title: "İki" });
+  assert.equal(browser.spoken().length, 1);
+
+  // tts-svc down: nobody is asked; the item waits and the phone says it when its speech comes on.
+  ttsUp = false;
+  const three = await h.center.raise({ source: "test", urgency: "urgent", title: "Üç" });
+  assert.ok(three.ok);
+  assert.equal(browser.spoken().length, 1);
+  await phone.speechOn();
+  assert.deepEqual(phone.spoken().map((f) => f.item.title), ["Bir", "Üç"]);
+});
+
+test("T80.1: a failing tts-svc check counts as down; an old test client (no hello.client) without the check speaks as before", async () => {
+  const h = home({
+    coreSpeechReady: () => Promise.reject(new Error("boom")),
+  });
+  const browser = h.connect("browser", "web");
+  await browser.speechOn();
+  const r = await h.center.raise({ source: "test", urgency: "urgent", title: "Acil" });
+  assert.ok(r.ok);
+  assert.equal(browser.spoken().length, 0);
+  const phone = h.connect("phone", "android");
+  await phone.speechOn();
+  assert.equal(phone.spoken().length, 1);
+
+  const plain = home(); // no coreSpeechReady: a socket without a native voice is always able (pre-T80.1)
+  const old = plain.connect("browser");
+  await old.speechOn();
+  await plain.center.raise({ source: "test", urgency: "urgent", title: "Acil" });
+  assert.equal(old.spoken().length, 1);
+});
+
+test("T80.1: a pending item older than 12 hours is dropped unspoken (stays in the inbox); a younger one is spoken", async () => {
+  let at = new Date(2026, 0, 15, 10, 0);
+  const h = home({ now: () => at, coreSpeechReady: async () => false });
+  const browser = h.connect("browser", "web");
+  await browser.speechOn();
+  const old = await h.center.raise({ source: "test", urgency: "urgent", title: "Eski" });
+  assert.ok(old.ok);
+  at = new Date(2026, 0, 15, 12, 0);
+  const fresh = await h.center.raise({ source: "test", urgency: "urgent", title: "Yeni" });
+  assert.ok(fresh.ok);
+
+  at = new Date(2026, 0, 15, 22, 1); // 12 h 1 min after "Eski", 10 h 1 min after "Yeni"
+  const phone = h.connect("phone", "android");
+  await phone.speechOn();
+  assert.deepEqual(phone.spoken().map((f) => f.item.title), ["Yeni"]);
+  const v = await phone.list();
+  assert.equal(v.items.length, 2, "the old item stays in the inbox");
+  // Dropped for good: another phone speech-on says nothing more.
+  await phone.speechOff();
+  await phone.speechOn();
+  assert.equal(phone.spoken().length, 1);
+});
+
+/** A tts-svc check the test answers by hand: `calls` counts the asks, `answer(v)` settles the waiting ones. */
+function heldReadiness() {
+  const waiting: Array<(v: boolean) => void> = [];
+  let calls = 0;
+  return {
+    check: () => {
+      calls++;
+      return new Promise<boolean>((resolve) => waiting.push(resolve));
+    },
+    calls: () => calls,
+    answer: (v: boolean) => {
+      for (const r of waiting.splice(0)) r(v);
+    },
+  };
+}
+
+test("T80.1 review: a phone that turns speech on while a raise waits for the tts-svc check is the speaker, even when tts-svc is down", async () => {
+  const tts = heldReadiness();
+  const h = home({ coreSpeechReady: tts.check });
+  const browser = h.connect("browser", "web");
+  await browser.speechOn();
+  const raising = h.center.raise({ source: "test", urgency: "urgent", title: "Acil" });
+  while (tts.calls() === 0) await new Promise((r) => setImmediate(r));
+  // The phone turns speech on now: nothing is pending yet, so its own speechOn has nothing to say.
+  const phone = h.connect("phone", "android");
+  await phone.speechOn();
+  tts.answer(false);
+  const r = await raising;
+  assert.ok(r.ok);
+  assert.deepEqual(phone.spoken().map((f) => f.item.id), [r.item.id]);
+  assert.equal(browser.spoken().length, 0);
+});
+
+test("T80.1 review: a web page turning speech on after the quiet hours sends the pending item to the phone with speech on", async () => {
+  let at = new Date(2026, 0, 15, 3, 30);
+  const h = home({ quietHours: DEFAULT_QUIET_HOURS, now: () => at, coreSpeechReady: async () => true });
+  const phone = h.connect("phone", "android");
+  await phone.speechOn(); // connected with speech on through the night
+  const r = await h.center.raise({ source: "test", urgency: "urgent", title: "Gece acil" });
+  assert.ok(r.ok);
+  assert.equal(phone.spoken().length, 0);
+
+  at = new Date(2026, 0, 15, 9, 5);
+  const page = h.connect("browser", "web");
+  await page.speechOn(); // tts-svc up, but the phone comes first
+  assert.deepEqual(phone.spoken().map((f) => f.item.id), [r.item.id]);
+  assert.equal(page.spoken().length, 0);
+});
+
+test("T80.1 review: a phone turning speech on while a web page's speech-on waits for the check says the pending item", async () => {
+  const tts = heldReadiness();
+  const h = home({ coreSpeechReady: tts.check });
+  const page = h.connect("browser", "web");
+  await page.speechOn(); // nothing pending yet: no check
+  const raising = h.center.raise({ source: "test", urgency: "urgent", title: "Acil" });
+  while (tts.calls() === 0) await new Promise((r) => setImmediate(r));
+  tts.answer(false); // tts-svc down: pending
+  const r = await raising;
+  assert.ok(r.ok);
+
+  await page.speechOff();
+  const pageOn = page.speechOn(); // waits for the check
+  while (tts.calls() === 1) await new Promise((r) => setImmediate(r));
+  const phone = h.connect("phone", "android");
+  const phoneOn = phone.speechOn(); // queued behind the page's speechOn
+  tts.answer(true);
+  await pageOn;
+  await phoneOn;
+  assert.deepEqual(phone.spoken().map((f) => f.item.id), [r.item.id]);
+  assert.equal(page.spoken().length, 0);
 });
 
 /** A fake local clock for quiet hours: set(h, m) moves it to that local time on a fixed day. */

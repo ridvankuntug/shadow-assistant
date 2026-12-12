@@ -601,10 +601,15 @@ export async function main(): Promise<void> {
   logger.info(`[shadow-core] quiet hours for urgent speech: ${cfg.quietHours ? formatQuietHours(cfg.quietHours) : "off"}`);
   // "Tekrar gösterme" records next to the inbox (docs/09, T7.w.11.7): source + key only.
   const notificationSuppressions = new SuppressionStore({ dir: join(layout.stateDir, NOTIFICATIONS_DIR), log: (m) => logger.warn(m) });
+  // Before the notification center: urgent speech asks it whether tts-svc is up (T80.1).
+  const tts = new PiperTtsClient(cfg.tts?.enabled ? cfg.tts.url : undefined, cfg.tts?.timeoutMs);
   const notificationCenter = new NotificationCenter({
     store: notificationStore,
     logger,
     quietHours: cfg.quietHours,
+    // T80.1: a web page (no native voice) is asked to speak an urgent item only while tts-svc answers
+    // (its voice list: cached 30 s, at most 5 s); else the item waits for a socket that can say it.
+    coreSpeechReady: () => tts.voices().then(() => true, () => false),
     suppressions: notificationSuppressions,
     urgencyFeedback: haUrgencyFeedback(haUrgency),
     // CORE_REHEARSAL (T11.5): no urgent speech next to the live Core (second guard; producers below are not started).
@@ -636,7 +641,6 @@ export async function main(): Promise<void> {
   });
   const tierServices = cfg.router?.tierServices;
   const stt = new WhisperClient(cfg.whisper?.enabled ? cfg.whisper.url : undefined, cfg.whisper?.timeoutMs);
-  const tts = new PiperTtsClient(cfg.tts?.enabled ? cfg.tts.url : undefined, cfg.tts?.timeoutMs);
   const lexicon = loadPronunciationsFile(cfg.pronunciationsFile);
   for (const w of lexicon.warnings) logger.warn(`[shadow-core] pronunciations.yaml: ${w}`);
   const pronunciations = lexicon.lexicon;

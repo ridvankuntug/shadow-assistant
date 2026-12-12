@@ -562,6 +562,8 @@ export class Session {
         sessionId: info.sessionId,
         device: info.device,
         speaks: () => this.speechPrefs !== undefined,
+        // T80.1: the Android app says an urgent item with its own TextToSpeech when tts-svc cannot.
+        nativeSpeech: info.client === "android",
         deliver: (frame) => this.emit(frame),
       };
       this.detachNotifications = deps.notifications.attach(this.notificationListener);
@@ -3091,8 +3093,22 @@ export interface NotificationListener {
   readonly device: string;
   /** Whether the client has speech on (`speech_prefs` enabled); only such a socket is asked to speak. */
   speaks(): boolean;
+  /**
+   * T80.1: the client can say an urgent item with its own voice when tts-svc cannot (the Android
+   * app's native TextToSpeech fallback; from `hello.client`). Absent/false (the web page): it can
+   * only play tts-svc audio, so it is asked to speak only while `coreSpeechReady` says tts-svc is up.
+   * Such a socket is also preferred as the speaker (phone first).
+   */
+  readonly nativeSpeech?: boolean;
   deliver(frame: ServerFrame): void;
 }
+
+/**
+ * T80.1: an urgent item pending speech longer than this (since the raise that made it pending) is
+ * no longer spoken when a socket that can say it turns speech on. Longer than the default quiet
+ * hours (00:00-09:00), so an item from the night is still spoken in the morning.
+ */
+export const PENDING_SPEECH_MAX_AGE_MS = 12 * 60 * 60 * 1000;
 
 /** While the notifications file cannot be read, the center tries to read it again this often (T7.w.13). */
 export const NOTIFICATIONS_RETRY_MS = 60_000;
@@ -3109,8 +3125,15 @@ export interface NotificationCenterOptions {
    * Default none (never quiet); the Core passes CORE_QUIET_HOURS (default 00:00-09:00).
    */
   quietHours?: QuietHours | null;
-  /** Clock for the quiet-hours check (tests: a fake). Default: the real local time. */
+  /** Clock for the quiet-hours check and the pending-speech age (tests: a fake). Default: the real local time. */
   now?: () => Date;
+  /**
+   * T80.1: whether tts-svc can synthesize now (the Core: its voice list answers). A socket without
+   * `nativeSpeech` is asked to speak an urgent item only when this resolves true; otherwise the item
+   * stays pending for a socket that can say it. Must not take long (the raise waits for it). A
+   * rejection counts as false. Default: always ready (speech as before T80.1).
+   */
+  coreSpeechReady?: () => Promise<boolean>;
   /**
    * Urgent speech at all (T11.5). Default true. False (the Core: CORE_REHEARSAL on): no socket
    * is ever asked to speak, nothing is kept pending (`speechOn()` speaks nothing); items are
@@ -3182,6 +3205,13 @@ export function notificationInfo(item: NotificationItem): NotificationInfo {
  * speech on, the one whose device had the most recent turn (ties: the
  * socket's own latest turn, then the newest socket).
  *
+ * Who can say it (T80.1): a socket with `nativeSpeech` (the phone) always can
+ * and is preferred over any other; a socket without it (the web page) plays
+ * tts-svc audio only, so it is picked only when no native socket has speech on
+ * and `coreSpeechReady()` answers true. Otherwise nobody is asked and the item
+ * is pending speech (below), so it is not used up on a socket that would stay
+ * silent.
+ *
  * Pending speech (T7.w.11.4, docs/09): when no socket has speech on at that
  * raise, the item id is kept (in memory only). The next socket that turns
  * speech on (`speechOn()`) gets `notification {item, speak: true}` for each
@@ -3197,6 +3227,11 @@ export function notificationInfo(item: NotificationItem): NotificationInfo {
  * raised and broadcast but no socket gets `speak: true`; it is pending speech,
  * and a `speechOn()` inside the window speaks nothing and keeps the ids. After
  * the window the next `speechOn()` speaks them once (see `canSpeak`).
+ *
+ * Freshness (T80.1): a pending id older than PENDING_SPEECH_MAX_AGE_MS (since
+ * the raise that made it pending) is dropped unspoken; the item stays in the
+ * inbox. The limit is longer than the default quiet-hours window, so an item
+ * from the night is still spoken after it.
  *
  * Suppression ("Tekrar gösterme", T7.w.11.7, `suppressions`): the `suppress`
  * action deletes the item like `delete` (same broadcast) and records its
@@ -3223,8 +3258,11 @@ export class NotificationCenter {
   private readonly sessionTurns = new Map<string, number>();
   /** One counter for attach and turn order (no clock ties). */
   private seq = 0;
-  /** Ids of urgent items raised while no socket could speak them, in raise order (T7.w.11.4). In memory only. */
-  private readonly pendingSpeech = new Set<string>();
+  /**
+   * Ids of urgent items raised while no socket could speak them, in raise order (T7.w.11.4), with the
+   * time (ms) of the raise that made them pending (T80.1 freshness). In memory only.
+   */
+  private readonly pendingSpeech = new Map<string, number>();
   private lastUnread = 0;
   /** The last store call could not read the file (cleared by the next one that could). */
   private lastUnavailable = false;
@@ -3320,8 +3358,8 @@ export class NotificationCenter {
         return r;
       }
       const speak = this.o.urgentSpeech !== false && r.item.urgency === "urgent" && (r.created || input.renotify === true);
-      const speaker = speak ? this.speaker() : undefined;
-      if (speak && !speaker) this.pendingSpeech.add(r.item.id);
+      const speaker = speak ? await this.speaker() : undefined;
+      if (speak && !speaker) this.pendingSpeech.set(r.item.id, this.nowMs());
       else if (speaker) this.pendingSpeech.delete(r.item.id); // spoken now; an older pending entry is used up
       this.broadcast({ type: "notification", item: this.info(r.item) }, speaker);
       if (this.o.onRaised) {
@@ -3365,22 +3403,40 @@ export class NotificationCenter {
    * still exists and is still urgent and unread (oldest raise first); every
    * pending id is then used up (spoken or dropped), so a second socket speaks
    * nothing. A listener that is detached or no longer speaks consumes nothing.
+   * T80.1: the phone first. When `listener` has no `nativeSpeech` and a socket
+   * with it has speech on, that socket says the pending items instead (picked
+   * again after the tts-svc check); a listener without it, with no such socket,
+   * consumes nothing while tts-svc is not ready.
+   * An id older than PENDING_SPEECH_MAX_AGE_MS is dropped unspoken.
    * While the file cannot be read the ids stay pending. Never rejects.
    */
   speechOn(listener: NotificationListener): Promise<void> {
     if (this.o.urgentSpeech === false || this.pendingSpeech.size === 0) return Promise.resolve();
     return this.serial(async () => {
-      for (const id of [...this.pendingSpeech]) {
+      let target = this.pendingTarget(listener);
+      if (!target) return;
+      if (!this.native(target)) {
+        const ready = await this.coreReady();
+        // Again after the await: a phone may have turned speech on meanwhile (its own speechOn waits behind this one).
+        target = this.pendingTarget(listener);
+        if (!target || (!this.native(target) && !ready)) return;
+      }
+      const to = target;
+      for (const [id, at] of [...this.pendingSpeech]) {
         // Checked again after each read: the socket may close or turn speech off meanwhile.
-        if (!this.listeners.has(listener) || !this.canSpeak(listener)) return;
+        if (!this.listeners.has(to) || !this.canSpeak(to)) return;
+        if (this.nowMs() - at > PENDING_SPEECH_MAX_AGE_MS) {
+          this.pendingSpeech.delete(id); // too old to be news: stays in the inbox, unspoken
+          continue;
+        }
         const item = await this.o.store.get(id);
         // A suppressed key is never spoken (suppress deletes the item; this guards a record added otherwise).
         const suppressed = item !== undefined && (await this.isSuppressed(item.source, item.key));
         // Only after the last await: an id is used up only by a socket that can still speak it.
-        if (!this.listeners.has(listener) || !this.canSpeak(listener)) return;
+        if (!this.listeners.has(to) || !this.canSpeak(to)) return;
         if (!this.pendingSpeech.delete(id)) continue;
         if (!item || suppressed || item.urgency !== "urgent" || item.readAt !== null) continue;
-        safe(() => listener.deliver({ type: "notification", item: this.info(item), speak: true }), undefined);
+        safe(() => to.deliver({ type: "notification", item: this.info(item), speak: true }), undefined);
       }
       await this.settle();
     }).catch(() => {});
@@ -3524,15 +3580,60 @@ export class NotificationCenter {
     cancel?.();
   }
 
-  /** The socket that speaks an urgent item now, or undefined (no socket has speech on). */
-  private speaker(): NotificationListener | undefined {
+  /**
+   * The socket that speaks an urgent item now, or undefined (no socket can say it). A socket with
+   * `nativeSpeech` first (T80.1); only without one, a socket that plays tts-svc audio, and that one
+   * only while `coreSpeechReady()` is true. Picked again after that await (sockets may change): a
+   * phone that turned speech on meanwhile is the speaker whatever the check answered.
+   */
+  private async speaker(): Promise<NotificationListener | undefined> {
+    const native = this.pick(true);
+    if (native) return native;
+    if (!this.pick(false)) return undefined;
+    const ready = await this.coreReady();
+    return this.pick(true) ?? (ready ? this.pick(false) : undefined);
+  }
+
+  /**
+   * Who says the pending items when `listener` turns speech on (T80.1): undefined when it is detached
+   * or cannot speak now; itself when it has `nativeSpeech`; else the best socket with it, if any (the
+   * phone first), else itself (then only while tts-svc is ready, checked by the caller).
+   */
+  private pendingTarget(listener: NotificationListener): NotificationListener | undefined {
+    if (!this.listeners.has(listener) || !this.canSpeak(listener)) return undefined;
+    if (this.native(listener)) return listener;
+    return this.pick(true) ?? listener;
+  }
+
+  /** The best socket with speech on, by turn order; `nativeOnly`: among `nativeSpeech` sockets only (else among all, native first). */
+  private pick(nativeOnly: boolean): NotificationListener | undefined {
     let best: { l: NotificationListener; rank: number[] } | undefined;
     for (const [l, attached] of this.listeners) {
-      if (!this.canSpeak(l)) continue;
-      const rank = [this.deviceTurns.get(l.device) ?? 0, this.sessionTurns.get(l.sessionId) ?? 0, attached];
+      const native = this.native(l);
+      if ((nativeOnly && !native) || !this.canSpeak(l)) continue;
+      const rank = [native ? 1 : 0, this.deviceTurns.get(l.device) ?? 0, this.sessionTurns.get(l.sessionId) ?? 0, attached];
       if (!best || compareRank(rank, best.rank) > 0) best = { l, rank };
     }
     return best?.l;
+  }
+
+  private native(l: NotificationListener): boolean {
+    return safe(() => l.nativeSpeech === true, false);
+  }
+
+  /** `coreSpeechReady()`; absent = ready, a rejection or a throw = not ready. */
+  private async coreReady(): Promise<boolean> {
+    const ready = this.o.coreSpeechReady;
+    if (!ready) return true;
+    try {
+      return (await ready()) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  private nowMs(): number {
+    return safe(() => (this.o.now ?? (() => new Date()))().getTime(), Date.now());
   }
 
   /**
