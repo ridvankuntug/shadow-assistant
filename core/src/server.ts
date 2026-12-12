@@ -705,7 +705,13 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
         void s.close("socket_closed").finally(() => sessions.delete(s));
       }
     });
-    ws.on("error", (err) => opts.logger.warn(`[shadow-core] socket error: ${err.message}`));
+    ws.on("error", (err) => {
+      // A bad incoming frame (ws codes WS_ERR_*, e.g. over maxPayload): ws itself closes with
+      // 1009/1002 and the close event may report 1006, which would otherwise read as a network drop.
+      // A failed write (EPIPE and the like) is not ours to claim: the link is already gone.
+      if ((err as NodeJS.ErrnoException).code?.startsWith("WS_ERR_")) closedByServer = true;
+      opts.logger.warn(`[shadow-core] socket error: ${err.message}`);
+    });
   });
 
   return {
