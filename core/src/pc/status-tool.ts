@@ -88,7 +88,10 @@ export const PC_STATUS_TEXT = {
   /** `off`, the LAN check got no answer (T68.2). */
   offOrAsleepChecked: "büyük olasılıkla kapalı veya uykuda (Shadow ajanı bağlı değil, yerel ağda da yanıt vermedi)",
   dev: "geliştirme kipinde (büyük olasılıkla açık; ajan geliştirme çekirdeğine geçiyor ya da geçti)",
-  tail:
+  /** The tail while the PC is connected or in `dev`: the details (locked, fullscreen...) stay in the answer. */
+  tail: "Answer the user from this; do not claim more than it says (no network check was made).",
+  /** The tail while the PC is `off` and no LAN check answered: one short sentence (user, 2026-12-12). */
+  tailOff:
     "Answer the user in one short sentence from this; do not claim more than it says, and do not explain " +
     "what cannot be checked or told apart (no network check was made).",
   /** The tail when the LAN check ran and gave an answer either way (T68.2). */
@@ -146,7 +149,7 @@ export function pcStatusText(o: PcStatusToolOptions, probe?: PcProbeResult): str
     );
     lines.push(`Geliştirme kipi: ${yesNo(snap.state === "dev")}.`);
   }
-  lines.push(checked ? PC_STATUS_TEXT.tailChecked : PC_STATUS_TEXT.tail);
+  lines.push(checked ? PC_STATUS_TEXT.tailChecked : snap.state === "off" ? PC_STATUS_TEXT.tailOff : PC_STATUS_TEXT.tail);
   return lines.join("\n");
 }
 

@@ -85,7 +85,7 @@ test("never seen since start: short off-or-asleep summary", async () => {
   assert.match(text, /hiç bağlanmadı/);
   assert.match(text, /Geliştirme kipi: hayır\./);
   assert.doesNotMatch(text, /Ajan sürümü/);
-  assert.ok(text.endsWith(PC_STATUS_TEXT.tail));
+  assert.ok(text.endsWith(PC_STATUS_TEXT.tailOff));
 });
 
 test("connected (full): on, agent version, connection time and the desktop flags incl. game mode", async () => {

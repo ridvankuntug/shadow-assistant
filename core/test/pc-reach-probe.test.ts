@@ -195,7 +195,7 @@ test("tool: check unavailable or throwing -> the old answer", async () => {
   for (const r of [async () => "unavailable" as const, () => Promise.reject(new Error("x"))]) {
     const text = await setup(r).call();
     assert.match(text, /^Bilgisayar: büyük olasılıkla kapalı veya uykuda \(Shadow ajanı bağlı değil\)\./);
-    assert.ok(text.endsWith(PC_STATUS_TEXT.tail));
+    assert.ok(text.endsWith(PC_STATUS_TEXT.tailOff));
   }
 });
 
