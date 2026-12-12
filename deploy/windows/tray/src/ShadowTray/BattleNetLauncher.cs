@@ -95,7 +95,6 @@ public sealed class BattleNetAwareLauncher : IGameLauncher
     private readonly TimeProvider _time;
     private readonly Func<TimeSpan, Task> _delay;
     private readonly object _gate = new();
-    private Task _ready = Task.CompletedTask;
     private Task _pending = Task.CompletedTask;
 
     /// <param name="inner">Gives the actual shell calls (<see cref="DesktopUrlOpener"/>).</param>
@@ -122,37 +121,51 @@ public sealed class BattleNetAwareLauncher : IGameLauncher
     {
         if (!IsBattleNetCommand(target, arguments)) return _inner.Launch(target, arguments);
 
+        TaskCompletionSource<bool>? started = null;
         lock (_gate)
         {
-            if (!_ready.IsCompleted)
+            if (!_pending.IsCompleted)
             {
-                // The client is being started for an earlier game: this one follows the same wait.
+                // The client is being started (or its queued games given) for an earlier game: this one follows.
                 _log("game: Battle.net is still starting; the launch is queued behind it");
                 _pending = Then(_pending, target, arguments);
                 return true;
             }
-        }
 
-        BattleNetState state;
-        try
-        {
-            state = _battleNet.Probe();
+            BattleNetState state;
+            try
+            {
+                state = _battleNet.Probe();
+            }
+            catch (Exception e)
+            {
+                _log($"warning: game: could not check whether Battle.net runs ({e.GetType().Name}); launching directly");
+                state = BattleNetState.Running;
+            }
+            if (state == BattleNetState.NotRunning)
+            {
+                // Marked as starting before the client is started (the shell call can take seconds), so a game asked
+                // for meanwhile (requests run in parallel) is queued instead of starting the client again or reaching
+                // it half-started. The wait only runs when the start worked; this game only follows then.
+                started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var ready = started.Task.ContinueWith(t => t.Result ? Task.Run(WaitReadyAsync) : Task.CompletedTask,
+                    CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
+                _pending = Then(ready, target, arguments, onlyIf: started.Task);
+            }
         }
-        catch (Exception e)
-        {
-            _log($"warning: game: could not check whether Battle.net runs ({e.GetType().Name}); launching directly");
-            return _inner.Launch(target, arguments);
-        }
-        if (state != BattleNetState.NotRunning) return _inner.Launch(target, arguments);
+        if (started is null) return _inner.Launch(target, arguments);
 
         _log("game: Battle.net is not running; starting it first");
-        if (!_inner.Launch(target, null)) return false;
-        lock (_gate)
+        var ok = false;
+        try
         {
-            _ready = Task.Run(WaitReadyAsync);
-            _pending = Then(_ready, target, arguments);
+            ok = _inner.Launch(target, null);
+            return ok;
         }
-        return true;
+        finally
+        {
+            started.SetResult(ok);
+        }
     }
 
     /// <summary>A Battle.net.exe command with arguments (the <c>--exec</c> of <see cref="PcGameRules.LaunchCommand"/>).</summary>
@@ -160,12 +173,14 @@ public sealed class BattleNetAwareLauncher : IGameLauncher
         !string.IsNullOrEmpty(arguments)
         && string.Equals(Path.GetFileName(target), PcGameRules.BattleNetExeName, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Gives the command after <paramref name="before"/> and <see cref="_ready"/>; failures are logged only.</summary>
-    private Task Then(Task before, string target, string? arguments)
-    {
-        var ready = _ready;
-        return Task.WhenAll(before, ready).ContinueWith(_ =>
+    /// <summary>
+    /// Gives the command after <paramref name="before"/> (unless <paramref name="onlyIf"/> says the client did not
+    /// start: that game was already answered as failed); failures are logged only.
+    /// </summary>
+    private Task Then(Task before, string target, string? arguments, Task<bool>? onlyIf = null) =>
+        before.ContinueWith(_ =>
         {
+            if (onlyIf is { Result: false }) return;
             try
             {
                 if (!_inner.Launch(target, arguments)) _log("warning: game: Battle.net started, but the game could not be launched");
@@ -176,7 +191,6 @@ public sealed class BattleNetAwareLauncher : IGameLauncher
                 _log($"warning: game: launching after Battle.net started failed ({e.GetType().Name})");
             }
         }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
-    }
 
     /// <summary>Waits until the client looks ready or <see cref="ReadyTimeout"/> passed. Never throws.</summary>
     private async Task WaitReadyAsync()

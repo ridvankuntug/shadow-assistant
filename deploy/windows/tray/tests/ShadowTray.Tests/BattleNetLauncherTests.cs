@@ -200,7 +200,6 @@ public sealed class BattleNetLauncherTests
         });
 
         Assert.True(launcher.Launch(Exe, Exec));
-        var probes = bnet.Probes;
         Assert.True(launcher.Launch(Exe, "--exec=\"launch WoWF\""));
         // Neither the client is started again nor the second command given early.
         Assert.Equal([(Exe, (string?)null)], _inner.Launched.ToArray());
@@ -208,7 +207,83 @@ public sealed class BattleNetLauncherTests
         gate.SetResult();
         await launcher.Pending;
         Assert.Equal([(Exe, (string?)null), (Exe, Exec), (Exe, "--exec=\"launch WoWF\"")], _inner.Launched.ToArray());
-        Assert.True(bnet.Probes >= probes);
+    }
+
+    [Fact]
+    public async Task A_game_asked_for_while_the_client_is_being_started_is_queued()
+    {
+        // The first request's shell call (starting the client) is still running when the second arrives.
+        var inner = new BlockingLauncher();
+        var bnet = new FakeBattleNet(BattleNetState.NotRunning, BattleNetState.Window);
+        var launcher = new BattleNetAwareLauncher(inner, bnet, _log.Enqueue, _time, d =>
+        {
+            _time.Advance(d);
+            return Task.CompletedTask;
+        });
+
+        var first = Task.Run(() => launcher.Launch(Exe, Exec));
+        Assert.True(inner.StartEntered.Wait(TimeSpan.FromSeconds(10)));
+        var probes = bnet.Probes;
+        Assert.True(launcher.Launch(Exe, "--exec=\"launch WoWF\""));
+        // Queued: no look, no second start, no early command.
+        Assert.Equal(probes, bnet.Probes);
+        Assert.Equal([(Exe, (string?)null)], inner.Launched.ToArray());
+
+        inner.Release.Set();
+        Assert.True(await first);
+        await launcher.Pending;
+        Assert.Equal([(Exe, (string?)null), (Exe, Exec), (Exe, "--exec=\"launch WoWF\"")], inner.Launched.ToArray());
+    }
+
+    [Fact]
+    public async Task A_failed_start_drops_its_own_game_but_gives_the_queued_ones()
+    {
+        var inner = new BlockingLauncher { StartResult = false };
+        var launcher = new BattleNetAwareLauncher(inner, new FakeBattleNet(BattleNetState.NotRunning), _log.Enqueue, _time, d =>
+        {
+            _time.Advance(d);
+            return Task.CompletedTask;
+        });
+
+        var first = Task.Run(() => launcher.Launch(Exe, Exec));
+        Assert.True(inner.StartEntered.Wait(TimeSpan.FromSeconds(10)));
+        Assert.True(launcher.Launch(Exe, "--exec=\"launch WoWF\""));
+        inner.Release.Set();
+
+        Assert.False(await first);
+        await launcher.Pending;
+        // The first was answered failed and is not given; the queued one is (at worst the old behavior), with no wait.
+        Assert.Equal([(Exe, (string?)null), (Exe, "--exec=\"launch WoWF\"")], inner.Launched.ToArray());
+    }
+
+    [Fact]
+    public async Task A_delay_that_throws_ends_the_wait_and_launches()
+    {
+        var launcher = Make(new FakeBattleNet(BattleNetState.NotRunning), _ => throw new InvalidOperationException());
+
+        Assert.True(launcher.Launch(Exe, Exec));
+        await launcher.Pending;
+
+        Assert.Equal([(Exe, (string?)null), (Exe, Exec)], _inner.Launched.ToArray());
+        Assert.Contains(_log, l => l.Contains("waiting for Battle.net failed"));
+    }
+
+    /// <summary>Blocks the client start (argumentless call) until <see cref="Release"/>; records every call.</summary>
+    private sealed class BlockingLauncher : IGameLauncher
+    {
+        public ConcurrentQueue<(string Target, string? Arguments)> Launched { get; } = new();
+        public ManualResetEventSlim StartEntered { get; } = new();
+        public ManualResetEventSlim Release { get; } = new();
+        public bool StartResult { get; init; } = true;
+
+        public bool Launch(string target, string? arguments)
+        {
+            Launched.Enqueue((target, arguments));
+            if (arguments is not null) return true;
+            StartEntered.Set();
+            Release.Wait(TimeSpan.FromSeconds(10));
+            return StartResult;
+        }
     }
 
     [Fact]
