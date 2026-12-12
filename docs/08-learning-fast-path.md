@@ -1115,6 +1115,8 @@ Each has a reversible default; implementation goes ahead with it.
 - **B. Flagged texts in `Gelistirme-Notlari.md`.** Default: shown like every turn
   note's command (T69 approval), so they may reach the vault's private git.
   Alternative: list `misunderstood` notes in the Development tab only.
+  **Decided 2026-12-12: the default stays** (the vault's private git is fine;
+  the texts never go to the code repository).
 - **C. The phrase list and the replies** (above). Default as written; the list is
   a constant, easy to extend after the live check.
 - **D. Development Core.** Default: no record there, fixed sentence. Alternative:

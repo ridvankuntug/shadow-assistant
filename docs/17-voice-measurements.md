@@ -468,11 +468,12 @@ commands only (today's behaviour); T40.1 is cancelled and T40.2 reconsidered
 ## Decisions for the user (kullanıcı kararı gerekebilir)
 
 1. **T8 harness** (before T8.2): A (debug test screen, small code task) or B
-   (Gboard voice typing, no code, approximate). Suggested: A.
+   (Gboard voice typing, no code, approximate). **Decided 2026-12-12: A.**
 2. **M1 condition 4 for TTS** (T7.5): tts-svc runs on the CPU by design today
    (Piper, ~85-300 ms for a short reply per its README). Suggested reading:
    condition 4 applies to whisper; TTS on the CPU is accepted unless the user
    wants a GPU voice. Either way the measurement records tts-svc's device.
+   **Decided 2026-12-12: as suggested** (condition 4 for whisper only).
 3. **Real names** for the T8 placeholders, filled in at the measurement site.
 
 ## Before the measurement (not verified here)

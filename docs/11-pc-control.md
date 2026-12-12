@@ -975,21 +975,24 @@ task starts before the gate task T37.0 is ticked.
 ### Decisions
 
 1. **What is learned.** A model turn (`source: "default"`) that ran exactly one
-   `shadow-pc` action, `pc_open_app` or `pc_play_game`, with answer `done`,
+   `shadow-pc` action, `pc_open_app`, `pc_play_game` or `pc_open_site` (K1),
+   with answer `done`,
    teaches one phrasing: the utterance with the spoken target replaced by
    `<hedef>` ("‹hedef›" in the UI), e.g. "Steam'i başlatır mısın" →
    `[<hedef>, başlatır, mısın]` → `pc_open_app`. After `min_observations` (3)
    it is a `candidate`; it becomes active **only** with "Kuralı ekle" in the
    Development tab (docs/08 lifecycle unchanged). An active rule is tier 0.
-2. **Learnable tools: `pc_open_app`, `pc_play_game` only.** Code constant
+2. **Learnable tools: `pc_open_app`, `pc_play_game`, `pc_open_site`** (sites added by the user's K1 decision, 2026-12-12). Code constant
    `PC_LEARNABLE_TOOLS`; router.yaml `learning.pc_tools` may narrow it, never
    widen (startup error). Never learnable, checked first in a separate constant
    (`NEVER_LEARNABLE_PC_TOOLS`): `pc_close_app`, `pc_force_close_app`,
    `pc_lock`, `pc_sleep`, `pc_shutdown`, `pc_restart`, `pc_wake`, `pc_status`,
-   `pc_find`. Not in T37 (free text or no tool yet): `pc_open_site`,
-   `pc_web_search`, `pc_youtube`, `pc_watch`, `pc_volume`, `pc_media`; D7's
+   `pc_find`. A site phrasing is learned only from a turn whose
+   `pc_open_site` call succeeded (answer `done`), with the spoken site name as
+   `<hedef>`, under the same conditions as apps. Not in T37 (free text or no
+   tool yet): `pc_web_search`, `pc_youtube`, `pc_watch`, `pc_volume`, `pc_media`; D7's
    wider list (`pc_volume`, `pc_media`) is a later step once those tools run
-   (Kullanıcı kararı K1 for sites).
+   (K1 decided 2026-12-12).
 3. **The path never skips the gate or the row.** A learned PC rule runs through
    `runPcDirectPlan` like static `pc-open`: PC state, resolution, D8 (games
    tried while locked like apps since 2026-12-12, fullscreen asks), permission row (off or missing →
@@ -1065,10 +1068,10 @@ task starts before the gate task T37.0 is ticked.
 
 | # | Question | Default (reversible) |
 |---|---|---|
-| K1 | Learn `pc_open_site` phrasings too? | No; add it to `PC_LEARNABLE_TOOLS` later if wanted. |
-| K2 | What counts as "in daily use" for the T36 gate? | Scenario 8 live-checked on the PC and about two weeks of use with no open T36 fault. |
-| K3 | Should a `misunderstood` note suspend the learned rule it names? | No; the note shows the rule, the user removes it. |
-| K4 | `min_observations` for PC phrasings | Same as HA (3), one setting. |
+| K1 | Learn `pc_open_site` phrasings too? | **Decided 2026-12-12: yes**, from successful (`done`) site openings only, same conditions and threshold. |
+| K2 | What counts as "in daily use" for the T36 gate? | **Decided 2026-12-12:** scenario 8 live-checked on the PC and about one week of use with no open T36 fault. |
+| K3 | Should a `misunderstood` note suspend the learned rule it names? | **Decided 2026-12-12:** no; the note shows the rule, the user removes it. |
+| K4 | `min_observations` for PC phrasings | **Decided 2026-12-12:** same as HA (3), one setting. |
 
 ### Tasks (T37)
 
