@@ -184,7 +184,7 @@ describe("not tier 0 (go to the model)", () => {
     // brightness out of range / not a light
     "salon ışığını %150 yap",
     "salon ışığını 1000 yap",
-    "ses seviyesini %50 yap",
+    // ("ses seviyesini %50 yap" is the PC volume since T77: pc-volume-set, pc-media.test.ts.)
     "televizyonun sesini yüzde 50 yap",
     // relative change: "yüzde 10 yükselt" is +10, not 10 (the dative of a
     // target, "%30'a indir", is dropped during normalization, so these verbs

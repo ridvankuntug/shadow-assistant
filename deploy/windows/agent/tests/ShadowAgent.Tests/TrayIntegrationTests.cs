@@ -292,6 +292,20 @@ public sealed class TrayIntegrationTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_media_command_goes_to_the_tray_and_no_media_comes_back_unchanged()
+    {
+        // docs/11 T77: pc_media is a desktop action; the tray's new no_media code passes through the service.
+        var s = await StartAsync();
+        var tray = await AttachAsync();
+        await tray.NextAsync<PipeLink>();
+        s.PushText("""{"type":"pc_request","requestId":"r-1","op":"run","action":"pc_media","params":{"op":"pause"}}""");
+        var req = await tray.NextAsync<PipePcRequest>();
+        Assert.Equal("""{"type":"pc_request","requestId":"r-1","op":"run","action":"pc_media","params":{"op":"pause"}}""", PipeSerializer.SerializeToString(req));
+        await tray.SendAsync(new PipePcResponse("r-1", false, "no_media"));
+        await WaitFrameAsync(s, "pc_response", e => e.GetRawText() == """{"type":"pc_response","requestId":"r-1","ok":false,"code":"no_media"}""", "no_media answer");
+    }
+
+    [Fact]
     public async Task A_tray_that_does_not_answer_in_9_s_gives_failed_and_a_late_answer_is_dropped()
     {
         var s = await StartAsync();

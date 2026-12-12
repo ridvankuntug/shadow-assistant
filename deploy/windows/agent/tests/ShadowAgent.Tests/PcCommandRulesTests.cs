@@ -65,6 +65,12 @@ public sealed class PcCommandRulesTests
     [InlineData("""{"op":"run","action":"pc_volume","target":"x","params":{"op":"up"}}""")]
     [InlineData("""{"op":"run","action":"pc_volume","params":{"op":"up","op":"set"}}""")]
     [InlineData("""{"op":"run","action":"pc_media","params":{"op":"eject"}}""")]
+    // docs/11 T77: the toggle and stop are gone (SMTC pause / play instead).
+    [InlineData("""{"op":"run","action":"pc_media","params":{"op":"play_pause"}}""")]
+    [InlineData("""{"op":"run","action":"pc_media","params":{"op":"stop"}}""")]
+    [InlineData("""{"op":"run","action":"pc_media"}""")]
+    [InlineData("""{"op":"run","action":"pc_media","params":{"op":"pause","percent":5}}""")]
+    [InlineData("""{"op":"run","action":"pc_media","target":"x","params":{"op":"pause"}}""")]
     [InlineData("""{"op":"run","action":"pc_youtube","target":"lofi","params":{"service":"vimeo"}}""")]
     [InlineData("""{"op":"run","action":"pc_youtube","target":"lofi"}""")]
     [InlineData("""{"op":"run","action":"pc_watch","target":"x","params":{"service":"hbo_max","season":0}}""")]
@@ -122,7 +128,13 @@ public sealed class PcCommandRulesTests
         { """{"op":"run","action":"pc_watch","target":"anime","params":{"service":"anizium"}}""", PcActionKind.Desktop },
         { """{"op":"run","action":"pc_volume","params":{"op":"set","percent":0}}""", PcActionKind.Desktop },
         { """{"op":"run","action":"pc_volume","params":{"op":"mute"}}""", PcActionKind.Desktop },
-        { """{"op":"run","action":"pc_media","params":{"op":"play_pause"}}""", PcActionKind.Desktop },
+        { """{"op":"run","action":"pc_volume","params":{"op":"up"}}""", PcActionKind.Desktop },
+        { """{"op":"run","action":"pc_volume","params":{"op":"down"}}""", PcActionKind.Desktop },
+        { """{"op":"run","action":"pc_volume","params":{"op":"unmute"}}""", PcActionKind.Desktop },
+        { """{"op":"run","action":"pc_media","params":{"op":"pause"}}""", PcActionKind.Desktop },
+        { """{"op":"run","action":"pc_media","params":{"op":"play"}}""", PcActionKind.Desktop },
+        { """{"op":"run","action":"pc_media","params":{"op":"next"}}""", PcActionKind.Desktop },
+        { """{"op":"run","action":"pc_media","params":{"op":"previous"}}""", PcActionKind.Desktop },
         { """{"op":"apps"}""", PcActionKind.Desktop },
         { """{"op":"games","params":{}}""", PcActionKind.Desktop },
     };

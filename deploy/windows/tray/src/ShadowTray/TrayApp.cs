@@ -150,6 +150,7 @@ public sealed class TrayApp : ApplicationContext
         // Sites and searches (T32), apps (T31) and games (T33) open on the UI thread through the shell (ShellLauncher
         // needs STA); an app or game is never started from the tray itself (it would die with the tray's job). All of
         // them are tried on a locked session too (docs/11 D8, T31.1; games since T33 2026-12-12; PcLockPolicy).
+        // Media and volume run off the UI thread (SMTC and Core Audio need no STA).
         var executor = new PcRequestExecutor(new Win32WorkstationLock(), () => _pcState.Current.Locked, _log.Info,
             urls: new DesktopUrlOpener(_sync, () => _pcState.Current.Locked, _log.Info),
             apps: new ShellAppsFolder(),
@@ -159,7 +160,10 @@ public sealed class TrayApp : ApplicationContext
             // A closed Battle.net is started first and the game follows once it is up (T78.4: region).
             gameLauncher: new BattleNetAwareLauncher(
                 new DesktopUrlOpener(_sync, () => _pcState.Current.Locked, _log.Info, fallbackToTray: false),
-                new Win32BattleNetProcess(), _log.Info));
+                new Win32BattleNetProcess(), _log.Info),
+            // Media (SMTC) and volume (Core Audio), docs/11 T77: no keys, so they work while locked and in a fullscreen game.
+            media: new PcMediaControl(new SmtcMediaTransport(), () => _pcState.Current.Locked),
+            volume: new PcVolumeControl(new CoreAudioEndpoints(), () => _pcState.Current.Locked));
         _dispatcher = new PcRequestDispatcher(_pipe, executor, _log.Info);
         _reporter = new TrayStateReporter(_pipe, _pcState, _log.Info);
         _mirror = MirrorCoordinator.Connect(_pipe, new MirrorWriter(mirrorTarget, _log.Info), _log.Info);

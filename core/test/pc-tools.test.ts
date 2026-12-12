@@ -90,7 +90,7 @@ async function allow(s: Setup, tool: string, action: string): Promise<void> {
 
 // ------------------------------------------------------------------ catalogue and levels
 
-test("the tools are the actions the PC runs today (T62.1 lock + power, T31 apps, T32 sites + searches, T35 series + films, T33 games), in step with tool-availability.ts", () => {
+test("the tools are the actions the PC runs today (T62.1 lock + power, T31 apps, T32 sites + searches, T35 series + films, T33 games, T77 media + volume), in step with tool-availability.ts", () => {
   assert.deepEqual(
     PC_TOOL_SPECS.map((s) => s.name),
     [
@@ -106,6 +106,8 @@ test("the tools are the actions the PC runs today (T62.1 lock + power, T31 apps,
       "pc_youtube",
       "pc_watch",
       "pc_play_game",
+      "pc_media",
+      "pc_volume",
     ],
   );
   assert.deepEqual(
@@ -114,7 +116,7 @@ test("the tools are the actions the PC runs today (T62.1 lock + power, T31 apps,
   );
   assert.deepEqual(
     PC_TOOL_SPECS.filter((s) => s.level === "write").map((s) => s.name),
-    [PC_LOCK_TOOL, "pc_open_app", "pc_close_app", "pc_open_site", "pc_web_search", "pc_youtube", "pc_watch", "pc_play_game"],
+    [PC_LOCK_TOOL, "pc_open_app", "pc_close_app", "pc_open_site", "pc_web_search", "pc_youtube", "pc_watch", "pc_play_game", "pc_media", "pc_volume"],
   );
   const actions: Record<string, string> = { pc_web_search: "web_search", pc_youtube: "media_search", pc_watch: "media_search" };
   for (const s of PC_TOOL_SPECS) {
@@ -125,13 +127,15 @@ test("the tools are the actions the PC runs today (T62.1 lock + power, T31 apps,
   }
 });
 
-test("levels are fixed in code: lock write, power and force-close confirm, an unknown shadow-pc tool confirm", () => {
+test("levels are fixed in code: lock, media and volume write (volume up / down ask per call, pc-media.test.ts), power and force-close confirm, an unknown shadow-pc tool confirm", () => {
   const policy = new PermissionPolicy([pcServiceDef()]);
   const level = (t: string) => policy.levelFor(`mcp__${PC_SERVICE}__${t}`).level;
   assert.equal(level("pc_lock"), "write");
   for (const t of ["pc_open_app", "pc_close_app", "pc_open_site", "pc_web_search", "pc_youtube", "pc_watch", "pc_play_game"]) assert.equal(level(t), "write", t);
   for (const t of ["pc_sleep", "pc_shutdown", "pc_restart", "pc_force_close_app"]) assert.equal(level(t), "confirm", t);
-  assert.equal(level("pc_volume"), "confirm");
+  assert.equal(level("pc_volume"), "write");
+  assert.equal(level("pc_media"), "write");
+  assert.equal(level("pc_unknown"), "confirm");
 });
 
 test("read-only mode: no shadow-pc tool is level read, so Session's `readOnly && level !== read` gate denies; nothing is sent", async () => {

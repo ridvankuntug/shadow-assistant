@@ -80,7 +80,7 @@ first match wins.
 | `{@name}` | the list `groups.name`; mixes with literals and other groups (`{@open\|@light-up\|}`) |
 | `<ad>` | the device or place name, 1 to `max_name_words` words (one per pattern) |
 | `<hedef>` | a PC target, captured like `<ad>`; only in `pc_open` rules, and the pattern matches only when the name is the label or an alias of exactly one app / site row of the PC permission list (on or off; see "PC rules" below) |
-| `<sayi>` | a number of 1 to 3 digits; only in `light__HassLightSet` rules, where values over 100 do not match |
+| `<sayi>` | a number of 1 to 3 digits; only in `light__HassLightSet` rules and the `pc_volume` `op: set` rule (T77), where values over 100 do not match |
 | `*` | any number of words, including none |
 
 Before matching, both the text and the patterns are normalized:
@@ -124,6 +124,10 @@ the name back as the user said it ("yatak odası").
 | `temperature-place` | "<ad> sıcaklığı kaç", "<ad>da sıcaklık kaç", "<ad> kaç derece" | `homeassistant__GetLiveContext` |
 | `humidity-home` / `humidity-place` | "nem ne kadar", "evde nem kaç", "<ad> nemi kaç" | `homeassistant__GetLiveContext` |
 | `pc-lock` | "bilgisayarı / ekranı / PC'yi kilitle", "ekranı kilitler misin" | `shadow-pc` `pc_lock` |
+| `pc-media-pause` / `pc-media-play` / `pc-media-next` / `pc-media-previous` | "duraklat", "müziği / şarkıyı / videoyu durdur · duraklat", "müziğe / şarkıya devam et", "müziği devam ettir · oynat", "(bir) sonraki şarkı / parça", "şarkıyı geç", "önceki şarkı / parça (dön)" | `shadow-pc` `pc_media` (`op` fixed per rule) |
+| `pc-volume-set` | "sesi / ses düzeyini (yüzde) <sayi> yap · ayarla" | `shadow-pc` `pc_volume` `set` (`percent` from `<sayi>`) |
+| `pc-volume-down` / `pc-volume-up` | "sesi (biraz) kıs · azalt · düşür", "sesi (biraz) aç · artır · yükselt" | `shadow-pc` `pc_volume` `down` / `up` (asks every time, ±10) |
+| `pc-mute` / `pc-unmute` | "sesi kapat", "(bilgisayarı) sessize al" / "sesi geri · tekrar aç", "sessizden çıkar" | `shadow-pc` `pc_volume` `mute` / `unmute` |
 | `pc-sleep` / `pc-shutdown` / `pc-restart` | "bilgisayarı uyut · uyku moduna al", "bilgisayarı kapat · kapatır mısın", "bilgisayarı yeniden başlat · resetle" | `shadow-pc` `pc_sleep` / `pc_shutdown` / `pc_restart` (ask every time) |
 | `pc-wake` | "bilgisayarı / PC'yi aç · açar mısın" | `shadow-wake` `pc_wake` ("Bilgisayar zaten açık." while it is on) |
 | `pc-open` | "<hedef> aç · başlat · çalıştır", "bilgisayarda <hedef> aç" (only a target with a row) | `shadow-pc` `pc_open_app` / `pc_open_site` / `pc_play_game` |
@@ -316,10 +320,17 @@ calls for home commands.
 The PC rules come before `device-on` / `device-off`, so "bilgisayarı kapat" is
 the PC (with a confirmation), never a Home Assistant plug named "Bilgisayar".
 They name `service: shadow-pc` and one of `pc_lock`, `pc_sleep`, `pc_shutdown`,
-`pc_restart`, `pc_open`; they take no `reply`, `domains`, `keywords` or
+`pc_restart`, `pc_open`, `pc_media`, `pc_volume`; they take no `reply`, `domains`, `keywords` or
 `permission` (startup error): the PC tool gives its own answer and its level is
 fixed in code. `pc_open` patterns need `<hedef>`; `<hedef>` is allowed nowhere
-else, `<ad>` and `<sayi>` not in PC rules.
+else, `<ad>` not in PC rules. `pc_media` / `pc_volume` rules (T77) need a fixed
+`op` of their tool (`pause|play|next|previous`, `set|up|down|mute|unmute`; `op`
+is refused on every other rule); `<sayi>` is allowed only in the `pc_volume`
+`op: set` rule, which needs it (`percent`). Bare "devam et" is no rule (a chat
+continuation): the play rule needs a media word. The media / volume rules sit
+before `pc-wake`, `pc-open` and `device-on` / `device-off`, so "sesi aç" and
+"müziği durdur" are never an app or a Home Assistant device; a named HA speaker
+("televizyonun sesini kıs") matches none of them and goes to the model.
 
 **`<hedef>`.** The router asks a claim (index.ts, over the in-memory permission
 rows; `pc/direct.ts` `claimPcTarget`): the captured name, as said or without its
@@ -354,7 +365,8 @@ re-check after a confirmation, the action log. What the user hears:
 The PC tools give the Turkish text beside the model text
 (`LocalToolResult.user`); the gateway keeps it off the result object
 (`userTextOf`), so it never reaches a model. Volume and media rules
-(`pc_volume`, `pc_media`) come once the PC runs those tools; free-text commands
+(`pc_volume`, `pc_media`) run since T77 (the relative `up` / `down` ask through
+the same gate; declined → `direct.messages.declined`); free-text commands
 (searches, YouTube, series) stay with the model. PC rules are never learned
 (T37).
 

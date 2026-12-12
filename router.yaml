@@ -25,7 +25,8 @@
 #             is tried
 #   <sayi>    a number, 1..3 digits ("%50", "yüzde 50", "50'ye" → "yüzde 50"
 #             / "50"); number words too ("yüzde elli", "yüzlü yap", see
-#             core/src/numbers.ts); light-set rules only, values over 100 do not match
+#             core/src/numbers.ts); light-set rules and the pc_volume set rule
+#             only, values over 100 do not match
 # A pattern is the whole utterance: questions ("açık mı", "açtın mı"), negative
 # commands ("açma") and several sentences never match and go to the model.
 #
@@ -74,6 +75,17 @@ groups:
   sleep: [uyut, uyutur musun, uyutabilir misin, uyutun, uyutsana, uyku moduna al, uyku moduna alır mısın, uyku moduna alabilir misin, uykuya al, uykuya alır mısın, uykuya alabilir misin]
   restart: [yeniden başlat, yeniden başlatır mısın, yeniden başlatabilir misin, yeniden başlatın, tekrar başlat, resetle, resetler misin, resetleyebilir misin]
   launch: [başlat, başlatır mısın, başlatabilir misin, başlatın, başlatsana]
+  # PC media and volume (docs/11 T77). A media word is required for play:
+  # a bare "devam et" is a chat continuation, never a rule.
+  media-word: [müziği, şarkıyı, videoyu, parçayı]
+  media-dat: [müziğe, şarkıya, videoya, parçaya]
+  track: [şarkı, parça, şarkıya, parçaya, video, videoya]
+  pause: [duraklat, duraklatır mısın, duraklatabilir misin, duraklatın, duraklatsana]
+  resume: [devam et, devam eder misin, devam edebilir misin, devam edin]
+  resume-acc: [devam ettir, devam ettirir misin, devam ettirebilir misin, oynat, oynatır mısın, oynatabilir misin]
+  volume-word: [sesi, sesini, bilgisayarın sesini, bilgisayarın sesi, ses düzeyini, ses seviyesini, sesin seviyesini]
+  volume-down: [kıs, kısar mısın, kısabilir misin, kısın, kıssana, azalt, azaltır mısın, azaltabilir misin, düşür, düşürür müsün, düşürebilir misin]
+  volume-up: [aç, açar mısın, açabilir misin, açın, açsana, artır, artırır mısın, artırabilir misin, arttır, yükselt, yükseltir misin, yükseltebilir misin]
 
 tier1:
   # Longer requests skip tier 1: escalating them would cost a second call.
@@ -199,9 +211,8 @@ rules:
   # added off, no model and no confirmation), the gate (power asks every time),
   # the action log. The PC tool gives the answer, so these rules have no reply.
   # Before device-on / device-off: "bilgisayarı kapat" is the PC, never a Home
-  # Assistant plug of that name. Volume and media rules (pc_volume, pc_media)
-  # come once the PC runs those tools; free text (searches, YouTube, series)
-  # stays with the model.
+  # Assistant plug of that name. Free text (searches, YouTube, series) stays
+  # with the model.
   - id: pc-lock
     tier: 0
     patterns:
@@ -229,6 +240,93 @@ rules:
       - "{@pc} {@restart}"
     service: shadow-pc
     tool: pc_restart
+
+  # Media and volume (docs/11 T77): SMTC and Core Audio on the PC, so they run
+  # while it is locked and during a fullscreen game. Unnamed media wording is
+  # the PC (docs/11 Q5; Home Assistant has no media device); a named HA speaker
+  # ("televizyonun sesini kıs") matches nothing here and goes to the model. With
+  # the PC off: "Bilgisayar kapalı. Bu komut şu an çalışmıyor." (no model).
+  # `op` is the tool's fixed argument; the set rule takes the percent from <sayi>
+  # (over 100: not claimed). Before pc-open and device-on / device-off: "sesi
+  # aç", "müziği durdur" are never an app or a Home Assistant device.
+  - id: pc-media-pause
+    tier: 0
+    patterns:
+      - "{@pause}"
+      - "{bilgisayardaki|} {@media-word} {@pause|@stop}"
+    service: shadow-pc
+    tool: pc_media
+    op: pause
+
+  # Never a bare "devam et": the media word is required.
+  - id: pc-media-play
+    tier: 0
+    patterns:
+      - "{@media-dat} {@resume}"
+      - "{@media-word} {@resume-acc}"
+    service: shadow-pc
+    tool: pc_media
+    op: play
+
+  - id: pc-media-next
+    tier: 0
+    patterns:
+      - "{bir|} sonraki {@track} {geç|geçer misin|}"
+      - "{@media-word} {geç|geçer misin|atla|atlar mısın}"
+    service: shadow-pc
+    tool: pc_media
+    op: next
+
+  - id: pc-media-previous
+    tier: 0
+    patterns:
+      - "{bir|} önceki {@track} {geç|geçer misin|dön|döner misin|}"
+    service: shadow-pc
+    tool: pc_media
+    op: previous
+
+  - id: pc-volume-set
+    tier: 0
+    patterns:
+      - "{@volume-word} {yüzde|} <sayi> {olarak|} {@set-to}"
+    service: shadow-pc
+    tool: pc_volume
+    op: set
+
+  # Relative steps (±10) ask first (T38 level rule: relative volume is confirm).
+  - id: pc-volume-down
+    tier: 0
+    patterns:
+      - "{@volume-word} {biraz|} {@volume-down}"
+    service: shadow-pc
+    tool: pc_volume
+    op: down
+
+  - id: pc-volume-up
+    tier: 0
+    patterns:
+      - "{@volume-word} {biraz|} {@volume-up}"
+    service: shadow-pc
+    tool: pc_volume
+    op: up
+
+  - id: pc-mute
+    tier: 0
+    patterns:
+      - "{@volume-word} {@close}"
+      - "{@pc|} sessize {al|alır mısın|alabilir misin}"
+    service: shadow-pc
+    tool: pc_volume
+    op: mute
+
+  - id: pc-unmute
+    tier: 0
+    patterns:
+      - "{@volume-word} {geri|tekrar} {@open}"
+      - "{@pc|} sessizden {çıkar|çıkarır mısın|çıkarabilir misin}"
+    service: shadow-pc
+    tool: pc_volume
+    op: unmute
 
   # "bilgisayarı aç" wakes the PC (T36.1), never a Home Assistant plug of that
   # name and never a pc-open target. pc_wake lives in shadow-wake, so it runs

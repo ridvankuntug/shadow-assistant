@@ -119,10 +119,13 @@ public sealed record PipePcResponse(string RequestId, bool Ok, string Code, Json
     public override string Type => TypeName;
     public override PipeSender Sender => PipeSender.Tray;
 
-    /// <summary>docs/11 codes plus the docs/13 §1.7 additions the PC side may produce (not <c>interrupted</c> / <c>timeout</c>: Core only).</summary>
+    /// <summary>
+    /// docs/11 codes plus the docs/13 §1.7 additions the PC side may produce (not <c>interrupted</c> / <c>timeout</c>: Core only).
+    /// <c>no_media</c> (docs/11 T77): <c>pc_media</c> found no media session that fits.
+    /// </summary>
     public static readonly IReadOnlySet<string> Codes = new HashSet<string>(StringComparer.Ordinal)
     {
-        "done", "not_found", "locked", "unsupported", "failed", "no_session", "already_locked", "rejected",
+        "done", "not_found", "locked", "unsupported", "failed", "no_session", "already_locked", "rejected", "no_media",
     };
 
     public bool Equals(PipePcResponse? other) =>

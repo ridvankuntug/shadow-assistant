@@ -56,7 +56,7 @@ const rel = (p: string) => relative(SRC, p).replace(/\\/g, "/");
 
 // ------------------------------------------------------------------ 1. source pins
 
-test("only session.ts and index.ts import the PC permission store (pc/tools.ts, pc/apps.ts and pc/games.ts its types, pc/sites.ts canonicalHost); no turn, router, gateway, tier-0 or learning module does", () => {
+test("only session.ts and index.ts import the PC permission store (pc/tools.ts, pc/apps.ts, pc/games.ts and pc/media.ts its types, pc/sites.ts canonicalHost); no turn, router, gateway, tier-0 or learning module does", () => {
   const importsStore = (f: string) => {
     const text = readText(f);
     // From outside pc/: ".../pc/permissions.js"; from inside pc/: "./permissions.js" (core/src/permissions.ts is the gate, another file).
@@ -67,7 +67,11 @@ test("only session.ts and index.ts import the PC permission store (pc/tools.ts, 
     .filter(importsStore)
     .map(rel)
     .sort();
-  assert.deepEqual(importers, ["index.ts", "pc/apps.ts", "pc/games.ts", "pc/sites.ts", "pc/tools.ts", "session.ts"]);
+  assert.deepEqual(importers, ["index.ts", "pc/apps.ts", "pc/games.ts", "pc/media.ts", "pc/sites.ts", "pc/tools.ts", "session.ts"]);
+  // The media / volume tools (T77) name the target type only.
+  const media = readText(join(SRC, "pc", "media.ts"));
+  const mediaImports = [...media.matchAll(/^import[^;]*["']\.\/permissions\.js["'];/gm)].map((m) => m[0]);
+  assert.deepEqual(mediaImports, ['import type { PcTargetRef } from "./permissions.js";']);
   // The app tools (T31) name the action type only.
   const apps = readText(join(SRC, "pc", "apps.ts"));
   const appImports = [...apps.matchAll(/^import[^;]*["']\.\/permissions\.js["'];/gm)].map((m) => m[0]);

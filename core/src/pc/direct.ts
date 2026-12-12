@@ -80,7 +80,8 @@ export function pcPlanCall(plan: DirectPlan): { tool: string; args: Record<strin
   if (plan.tool === PC_OPEN_RULE_TOOL) {
     return plan.pcTarget ? { tool: plan.pcTarget.tool, args: { ...plan.pcTarget.args }, expectRowId: plan.pcTarget.rowId } : undefined;
   }
-  return { tool: plan.tool, args: {} };
+  // T77: pc_media / pc_volume carry the rule's fixed op (and the captured percent of a set rule).
+  return { tool: plan.tool, args: plan.pcArgs ? { ...plan.pcArgs } : {} };
 }
 
 /** Runs one PC tier-0 plan (header). Never throws (the gateway's call does not). */

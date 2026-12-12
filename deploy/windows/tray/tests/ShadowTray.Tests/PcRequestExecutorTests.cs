@@ -96,7 +96,7 @@ public sealed class PcRequestExecutorTests
     [InlineData("pc_volume", null, """{"op":"set","percent":40}""")]
     [InlineData("pc_volume", null, """{"op":"mute"}""")]
     [InlineData("pc_media", null, """{"op":"next"}""")]
-    [InlineData("pc_media", "", """{"op":"stop"}""")]
+    [InlineData("pc_media", "", """{"op":"pause"}""")]
     public async Task Catalogue_actions_without_an_executor_yet_are_unsupported(string action, string? target, string? p)
     {
         var answer = await Executor().ExecuteAsync(Run(action, target, p));
@@ -129,6 +129,9 @@ public sealed class PcRequestExecutorTests
         Run("pc_volume", null, """{"op":"set","percent":101}"""), Run("pc_volume", null, """{"op":"set","percent":"5"}"""),
         Run("pc_volume", null, """{"op":"set","percent":5.5}"""), Run("pc_volume", null, """{"op":"louder"}"""),
         Run("pc_media", null, """{"op":"next","op":"stop"}"""), Run("pc_youtube", "x"),
+        // docs/11 T77: the toggle and stop are gone; media takes no percent and no target.
+        Run("pc_media", null, """{"op":"play_pause"}"""), Run("pc_media", null, """{"op":"stop"}"""),
+        Run("pc_media", null, """{"op":"pause","percent":5}"""), Run("pc_media", "x", """{"op":"pause"}"""), Run("pc_media"),
         Run("pc_youtube", "x", """{"service":"vimeo"}"""), Run("pc_watch", "x", """{"service":"hbo_max","season":0}"""),
         Run("pc_watch", "x", """{"service":"hbo_max","episode":10000}"""), Run("pc_watch", "x"),
         Run("pc_watch", "x", """{"service":"netflix"}"""), Run("pc_watch", "x", """{"service":"youtube"}"""),

@@ -37,6 +37,17 @@ export const PC_POWER_TOOLS: readonly string[] = ["pc_sleep", "pc_shutdown", "pc
 /** Shown without a session; the service answers "zaten kilitli" (docs/13 §1.7, M5). */
 export const PC_LOCK_TOOL = "pc_lock";
 
+/**
+ * Shared tail of every PC tool description: which requests belong here and not to Home Assistant.
+ * (Here and not in tools.ts, so tool modules that tools.ts imports can use it without an import cycle.)
+ */
+export const PC_NOT_HA =
+  "Bilgisayar, PC ya da masaüstü bilgisayar için yalnız bu aracı kullan; Home Assistant'taki 'Bilgisayar' adlı cihazı " +
+  "(HassTurnOff, HassTurnOn vb.) bunun için asla kullanma, o bu işi yapmaz.";
+
+/** Appended to every PC refusal and failure so the model does not reach for the HA device instead. */
+export const PC_NO_FALLBACK = "Tell the user exactly this; do not retry and do not use a Home Assistant device or another tool instead.";
+
 /** Texts for the model (and, through it, the user). */
 export const PC_TOOL_MESSAGES = {
   unavailable: (tool: string, state: PcStateName) =>

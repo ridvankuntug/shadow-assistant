@@ -99,7 +99,7 @@ export const AGENT_REQUEST_TIMEOUT_MS = 10_000;
 export const PC_REQUEST_OPS = ["run", "apps", "games"] as const;
 export type PcRequestOp = (typeof PC_REQUEST_OPS)[number];
 /** Codes the PC side may answer with (docs/11 plus docs/13 §1.7). */
-export const PC_RESPONSE_CODES = ["done", "not_found", "locked", "unsupported", "failed", "no_session", "already_locked", "rejected"] as const;
+export const PC_RESPONSE_CODES = ["done", "not_found", "locked", "unsupported", "failed", "no_session", "already_locked", "rejected", "no_media"] as const;
 /** The PC side's codes plus the two only the Core produces. */
 export type PcResponseCode = (typeof PC_RESPONSE_CODES)[number] | "interrupted" | "timeout";
 

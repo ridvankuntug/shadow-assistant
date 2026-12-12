@@ -32,6 +32,9 @@ public static class PcResponseCodes
     public const string AlreadyLocked = "already_locked";
     public const string Locked = "locked";
     public const string NotFound = "not_found";
+
+    /// <summary><c>pc_media</c>: no media session fits (docs/11 T77 decision 6). Not <c>no_session</c>, which means "nobody signed in".</summary>
+    public const string NoMedia = "no_media";
 }
 
 /// <summary>
@@ -77,7 +80,13 @@ public enum PcRequestKind
     /// <summary><c>pc_play_game</c>: the game's launch command through the shell (T33).</summary>
     PlayGame,
 
-    /// <summary>In the docs/11 catalogue, but its executor is a later task (Group F): answered <c>unsupported</c>.</summary>
+    /// <summary><c>pc_media</c>: SMTC (docs/11 T77, <see cref="PcMediaControl"/>).</summary>
+    Media,
+
+    /// <summary><c>pc_volume</c>: Core Audio (docs/11 T77, <see cref="PcVolumeControl"/>).</summary>
+    Volume,
+
+    /// <summary>Not executed by the tray (no such action reaches <see cref="PcRequestExecutor"/> today): answered <c>unsupported</c>.</summary>
     NotYetImplemented,
 }
 
@@ -96,7 +105,8 @@ public enum PcRequestKind
 /// action. <c>target</c> at most 256 characters, required by the actions that name something,
 /// absent or empty for the others. <c>params</c> only the keys of the action's schema, typed and
 /// bounded (the same schema as the service: <c>pc_volume</c> <c>{op, percent with set only and
-/// then required}</c>, <c>pc_media</c> <c>{op}</c>, <c>pc_youtube</c> <c>{service}</c>,
+/// then required}</c>, <c>pc_media</c> <c>{op: pause|play|next|previous}</c> (docs/11 T77; the old
+/// <c>play_pause</c> / <c>stop</c> are refused), <c>pc_youtube</c> <c>{service}</c>,
 /// <c>pc_watch</c> <c>{service, season?, episode?}</c>); an empty object counts as none; a key
 /// given twice is refused.
 /// </para>
@@ -122,9 +132,6 @@ public static partial class PcRequestRules
 
     private static readonly IReadOnlyDictionary<string, ParamRule> NoParams = new Dictionary<string, ParamRule>();
 
-    private static ActionRule Later(TargetRule target, IReadOnlyDictionary<string, ParamRule>? p = null) =>
-        new(PcRequestKind.NotYetImplemented, target, p ?? NoParams);
-
     /// <summary>The desktop actions of docs/11 D2 (no power, no Core-only reads).</summary>
     private static readonly IReadOnlyDictionary<string, ActionRule> Actions = new Dictionary<string, ActionRule>(StringComparer.Ordinal)
     {
@@ -147,14 +154,15 @@ public static partial class PcRequestRules
             ["season"] = new IntParam(false, 1, 999),
             ["episode"] = new IntParam(false, 1, 9999),
         }),
-        ["pc_volume"] = Later(TargetRule.None, new Dictionary<string, ParamRule>
+        ["pc_volume"] = new(PcRequestKind.Volume, TargetRule.None, new Dictionary<string, ParamRule>
         {
             ["op"] = new EnumParam(true, "set", "up", "down", "mute", "unmute"),
             ["percent"] = new IntParam(false, 0, 100),
         }),
-        ["pc_media"] = Later(TargetRule.None, new Dictionary<string, ParamRule>
+        // docs/11 T77: SMTC, pause and play separate; no toggle, no stop.
+        ["pc_media"] = new(PcRequestKind.Media, TargetRule.None, new Dictionary<string, ParamRule>
         {
-            ["op"] = new EnumParam(true, "play_pause", "next", "previous", "stop"),
+            ["op"] = new EnumParam(true, "pause", "play", "next", "previous"),
         }),
     };
 
@@ -273,9 +281,11 @@ public static partial class PcRequestRules
 /// through <see cref="IGameLauncher"/>.
 /// </para>
 /// <para>
-/// Everything else of the docs/11 catalogue (media, volume) is a later task (Group F): such a
-/// request is answered <c>unsupported</c> after it passed the checks, which is the safe default (the
-/// Core tells the user the PC cannot do it).
+/// Media and volume (docs/11 T77): <c>pc_media</c> through SMTC (<see cref="PcMediaControl"/>: <c>done</c> with
+/// <c>{already}</c> when nothing had to change, <c>no_media</c> when no session fits), <c>pc_volume</c> through Core
+/// Audio (<see cref="PcVolumeControl"/>: <c>done</c> with <c>{percent, muted, already?}</c>). Both run while the
+/// session is locked and while a game is fullscreen (nothing opens, the focus stays); a failure while locked is
+/// <c>locked</c>. Without the control (a tray built without it): <c>unsupported</c>.
 /// </para>
 /// <para>
 /// <c>pc_lock</c> when the session is already locked: <c>ok:true</c>, <c>already_locked</c>,
@@ -319,6 +329,8 @@ public sealed class PcRequestExecutor
     private IReadOnlyList<PcGameEntry>? _gameInventory;
     private DateTimeOffset _gameInventoryAt;
     private readonly IReadOnlyDictionary<string, SearchTemplate> _searchTemplates;
+    private readonly PcMediaControl? _media;
+    private readonly PcVolumeControl? _volume;
     private readonly Func<bool> _isLocked;
     private readonly bool _openWhileLocked;
     private readonly Action<string> _log;
@@ -337,10 +349,15 @@ public sealed class PcRequestExecutor
     /// <param name="openWhileLocked">Tests only; null = <see cref="PcLockPolicy.OpenWhileLocked"/>.</param>
     /// <param name="games">The installed games (T33); null = <c>games</c> and <c>pc_play_game</c> answer <c>unsupported</c>.</param>
     /// <param name="gameLauncher">Starts a game's launch command; null = <c>pc_play_game</c> answers <c>unsupported</c>.</param>
+    /// <param name="media">SMTC (T77); null = <c>pc_media</c> answers <c>unsupported</c>.</param>
+    /// <param name="volume">Core Audio (T77); null = <c>pc_volume</c> answers <c>unsupported</c>.</param>
     public PcRequestExecutor(IWorkstationLock workstationLock, Func<bool> isLocked, Action<string> log, TimeProvider? time = null, IUrlOpener? urls = null,
         IReadOnlyDictionary<string, SearchTemplate>? searchTemplates = null, IAppCatalog? apps = null, IUrlOpener? appLauncher = null,
-        IAppProcessControl? processes = null, bool? openWhileLocked = null, IGameCatalog? games = null, IGameLauncher? gameLauncher = null)
+        IAppProcessControl? processes = null, bool? openWhileLocked = null, IGameCatalog? games = null, IGameLauncher? gameLauncher = null,
+        PcMediaControl? media = null, PcVolumeControl? volume = null)
     {
+        _media = media;
+        _volume = volume;
         _games = games;
         _gameLauncher = gameLauncher;
         _openWhileLocked = openWhileLocked ?? PcLockPolicy.OpenWhileLocked;
@@ -451,6 +468,10 @@ public sealed class PcRequestExecutor
                 return ListGames(r);
             case PcRequestKind.PlayGame:
                 return PlayGame(r);
+            case PcRequestKind.Media:
+                return RunMedia(r);
+            case PcRequestKind.Volume:
+                return RunVolume(r);
             default:
                 _log($"pc_request {r.RequestId} {what}: not available in this tray release (unsupported)");
                 return Answer(r.RequestId, false, PcResponseCodes.Unsupported);
@@ -691,6 +712,42 @@ public sealed class PcRequestExecutor
         }
         _log($"warning: pc_request {r.RequestId} {what}: the game could not be started");
         return Answer(r.RequestId, false, PcResponseCodes.Failed);
+    }
+
+    /// <summary><c>pc_media</c> (T77). <paramref name="r"/> passed <see cref="PcRequestRules.Check"/>; the op is logged, it is an enum.</summary>
+    private PipePcResponse RunMedia(PipePcRequest r)
+    {
+        var op = r.Params!.Value.GetProperty("op").GetString()!;
+        if (_media is null)
+        {
+            _log($"pc_request {r.RequestId} pc_media {op}: no media control in this tray (unsupported)");
+            return Answer(r.RequestId, false, PcResponseCodes.Unsupported);
+        }
+        var outcome = _media.Run(op);
+        _log($"pc_request {r.RequestId} pc_media {op}: {outcome.Code}{(outcome.Already ? " (already)" : "")}");
+        if (outcome.Code != PcResponseCodes.Done) return Answer(r.RequestId, false, outcome.Code);
+        var data = JsonSerializer.SerializeToElement(outcome.Already
+            ? new Dictionary<string, object> { ["already"] = true }
+            : new Dictionary<string, object>());
+        return new PipePcResponse(r.RequestId, true, PcResponseCodes.Done, data);
+    }
+
+    /// <summary><c>pc_volume</c> (T77). <paramref name="r"/> passed <see cref="PcRequestRules.Check"/> (percent with set only, then required).</summary>
+    private PipePcResponse RunVolume(PipePcRequest r)
+    {
+        var p = r.Params!.Value;
+        var op = p.GetProperty("op").GetString()!;
+        int? percent = p.TryGetProperty("percent", out var pe) ? pe.GetInt32() : null;
+        if (_volume is null)
+        {
+            _log($"pc_request {r.RequestId} pc_volume {op}: no volume control in this tray (unsupported)");
+            return Answer(r.RequestId, false, PcResponseCodes.Unsupported);
+        }
+        var outcome = _volume.Run(op, percent);
+        _log($"pc_request {r.RequestId} pc_volume {op}: {outcome.Code}");
+        return outcome.Code == PcResponseCodes.Done
+            ? new PipePcResponse(r.RequestId, true, PcResponseCodes.Done, outcome.Data())
+            : Answer(r.RequestId, false, outcome.Code);
     }
 
     /// <summary>

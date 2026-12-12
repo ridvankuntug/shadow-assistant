@@ -303,7 +303,8 @@ action:
 
 - `code` values: docs/11 (`done`, `not_found`, `locked`, `unsupported`,
   `failed`) plus `no_session`, `already_locked`, `rejected` (failed input
-  validation, 8.5); `interrupted` and `timeout` are produced by the Core only.
+  validation, 8.5) and `no_media` (`pc_media` found no media session, docs/11
+  T77); `interrupted` and `timeout` are produced by the Core only.
 - **Timeouts (Core side):** 10 s for every `pc_request` (docs/11), then
   `timeout`, no retry. The service's own wait for the tray is 9 s, so its
   `failed` arrives before the Core gives up.
@@ -1826,7 +1827,10 @@ The Pi is trusted, but the service treats every frame as input:
   forwarded.
 - **`pc_request`:** `op` in `run`/`apps`/`games`; `action` in the docs/11
   catalogue; `requestId` 1-128 chars `[A-Za-z0-9_-]`; `target` ≤ 256 chars;
-  `params` only the keys the action's schema allows, typed and bounded. Failure:
+  `params` only the keys the action's schema allows, typed and bounded
+  (`pc_media` `{op: pause|play|next|previous}` since docs/11 T77, the earlier
+  `play_pause` / `stop` are rejected; `pc_volume` `{op: set|up|down|mute|unmute,
+  percent: 0-100 with set only and then required}`). Failure:
   `code:"rejected"`, nothing runs.
 - **Power actions** run in the service: only the three enum values, no
   parameters (no delay, no message, no "force" flag passed through); at most one

@@ -17,6 +17,7 @@
  *               finds exactly one permission row (on or off) for it; otherwise
  *               the next rule is tried (T36)
  *   <sayi>      a number of 1..3 digits (light-set rules: brightness 0..100;
+ *               `pc_volume` `op: set` rules: the percent 0..100, T77;
  *               "%50" / "yüzde 50" / "50'ye" all normalize to "… 50")
  *   *           any number of words (also none)
  *
@@ -25,7 +26,9 @@
  * PC rules (T36, docs/11 D7): `service: shadow-pc` with one of PC_RULE_TOOLS;
  * no `reply`, `domains`, `keywords` or `permission` (the PC tool gives its own
  * answer and its code-fixed level). They run through the same PC flow as a
- * model call (pc/direct.ts). Waking the PC (T36.1) is the one rule of
+ * model call (pc/direct.ts). `pc_media` / `pc_volume` rules (T77) name their
+ * fixed `op`; a `pc_volume` `op: set` rule takes the percent from `<sayi>` (and
+ * only it has one); the plan carries both as `pcArgs`. Waking the PC (T36.1) is the one rule of
  * `service: shadow-wake` (`tool: pc_wake`), with the same restrictions: that
  * tool lives outside `shadow-pc` because it must work while the PC is off.
  *
@@ -43,6 +46,7 @@ import { readFileSync } from "node:fs";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import type { LiveEntity } from "./live-context.js";
+import { PC_MEDIA_OPS, PC_MEDIA_TOOL, PC_VOLUME_OPS, PC_VOLUME_TOOL } from "./pc/media.js";
 import { PC_SERVICE } from "./pc/tool-availability.js";
 import { WAKE_SERVICE, WAKE_TOOL } from "./pc/wake-tool.js";
 import type { PermissionLevel } from "./services.js";
@@ -63,9 +67,13 @@ export const isSwitchTool = (t: string): t is (typeof SWITCH_TOOLS)[number] => (
  * `pc_open_site` (`PcOpenTarget`, T36) and `pc_play_game` (T33).
  */
 export const PC_OPEN_RULE_TOOL = "pc_open";
-/** The PC tools a static tier-0 rule may name (docs/11 D7; `pc_volume` / `pc_media` once the PC runs them). */
-export const PC_RULE_TOOLS = ["pc_lock", "pc_sleep", "pc_shutdown", "pc_restart", PC_OPEN_RULE_TOOL] as const;
+/** The PC tools a static tier-0 rule may name (docs/11 D7; `pc_media` / `pc_volume` since T77, with a fixed `op`). */
+export const PC_RULE_TOOLS = ["pc_lock", "pc_sleep", "pc_shutdown", "pc_restart", PC_OPEN_RULE_TOOL, PC_MEDIA_TOOL, PC_VOLUME_TOOL] as const;
 export type PcRuleTool = (typeof PC_RULE_TOOLS)[number];
+/** The fixed `op` values a PC rule may name, per tool (T77); a PC tool not listed here takes no `op`. */
+export const PC_RULE_OPS: Readonly<Partial<Record<PcRuleTool, readonly string[]>>> = { [PC_MEDIA_TOOL]: PC_MEDIA_OPS, [PC_VOLUME_TOOL]: PC_VOLUME_OPS };
+/** The one PC rule op that takes `<sayi>` (as `percent`), and must. */
+const isPcPercentRule = (tool: string | undefined, op: string | undefined) => tool === PC_VOLUME_TOOL && op === "set";
 export const isPcRuleTool = (t: string | undefined): t is PcRuleTool => t !== undefined && (PC_RULE_TOOLS as readonly string[]).includes(t);
 /** The tool of the one `shadow-wake` rule (T36.1, "bilgisayarı aç"). */
 export type WakeRuleTool = typeof WAKE_TOOL;
@@ -214,6 +222,8 @@ const ruleSchema = z
     /** Weather rules only (T43.2): the `weather` tool's arguments. */
     when: z.enum(WEATHER_WHENS).optional(),
     rain: z.boolean().optional(),
+    /** `pc_media` / `pc_volume` rules only (T77): the fixed `op` argument (checked per tool below). */
+    op: nonEmpty.optional(),
     /** Entity domains a switch rule may touch (resolved from the live context). */
     domains: z.array(nonEmpty).min(1).optional(),
     /** Device words that may follow the name in the HA entity name ("ışık", "lamba"). */
@@ -412,7 +422,7 @@ export const routerFileSchema = z
       const at = (key: string) => ["rules", i, key];
       if (ids.has(r.id)) ctx.addIssue({ code: "custom", path: at("id"), message: `duplicate rule id '${r.id}'` });
       ids.add(r.id);
-      const directKeys = ["service", "tool", "domains", "keywords", "sensor", "default_name", "permission", "reply", "reply_many", "when", "rain"] as const;
+      const directKeys = ["service", "tool", "domains", "keywords", "sensor", "default_name", "permission", "reply", "reply_many", "when", "rain", "op"] as const;
       if (r.tier !== 0) {
         for (const k of directKeys) {
           if (r[k] !== undefined) ctx.addIssue({ code: "custom", path: at(k), message: "only allowed on tier 0 rules" });
@@ -428,7 +438,7 @@ export const routerFileSchema = z
       if (isWeather) {
         if (r.service !== WEATHER_SERVICE) ctx.addIssue({ code: "custom", path: at("service"), message: `${WEATHER_TOOL} needs service ${WEATHER_SERVICE}` });
         if (r.tool !== WEATHER_TOOL) ctx.addIssue({ code: "custom", path: at("tool"), message: `service ${WEATHER_SERVICE} takes only ${WEATHER_TOOL}` });
-        for (const k of ["domains", "keywords", "sensor", "default_name", "permission", "reply", "reply_many"] as const) {
+        for (const k of ["domains", "keywords", "sensor", "default_name", "permission", "reply", "reply_many", "op"] as const) {
           if (r[k] !== undefined) ctx.addIssue({ code: "custom", path: at(k), message: "not allowed on weather rules (the tool gives its own answer and level)" });
         }
         r.patterns.forEach((p, j) => {
@@ -454,16 +464,27 @@ export const routerFileSchema = z
         for (const k of ["domains", "keywords", "sensor", "default_name", "permission", "reply", "reply_many"] as const) {
           if (r[k] !== undefined) ctx.addIssue({ code: "custom", path: at(k), message: "not allowed on PC rules (the PC tool gives its own answer and level)" });
         }
+        // T77: pc_media / pc_volume name a fixed op of their own; every other PC or wake rule names none.
+        const ops = isWake || !isPcRuleTool(r.tool) ? undefined : PC_RULE_OPS[r.tool];
+        if (ops) {
+          if (r.op === undefined || !ops.includes(r.op)) ctx.addIssue({ code: "custom", path: at("op"), message: `${r.tool} rules need op: one of ${ops.join(", ")}` });
+        } else if (r.op !== undefined) {
+          ctx.addIssue({ code: "custom", path: at("op"), message: `only allowed on ${PC_MEDIA_TOOL} / ${PC_VOLUME_TOOL} rules` });
+        }
+        const isPercent = isPcPercentRule(r.tool, r.op);
         const isOpen = r.tool === PC_OPEN_RULE_TOOL;
         r.patterns.forEach((p, j) => {
           const path = ["rules", i, "patterns", j];
-          if (p.includes("<ad>") || p.includes("<sayi>")) ctx.addIssue({ code: "custom", path, message: "PC patterns take no <ad> or <sayi>" });
+          const noSlots = `PC patterns take no <ad> or <sayi> (<sayi> only with ${PC_VOLUME_TOOL} op set)`;
+          if (p.includes("<ad>")) ctx.addIssue({ code: "custom", path, message: noSlots });
+          if (isPercent !== p.includes("<sayi>")) ctx.addIssue({ code: "custom", path, message: isPercent ? `${PC_VOLUME_TOOL} set patterns need <sayi>` : noSlots });
           if (isOpen !== p.includes(TARGET_SLOT)) {
             ctx.addIssue({ code: "custom", path, message: isOpen ? `${PC_OPEN_RULE_TOOL} patterns need ${TARGET_SLOT}` : `${TARGET_SLOT} is only allowed with ${PC_OPEN_RULE_TOOL}` });
           }
         });
         return;
       }
+      if (r.op !== undefined) ctx.addIssue({ code: "custom", path: at("op"), message: `only allowed on ${PC_MEDIA_TOOL} / ${PC_VOLUME_TOOL} rules` });
       if (!r.service) ctx.addIssue({ code: "custom", path: at("service"), message: "required for tier 0" });
       if (!r.tool) ctx.addIssue({ code: "custom", path: at("tool"), message: `required for tier 0 (one of ${DIRECT_TOOLS.join(", ")})` });
       if (!r.reply) ctx.addIssue({ code: "custom", path: at("reply"), message: "required for tier 0" });
@@ -600,6 +621,8 @@ export interface DirectPlan {
   brightness?: number;
   /** `pc_open` rules (T36): the row target the router's PC claim found for `<hedef>`. */
   pcTarget?: PcOpenTarget;
+  /** `pc_media` / `pc_volume` rules (T77): the tool's arguments, the rule's fixed `op` and, for `set`, `percent` from `<sayi>`. */
+  pcArgs?: { op: string; percent?: number };
   /** router.yaml `direct.area_aliases`: other names tried when the spoken name is not found. */
   areaAliases: string[][];
   domains: string[];
@@ -849,6 +872,7 @@ export function matchRules(cfg: CompiledRouterConfig, text: MatchText, opts: Cap
           tool: rule.tool as DirectTool | PcRuleTool | WakeRuleTool | WeatherRuleTool,
           ...cap,
           ...(pcTarget ? { pcTarget } : {}),
+          ...(rule.op !== undefined ? { pcArgs: { op: rule.op, ...(isPcPercentRule(rule.tool, rule.op) && cap.brightness !== undefined ? { percent: cap.brightness } : {}) } } : {}),
           ...(rule.tool === WEATHER_TOOL ? { weather: { when: rule.when ?? "now", rain: rule.rain === true } } : {}),
           areaAliases: cfg.direct.areaAliases,
           domains: rule.domains ?? [],

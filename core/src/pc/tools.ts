@@ -5,7 +5,8 @@
  * Only the actions the PC side runs today get a tool: the three power actions
  * (run by the Windows service, also without a signed-in user), `pc_lock`
  * (run by the tray; without one the service answers itself), the app tools of
- * `apps.ts` (T31), the site / search tools of `sites.ts` (T32) and `pc_play_game` of `games.ts` (T33); all run by the tray. Every other docs/11 D2
+ * `apps.ts` (T31), the site / search tools of `sites.ts` (T32), `pc_play_game` of `games.ts` (T33) and `pc_media` /
+ * `pc_volume` of `media.ts` (T77); all run by the tray. Every other docs/11 D2
  * action is answered `unsupported` by the tray until its Group F task, so it has
  * no tool here: the model cannot offer what the PC cannot do.
  *
@@ -18,6 +19,7 @@
  * | `pc_open_app`, `pc_close_app` | write; `pc_force_close_app` confirm (asks every time) | `apps.ts` (T31) |
  * | `pc_open_site`, `pc_web_search`, `pc_youtube`, `pc_watch` | write | `sites.ts` (T32, T35) |
  * | `pc_play_game` | write | `games.ts` (T33) |
+ * | `pc_media`, `pc_volume` | write; `pc_volume` `up` / `down` ask (`PcResolution.confirm`) | `media.ts` (T77) |
  *
  * One call (docs/11 D4, adapted to v0.2: the agent channel instead of `/pc`; T30):
  * 1. Gateway: arguments, then the PC state (`tool-availability.ts`, T13.2:
@@ -96,7 +98,8 @@ import type { PcAction, PcPermissionView, PcTargetRef } from "./permissions.js";
 import { appToolSpecs, NO_APP_INVENTORY, PcAppInventory, type AppInventorySource, type PcAppInventoryOptions } from "./apps.js";
 import { gameForAppName, gameToolSpecs, NO_GAME_INVENTORY, PcGameInventory, type GameInventorySource } from "./games.js";
 import { siteToolSpecs, type SiteResolveOptions } from "./sites.js";
-import { PC_LOCK_TOOL, PC_POWER_TOOLS, PC_SERVICE, PC_TOOL_MESSAGES } from "./tool-availability.js";
+import { PC_MEDIA_TOOL_SPECS } from "./media.js";
+import { PC_LOCK_TOOL, PC_NO_FALLBACK, PC_NOT_HA, PC_POWER_TOOLS, PC_SERVICE, PC_TOOL_MESSAGES } from "./tool-availability.js";
 
 /** What the tools need of the agent channel (`AgentChannel.request`). */
 export interface PcCommandChannel {
@@ -164,11 +167,19 @@ export type PcResolution =
       params?: Record<string, unknown>;
       /** The confirmation text naming the target, if the call asks (Turkish). */
       summary?: string;
+      /**
+       * Ask for this call although the tool's level is `write` (T77: relative volume, the T38 level rule);
+       * logged `confirm: "level"`. Never lowers a level.
+       */
+      confirm?: boolean;
     }
   | {
       ok: false;
-      /** `ambiguous`: several targets fit (T31, the model asks back); `not_allowed`: a target that is never allowed (D2 deny list). */
-      decision: Extract<PcActionDecision, "not_found" | "unavailable" | "ambiguous" | "not_allowed">;
+      /**
+       * `ambiguous`: several targets fit (T31, the model asks back); `not_allowed`: a target that is never allowed (D2 deny list);
+       * `failed`: the arguments do not make a command (T77: `pc_volume set` without `percent`).
+       */
+      decision: Extract<PcActionDecision, "not_found" | "unavailable" | "ambiguous" | "not_allowed" | "failed">;
       text: string;
       /**
        * The Turkish part alone (T36): tier 0 says it and ends the turn. Absent (an ambiguous name,
@@ -186,6 +197,11 @@ export interface PcToolSpec {
   description: string;
   /** User-facing text of a `done` answer. */
   done: string;
+  /**
+   * The `done` text from the answer's `data` and the params sent (T77: "Zaten duraklatılmış.", "Bilgisayarın sesi
+   * yüzde 30."); absent = `done`.
+   */
+  doneText?(data: unknown, params: Record<string, unknown> | undefined): string;
   /**
    * The confirmation text of a fixed-target tool that asks (Turkish; docs/11 D4: names the
    * target). Tools with `resolve` give theirs in the resolution.
@@ -215,9 +231,7 @@ export interface PcToolSpec {
 }
 
 /** Shared tail of every tool description: which requests belong here and not to Home Assistant. */
-const NOT_HA =
-  "Bilgisayar, PC ya da masaüstü bilgisayar için yalnız bu aracı kullan; Home Assistant'taki 'Bilgisayar' adlı cihazı " +
-  "(HassTurnOff, HassTurnOn vb.) bunun için asla kullanma, o bu işi yapmaz.";
+const NOT_HA = PC_NOT_HA;
 
 const POWER_NOTE = "Sistem önce kullanıcıdan onay alır. Shadow çalışmaya devam eder; yalnız bilgisayar kapanır.";
 
@@ -284,13 +298,14 @@ export function pcToolSpecs(o: { sites?: SiteResolveOptions; apps?: AppInventory
     ...appToolSpecs(o.apps ?? NO_APP_INVENTORY, (spoken) => gameForAppName(spoken, games)),
     ...siteToolSpecs(o.sites),
     ...gameToolSpecs(games),
+    ...PC_MEDIA_TOOL_SPECS,
   ];
 }
 
 export const PC_TOOL_SPECS: readonly PcToolSpec[] = pcToolSpecs();
 
 /** Appended to every refusal and failure so the model does not reach for the HA device instead. */
-const NO_FALLBACK = "Tell the user exactly this; do not retry and do not use a Home Assistant device or another tool instead.";
+const NO_FALLBACK = PC_NO_FALLBACK;
 
 /**
  * What tier 0 tells the user (docs/11 D7, T36): the Turkish part of the model texts below, without
@@ -312,6 +327,8 @@ export const PC_USER_TEXT = {
     rejected: "Bilgisayar komutu kabul etmedi; hiçbir şey yapılmadı.",
     not_found: "Bilgisayar komutu yerine getiremedi.",
     failed: "Bilgisayar komutu yerine getiremedi.",
+    /** T77: `pc_media` found no media session (its spec has the same text). */
+    no_media: "Bilgisayarda çalan bir şey yok.",
     interrupted: "Bilgisayarla bağlantı koptu; komutun yapılıp yapılmadığı bilinmiyor.",
     timeout: "Bilgisayar zamanında yanıt vermedi; komutun yapılıp yapılmadığı bilinmiyor.",
   } satisfies Record<Exclude<PcResponseCode, "done" | "already_locked">, string>,
@@ -344,6 +361,7 @@ export const PC_TOOLS_TEXT = {
     rejected: `${PC_USER_TEXT.codes.rejected} ${NO_FALLBACK}`,
     not_found: `${PC_USER_TEXT.codes.not_found} ${NO_FALLBACK}`,
     failed: `${PC_USER_TEXT.codes.failed} ${NO_FALLBACK}`,
+    no_media: `${PC_USER_TEXT.codes.no_media} ${NO_FALLBACK}`,
     interrupted: PC_TOOL_MESSAGES.interrupted,
     timeout: `${PC_USER_TEXT.codes.timeout} ${NO_FALLBACK}`,
   } satisfies Record<Exclude<PcResponseCode, "done" | "already_locked">, string>,
@@ -372,6 +390,7 @@ export function pcAnswerDecision(r: PcResponse): PcActionDecision {
     case "no_session":
       return "unavailable";
     case "not_found":
+    case "no_media":
       return "not_found";
     default:
       return "failed";
@@ -382,9 +401,15 @@ function isPrepared(v: unknown): v is PcPrepared {
   return typeof v === "object" && v !== null && typeof (v as PcPrepared).ref === "object";
 }
 
-/** The tool text for one `pc_response` (or the channel's own `interrupted` / `timeout`), with its user text (T36). */
-export function pcResponseText(spec: PcToolSpec, r: PcResponse): LocalToolResult {
-  if (r.code === "done" && r.ok) return { text: spec.done, isError: false, user: userText(spec.done, "done") };
+/**
+ * The tool text for one `pc_response` (or the channel's own `interrupted` / `timeout`), with its user text (T36).
+ * `params`: what was sent (`spec.doneText`, T77).
+ */
+export function pcResponseText(spec: PcToolSpec, r: PcResponse, params?: Record<string, unknown>): LocalToolResult {
+  if (r.code === "done" && r.ok) {
+    const done = spec.doneText ? spec.doneText(r.data, params) : spec.done;
+    return { text: done, isError: false, user: userText(done, "done") };
+  }
   if (r.code === "already_locked" && r.ok && spec.name === PC_LOCK_TOOL) {
     return { text: PC_TOOLS_TEXT.alreadyLocked, isError: false, user: userText(PC_TOOLS_TEXT.alreadyLocked, "done") };
   }
@@ -545,7 +570,9 @@ export function pcTools(
           return { text: PC_TOOLS_TEXT.desktopLocked, isError: true, user: userText(PC_USER_TEXT.desktopLocked, "error") };
         }
         const fullscreen = spec.opensWindow === true && pc?.fullscreen === true;
-        const confirm: PcActionConfirm = fullscreen ? "fullscreen" : spec.level === "confirm" ? "level" : null;
+        // T77: a `write` tool may ask for one call (`res.confirm`, relative volume); that is the level rule, not D8.
+        const askLevel = spec.level === "confirm" || res.confirm === true;
+        const confirm: PcActionConfirm = fullscreen ? "fullscreen" : askLevel ? "level" : null;
         // c. The permission row: a refusal is terminal (decision 2).
         const refused = await rowRefusal(ctx, res.ref, null, true);
         if (refused) return refused;
@@ -556,7 +583,7 @@ export function pcTools(
           ...(res.params !== undefined ? { params: res.params } : {}),
         };
         const summary = fullscreen ? PC_TOOLS_TEXT.fullscreenAsk(res.ref.label) : res.summary;
-        return { plan: { data: prepared, ...(summary !== undefined ? { summary } : {}), ...(fullscreen ? { confirm: true } : {}) } };
+        return { plan: { data: prepared, ...(summary !== undefined ? { summary } : {}), ...(fullscreen || res.confirm === true ? { confirm: true } : {}) } };
       },
       notRun(_args, ctx, reason: LocalNotRunReason) {
         if (reason === "denied") return; // cancelled, read-only, tier, turn over: nothing was decided about the PC
@@ -611,7 +638,7 @@ export function pcTools(
         const decision = pcAnswerDecision(r);
         // A power action that went through, or whose PC dropped the channel while going down, is already logged.
         if (!power || (decision !== "done" && r.code !== "interrupted")) void record(ctx, decision, prepared.ref, prepared.confirm);
-        const result = pcResponseText(spec, r);
+        const result = pcResponseText(spec, r, prepared.params);
         // docs/11 D8 (T31.1): opened while the PC is (still) locked; the user only sees it after unlocking.
         if (spec.opensWindow && decision === "done" && !result.isError && desktop()?.locked === true) {
           const text = `${spec.done} ${PC_USER_TEXT.openedWhileLocked}`;

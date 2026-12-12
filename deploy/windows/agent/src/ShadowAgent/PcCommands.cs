@@ -71,7 +71,7 @@ public static class PcCodes
 /// <para>
 /// Parameter schemas (docs/11 D2; the main argument - app id, host, query, title, game id - is
 /// <c>target</c>): <c>pc_volume</c> <c>{op: set|up|down|mute|unmute, percent: 0-100 with set
-/// only and then required}</c>; <c>pc_media</c> <c>{op: play_pause|next|previous|stop}</c>;
+/// only and then required}</c>; <c>pc_media</c> <c>{op: pause|play|next|previous}</c> (docs/11 T77: SMTC; the toggle and stop are gone);
 /// <c>pc_youtube</c> <c>{service: youtube|youtube_music}</c>; <c>pc_watch</c> <c>{service:
 /// prime_video|hbo_max|anizium, season?: 1-999, episode?: 1-9999}</c>; every other action and the
 /// <c>apps</c> / <c>games</c> ops: no parameters (an empty object counts as none). Power and
@@ -136,7 +136,7 @@ public static partial class PcCommandRules
         }),
         ["pc_media"] = Desktop(TargetRule.None, new Dictionary<string, ParamRule>
         {
-            ["op"] = new EnumParam(true, "play_pause", "next", "previous", "stop"),
+            ["op"] = new EnumParam(true, "pause", "play", "next", "previous"),
         }),
     };
 
