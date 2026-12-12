@@ -156,7 +156,10 @@ public sealed class TrayApp : ApplicationContext
             appLauncher: new DesktopUrlOpener(_sync, () => _pcState.Current.Locked, _log.Info, fallbackToTray: false),
             processes: new Win32AppProcesses(),
             games: LocalGameCatalog.FromSystem(_log.Info),
-            gameLauncher: new DesktopUrlOpener(_sync, () => _pcState.Current.Locked, _log.Info, fallbackToTray: false));
+            // A closed Battle.net is started first and the game follows once it is up (T78.4: region).
+            gameLauncher: new BattleNetAwareLauncher(
+                new DesktopUrlOpener(_sync, () => _pcState.Current.Locked, _log.Info, fallbackToTray: false),
+                new Win32BattleNetProcess(), _log.Info));
         _dispatcher = new PcRequestDispatcher(_pipe, executor, _log.Info);
         _reporter = new TrayStateReporter(_pipe, _pcState, _log.Info);
         _mirror = MirrorCoordinator.Connect(_pipe, new MirrorWriter(mirrorTarget, _log.Info), _log.Info);
