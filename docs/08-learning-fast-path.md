@@ -1202,12 +1202,14 @@ block.
 - T7.w.7 contextual commands (above).
 - Media beyond on/off (pause, volume, next): needs a typed executor step per
   tool; relative volume and next-track stay out. The services.yaml levels are
-  set (T38): the HA media intents (`*__HassMediaPause`, `Unpause`, `Next`,
-  `Previous`, `*__HassSetVolume`, `HassSetVolumeRelative`, `*__HassMediaPlayerMute`,
-  `Unmute`, `*__HassMediaSearchAndPlay`) are `confirm`, like other HA writes
-  (user rule 2026-12-10); they are not learnable (layer 1 does not list them and
-  layer 4 needs `write`).
-  Lowering the simple controls to `write` is a user decision. Their exact names
+  set (T38). The T27 rule for the newer HA tools (user rule 2026-12-10:
+  writes other than deleting / system setup ask) has one exception (user
+  decision 2026-12-12): the simple media controls `*__HassMediaPause`,
+  `Unpause`, `Next`, `Previous`, the absolute `*__HassSetVolume`,
+  `*__HassMediaPlayerMute` and `Unmute` are `write` and run without asking;
+  `*__HassMediaSearchAndPlay` and the relative `*__HassSetVolumeRelative` stay
+  `confirm`. None of them is learnable: layer 1 does not list them, whatever
+  their level. Their exact names
   and schemas are still unconfirmed: HA 2026.12.1 lists no media tool while no
   media player is exposed, so the rules match any integration prefix.
 - Phone push with the app closed (decision 1) and the T11-B reminder.

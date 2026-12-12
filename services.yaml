@@ -114,20 +114,23 @@ services:
       # Scripts can do anything; broadcasts speak out loud in the home.
       "script__*": confirm
       "assist_satellite__*": confirm
-      # Media player controls (T38, user rule 2026-12-10: writes other than
-      # deleting / system setup ask). One rule per HA media intent; the `*__`
+      # Media player controls (T38). The simple controls run without asking
+      # (user decision 2026-12-12, an exception to the 2026-12-10 rule that
+      # writes other than deleting / system setup ask): pause, unpause, next,
+      # previous, an absolute volume, mute and unmute. Search-and-play and the
+      # relative volume still ask. One rule per HA media intent; the `*__`
       # prefix only stands for the registering integration (HA lists these
       # only while a media player is exposed), so no other tool is matched and
       # a rule never shows up as "not in the list". Playback state is read
       # through GetLiveContext (`read` above); HA has no separate media read tool.
-      "*__HassMediaPause": confirm
-      "*__HassMediaUnpause": confirm
-      "*__HassMediaNext": confirm
-      "*__HassMediaPrevious": confirm
-      "*__HassSetVolume": confirm
+      "*__HassMediaPause": write
+      "*__HassMediaUnpause": write
+      "*__HassMediaNext": write
+      "*__HassMediaPrevious": write
+      "*__HassSetVolume": write
+      "*__HassMediaPlayerMute": write
+      "*__HassMediaPlayerUnmute": write
       "*__HassSetVolumeRelative": confirm
-      "*__HassMediaPlayerMute": confirm
-      "*__HassMediaPlayerUnmute": confirm
       "*__HassMediaSearchAndPlay": confirm
     # Generic intents (HassTurnOn/Off) also drive locks, alarms and covers:
     # escalate to confirm when the model targets one of these by argument.

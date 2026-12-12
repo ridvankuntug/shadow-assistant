@@ -402,27 +402,32 @@ test("services.yaml: `deny` is a tool rule level only, not a service default (T2
   assert.throws(() => parseServices(yaml("confirm", "off"), {}), /must be read \| write \| confirm \| deny/);
 });
 
-test("repo services.yaml: HA media player tools ask (T38)", () => {
+test("repo services.yaml: HA media player levels (T38)", () => {
   const { services } = loadServicesFile(join(fileURLToPath(new URL("../..", import.meta.url)), "services.yaml"), { HA_URL: "http://localhost:1", HA_CORE_TOKEN: "t" });
   const p = new PermissionPolicy(services);
-  const media = [
-    "HassMediaPause",
-    "HassMediaUnpause",
-    "HassMediaNext",
-    "HassMediaPrevious",
-    "HassSetVolume",
-    "HassSetVolumeRelative",
-    "HassMediaPlayerMute",
-    "HassMediaPlayerUnmute",
-    "HassMediaSearchAndPlay",
+  // User decision 2026-12-12: the simple controls run without asking;
+  // search-and-play and the relative volume still ask.
+  const media: [string, "write" | "confirm"][] = [
+    ["HassMediaPause", "write"],
+    ["HassMediaUnpause", "write"],
+    ["HassMediaNext", "write"],
+    ["HassMediaPrevious", "write"],
+    ["HassSetVolume", "write"],
+    ["HassMediaPlayerMute", "write"],
+    ["HassMediaPlayerUnmute", "write"],
+    ["HassSetVolumeRelative", "confirm"],
+    ["HassMediaSearchAndPlay", "confirm"],
   ];
-  // Classified as `confirm` whatever the registering integration's prefix is.
-  for (const intent of media) {
+  // Classified whatever the registering integration's prefix is.
+  for (const [intent, level] of media) {
     for (const tool of [`media_player__${intent}`, `media__${intent}`]) {
-      assert.deepEqual(p.classifyTool("home-assistant", tool), { classified: true, level: "confirm" }, tool);
+      assert.deepEqual(p.classifyTool("home-assistant", tool), { classified: true, level }, tool);
+      assert.equal(p.levelFor(`${HA}${tool}`).level, level, tool);
       assert.equal(p.levelFor(`${HA}${tool}`).reason, `rule:*__${intent}`, tool);
     }
   }
+  // A `write` media intent still escalates on a risky argument (confirm_inputs).
+  assert.equal(p.levelFor(`${HA}media_player__HassMediaPause`, { domain: "lock" }).level, "confirm");
   // Globs, not exact names: HA lists them only while a media player is exposed,
   // so they never raise a "rule not in the list" dev-note.
   assert.ok(!p.exactToolRules("home-assistant").some((r) => r.includes("HassMedia") || r.includes("HassSetVolume")));
