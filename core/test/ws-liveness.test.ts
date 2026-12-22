@@ -18,6 +18,7 @@ const TOKEN = "browser-token-0123456789abcdef";
 
 /** A peer on fake timers; `answers` = a ping is answered at once with a pong. */
 function fakePeer(t: TestContext, answers: boolean) {
+  t.mock.timers.reset();
   t.mock.timers.enable({ apis: ["setInterval"] });
   const p = { bytes: 100, pings: 0, dead: 0, answers };
   const stop = watchLiveness({
@@ -82,15 +83,24 @@ test("dead 90-120 s after the last byte, wherever in the interval it came", (t) 
   assert.equal(p.dead, 1);
 });
 
-test("a freeze under 90 s is survived and the next one starts from zero", (t) => {
-  const { p, run } = fakePeer(t, false);
-  for (let i = 0; i < 5; i++) {
-    run(89);
-    p.bytes += 12; // thawed: the pongs of the waiting pings arrive
-    run(1);
-  }
-  assert.equal(p.dead, 0);
-});
+for (const page of ["running", "quiet"] as const) {
+  test(`a freeze under 60 s is survived whenever it starts (${page} page)`, (t) => {
+    for (let start = 0; start < 120; start++) {
+      const { p, stop, run } = fakePeer(t, true);
+      const live = (s: number) => {
+        if (page === "running" && s % 20 === 0) p.bytes += 23;
+      };
+      run(start, live);
+      p.answers = false;
+      run(59);
+      p.bytes += 12; // thawed: the pongs of the waiting pings arrive
+      p.answers = true;
+      run(120, live);
+      assert.equal(p.dead, 0, `freeze starting at ${start} s`);
+      stop();
+    }
+  });
+}
 
 test("stop() ends the checks and may be called twice", (t) => {
   const { p, stop, run } = fakePeer(t, false);

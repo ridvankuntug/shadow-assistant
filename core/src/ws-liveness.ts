@@ -13,7 +13,8 @@
  * The times (30 s, 2 pings: the socket is closed 90-120 s after the last byte):
  * - 30 s is above the UI's own 20 s `ping`, so a client whose page is running never gets a
  *   server ping; a quiet one in the background gets about one a minute (battery);
- * - a phone frozen for less than 90 s (switching apps and back) keeps its socket and its turn;
+ * - a phone frozen for less than 60 s (switching apps and back) keeps its socket and its turn
+ *   (60, not 90: a quiet client's last byte can be up to 60 s old when the freeze starts);
  * - a notification can still go into a dead socket, but for at most 2 minutes.
  */
 export const LIVENESS_INTERVAL_MS = 30_000;

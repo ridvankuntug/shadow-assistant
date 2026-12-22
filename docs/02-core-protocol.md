@@ -74,9 +74,10 @@ browsers do it themselves, page JavaScript never sees it. Consequences:
 
 - A client whose page is running is never pinged by the Core (its own 20 s `ping`
   is enough traffic). A connected but quiet one gets about one ping a minute.
-- A phone whose app process is frozen in the background answers nothing. Back
-  within 90 s it still has the same connection and running turn; later it finds
-  the connection closed and reconnects.
+- A phone whose app process is frozen in the background answers nothing. The
+  Core keeps its connection and running turn for at least 60 s of that (up to
+  120 s, depending on when the last byte came); after that it finds the
+  connection closed and reconnects.
 - Until a dead socket is dropped, notifications and urgent speech sent to it are
   lost for that client: at most about 2 minutes.
 
