@@ -35,8 +35,18 @@ export const RESERVED_TAG_NAMES = ["bilgi", "hafiza", "dizi_film", "dis_veri"] a
 /** What may hide between the characters of a tag: white space, control and invisible format characters, combining marks. */
 const TAG_FILLER_CHARS = "\\s\\p{Cc}\\p{Cf}\\p{M}";
 /** Turkish case variants of a letter (`</DİZİ_FİLM>`, `</dış_veri>`). */
-const TAG_LETTERS: Record<string, string> = { i: "[iıİI]", s: "[sşSŞ]", g: "[gğGĞ]", _: "_?" };
-const tagPattern = (name: string) => [...name].map((c) => TAG_LETTERS[c] ?? c).join(`[${TAG_FILLER_CHARS}]*`);
+const TAG_LETTERS: Record<string, string> = { i: "[iıİI]", s: "[sşSŞ]", g: "[gğGĞ]" };
+const FILLER = `[${TAG_FILLER_CHARS}]*`;
+/**
+ * A tag name with filler between its characters; its "_" may be missing. The
+ * filler after "_" belongs to the optional group: two filler runs side by side
+ * would backtrack quadratically on a long run of spaces.
+ */
+const tagPattern = (name: string) =>
+  name
+    .split("_")
+    .map((word) => [...word].map((c) => TAG_LETTERS[c] ?? c).join(FILLER))
+    .join(`${FILLER}(?:_${FILLER})?`);
 
 /**
  * Opening / closing / self-closing forms of a reserved tag, with spacing,
