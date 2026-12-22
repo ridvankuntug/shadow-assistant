@@ -61,11 +61,14 @@ internal sealed class FakeEndpoint : IAudioEndpoint
     public bool Muted { get; set; }
     public bool Throw { get; set; }
     public int Writes { get; private set; }
+    /// <summary>The writes in order ("level 40", "muted False").</summary>
+    public List<string> Log { get; } = [];
 
     public void SetLevel(float scalar)
     {
         if (Throw) throw new InvalidOperationException("audio");
         Writes++;
+        Log.Add($"level {(int)Math.Round(scalar * 100)}");
         _level = scalar;
     }
 
@@ -73,6 +76,7 @@ internal sealed class FakeEndpoint : IAudioEndpoint
     {
         if (Throw) throw new InvalidOperationException("audio");
         Writes++;
+        Log.Add($"muted {muted}");
         Muted = muted;
     }
 }
@@ -320,11 +324,31 @@ public sealed class PcVolumeControlTests
         Assert.Equal(percent / 100f, Ep.Level, 3);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(40)]
+    public void Set_while_muted_sets_the_level_first_then_unmutes(int percent)
+    {
+        Ep.Level = 0.9f;
+        Ep.Muted = true;
+        Assert.Equal(new VolumeOutcome("done", percent, false), Control().Run("set", percent));
+        Assert.Equal([$"level {percent}", "muted False"], Ep.Log);
+    }
+
     [Fact]
-    public void Set_does_not_change_mute()
+    public void Set_while_not_muted_writes_only_the_level()
+    {
+        Control().Run("set", 40);
+        Assert.Equal(["level 40"], Ep.Log);
+    }
+
+    [Fact]
+    public void A_refused_set_leaves_mute_alone()
     {
         Ep.Muted = true;
-        Assert.Equal(new VolumeOutcome("done", 40, true), Control().Run("set", 40));
+        Assert.Equal("rejected", Control().Run("set", 101).Code);
+        Assert.True(Ep.Muted);
+        Assert.Empty(Ep.Log);
     }
 
     [Theory]

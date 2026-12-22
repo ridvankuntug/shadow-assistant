@@ -1146,7 +1146,9 @@ the relative volume `confirm`.
    and the current level for steps. Absolute and mute are idempotent and need
    no input desktop. Volume keys are rejected (2-point steps, no absolute
    level, need the input desktop). `up` / `down` = ±10 points, clamped 0–100
-   (D2); `up` while muted also unmutes ("sesi aç" means "I want to hear it").
+   (D2); `up` while muted also unmutes ("sesi aç" means "I want to hear it"),
+   and so does `set` (user decision, T77.4): the level first, then the unmute, so
+   the old level is never heard. `down` leaves mute alone.
 3. **Tool shape: keep the two D2 tools, ops changed.**
 
    | Tool | Parameters | Level | Row |
@@ -1226,7 +1228,7 @@ the relative volume `confirm`.
 - Tray: rules accept the new enums only (`play_pause`, `stop` refused);
   session choice and idempotence against a fake session interface (pause with
   nothing playing, two playing sessions, play with none → `no_media`); volume
-  clamp, `up` unmutes, mute idempotent; `locked` mapping.
+  clamp, `up` and `set` unmute (`set`: level before unmute), mute idempotent; `locked` mapping.
 - Agent: enum, desktop route, `no_media` passes through.
 - Core: levels (`up` / `down` ask, the rest not), confirm texts, code → text
   map, row ids, PC off answer; tier 0: each rule, "devam et" not claimed,
@@ -1271,7 +1273,8 @@ the relative volume `confirm`.
   session is locked, else `failed`; `pause` over several
   sessions is `done` when one paused. Volume `data` is `{percent, muted}` plus
   `already: true` when `mute` / `unmute` changed nothing (the Core's "Ses zaten
-  kapalı."); `set` does not touch mute. Volume calls are serialized (read,
+  kapalı."); `set` while muted also unmutes, after the level is set (T77.4;
+  until then it did not touch mute), and answers `muted: false`. Volume calls are serialized (read,
   change, answer in one step); only "no render endpoint" is `unsupported`. Target framework
   `net10.0-windows10.0.19041.0` for the tray and its tests (no package).
 - **Agent:** the `pc_media` enum (`pause|play|next|previous`), desktop route as
@@ -1581,3 +1584,7 @@ the relative volume `confirm`.
   "As built"): tray SMTC / Core Audio behind interfaces, agent enum + `no_media`,
   Core `pc_media` / `pc_volume` (per-call confirm for `up` / `down`), nine
   tier-0 rules with a fixed `op`. Live check (T77.3) open.
+- 2026-12-23: T77.4 built (user decision): `pc_volume set` while muted also
+  unmutes, the level first and then the unmute (tray `PcVolume.cs`; the
+  `pc_volume` description says so). Needs the new tray; nothing in the
+  protocol changed.

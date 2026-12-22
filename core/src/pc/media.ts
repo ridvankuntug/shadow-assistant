@@ -132,7 +132,7 @@ export const PC_VOLUME_SPEC: PcToolSpec = {
   level: "write",
   description:
     "Kullanıcının Windows bilgisayarının ses düzeyini ayarlar (varsayılan çıkış aygıtı). op: 'set' = yüzde `percent` yap " +
-    "(0-100, yalnız set ile ve o zaman zorunlu), 'up' / 'down' = " +
+    "(0-100, yalnız set ile ve o zaman zorunlu; sessizdeyse sesi de açar), 'up' / 'down' = " +
     `${PC_VOLUME_STEP} puan aç / kıs (sistem önce kullanıcıya sorar; 'up' sessizdeyse sesi de açar), 'mute' = sesi kapat / ` +
     "sessize al, 'unmute' = sesi geri aç. 'Sesi kıs' için down, 'sesi aç / artır' için up kullan; bir yüzde söylendiyse set. " +
     `Bilgisayar kilitliyken ve oyun tam ekrandayken de çalışır. ${NOT_HA_MEDIA} ${PC_NOT_HA}`,

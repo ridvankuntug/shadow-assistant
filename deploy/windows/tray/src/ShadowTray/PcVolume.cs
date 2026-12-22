@@ -39,7 +39,7 @@ public sealed record VolumeOutcome(string Code, int Percent = 0, bool Muted = fa
 
 /// <summary>
 /// <c>pc_volume</c> (docs/11 T77 decision 2): Core Audio on the default output, no volume keys (2-point steps, no
-/// absolute level, they need the input desktop). <c>set</c> is absolute; <c>up</c> / <c>down</c> = ±<see cref="Step"/>
+/// absolute level, they need the input desktop). <c>set</c> is absolute and unmutes (T77.4); <c>up</c> / <c>down</c> = ±<see cref="Step"/>
 /// points from the current level, clamped 0-100; <c>up</c> while muted also unmutes ("sesi aç" = "I want to hear
 /// it"); <c>mute</c> / <c>unmute</c> are idempotent (<c>already</c> when nothing changed). Core Audio does not need
 /// the desktop, so it runs while locked; a failure while locked is still answered <c>locked</c>.
@@ -80,7 +80,9 @@ public sealed class PcVolumeControl
             {
                 case "set":
                     if (percent is not { } p || p < 0 || p > 100) return new VolumeOutcome(PcResponseCodes.Rejected);
+                    // The level first, then the unmute: the old, maybe loud, level is never heard.
                     ep.SetLevel(p / 100f);
+                    if (ep.Muted) ep.SetMuted(false);
                     break;
                 case "up":
                 case "down":
