@@ -55,6 +55,7 @@ import type { PcSnapshot } from "./pc-state.js";
 import type { Logger, Session, SessionInfo } from "./session.js";
 import { createStaticHandler } from "./static-files.js";
 import { readCoreVersion, versionBaseDiffers } from "./version.js";
+import { watchLiveness } from "./ws-liveness.js";
 
 export const HELLO_TIMEOUT_MS = 5_000;
 
@@ -66,11 +67,12 @@ const CLOSE_REASON_LOG_CHARS = 64;
  * (quoted, so control characters cannot forge log lines), who closed it and how long it lived.
  * 1006 is what `ws` reports when the TCP connection ended without a close frame (network drop,
  * the phone's OS cutting the socket); otherwise the side that sent the first close frame.
+ * `serverCause` names why this side ended it when no close frame says so (T79.5: a dead peer).
  */
-export function describeSocketClose(code: number, reason: string, byServer: boolean, lifetimeMs: number): string {
+export function describeSocketClose(code: number, reason: string, byServer: boolean, lifetimeMs: number, serverCause?: string): string {
   const parts = [`code ${code}`];
   if (reason !== "") parts.push(`reason ${JSON.stringify(reason.slice(0, CLOSE_REASON_LOG_CHARS))}`);
-  parts.push(byServer ? "closed by server" : code === 1006 ? "connection lost without a close frame" : "closed by client");
+  parts.push(byServer ? `closed by server${serverCause ? ` (${serverCause})` : ""}` : code === 1006 ? "connection lost without a close frame" : "closed by client");
   parts.push(`after ${Math.max(0, Math.round(lifetimeMs / 1000))} s`);
   return parts.join(", ");
 }
@@ -80,6 +82,8 @@ export interface CoreServerOptions {
   createSession: (info: SessionInfo, send: (frame: ServerFrame) => void) => Session;
   logger: Logger;
   helloTimeoutMs?: number;
+  /** Interval of the liveness checks on client sockets; default LIVENESS_INTERVAL_MS (ws-liveness.ts). */
+  livenessIntervalMs?: number;
   /** Optional capabilities advertised in `welcome.features`; absent = the field is left out. */
   features?: readonly ProtocolFeature[];
   /**
@@ -545,6 +549,9 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
     const openedAt = now();
     /** Set when this side sends the first close frame, so the close log names the initiator. */
     let closedByServer = false;
+    let serverCause: string | undefined;
+    /** Stops the liveness checks (T79.5); they run from `welcome` to the close event. */
+    let stopLiveness = () => {};
     const reject = (code: number, frame: ServerFrame) => {
       send(frame);
       closedByServer = true;
@@ -670,6 +677,23 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
         }
         if (opts.devLink) send({ type: "dev_link", connected: opts.devLink.connected });
         authed.add(send);
+        stopLiveness = watchLiveness(
+          {
+            bytesRead: () => req.socket.bytesRead,
+            // Not while closing: `ws` ends a socket whose close handshake stays unanswered itself.
+            ping: () => {
+              if (ws.readyState === ws.OPEN) ws.ping();
+            },
+            onDead: () => {
+              if (ws.readyState !== ws.OPEN) return;
+              closedByServer = true;
+              serverCause = "no answer to pings";
+              // No close handshake with a silent peer; the close event below ends the session as usual.
+              ws.terminate();
+            },
+          },
+          opts.livenessIntervalMs,
+        );
         return;
       }
 
@@ -691,9 +715,10 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
 
     ws.on("close", (code: number, reason: Buffer) => {
       clearTimeout(helloTimer);
+      stopLiveness();
       authed.delete(send);
       // close() sends 1001 to every client; shuttingDown is set before that.
-      const how = describeSocketClose(code, reason.toString("utf8"), closedByServer || shuttingDown, now() - openedAt);
+      const how = describeSocketClose(code, reason.toString("utf8"), closedByServer || shuttingDown, now() - openedAt, serverCause);
       if (devLink) {
         const l = devLink;
         opts.logger.info(`[shadow-core] device '${l.info.device}' (write link) disconnected (${how})`);

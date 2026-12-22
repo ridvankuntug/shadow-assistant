@@ -1,0 +1,52 @@
+/**
+ * Server-side liveness of the client sockets on `/ws` (T79.5, docs/02 §Connection liveness).
+ *
+ * Every interval the number of bytes received on the socket is compared with the last check:
+ * - it moved: the peer is there, nothing is sent;
+ * - it did not: a WebSocket ping (protocol frame, answered below the page's JavaScript) goes out;
+ * - it did not after MAX_UNANSWERED_PINGS such pings in a row: `onDead`, once.
+ *
+ * Bytes, not frames: a pong, any client frame and the parts of a large upload that is still
+ * arriving (up to 36 MB in one frame, no pong can pass it) all count. Checks are counted, not
+ * clock time, so a Core machine that slept, or a blocked event loop, is not taken for a dead peer.
+ *
+ * The times (30 s, 2 pings: the socket is closed 90-120 s after the last byte):
+ * - 30 s is above the UI's own 20 s `ping`, so a client whose page is running never gets a
+ *   server ping; a quiet one in the background gets about one a minute (battery);
+ * - a phone frozen for less than 90 s (switching apps and back) keeps its socket and its turn;
+ * - a notification can still go into a dead socket, but for at most 2 minutes.
+ */
+export const LIVENESS_INTERVAL_MS = 30_000;
+export const MAX_UNANSWERED_PINGS = 2;
+
+export interface LivenessPeer {
+  /** Total bytes received on the connection so far. */
+  bytesRead(): number;
+  /** Sends one WebSocket ping frame. */
+  ping(): void;
+  /** No byte arrived after the last allowed ping. Called at most once; the checks have stopped. */
+  onDead(): void;
+}
+
+/** Starts the checks; the returned function stops them (idempotent). */
+export function watchLiveness(peer: LivenessPeer, intervalMs: number = LIVENESS_INTERVAL_MS): () => void {
+  let seen = peer.bytesRead();
+  let unanswered = 0;
+  const timer = setInterval(() => {
+    const total = peer.bytesRead();
+    if (total !== seen) {
+      seen = total;
+      unanswered = 0;
+      return;
+    }
+    if (unanswered >= MAX_UNANSWERED_PINGS) {
+      clearInterval(timer);
+      peer.onDead();
+      return;
+    }
+    unanswered += 1;
+    peer.ping();
+  }, intervalMs);
+  timer.unref();
+  return () => clearInterval(timer);
+}

@@ -55,6 +55,36 @@ the lower-cased `<NAME>` (e.g. `browser`, `android`). Tokens are compared in
 constant time and are never logged. Without any configured token the Core
 refuses to start.
 
+## Connection liveness
+
+Two independent checks; neither needs anything new from a client (T79.5).
+
+- **Client side:** the UI sends the `ping` frame every 20 s and closes with 4000
+  (`no pong`) when no `pong` comes within 10 s, then reconnects.
+- **Core side**, on every authenticated client socket (not the development Core's
+  write link, which pings from its own end): every **30 s** the Core looks whether
+  any byte arrived since the last check. Any traffic counts: a `ping` frame, a
+  pong, part of a large `audio` frame still being uploaded. If nothing arrived it
+  sends a WebSocket **ping control frame** (not a JSON frame). After **2**
+  unanswered pings the next check drops the connection, i.e. 90-120 s after the
+  last byte. The session ends exactly as for any other lost connection.
+
+Every WebSocket implementation must answer a control ping (RFC 6455 §5.5.2);
+browsers do it themselves, page JavaScript never sees it. Consequences:
+
+- A client whose page is running is never pinged by the Core (its own 20 s `ping`
+  is enough traffic). A connected but quiet one gets about one ping a minute.
+- A phone whose app process is frozen in the background answers nothing. Back
+  within 90 s it still has the same connection and running turn; later it finds
+  the connection closed and reconnects.
+- Until a dead socket is dropped, notifications and urgent speech sent to it are
+  lost for that client: at most about 2 minutes.
+
+The Core's log line of a dropped socket reads
+`disconnected (code 1006, closed by server (no answer to pings), after N s)`; a
+connection the network or the phone's OS cut reads
+`code 1006, connection lost without a close frame`.
+
 ## Protocol versioning
 
 Two numbers are involved: the **protocol number** (`hello.protocol` /
