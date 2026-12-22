@@ -474,8 +474,17 @@ the live session small.
 
 ### Trigger
 
-- After each model turn the `DeviceAgent` records the context size: the
-  `result.usage` input total (input + cache read + cache write) of that turn.
+- After each model turn the `DeviceAgent` reports the context size: the input
+  total (input + cache read + cache write) of the turn's **last model call**
+  (`TurnResult.contextTokens`). `result.usage` is not used for this: it sums
+  every call of the turn, and a turn with tools re-reads the whole context once
+  per call, so one tool call doubles it and a conversation far below the
+  threshold would be compacted after every tool turn. Without a per-call size
+  the summed `inputTokens` is the fallback (an upper bound).
+- Only a finished model turn can schedule a compaction. A socket that connects,
+  disconnects or reconnects never does: the conversation belongs to the device's
+  session in the registry, not to the socket, and a scheduled compaction runs
+  once even if the socket drops while it waits.
 - When it is ≥ `CORE_COMPACT_AT_TOKENS` (default 50000), compaction is scheduled
   for when the device has been idle for 20 s.
 - It never starts while an attempt is running. Confirmations exist only inside

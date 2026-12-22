@@ -144,6 +144,40 @@ test("subprocessEnv passes the unit's CLAUDE_CONFIG_DIR and DISABLE_AUTOUPDATER 
   assert.equal(env.DISABLE_AUTOUPDATER, "1");
 });
 
+test("TurnStream: contextTokens is the last model call's input, not the sum over the turn's calls", () => {
+  const call = (input: number, read: number, write: number) => ({ input_tokens: input, cache_read_input_tokens: read, cache_creation_input_tokens: write, output_tokens: 1 });
+  const start = (usage: unknown, parent: string | null = null) =>
+    msg({ type: "stream_event", parent_tool_use_id: parent, session_id: "s1", event: { type: "message_start", message: { usage } } });
+  const assistant = (usage: unknown, parent: string | null = null) =>
+    msg({ type: "assistant", parent_tool_use_id: parent, session_id: "s1", message: { content: [], usage } });
+  const result = msg({ type: "result", subtype: "success", is_error: false, result: "", session_id: "s1", duration_ms: 1, total_cost_usd: 0, usage: call(4, 33_000, 32_000) });
+
+  // One tool call = two model calls; the result sums them.
+  const s = new TurnStream({ onDelta: () => {} });
+  s.consume(start(call(2, 0, 32_000)));
+  s.consume(assistant(call(2, 0, 32_000)));
+  s.consume(start(call(9, 90_000, 0), "tu1")); // a sub-agent has its own context
+  s.consume(assistant(call(9, 90_000, 0), "tu1"));
+  s.consume(start(call(2, 33_000, 0)));
+  assert.equal(s.result(1).contextTokens, 33_002, "known before the result (also for a cancelled turn)");
+  s.consume(assistant(call(0, 0, 0))); // synthetic message: no model call
+  s.consume(result);
+  const r = s.result(1);
+  assert.equal(r.contextTokens, 33_002);
+  assert.equal(r.inputTokens, 65_004, "usage records keep the billed total");
+
+  // Without partial messages the assistant message is enough.
+  const plain = new TurnStream({ onDelta: () => {} });
+  plain.consume(assistant(call(2, 40_000, 100)));
+  plain.consume(result);
+  assert.equal(plain.result(1).contextTokens, 40_102);
+
+  // Nothing reported per call: absent, never a guess from the sum.
+  const none = new TurnStream({ onDelta: () => {} });
+  none.consume(result);
+  assert.equal("contextTokens" in none.result(1), false);
+});
+
 test("TurnStream folds deltas, tool events and usage", () => {
   const deltas: string[] = [];
   const tools: string[] = [];

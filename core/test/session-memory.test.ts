@@ -13,6 +13,9 @@ import { after, test } from "node:test";
 import type { AgentRunner, TurnCallbacks, TurnRequest, TurnResult } from "../src/agent.js";
 import { ConversationLog } from "../src/conversation-log.js";
 import type { DevWriteKind, DevWriteOutcome, DevWriteSink } from "../src/dev-writes.js";
+import { DeviceRegistry } from "../src/device-registry.js";
+import type { ExtractReason, ExtractResult } from "../src/memory/extractor.js";
+import { DeviceMaintenance } from "../src/memory/lifecycle.js";
 import { SentEntries } from "../src/memory/match.js";
 import { MemoryStore } from "../src/memory/store.js";
 import {
@@ -21,6 +24,7 @@ import {
   type AttemptOutcome,
   type AttemptRequest,
   type AttemptStatus,
+  type OpenSessionOptions,
   type ProviderCapabilities,
   type ProviderSession,
 } from "../src/model-provider.js";
@@ -51,7 +55,7 @@ class FakeLive implements ProviderSession {
   attempts: AttemptRequest[] = [];
   /** The next attempt is accepted but ends unsent (cancelled while queued). */
   unsentNext = false;
-  constructor(private readonly o: { status?: AttemptStatus; retryAt?: number; inputTokens?: number } = {}) {}
+  constructor(private readonly o: { status?: AttemptStatus; retryAt?: number; inputTokens?: number; contextTokens?: number } = {}) {}
   ready(): Promise<void> {
     return Promise.resolve();
   }
@@ -76,6 +80,7 @@ class FakeLive implements ProviderSession {
     const out: AttemptOutcome = {
       text: "Tamam.",
       inputTokens: this.o.inputTokens ?? 11,
+      ...(this.o.contextTokens !== undefined ? { contextTokens: this.o.contextTokens } : {}),
       outputTokens: 2,
       durationMs: 5,
       status: this.o.status ?? "ok",
@@ -169,7 +174,10 @@ const tier2: Router = { route: () => ({ model: "m2", tier: 2 }) };
 let n = 0;
 async function harness(
   o: {
-    registry?: FakeRegistry | null;
+    registry?: SessionRegistry | null;
+    /** Replaces the recording fake (the returned `maintenance` then stays empty). */
+    realMaintenance?: SessionMaintenance;
+    device?: string;
     memory?: boolean | SessionMemory;
     router?: Router;
     devWrites?: DevWriteSink;
@@ -196,9 +204,9 @@ async function harness(
       ...(o.memory === false ? {} : { memory: typeof o.memory === "object" ? o.memory : store }),
       ...(o.pcTurnContext ? { pcTurnContext: o.pcTurnContext } : {}),
       ...(o.devWrites ? { devWrites: o.devWrites } : {}),
-      maintenance,
+      maintenance: o.realMaintenance ?? maintenance,
     },
-    { sessionId: `s${n}`, device: "browser" },
+    { sessionId: `s${n}`, device: o.device ?? "browser" },
     (f) => frames.push(f),
   );
   open.push(session);
@@ -334,6 +342,121 @@ test("maintenance hears turn start/end and the model turn's context size; a usag
   await settle();
   await settle();
   assert.deepEqual(h2.maintenance.model[0]?.o, { contextTokens: 11, usageLimited: true, retryAt: 123 });
+});
+
+test("the per-call context size wins over the turn's summed input", async () => {
+  const h = await harness({ registry: new FakeRegistry(new FakeLive({ inputTokens: 66_000, contextTokens: 33_000 })) });
+  await h.say("anlat");
+  await settle();
+  await settle();
+  assert.deepEqual(h.maintenance.model, [{ device: "browser", o: { contextTokens: 33_000 } }]);
+});
+
+/** Real registry and maintenance over fake provider sessions; `size` is what the next turns report. */
+function reconnectSetup() {
+  const size = { inputTokens: 66_000, contextTokens: 33_000 };
+  const opened: Array<{ device: string; resume?: string; live: FakeLive; notes: string[] }> = [];
+  const registry = new DeviceRegistry({
+    provider: {
+      id: "fake",
+      capabilities: { setModel: true, compact: false, notes: true, resume: true },
+      openSession: (s: OpenSessionOptions) => {
+        const live = new FakeLive(size);
+        live.sessionId = s.resume ?? `conv-${opened.length + 1}`;
+        const notes: string[] = [];
+        live.appendNote = async (...a: unknown[]) => {
+          notes.push(String(a[0]));
+          return true;
+        };
+        opened.push({ device: s.device, ...(s.resume !== undefined ? { resume: s.resume } : {}), live, notes });
+        return live;
+      },
+      oneShot: async () => ({ status: "error", text: "", inputTokens: 0, outputTokens: 0, model: "h" }),
+    },
+    model: "m1",
+  });
+  const summaries: string[] = [];
+  const passes: Array<[string, ExtractReason]> = [];
+  const maintenance = new DeviceMaintenance({
+    registry,
+    extractor: {
+      maybeRun: async (device: string, reason: ExtractReason): Promise<ExtractResult> => {
+        passes.push([device, reason]);
+        return { status: "skipped", reason: "too_few_turns" };
+      },
+      noteModelTurn: () => false,
+      noteUsageLimit: async () => {},
+    },
+    provider: {
+      oneShot: async (r) => {
+        summaries.push(r.prompt);
+        return { status: "ok", text: "ÖZET", inputTokens: 1, outputTokens: 1, model: "h" };
+      },
+    },
+    summaryModel: "h",
+    compactAtTokens: 50_000,
+    idleExtractMs: 0,
+    compactIdleMs: 20,
+    conversation: async (device) => `konuşma ${device}`,
+  });
+  const connect = (device: string) => harness({ registry, realMaintenance: maintenance, device });
+  const pause = () => new Promise((r) => setTimeout(r, 70));
+  return { size, opened, registry, summaries, passes, maintenance, connect, pause };
+}
+
+test("T79.6: reconnecting sockets with tool turns below the threshold never compact and keep one conversation", async () => {
+  const s = reconnectSetup();
+  for (let i = 0; i < 4; i++) {
+    const h = await s.connect("phone");
+    if (i !== 2) await h.say("müziği aç", `t${i}`); // the third connection sends nothing
+    await h.session.close("socket_closed");
+    await s.pause();
+  }
+  assert.deepEqual(s.summaries, []);
+  assert.deepEqual(s.passes, []);
+  assert.equal(s.opened.length, 1, "every socket continues the same live conversation");
+  assert.equal(s.opened[0]?.live.attempts.length, 3);
+
+  // Closed after idle time: the next connection resumes it, still without a compaction.
+  s.opened[0]?.live.close();
+  const h = await s.connect("phone");
+  await h.say("devam et");
+  await s.pause();
+  assert.equal(s.opened.length, 2);
+  assert.equal(s.opened[1]?.resume, "conv-1");
+  assert.deepEqual(s.summaries, []);
+  s.maintenance.close();
+  await s.registry.close();
+});
+
+test("T79.6: over the threshold it compacts once although the socket drops and reconnects; another device is untouched", async () => {
+  const s = reconnectSetup();
+  const other = await s.connect("browser");
+  await other.say("merhaba");
+  s.size.contextTokens = 51_000;
+  const h = await s.connect("phone");
+  await h.say("anlat");
+  await h.session.close("socket_closed");
+  const again = await s.connect("phone"); // reconnected while the compaction waits for idle time
+  await s.pause();
+  assert.deepEqual(s.passes, [["phone", "compact"]], "memory pass first, once");
+  assert.deepEqual(s.summaries, ["konuşma phone"]);
+  assert.deepEqual(s.opened.map((o) => [o.device, o.resume]), [["browser", undefined], ["phone", undefined], ["phone", undefined]]);
+  assert.deepEqual(s.opened[2]?.notes, ["(Önceki konuşmanın özeti: ÖZET)"]);
+
+  // The reconnected socket goes on in the seeded conversation; more reconnects do not compact again.
+  s.size.contextTokens = 33_000;
+  await again.say("devam et");
+  await again.session.close("socket_closed");
+  await s.connect("phone");
+  await s.pause();
+  assert.equal(s.opened[2]?.live.attempts.length, 1);
+  assert.equal(s.summaries.length, 1);
+  assert.equal(s.opened[0]?.live.isClosed, false);
+  await other.say("nasılsın", "t2");
+  assert.equal(s.opened[0]?.live.attempts.length, 2);
+  s.maintenance.close();
+  await s.registry.close();
 });
 
 test("a reseed note not stored in the session goes in front of the next prompt, once", async () => {

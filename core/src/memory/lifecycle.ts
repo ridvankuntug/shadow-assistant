@@ -230,9 +230,9 @@ export class DeviceMaintenance {
   }
 
   /**
-   * A model turn is final (usage known). `contextTokens`: input total of the
-   * turn (input + cache reads + cache writes) on a live session; absent for
-   * legacy turns. `usageLimited`: the turn hit the usage limit.
+   * A model turn is final (usage known). `contextTokens`: input total
+   * (input + cache reads + cache writes) of the turn's last model call on a live
+   * session, not the sum over its calls; absent for legacy turns. `usageLimited`: the turn hit the usage limit.
    */
   modelTurnEnded(device: string, o: { contextTokens?: number; usageLimited?: boolean; retryAt?: number } = {}): void {
     if (this.closed) return;

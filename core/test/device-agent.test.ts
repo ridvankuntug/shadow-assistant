@@ -207,6 +207,34 @@ test("two sequential attempts share one query; cost is the diff of the cumulativ
   agent.close();
 });
 
+test("contextTokens: the last call of a tool turn, measured anew for every attempt", async () => {
+  const f = new FakeSdk();
+  const start = (read: number, write: number) =>
+    f.push({
+      type: "stream_event",
+      parent_tool_use_id: null,
+      event: { type: "message_start", message: { usage: { input_tokens: 0, cache_read_input_tokens: read, cache_creation_input_tokens: write } } },
+    });
+  f.reply = (_m, ff) => {
+    if (ff.sent.length === 1) {
+      start(32_000, 500);
+      ff.assistant([{ type: "tool_use", id: "tu1", name: "mcp__x__y", input: {} }]);
+      ff.stop("tool_use");
+      start(32_500, 300);
+    }
+    ff.delta("Tamam.");
+    ff.stop("end_turn");
+    ff.result({ result: "Tamam.", usage: { input_tokens: 0, output_tokens: 3, cache_read_input_tokens: 64_500, cache_creation_input_tokens: 800 } });
+  };
+  const agent = makeAgent(f);
+  const r1 = await agent.runAttempt(attempt("bir")).settled;
+  assert.equal(r1.contextTokens, 32_800);
+  assert.equal(r1.inputTokens, 65_300);
+  const r2 = await agent.runAttempt(attempt("iki")).settled;
+  assert.equal(r2.contextTokens, undefined, "not carried over from the previous attempt");
+  agent.close();
+});
+
 test("resume: passed to the options; first costUsd omitted (no baseline), later ones diffed", async () => {
   const f = new FakeSdk();
   f.total = 1.5; // a resumed session starts from the saved total

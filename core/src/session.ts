@@ -2049,9 +2049,11 @@ export class Session {
     this.track(
       settled.then(async (o) => {
         if (registry) await registry.turnEnded(device);
-        // Context size of the live conversation = this turn's input total (docs/06 §Trigger).
+        // Context size of the live conversation = input of the turn's last model call (docs/06
+        // §Trigger). `inputTokens` sums every call of the turn; it is only the upper bound used
+        // when the provider reports no per-call size.
         this.deps.maintenance?.modelTurnEnded(device, {
-          contextTokens: o.inputTokens,
+          contextTokens: o.contextTokens ?? o.inputTokens,
           ...(o.status === "usage_limit" ? { usageLimited: true, ...(o.retryAt !== undefined ? { retryAt: o.retryAt } : {}) } : {}),
         });
       }),

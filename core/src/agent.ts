@@ -62,8 +62,15 @@ export interface TurnResult {
   /** Full assistant text as streamed to the client. */
   text: string;
   sessionId?: string;
-  /** Total input tokens, cache reads and writes included. */
+  /** Total input tokens, cache reads and writes included: the sum over all model calls of the turn. */
   inputTokens: number;
+  /**
+   * Input tokens (cache reads and writes included) of the turn's last model
+   * call: the size of the conversation. A turn with tools makes several calls
+   * that each re-read the whole context, so `inputTokens` is a multiple of it.
+   * Absent when the provider did not report it.
+   */
+  contextTokens?: number;
   outputTokens: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
@@ -294,6 +301,12 @@ export function toolResultText(content: unknown): string {
     .join("\n");
 }
 
+/** Input tokens of an SDK usage object, cache reads and writes included. */
+function inputTotal(usage: unknown): number {
+  const u = (usage ?? {}) as Record<string, number | null | undefined>;
+  return (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
+}
+
 /**
  * Folds the SDK message stream of one turn into client callbacks + a result.
  * Exported for unit tests (fed with synthetic SDK messages).
@@ -304,6 +317,7 @@ export class TurnStream {
   private readonly toolNames = new Map<string, string>();
   private sessionId: string | undefined;
   private inputTokens = 0;
+  private contextTokens: number | undefined;
   private outputTokens = 0;
   private cacheReadTokens = 0;
   private cacheWriteTokens = 0;
@@ -322,13 +336,21 @@ export class TurnStream {
     this.cb.onDelta(chunk);
   }
 
+  /** Input side of one model call's usage; a message without a model call (synthetic, all zero) is ignored. */
+  private noteCallUsage(usage: unknown): void {
+    const total = inputTotal(usage);
+    if (total > 0) this.contextTokens = total;
+  }
+
   consume(msg: SDKMessage): void {
     if ("session_id" in msg && typeof msg.session_id === "string") this.sessionId = msg.session_id;
     switch (msg.type) {
       case "stream_event": {
         if (msg.parent_tool_use_id) return;
         const ev = msg.event;
-        if (ev.type === "content_block_start") {
+        if (ev.type === "message_start") {
+          this.noteCallUsage(ev.message.usage);
+        } else if (ev.type === "content_block_start") {
           this.blockHasText = false;
         } else if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
           // Separate text blocks of consecutive assistant messages (before/after a tool call).
@@ -345,6 +367,8 @@ export class TurnStream {
           // The structured SDK error, never the message text (T20, claude-login.ts).
           if (isLoginError(msg.error)) this.errorKind = "login";
         }
+        // Same call as its `message_start`; also covers a stream without partial messages.
+        this.noteCallUsage(msg.message.usage);
         for (const block of msg.message.content) {
           if (block.type === "tool_use") {
             this.toolNames.set(block.id, block.name);
@@ -371,7 +395,7 @@ export class TurnStream {
         const u = msg.usage as unknown as Record<string, number | undefined>;
         this.cacheReadTokens = u.cache_read_input_tokens ?? 0;
         this.cacheWriteTokens = u.cache_creation_input_tokens ?? 0;
-        this.inputTokens = (u.input_tokens ?? 0) + this.cacheWriteTokens + this.cacheReadTokens;
+        this.inputTokens = inputTotal(u);
         this.outputTokens = u.output_tokens ?? 0;
         this.costUsd = msg.total_cost_usd;
         this.durationMs = msg.duration_ms;
@@ -416,6 +440,7 @@ export class TurnStream {
       text: this.text,
       sessionId: this.sessionId,
       inputTokens: this.inputTokens,
+      ...(this.contextTokens !== undefined ? { contextTokens: this.contextTokens } : {}),
       outputTokens: this.outputTokens,
       cacheReadTokens: this.cacheReadTokens,
       cacheWriteTokens: this.cacheWriteTokens,
