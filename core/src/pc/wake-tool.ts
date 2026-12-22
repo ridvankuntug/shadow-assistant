@@ -59,7 +59,9 @@
  * once to the home inbox (`WAKE_NOTIFICATION`, keyed: a later wake replaces
  * it), which the reconnected app shows. The call itself still answers at once
  * (a closing session waits for its turn). Nothing else runs: no retry, no
- * second wake, no gate; only the read of the PC state.
+ * second wake, no gate; only the read of the PC state. At shutdown the session's
+ * failure notice covers its open call instead, so that call alone (`reported`)
+ * raises nothing.
  *
  * Every handler answer also carries a Turkish user text (`LocalToolResult.user`,
  * kept off the model's result by the gateway) for the tier-0 rule `pc-wake`
@@ -167,6 +169,8 @@ export interface WakeToolOptions {
    * to the inbox (T78.1, header). Its errors are swallowed (logged by `log`).
    */
   notify?: (notice: WakeNotice) => Promise<unknown>;
+  /** Whether a failure notice already covers the call with this tool use id (T79.3, shutdown): its outcome is not raised. */
+  reported?: (toolUseId: string) => boolean;
   /** Warnings of the detached wait (no texts of the user, no addresses). */
   log?: (message: string) => void;
   /** Clock for the detached wait's remaining time; default `Date.now`. For tests. */
@@ -226,10 +230,12 @@ async function notifyLater(
   r: WakeResult,
   restMs: number,
   notify: NonNullable<WakeToolOptions["notify"]>,
+  toolUseId: string | undefined,
 ): Promise<void> {
   try {
     const outcome = await waitConnected({ subscribe, state: o.state }, restMs, undefined);
     if (outcome === "stopped") return; // not reachable without a call context; kept for the type
+    if (toolUseId !== undefined && o.reported?.(toolUseId)) return;
     const body = wakeWaitText(r, outcome).user?.text ?? "";
     await notify({ ...WAKE_NOTIFICATION, body, renotify: true });
   } catch (err) {
@@ -270,7 +276,7 @@ export function wakeTool(o: WakeToolOptions): LocalTool {
       const outcome = await waitConnected({ subscribe: o.subscribe, state: o.state }, limit, ctx);
       if (outcome !== "stopped") return wakeWaitText(r, outcome);
       // T78.1: nobody reads this answer any more (cancelled / turn over); tell the outcome through the inbox.
-      if (o.notify) void notifyLater(o, o.subscribe, r, Math.max(0, full - (now() - sentAt)), o.notify);
+      if (o.notify) void notifyLater(o, o.subscribe, r, Math.max(0, full - (now() - sentAt)), o.notify, ctx?.toolUseID);
       return wakeToolText(r);
     },
   };

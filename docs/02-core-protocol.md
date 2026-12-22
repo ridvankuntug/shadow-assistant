@@ -176,7 +176,10 @@ the others end in the inbox.
    a turn that is being stopped), then each open `confirm_request`. An accepted
    message that is not a turn yet (still transcribed, or waiting for the old turn
    to stop) is named the same way, so it can be stopped; if no turn comes of it,
-   `state idle` follows;
+   `state idle` follows. While such messages still wait, every `state idle` is
+   followed by their names again (`thinking`, empty deltas): a client takes `idle`
+   as the end of all it knew. The `idle` is never left out, because a client holds
+   its next message until the one it stopped is over;
 3. answer held: the final frames, then `state idle`.
 
 Then `services`, `pc` and the rest as usual.
@@ -256,7 +259,8 @@ call and the turn's own answer tells the outcome. The tool's detached notice
 outcome still comes, user decision) and the 120 s limit. To avoid two items, the
 limit raises no failure notice when a `pc_wake` call is open at that moment. At
 shutdown the detached wait dies with the process, so the failure notice is raised
-and an outcome that still comes in the last seconds is not.
+and an outcome of that same call that still comes in the last seconds is not. The
+outcome of another wake, stopped earlier, still is.
 The outcome of a wake whose request itself fails exactly when the limit cuts it
 off is not reported.
 
@@ -285,14 +289,11 @@ off is not reported.
 
 ### Known gaps
 
-Found in the T79.3 review, not fixed:
-
-- While several accepted messages wait (e.g. two utterances still transcribed, or
-  one waiting for a stopped turn after a second reconnect), the first `state idle`
-  hides "Durdur" for the rest until their turn sends text. A `cancel` with the id
-  still works.
-- Shutdown while a detached turn waits in `pc_wake`: the outcome of another wake,
-  stopped earlier, is not raised if it comes in the process's last seconds.
+- An utterance spoken to an open card and still transcribed at a resume is not
+  named (it is taken as the card's answer). If the card's turn ends first and the
+  utterance becomes a turn of its own, "Durdur" appears only with its first text.
+- The UI follows one message at a time: with two utterances still transcribed,
+  "Durdur" stops the first named one, and the other can be stopped after it.
 
 ### Tasks
 

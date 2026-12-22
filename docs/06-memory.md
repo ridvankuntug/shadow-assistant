@@ -685,8 +685,8 @@ Where the code differs from or adds to the design above:
 - Tier 0 could resolve aliases from `ev.md` ("Otomodos ışığını kapat" without a
   model). Today such a request falls back to the model, which gets the alias
   through the memory block.
-- Re-sending a pending `confirm_request` to a reconnecting socket (today a socket
-  close denies it).
+- Re-sending a pending `confirm_request` to a reconnecting socket (built in T79.3,
+  02 *Turn handover*).
 
 ## Implementation tasks
 

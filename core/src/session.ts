@@ -372,8 +372,8 @@ export interface SessionDeps {
    * present but not configured: every `pc_wake` is answered `not_configured`.
    */
   wake?: { wake(caller: string): Promise<WakeResult> };
-  /** T79.3: a failure notice was raised for a turn with an open `pc_wake` call (shutdown); its tool must raise none. */
-  wakeReported?: () => void;
+  /** T79.3: a failure notice was raised for a turn with these open `pc_wake` calls (tool use ids; shutdown): the tool must raise none for them. */
+  wakeReported?: (toolUseIds: readonly string[]) => void;
   /** T79.3 times for tests; default DETACHED_TURN_MAX_MS and RECONNECT_GRACE_MS. */
   handover?: { maxMs?: number; graceMs?: number };
 }
@@ -760,14 +760,8 @@ export class Session {
     // Accepted messages that are not a turn yet (audio being transcribed, a waiting barge-in): named like a
     // running turn, so the client can stop them. Next to a live turn there is only an answer to its card.
     const waiting = turn && !turn.finished && !turn.abort.signal.aborted ? [] : [...this.transcribing].filter(([, a]) => !a.signal.aborted);
-    if (waiting.length > 0) {
-      this.emit({ type: "state", state: "thinking" });
-      for (const [id] of waiting) {
-        this.announced.add(id);
-        this.emit({ type: "assistant_delta", id, text: "" });
-      }
-      return;
-    }
+    for (const [id] of waiting) this.announced.add(id);
+    if (this.nameWaiting()) return;
     if (!turn || turn.finished) {
       this.emit({ type: "state", state: "idle" });
       return;
@@ -782,9 +776,28 @@ export class Session {
     for (const card of this.cards.values()) this.emit(card);
   }
 
+  /** Names the announced messages that still wait (`thinking` and one empty delta each), so the client can stop them. False: none. */
+  private nameWaiting(): boolean {
+    const ids = [...this.announced].filter((id) => this.transcribing.get(id)?.signal.aborted === false);
+    if (ids.length === 0) return false;
+    this.emit({ type: "state", state: "thinking" });
+    for (const id of ids) this.emit({ type: "assistant_delta", id, text: "" });
+    return true;
+  }
+
+  /**
+   * `state idle` at the end of a turn or message. A client takes it as the end of everything it was told
+   * of, so announced messages that still wait are named again. The `idle` itself is always sent: a client
+   * holds its next message until the one it stopped is over.
+   */
+  private emitIdle(): void {
+    this.emit({ type: "state", state: "idle" });
+    this.nameWaiting();
+  }
+
   /** The message is over: a client that was told of it gets the `state idle` no turn sent. */
   private endAnnounced(id: string): void {
-    if (this.announced.delete(id) && !this.turn) this.emit({ type: "state", state: "idle" });
+    if (this.announced.delete(id) && !this.turn) this.emitIdle();
   }
 
   /** The peer confirmed everything up to `checkpoint(seq)`. */
@@ -844,8 +857,9 @@ export class Session {
     this.undelivered = [];
     if (this.detachedAt !== undefined && this.working() && !wakeTells) {
       items.push(handoverNotice(undefined, this.turn?.wrote === true));
-      // Shutdown: the cut pc_wake call must not add its own item in the process's last seconds.
-      if ((this.turn?.wakeCalls?.size ?? 0) > 0) this.deps.wakeReported?.();
+      // Shutdown: the cut pc_wake calls must not add their own item in the process's last seconds.
+      const wakes = [...(this.turn?.wakeCalls ?? [])];
+      if (wakes.length > 0) this.deps.wakeReported?.(wakes);
     }
     return Promise.all(items.map((item) => this.raiseNotice(item)));
   }
@@ -1451,6 +1465,7 @@ export class Session {
    * its client would take our `idle` as the end of that turn.
    */
   private fixedReply(id: string, text: string): void {
+    this.announced.delete(id); // sends its own states, like a turn
     const speech = this.openSpeechFor(id, [this.side.signal]);
     const stateFrames = this.turn === null;
     if (stateFrames) this.emit({ type: "state", state: "thinking" });
@@ -1459,7 +1474,7 @@ export class Session {
     this.sendFinal({ type: "assistant_done", id, text });
     void this.slog.append({ kind: "assistant", id, text });
     if (speech) void speech.end();
-    if (stateFrames && this.turn === null) this.emit({ type: "state", state: "idle" });
+    if (stateFrames && this.turn === null) this.emitIdle();
   }
 
   private startTurn(id: string, text: string, source: "text" | "voice"): Promise<void> {
@@ -1564,7 +1579,7 @@ export class Session {
         };
       }
       this.finishSpeech(turn);
-      this.emit({ type: "state", state: "idle" });
+      this.emitIdle();
       endActivity?.();
       this.deps.maintenance?.turnEnded(this.info.device);
       this.settleDetached();

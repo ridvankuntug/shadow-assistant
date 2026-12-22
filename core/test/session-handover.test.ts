@@ -568,6 +568,73 @@ test("an utterance still transcribed at the resume is named, so Durdur stops it;
   }
 });
 
+/** What a client that only knows this socket can stop: the messages named since the last `state idle` (none while idle). */
+function stoppable(s: Socket): string[] {
+  const from = s.frames.map((f) => f.type === "state" && f.state === "idle").lastIndexOf(true) + 1;
+  const active = s.frames.slice(from).some((f) => f.type === "state");
+  return active ? [...new Set(s.frames.slice(from).flatMap((f) => (f.type === "assistant_delta" ? [f.id] : [])))] : [];
+}
+
+test("the socket is lost again while a barge-in waits: the old turn's idle does not hide the waiting message", async (t) => {
+  for (const how of ["turn", "cancel", "phrase"] as const) {
+    t.mock.timers.reset();
+    const winding = deferred();
+    const second = deferred();
+    const h = harness(t, () => (h.calls.length > 1 ? second.promise : winding.promise), {
+      ...(how === "phrase" ? { misunderstood: { keepsMisunderstood: true, recordMisunderstood: async () => "created" as const } } : {}),
+    });
+    h.text("t1");
+    await settle();
+    void h.session.drop();
+    h.resume();
+    h.text("t2", how === "phrase" ? "yanlış anladın" : "dur, başka bir şey");
+    await settle();
+    void h.session.drop();
+    const b = h.resume();
+    assert.deepEqual(stoppable(b), ["t2"]);
+    if (how === "cancel") h.send({ type: "cancel", id: "t2" });
+    // Looked at right behind the old turn's idle, before the new turn has sent any text.
+    winding.resolve();
+    await settle();
+    assert.equal(h.calls.length, how === "turn" ? 2 : 1);
+    assert.deepEqual(stoppable(b), how === "turn" ? ["t2"] : []);
+    second.resolve();
+    await settle();
+    assert.equal(b.shape().at(-1), "state:idle");
+    assert.equal(h.session.pending, how !== "cancel", "the answer only waits for its pong");
+    // Nothing is left named: a later turn ends with a plain idle.
+    h.text("t3");
+    await settle();
+    assert.equal(b.shape().at(-1), "state:idle");
+  }
+});
+
+test("two utterances still transcribed at the resume: one that ends without a turn does not hide the other", async (t) => {
+  for (const [ends, how] of [["a1", "empty"], ["a2", "empty"], ["a1", "error"], ["a1", "cancel"]] as const) {
+    t.mock.timers.reset();
+    const stt = [deferred<{ text: string }>(), deferred<{ text: string }>()];
+    let n = 0;
+    const h = harness(t, async (_r, cb) => cb.onDelta("Açtım."), { stt: { transcribe: () => stt[n++]!.promise } });
+    for (const id of ["a1", "a2"]) h.send({ type: "audio", id, mime: "audio/webm", data: "AAAA" });
+    await settle();
+    void h.session.drop();
+    const b = h.resume();
+    assert.deepEqual(stoppable(b), ["a1", "a2"]);
+    const [gone, left] = ends === "a1" ? [stt[0]!, stt[1]!] : [stt[1]!, stt[0]!];
+    if (how === "cancel") h.send({ type: "cancel", id: ends });
+    gone.resolve(how === "error" ? (Promise.reject(new Error("stt down")) as never) : { text: "" });
+    await settle();
+    const other = ends === "a1" ? "a2" : "a1";
+    assert.deepEqual(stoppable(b), [other]);
+    assert.ok(b.shape().includes("state:idle"), "a client that waits for the idle of what it stopped still gets one");
+    left.resolve({ text: "ışığı aç" });
+    await settle();
+    assert.equal(h.calls.length, 1);
+    assert.equal(b.of("assistant_done").at(-1)?.id, other);
+    assert.equal(b.shape().at(-1), "state:idle");
+  }
+});
+
 test("cancel after a resume aborts the turn; no item afterwards", async (t) => {
   const h = harness(t, (req) => new Promise((r) => req.signal.addEventListener("abort", () => r())));
   h.text("t1");
@@ -660,23 +727,29 @@ test("without a resume a message during a turn stays busy; with a card open too"
 
 /** A turn that runs the real wake tool; its notices go to the same list as the session's. */
 function wakeHarness(t: TestContext, extra: Partial<SessionDeps> = {}) {
-  let up = () => {};
+  const listeners = new Set<() => void>();
+  // As in index.ts: the calls a failure notice already covers.
+  const reported = new Set<string>();
   const h = harness(t, async (req, cb) => {
-    assert.equal((await useTool(req, WAKE)).behavior, "allow");
+    const toolUseID = `tu-wake-${h.calls.length}`;
+    const allowed = await req.canUseTool(WAKE, {}, { signal: req.signal, toolUseID } as Parameters<TurnRequest["canUseTool"]>[2]);
+    assert.equal(allowed.behavior, "allow");
     const tool = wakeTool({
       wake: { wake: async () => ({ result: "sent", waitS: 240 }) },
       state: () => "off",
       subscribe: (l) => {
-        up = () => l({ state: "full" } as Parameters<typeof l>[0]);
-        return () => {};
+        const up = () => l({ state: "full" } as Parameters<typeof l>[0]);
+        listeners.add(up);
+        return () => listeners.delete(up);
       },
       notify: async (n) => h.raised.push(n),
+      reported: (id) => reported.has(id),
     });
-    const r = await tool.handler({}, { signal: req.signal } as Parameters<typeof tool.handler>[1]);
-    cb.onToolResult?.(`tu-${WAKE}`, WAKE, r.isError);
+    const r = await tool.handler({}, { origin: {}, toolUseID, signal: req.signal });
+    cb.onToolResult?.(toolUseID, WAKE, r.isError);
     cb.onDelta(r.user?.text ?? "");
-  }, extra);
-  return { ...h, up: () => up() };
+  }, { wakeReported: (ids) => ids.forEach((id) => reported.add(id)), ...extra });
+  return { ...h, up: () => [...listeners].forEach((up) => up()) };
 }
 
 test("pc_wake: a drop during the wait gives only the turn's answer", async (t) => {
@@ -712,15 +785,28 @@ test("pc_wake: Durdur during the wait, before or after a handover, gives exactly
   }
 });
 
-test("pc_wake: a shutdown during a detached wait raises the failure item and tells the tool side to raise none", async (t) => {
-  let reported = 0;
-  const h = wakeHarness(t, { wakeReported: () => void reported++ });
-  h.text("t1", "bilgisayarı aç");
-  await settle();
-  void h.session.drop();
-  await h.session.close("server_shutdown");
-  assert.deepEqual(h.raised, [failedItem(true)]);
-  assert.equal(reported, 1);
+test("pc_wake: a shutdown during a detached wait raises the failure item only; another wake, stopped earlier, still tells its outcome", async (t) => {
+  for (const earlier of [false, true]) {
+    t.mock.timers.reset();
+    const h = wakeHarness(t);
+    if (earlier) {
+      h.text("t0", "bilgisayarı aç");
+      await settle();
+      h.send({ type: "cancel", id: "t0" });
+      await settle();
+    }
+    h.text("t1", "bilgisayarı aç");
+    await settle();
+    void h.session.drop();
+    await h.session.close("server_shutdown");
+    // The PC comes up in the process's last seconds: every wait still open would raise now.
+    h.up();
+    await settle();
+    assert.deepEqual(
+      h.raised.map((n) => [n.source, n.body]),
+      [["turn", failedItem(true).body], ...(earlier ? [["pc-wake", "Bilgisayar açıldı."]] : [])],
+    );
+  }
 });
 
 test("pc_wake: the 120 s limit during the wait gives the tool's item and no failure item", async (t) => {

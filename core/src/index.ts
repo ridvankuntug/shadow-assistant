@@ -316,8 +316,8 @@ export async function main(): Promise<void> {
   const pcProbeConfig = loadPcProbeConfig(env);
   for (const w of pcProbeConfig.warnings) logger.warn(`[shadow-core] ${w}`);
   const pcProbe = pcProbeConfig.config ? new PcReachProbe(pcProbeConfig.config, { log: (m) => logger.warn(m) }) : undefined;
-  /** Shutdown only (T79.3): a failure notice already covers the cut wake, so its own outcome is not raised too. */
-  let wakeReported = false;
+  /** Shutdown only (T79.3): tool use ids of cut wakes a failure notice already covers, so their own outcome is not raised too. */
+  const reportedWakes = new Set<string>();
   let wakeNotify: ((notice: WakeNotice) => Promise<unknown>) | undefined = undefined;
   const wakeToolService = agentConfig.config
     ? wakeService({
@@ -327,7 +327,8 @@ export async function main(): Promise<void> {
         subscribe: (listener) => pcState.subscribe(listener),
         // T78.1: a wait cut off (a cancel, the limit of a turn without a socket) tells its outcome through the inbox instead.
         // The center is built further down (before any session opens); until then a notice is dropped.
-        notify: async (notice) => (wakeReported ? undefined : wakeNotify?.(notice)),
+        notify: async (notice) => wakeNotify?.(notice),
+        reported: (toolUseId) => reportedWakes.has(toolUseId),
         log: (m) => logger.warn(m),
         status: {
           snapshot: () => pcState.snapshot(),
@@ -822,8 +823,8 @@ export async function main(): Promise<void> {
           gateWords,
           modelLogin: claudeLogin,
           wake: wakeClient,
-          wakeReported: () => {
-            wakeReported = true;
+          wakeReported: (toolUseIds) => {
+            for (const id of toolUseIds) reportedWakes.add(id);
           },
         },
         info,

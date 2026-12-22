@@ -48,6 +48,19 @@ describe("turn handover: a turn this side does not know", () => {
     const own = run([{ type: "user_text_sent", id: "t1", text: "x" }, srv({ type: "state", state: "thinking" }), delta("old")]);
     expect(own.activeTurn?.id).toBe("t1");
   });
+
+  it("a waiting message named again behind an idle can be stopped", () => {
+    const idle = srv({ type: "state", state: "idle" });
+    const named = (...ids: string[]) => [srv({ type: "state", state: "thinking" }), ...ids.map(delta)];
+    // The stopped turn ends while the message that replaced it still waits.
+    expect(bargeInTarget(run([...named("t2"), idle, ...named("t2")]))).toBe("t2");
+    // The first of two utterances ends without a turn.
+    const failed = srv({ type: "error", id: "a1", code: "bad_request", message: "no speech recognized" });
+    const s = run([...named("a1", "a2"), failed, idle, ...named("a2")]);
+    expect(bargeInTarget(s)).toBe("a2");
+    expect(canStop(s)).toBe(true);
+    expect(canStop(run([idle], s))).toBe(false);
+  });
 });
 
 describe("derivePhase — five visible states", () => {

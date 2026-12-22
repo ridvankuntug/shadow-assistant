@@ -31,7 +31,7 @@ turns. It does not cover the first turn after a cold start or an escalated turn.
 |---|---|
 | A1: one long-lived SDK query per device (streaming input) | Tier-0 router Turkish fix (T7.8, another developer) |
 | A2: sentence-by-sentence speech for Core TTS and Android native TTS | Wake word, STT speed |
-| A4: same device continues its conversation within N minutes, also after a Core restart | Keeping a turn running after its socket closes (see [Decisions for the user](#kullanıcı-kararı-gerekebilir-decisions-for-the-user)) |
+| A4: same device continues its conversation within N minutes, also after a Core restart | Keeping a turn running after its socket closes (built later in T79.3, see 02 *Turn handover*) |
 | Measurement method and bench script | Memory, compaction (see 06) |
 
 ## SDK capabilities relied on
@@ -242,8 +242,8 @@ per-turn closure today. The agent therefore passes one dispatcher:
   (the answer is already out). The client already waits for `state: idle` before
   its next turn ([03 §How the app uses it](03-platform-adapter.md#how-the-app-uses-it)).
   An interrupted write is **never replayed**.
-- **Socket close:** same as today: it cancels the running turn and denies pending
-  confirmations. The `DeviceAgent` stays alive until its idle timeout, so a
+- **Socket close:** since T79.3 it no longer cancels the running turn or denies
+  its confirmations: the turn goes on for a limited time (02 *Turn handover*). The `DeviceAgent` stays alive until its idle timeout, so a
   reconnect is fast.
 - **Turn timeout (new):** `CORE_TURN_TIMEOUT_MS` (default 120000), from send. On
   expiry the agent calls `interrupt()`, the attempt ends with status `timeout`
@@ -643,9 +643,8 @@ Each item has a default so that implementation can go ahead.
 3. **One conversation per device token:** two tabs with the same token share the
    conversation, and a turn from the second gets `busy` while the first runs.
    Default: accept (separate tokens for separate conversations).
-4. **Closing the socket still cancels the running turn** and denies its
-   confirmations, as today. Keeping turns alive across reconnects is a separate
-   feature. Default: unchanged.
+4. **Closing the socket cancels the running turn** and denies its confirmations.
+   Superseded by T79.3: the turn goes on for a limited time (02 *Turn handover*).
 5. **SDK transcripts stay under `~/.claude/projects`**, outside the data dir and
    the backup (about 30 days of retention). Default: unchanged.
 6. **`tierN.services` becomes an execution limit, not a token saving**, in

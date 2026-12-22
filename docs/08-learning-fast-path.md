@@ -584,7 +584,7 @@ state `status?` (`ignored` / `fixed`; absent = open) with `statusAt`.
   are not counted). `tool_error` in the session: at tier 0 (an `isError` result,
   or a thrown call), on the model path for an `isError` result of a call the gate
   allowed; a denied call (user, timeout, read-only, tier) and a result of a turn
-  the user cancelled (Durdur, barge-in, socket close; also at tier 0, T7.w.10k)
+  the user cancelled (Durdur, barge-in; also at tier 0, T7.w.10k)
   are not errors. `unknown_name` in the session when a tier-0 run falls back with
   `name_not_found` (a `direct.on_tool_error: reply` answer is not a fallback and
   not noted; `name_ambiguous` is not noted). `rule_suspended` when a run suspends
