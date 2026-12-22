@@ -531,7 +531,7 @@ test("reseed: a new conversation without resume, seeded with the note; old close
   const fresh = provider.sessions[1] as FakeSession;
   assert.equal(fresh.opts.resume, undefined);
   assert.equal(fresh.opts.systemAppend, "B");
-  assert.deepEqual(fresh.notes, ["(Önceki konuşmanın özeti: x)"]);
+  assert.deepEqual(fresh.notes, ["<bilgi>\n(Önceki konuşmanın özeti: x)\n</bilgi>"]);
   assert.equal(old.isClosed, true);
   assert.equal(reg.live("browser"), fresh);
   assert.equal(reg.sentEntries("browser").size, 0);

@@ -24,26 +24,33 @@ export const DIRECT_NOTES_START = "<bilgi>";
 export const DIRECT_NOTES_END = "</bilgi>";
 
 /**
- * Names of the tags only Core writes into a turn envelope: `<bilgi>` (above),
- * `<hafiza>` (memory/match.ts `renderMemoryBlock`) and `<dizi_film>`
- * (pc/sites.ts `WATCH_BLOCK_START`). `system.md` treats their content as
- * system facts, so the same tags typed by the user must not reach the model as tags.
+ * Names of the tags only Core writes: `<bilgi>` (above), `<hafiza>`
+ * (memory/match.ts `renderMemoryBlock`), `<dizi_film>` (pc/sites.ts
+ * `WATCH_BLOCK_START`) and `<dis_veri>` (external-text.ts). `system.md` gives
+ * them a meaning, so the same tags typed by the user, or inside external text,
+ * must not reach the model as tags.
  */
-export const RESERVED_TAG_NAMES = ["bilgi", "hafiza", "dizi_film"] as const;
+export const RESERVED_TAG_NAMES = ["bilgi", "hafiza", "dizi_film", "dis_veri"] as const;
+
+/** What may hide between the characters of a tag: white space, control and invisible format characters, combining marks. */
+const TAG_FILLER_CHARS = "\\s\\p{Cc}\\p{Cf}\\p{M}";
+/** Turkish case variants of a letter (`</DİZİ_FİLM>`, `</dış_veri>`). */
+const TAG_LETTERS: Record<string, string> = { i: "[iıİI]", s: "[sşSŞ]", g: "[gğGĞ]", _: "_?" };
+const tagPattern = (name: string) => [...name].map((c) => TAG_LETTERS[c] ?? c).join(`[${TAG_FILLER_CHARS}]*`);
 
 /**
  * Opening / closing / self-closing forms of a reserved tag, with spacing,
- * attributes and any case. Every "i" also matches "ı"/"İ"/"I", so Turkish
- * case variants (`</DİZİ_FİLM>`) are caught as well. The lookahead after the
- * name keeps longer names (`<bilgiler>`) untouched.
+ * invisible characters, attributes and any case; also one without its `>`
+ * (the text after it could supply one). The lookahead after the name keeps
+ * longer names (`<bilgiler>`) untouched.
  */
 const RESERVED_TAG = new RegExp(
-  `<\\s*(?:\\/\\s*)?(?:${RESERVED_TAG_NAMES.map((n) => n.replace(/i/g, "[iıİI]")).join("|")})(?=[\\s/>])[^<>]*>`,
+  `<[/${TAG_FILLER_CHARS}]*(?:${RESERVED_TAG_NAMES.map(tagPattern).join("|")})(?!\\p{M}*[_-]*[\\p{L}\\p{N}])(?:[^<>]*>)?`,
   "giu",
 );
 
 /**
- * Text from the user (or a record holding it) with the reserved tags made
+ * Text from the user (or a record holding it) or from outside with the reserved tags made
  * inert: only their angle brackets are replaced by `‹`/`›`, the way
  * `renderMemoryBlock` does it, so a typed `</dizi_film>` cannot close or fake a
  * Core block. Other `<`/`>` (e.g. "3 < 5", `<div>`) are left as they are.

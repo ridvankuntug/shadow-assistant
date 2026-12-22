@@ -43,6 +43,7 @@
  * so matching it again finds nothing new.
  */
 import { z } from "zod";
+import { EXTERNAL_SOURCES, externalText } from "../external-text.js";
 import { cleanTurkish, fold, stemCandidates } from "../turkish.js";
 import type { PcAction } from "./permissions.js";
 import type { PcCommandChannel, PcResolution, PcToolSpec } from "./tools.js";
@@ -386,7 +387,7 @@ export const APPS_TEXT = {
   noName: "Hangi uygulama? Ask the user which app they mean.",
   notFound: `${APPS_USER_TEXT.notFound} Tell the user exactly this; do not guess another app and ${NO_OTHER}`,
   ambiguous: (names: readonly string[]) =>
-    `Birden çok uygulama uyuyor: ${names.join(", ")}. Ask the user which one they mean (do not pick one yourself); ` +
+    `Birden çok uygulama uyuyor: ${externalText(EXTERNAL_SOURCES.pc, names.join(", "))}. Ask the user which one they mean (do not pick one yourself); ` +
     "then call the tool again with that app's full name.",
   denied: `${APPS_USER_TEXT.denied} Tell the user exactly this; ${NO_OTHER}`,
   unsupported: `${APPS_USER_TEXT.unsupported} Tell the user exactly this; ${NO_OTHER}`,
@@ -394,7 +395,7 @@ export const APPS_TEXT = {
   notClosable: `${APPS_USER_TEXT.notClosable} Tell the user exactly this; ${NO_OTHER}`,
   /** `pc_open_app` for a name that is a game (T33, docs/11 D5 "games are matched first"); no row, nothing run. */
   isGame: (label: string) =>
-    `'${label}' is a game: do not open it as an app. Call pc_play_game with game '${label}' instead ` +
+    `${externalText(EXTERNAL_SOURCES.pc, label)} is a game: do not open it as an app. Call pc_play_game with that game name instead ` +
     "(it checks its own permission row and starts it through its launcher).",
 } as const;
 

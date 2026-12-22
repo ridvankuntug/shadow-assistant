@@ -75,7 +75,7 @@ test("one in-process server per gateway service, named after it; no URL/token in
     [["intent__HassTurnOn", "Turn on", tools[0]?.inputSchema, true]],
   );
   const r = await client.callTool({ name: "intent__HassTurnOn", arguments: { name: "Salon" } });
-  assert.deepEqual(r.content, [{ type: "text", text: "ok:intent__HassTurnOn" }]);
+  assert.deepEqual(r.content, [{ type: "text", text: '<dis_veri kaynak="home-assistant">ok:intent__HassTurnOn</dis_veri>' }]);
   assert.equal(r.isError, false);
   await client.close();
   gw.close();

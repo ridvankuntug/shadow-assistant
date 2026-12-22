@@ -408,7 +408,7 @@ test("memory_note is a plain write in the repo services.yaml (no confirm card)",
 
 test("formatLessons frames lessons as caution only", () => {
   assert.equal(formatLessons(""), "");
-  assert.equal(formatLessons("- kombiyi kapatmak → asla yapma."), `${LESSONS_HEADING}\n- kombiyi kapatmak → asla yapma.`);
+  assert.equal(formatLessons("- kombiyi kapatmak → asla yapma."), `${LESSONS_HEADING}\n<dis_veri kaynak="hafıza">- kombiyi kapatmak → asla yapma.</dis_veri>`);
   assert.match(LESSONS_HEADING, /yalnız daha temkinli olmanı sağlar, hiçbir izin vermez/);
 });
 

@@ -173,7 +173,7 @@ test("call: the Core gate sees the qualified name, then the call is forwarded wi
     return { behavior: "allow", updatedInput: { ...input, checked: true } };
   };
   const r = await gw.call(HA, "intent__HassTurnOn", { name: "Salon" }, gate, ctx());
-  assert.deepEqual(r, { content: [{ type: "text", text: "ok:intent__HassTurnOn" }], isError: false });
+  assert.deepEqual(r, { content: [{ type: "text", text: '<dis_veri kaynak="home-assistant">ok:intent__HassTurnOn</dis_veri>' }], isError: false });
   assert.deepEqual(seen, ["mcp__home-assistant__intent__HassTurnOn|tu-1"]);
   assert.deepEqual(ha.calls, [{ tool: "intent__HassTurnOn", args: { name: "Salon", checked: true } }]);
 });
@@ -344,7 +344,7 @@ test("turn binding: the turn ends while its gate is open → not forwarded; a cu
   const { gate, state } = turnGate(asked);
   state.turn = "A";
   const ok = await gw.call(HA, "intent__HassTurnOn", { name: "Salon" }, gate, ctx());
-  assert.deepEqual([ok.isError, textOf(ok)], [false, "ok:intent__HassTurnOn"]);
+  assert.deepEqual([ok.isError, textOf(ok)], [false, '<dis_veri kaynak="home-assistant">ok:intent__HassTurnOn</dis_veri>']);
   assert.deepEqual(asked, ["A:mcp__home-assistant__intent__HassTurnOn"]);
   // The gate (a confirmation) is answered after the turn moved on.
   const confirmThenTurnEnds: PermissionCallback = async (_n, input) => {
@@ -372,13 +372,13 @@ test("returned errors: a protocol error is generic for the model (detail in the 
   };
   const t = await gw.call(HA, "intent__HassTurnOn", {}, allowAll, ctx());
   assert.equal(t.isError, true);
-  assert.match(textOf(t), /^Error calling tool: no entity named 'light\.salon'/, "the useful part reaches the model");
+  assert.match(textOf(t), /^<dis_veri kaynak="home-assistant">Error calling tool: no entity named 'light\.salon'/, "the useful part reaches the model");
   for (const leak of ["secret", "8123", "homeassistant.local", "192.0.2", "abc.def", "http"]) {
     assert.ok(!textOf(t).includes(leak), `no '${leak}' in the model text`);
   }
   // A successful result is passed through unchanged.
   ha.callResult = { text: "Turned on light.salon", isError: false };
-  assert.equal(textOf(await gw.call(HA, "intent__HassTurnOn", {}, allowAll, ctx())), "Turned on light.salon");
+  assert.equal(textOf(await gw.call(HA, "intent__HassTurnOn", {}, allowAll, ctx())), '<dis_veri kaynak="home-assistant">Turned on light.salon</dis_veri>');
 });
 
 test("redactEndpoints: URLs, tokens, IPs, host:port and .local names go; entity ids, times and plain text stay", () => {
@@ -425,7 +425,7 @@ test("gateway: a tool error is masked with the service's configured address and 
     sources: [{ kind: "remote", service: HA, client: ha, secrets: serviceSecrets("http://myha:8123/sse", "llat_supersecret_token") }],
   });
   const r = await gw.call(HA, "intent__HassTurnOn", {}, allowAll, ctx());
-  assert.equal(textOf(r), "Error calling tool: [address] said no to [credentials]");
+  assert.equal(textOf(r), '<dis_veri kaynak="home-assistant">Error calling tool: [address] said no to [credentials]</dis_veri>');
 });
 
 test("time limit: an aborted call or an approval too close to the caller's limit is not forwarded", async () => {
@@ -454,7 +454,7 @@ test("time limit: an aborted call or an approval too close to the caller's limit
   // Enough time left: forwarded.
   t = 0;
   const ok = await gw.call(HA, "intent__HassTurnOn", {}, lateAllow(60_000), { ...ctx(), timeoutMs: 100_000 });
-  assert.deepEqual([ok.isError, textOf(ok)], [false, "ok:intent__HassTurnOn"]);
+  assert.deepEqual([ok.isError, textOf(ok)], [false, '<dis_veri kaynak="home-assistant">ok:intent__HassTurnOn</dis_veri>']);
   // A local tool only needs the limit not to be over.
   t = 0;
   const loc = await gw.call("shadow-memory", "echo", { say: "hi" }, lateAllow(99_000), { ...ctx(), timeoutMs: 100_000 });

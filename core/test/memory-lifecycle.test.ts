@@ -116,7 +116,7 @@ function setup(o: { compactAtTokens?: number; answer?: Partial<OneShotResult>; c
 }
 
 test("formatBrief: heading + lines, empty brief → empty string", () => {
-  assert.equal(formatBrief("- Ad: Rıdvan\n"), `${BRIEF_HEADING}\n- Ad: Rıdvan`);
+  assert.equal(formatBrief("- Ad: Rıdvan\n"), `${BRIEF_HEADING}\n<dis_veri kaynak="hafıza">- Ad: Rıdvan</dis_veri>`);
   assert.equal(formatBrief("  \n"), "");
 });
 

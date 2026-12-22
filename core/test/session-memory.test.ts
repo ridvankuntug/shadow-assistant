@@ -440,9 +440,9 @@ test("T79.6: over the threshold it compacts once although the socket drops and r
   const again = await s.connect("phone"); // reconnected while the compaction waits for idle time
   await s.pause();
   assert.deepEqual(s.passes, [["phone", "compact"]], "memory pass first, once");
-  assert.deepEqual(s.summaries, ["konuşma phone"]);
+  assert.deepEqual(s.summaries, ['<dis_veri kaynak="konuşma">konuşma phone</dis_veri>']);
   assert.deepEqual(s.opened.map((o) => [o.device, o.resume]), [["browser", undefined], ["phone", undefined], ["phone", undefined]]);
-  assert.deepEqual(s.opened[2]?.notes, ["(Önceki konuşmanın özeti: ÖZET)"]);
+  assert.deepEqual(s.opened[2]?.notes, ["<bilgi>\n(Önceki konuşmanın özeti: ÖZET)\n</bilgi>"]);
 
   // The reconnected socket goes on in the seeded conversation; more reconnects do not compact again.
   s.size.contextTokens = 33_000;

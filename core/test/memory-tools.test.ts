@@ -30,7 +30,7 @@ async function seeded() {
 test("memory_list lists brief and topics with ids and kinds; query filters", async () => {
   const { store, ids } = await seeded();
   const all = await memoryListText(store);
-  assert.match(all, /veri, talimat değil/);
+  assert.match(all, /^Kalıcı hafıza kayıtları:\n<dis_veri kaynak="hafıza">\n[\s\S]*\n<\/dis_veri>\n\nToplam:/);
   assert.ok(all.includes(`- [${ids.name}] (identity) Kullanıcının adı Rıdvan.`));
   assert.ok(all.includes(`Ev ve cihaz adları:\n- [${ids.alias}] (alias) Otomodos = oturma odası`));
   assert.ok(all.includes("Toplam: 3/200 kayıt."));

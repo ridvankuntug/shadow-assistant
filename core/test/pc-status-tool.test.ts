@@ -96,7 +96,7 @@ test("connected (full): on, agent version, connection time and the desktop flags
   const text = await s.call();
   assert.match(text, /^Bilgisayar: açık \(Shadow ajanı bağlı\)\./);
   assert.match(text, /Ajan kanalı: bağlı \(bağlantı: .*5 dakika önce\)\)\./);
-  assert.match(text, /Ajan sürümü: 0\.2\.61\./);
+  assert.match(text, /Ajan sürümü: <dis_veri kaynak="bilgisayar">0\.2\.61<\/dis_veri>\./);
   assert.match(text, /Kilitli: evet\. Tam ekran: hayır\. Oyun kipi: evet\./);
   assert.match(text, /Geliştirme kipi: hayır\./);
 });
@@ -143,7 +143,7 @@ test("development switch while the agent is still connected: says so, with its v
   s.tracker.enterDev(); // the channel closes only after the service's ack
   const text = await s.call();
   assert.match(text, /^Bilgisayar: geliştirme kipinde/);
-  assert.match(text, /Ajan kanalı: bağlı, geliştirme kipine geçerken kapanmak üzere\. Ajan sürümü: 0\.2\.61\./);
+  assert.match(text, /Ajan kanalı: bağlı, geliştirme kipine geçerken kapanmak üzere\. Ajan sürümü: <dis_veri kaynak="bilgisayar">0\.2\.61<\/dis_veri>\./);
   assert.doesNotMatch(text, /bağlı değil/);
 });
 

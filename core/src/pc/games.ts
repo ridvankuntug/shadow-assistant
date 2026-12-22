@@ -43,6 +43,7 @@
  * the tray re-checks it against its own list and code table and builds the command itself.
  */
 import { z } from "zod";
+import { EXTERNAL_SOURCES, externalText } from "../external-text.js";
 import { cleanTurkish, fold } from "../turkish.js";
 import { MAX_AMBIGUOUS_NAMES, matchNamed, PcListCache, spokenAppForms, type PcAppInventoryOptions, type PcListResult } from "./apps.js";
 import type { PcTargetRef } from "./permissions.js";
@@ -241,7 +242,7 @@ export const GAMES_TEXT = {
   notFound: `${GAMES_USER_TEXT.notFound} Tell the user exactly this; do not guess another game and ${NO_OTHER}`,
   notInstalled: (label: string) => `${GAMES_USER_TEXT.notInstalled(label)} Tell the user exactly this; ${NO_OTHER}`,
   ambiguous: (names: readonly string[]) =>
-    `Birden çok oyun uyuyor: ${names.join(", ")}. Ask the user which one they mean (do not pick one yourself); ` +
+    `Birden çok oyun uyuyor: ${externalText(EXTERNAL_SOURCES.pc, names.join(", "))}. Ask the user which one they mean (do not pick one yourself); ` +
     "then call the tool again with that game's full name.",
   unsupported: `${GAMES_USER_TEXT.unsupported} Tell the user exactly this; ${NO_OTHER}`,
   listFailed: `${GAMES_USER_TEXT.listFailed} Tell the user exactly this; ${NO_OTHER}`,

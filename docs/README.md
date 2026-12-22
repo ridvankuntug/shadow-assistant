@@ -18,6 +18,7 @@ Project documentation and plans.
 - [`15-ui-design.md`](15-ui-design.md): UI design inventory: theme literals, component inconsistencies, Android shell colours, 360 px overflow candidates and the T64.4 order (T64.2).
 - [`16-current-info.md`](16-current-info.md): current information: weather from the Home Assistant weather entity (no key) and web search (T43.1 design; T43.2 built, live check open; T43.3 built, on by default, live check open).
 - [`17-voice-measurements.md`](17-voice-measurements.md): voice measurement sets and steps: speech services before sign-in (20 Turkish samples, M1 headings) and the Android recognizer (30 commands with placeholders, M2 headings) (T7.1 and T8.1; measurements not started).
+- [`18-external-text.md`](18-external-text.md): the wrapper for text from outside that goes to the model, and the inventory of those paths (T71).
 
 Archive (completed plans, kept for history):
 

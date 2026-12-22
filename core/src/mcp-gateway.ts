@@ -25,6 +25,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { CatalogEntry, DevNotes, TurnCommand, TurnNotes } from "./dev-notes.js";
+import { externalText, serviceInstructions } from "./external-text.js";
 import { DirectUnavailableError, untilAborted, type RemoteMcpClient } from "./mcp-direct.js";
 import type { PermissionCallback, ToolCallOrigin } from "./model-provider.js";
 import { LIVE_CONTEXT_TOOL } from "./router-config.js";
@@ -114,7 +115,11 @@ export interface LocalCallPlan {
  */
 export type LocalNotRunReason = "unavailable" | "declined" | "timeout" | "denied";
 
-/** A Core-side tool (vault, memory): zod-validated arguments, text result. */
+/**
+ * A Core-side tool (vault, memory): zod-validated arguments, text result. The
+ * tool itself wraps the external parts of its model text (`externalText`, T71,
+ * docs/18); only it knows which parts are the Core's own instructions.
+ */
 export interface LocalTool {
   name: string;
   description: string;
@@ -435,9 +440,10 @@ export class McpGateway {
     return [...this.sources.keys()];
   }
 
-  /** The cached `initialize` instructions of a remote service, if it has been listed. */
+  /** The cached `initialize` instructions of a remote service as the model gets them, if it has been listed. */
   instructions(service: string): string | undefined {
-    return this.cache.get(service)?.instructions;
+    const text = this.cache.get(service)?.instructions;
+    return text === undefined ? undefined : serviceInstructions(service, text);
   }
 
   /** Called with the service name whenever a remote tool list really changed. Returns the unsubscribe function. */
@@ -840,7 +846,8 @@ export class McpGateway {
       }
       // A tool-level error (HA: "Error calling tool: …", e.g. an unknown entity) helps the
       // model correct itself, so it is kept, minus anything that could name the service.
-      const out = text(r.isError ? redactEndpoints(r.text, remote.secrets) : r.text, r.isError);
+      // Everything a remote service says is external text (T71): entity names, states, attributes, error texts.
+      const out = text(externalText(service, r.isError ? redactEndpoints(r.text, remote.secrets) : r.text), r.isError);
       if (r.isError && isNotFoundError(r.text)) remoteNotFound.add(out);
       return out;
     } catch (err) {

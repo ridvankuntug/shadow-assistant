@@ -298,7 +298,7 @@ test("memory loop: teach, recall, panel, forget, the next pass does not re-add, 
   // 2. Recall: the brief change restarts the query with the brief in its system prompt; the alias goes in the turn's <hafiza> block once.
   await h.say("Otomodos'un ışığını yüzde 40 yap");
   assert.equal(h.provider.sessions.length, 2, "a new query after the brief changed");
-  assert.equal(h.provider.current().opts.systemAppend, `${BRIEF_HEADING}\n- ${NAME}`);
+  assert.equal(h.provider.current().opts.systemAppend, `${BRIEF_HEADING}\n<dis_veri kaynak="hafıza">- ${NAME}</dis_veri>`);
   assert.equal(h.provider.prompts().at(-1), `<hafiza>\n- ${ALIAS}\n</hafiza>\nOtomodos'un ışığını yüzde 40 yap`);
   await h.say("Otomodos ışığını kapat");
   assert.equal(h.provider.prompts().at(-1), "Otomodos ışığını kapat", "once per conversation");
@@ -384,7 +384,7 @@ test("memory loop: teach, recall, panel, forget, the next pass does not re-add, 
 
   await h.say("Kombiyi kapat");
   assert.equal(h.provider.sessions.length, 4, "a lesson change restarts the query");
-  assert.equal(h.provider.current().opts.systemAppend, `${LESSONS_HEADING}\n- ${LESSON}`);
+  assert.equal(h.provider.current().opts.systemAppend, `${LESSONS_HEADING}\n<dis_veri kaynak="hafıza">- ${LESSON}</dis_veri>`);
 
   const withLesson = await h.frame({ type: "memory_list", id: "m3" });
   const topic = withLesson.topics.find((t) => t.topic === "dersler");

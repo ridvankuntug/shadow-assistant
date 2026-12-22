@@ -37,6 +37,7 @@
  * Provider-neutral: this module knows only `ModelProvider` / `ProviderSession`
  * (model-provider.ts) and never imports a provider SDK.
  */
+import { wrapDirectNotes } from "./turn-envelope.js";
 import { DEFAULT_CONTINUITY_MIN, type ContinuityStore } from "./continuity.js";
 import { SentEntries } from "./memory/match.js";
 import type { ModelProvider, ProviderCapabilities, ProviderSession } from "./model-provider.js";
@@ -347,7 +348,7 @@ export class DeviceRegistry {
       if (ready !== "closed") this.log("warn", `[shadow-core] compaction: new session for ${device} not ready (${ready}); keeping the old one`);
       return false;
     }
-    const stored = this.capabilities.notes ? await fresh.appendNote(note).catch(() => false) : false;
+    const stored = this.capabilities.notes ? await fresh.appendNote(wrapDirectNotes([note])).catch(() => false) : false;
     if (fresh.isClosed || this.closed) {
       fresh.close();
       return false;

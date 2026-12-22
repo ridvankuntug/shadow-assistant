@@ -183,7 +183,7 @@ describe("model path: McpGateway.call", () => {
     const { gw, ha, logs } = gateway();
     const { gate, seen } = recordingGate();
     const r = await gw.call(HA, OFF, { name: "Röle Işık", domain: ["light"] }, gate, ctx());
-    assert.deepEqual([r.isError, textOf(r)], [false, '{"response_type":"action_done"}']);
+    assert.deepEqual([r.isError, textOf(r)], [false, '<dis_veri kaynak="home-assistant">{"response_type":"action_done"}</dis_veri>']);
     assert.deepEqual(
       ha.writes.map((c) => [c.tool, domainOf(c.args), c.args.name]),
       [
@@ -203,7 +203,7 @@ describe("model path: McpGateway.call", () => {
     const { gw, ha } = gateway();
     ha.answer = (_t, args) => ({ text: domainOf(args) === '["switch"]' ? "Error calling tool: Entity switch.x not found" : NOT_FOUND, isError: true });
     const r = await gw.call(HA, ON, { name: "Yok", domain: "light" }, recordingGate().gate, ctx());
-    assert.deepEqual([r.isError, textOf(r)], [true, NOT_FOUND]);
+    assert.deepEqual([r.isError, textOf(r)], [true, `<dis_veri kaynak="home-assistant">${NOT_FOUND}</dis_veri>`]);
     assert.equal(ha.writes.length, 2);
   });
 

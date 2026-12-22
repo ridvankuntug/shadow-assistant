@@ -339,7 +339,7 @@ test("turn envelope: reserved tags in the user's text are inert, the Core block 
   // The agent only marks a built envelope; it must not neutralize the Core blocks in it.
   assert.equal(withTier1Marker(`${real}\nx`), `${TIER1_MARKER}\n${real}\nx`);
   // The list matches the tags Core writes.
-  assert.deepEqual(RESERVED_TAG_NAMES, ["bilgi", "hafiza", "dizi_film"]);
+  assert.deepEqual(RESERVED_TAG_NAMES, ["bilgi", "hafiza", "dizi_film", "dis_veri"]);
   for (const tag of [DIRECT_NOTES_START, DIRECT_NOTES_END, WATCH_BLOCK_START, WATCH_BLOCK_END, ...renderMemoryBlock([{ text: "m" }]).split("\n- m\n")]) {
     assert.notEqual(neutralizeReservedTags(tag), tag, tag);
   }

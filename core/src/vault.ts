@@ -12,6 +12,7 @@
 import { open, readdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { z } from "zod";
+import { EXTERNAL_SOURCES, externalText } from "./external-text.js";
 import { matchGlob } from "./glob.js";
 import type { LocalTool } from "./mcp-gateway.js";
 import type { SyncReport } from "./vault-sync.js";
@@ -262,7 +263,7 @@ export function vaultTools(reader: VaultReader, refresher?: VaultRefresher, wait
       handler: async (args) => {
         try {
           const { notes, truncated } = await reader.list(args.folder as string | undefined);
-          const body = notes.length > 0 ? notes.join("\n") : "(izinli not yok)";
+          const body = notes.length > 0 ? externalText(EXTERNAL_SOURCES.vault, notes.join("\n")) : "(izinli not yok)";
           return { text: truncated ? `${body}\n(liste kısaltıldı)` : body, isError: false };
         } catch (err) {
           return { text: err instanceof VaultAccessError ? err.message : "listing failed", isError: true };
@@ -278,7 +279,7 @@ export function vaultTools(reader: VaultReader, refresher?: VaultRefresher, wait
         try {
           const r = await reader.read(args.path as string);
           const tail = r.truncated ? `\n\n[not ${reader.maxBytes} bayttan sonra kesildi]` : "";
-          return { text: `# ${r.path}\n\n${r.text}${tail}`, isError: false };
+          return { text: `${externalText(EXTERNAL_SOURCES.vault, `# ${r.path}\n\n${r.text}`)}${tail}`, isError: false };
         } catch (err) {
           return { text: err instanceof VaultAccessError ? err.message : "read failed", isError: true };
         }

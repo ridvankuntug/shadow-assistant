@@ -1378,6 +1378,8 @@ The model never talks to a service directly. The Core runs one MCP gateway
   cancelled or failed call is an ordinary tool result with `isError: true`;
   the turn goes on. Service errors reach the model as a short generic text,
   details only the Core log.
+- Results and tool-level errors of a remote service, and the external parts of
+  the local tools' answers, are wrapped as data ([18](18-external-text.md)).
 - Claude Agent SDK: one in-process MCP server per gateway service
   ([`gateway-sdk.ts`](../core/src/gateway-sdk.ts)), so tool names stay
   `mcp__<service>__<tool>`. The SDK's `canUseTool` only lets gateway tools
@@ -1464,7 +1466,7 @@ check, not in the `services` list (a `services.yaml` service named
 the reading with the newest `atEpochMs` as Turkish text: percent, reading time
 (local `YYYY-MM-DD HH:mm` on the Core machine plus ISO UTC), age ("12 dakika
 önce", "3 saat 5 dakika önce", "2 gün 4 saat önce"), the device and `source` (as one quoted line: control
-and line-break characters are replaced, so it cannot add lines to the answer),
+and line-break characters are replaced, so it cannot add lines to the answer), wrapped as external text ([18](18-external-text.md)),
 and a note that this is the value from the last time the case was opened and
 does not show whether the case is charging. Without any reading it says
 "Henüz kılıf bataryası okuması yok".

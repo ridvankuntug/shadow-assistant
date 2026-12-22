@@ -25,6 +25,7 @@
  * answer -> off or asleep (still cannot tell which); the check could not run
  * or is not configured -> the `off` text above.
  */
+import { EXTERNAL_SOURCES, externalText } from "../external-text.js";
 import type { LocalTool } from "../mcp-gateway.js";
 import type { PcSnapshot, PcStateName, PcStateTracker } from "../pc-state.js";
 import type { PcProbeResult } from "./reach-probe.js";
@@ -127,7 +128,7 @@ export function pcStatusText(o: PcStatusToolOptions, probe?: PcProbeResult): str
   if (pcConnected(snap.state)) {
     lines.push(`Bilgisayar: ${PC_STATUS_TEXT.on}.`);
     lines.push(agent ? `Ajan kanalı: bağlı (bağlantı: ${formatSeen(agent.connectedAt, now)}).` : "Ajan kanalı: bağlı.");
-    if (agent?.version) lines.push(`Ajan sürümü: ${agent.version}.`);
+    if (agent?.version) lines.push(`Ajan sürümü: ${externalText(EXTERNAL_SOURCES.pc, agent.version)}.`);
     if (snap.state === "no_session") {
       lines.push("Oturum: açık değil (Windows'ta oturum açılmamış ya da tepsi uygulaması çalışmıyor).");
     } else if (snap.pc) {
@@ -142,7 +143,7 @@ export function pcStatusText(o: PcStatusToolOptions, probe?: PcProbeResult): str
     const leaving = snap.state === "dev" ? o.agent() : null;
     lines.push(
       leaving
-        ? `Ajan kanalı: bağlı, geliştirme kipine geçerken kapanmak üzere.${leaving.version ? ` Ajan sürümü: ${leaving.version}.` : ""}`
+        ? `Ajan kanalı: bağlı, geliştirme kipine geçerken kapanmak üzere.${leaving.version ? ` Ajan sürümü: ${externalText(EXTERNAL_SOURCES.pc, leaving.version)}.` : ""}`
         : seen === null
         ? "Ajan kanalı: bağlı değil; çekirdek başladığından beri hiç bağlanmadı (son görülme bilinmiyor)."
         : `Ajan kanalı: bağlı değil. Son görülme: ${formatSeen(seen, now)}.`,

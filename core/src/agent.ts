@@ -22,6 +22,7 @@ import {
   type Options,
   type SDKMessage,
 } from "@anthropic-ai/claude-agent-sdk";
+import { withoutExternalTags } from "./external-text.js";
 import { isLoginError } from "./claude-login.js";
 import { gatewayToolGuard } from "./gateway-sdk.js";
 import type { PermissionCallback } from "./model-provider.js";
@@ -385,7 +386,8 @@ export class TurnStream {
         for (const block of content) {
           if (typeof block === "object" && block !== null && block.type === "tool_result") {
             const isError = block.is_error === true;
-            const errorText = isError ? toolResultText(block.content) : undefined;
+            // The Core classifies and compares the error itself, not the wrapper it was given to the model in (T71).
+            const errorText = isError ? withoutExternalTags(toolResultText(block.content)) : undefined;
             this.cb.onToolResult?.(block.tool_use_id, this.toolNames.get(block.tool_use_id), isError, errorText);
           }
         }
