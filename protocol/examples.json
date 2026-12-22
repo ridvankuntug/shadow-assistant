@@ -1,0 +1,1129 @@
+{
+  "clientToCore": {
+    "hello: browser": {
+      "type": "hello",
+      "protocol": 1,
+      "token": "example-token",
+      "client": "web",
+      "clientVersion": "1.2"
+    },
+    "hello: Android app": {
+      "type": "hello",
+      "protocol": 1,
+      "token": "example-token",
+      "client": "android",
+      "clientVersion": "1.2.3"
+    },
+    "hello: required fields only": {
+      "type": "hello",
+      "protocol": 1,
+      "token": "example-token"
+    },
+    "hello: development Core": {
+      "type": "hello",
+      "protocol": 1,
+      "token": "example-token",
+      "client": "core",
+      "clientVersion": "1.2.3",
+      "role": "dev"
+    },
+    "user_text": {
+      "type": "user_text",
+      "id": "t1",
+      "text": "Örnek lambayı aç"
+    },
+    "audio": {
+      "type": "audio",
+      "id": "t2",
+      "mime": "audio/webm;codecs=opus",
+      "data": "AAAA"
+    },
+    "confirm_response: yes": {
+      "type": "confirm_response",
+      "requestId": "c1",
+      "approved": true
+    },
+    "confirm_response: no": {
+      "type": "confirm_response",
+      "requestId": "c1",
+      "approved": false
+    },
+    "confirm_response: yes, always this one": {
+      "type": "confirm_response",
+      "requestId": "c1",
+      "approved": true,
+      "remember": true
+    },
+    "speak: default voice": {
+      "type": "speak",
+      "id": "t1",
+      "text": "Merhaba"
+    },
+    "speak: chosen voice": {
+      "type": "speak",
+      "id": "t1",
+      "text": "Merhaba",
+      "voice": "example-voice"
+    },
+    "voices": {
+      "type": "voices",
+      "id": "v1"
+    },
+    "cancel": {
+      "type": "cancel",
+      "id": "t1"
+    },
+    "history_request: default limit": {
+      "type": "history_request"
+    },
+    "history_request: with limit": {
+      "type": "history_request",
+      "limit": 20
+    },
+    "ping": {
+      "type": "ping"
+    },
+    "speech_prefs: audio with voice": {
+      "type": "speech_prefs",
+      "enabled": true,
+      "mode": "audio",
+      "voice": "example-voice"
+    },
+    "speech_prefs: text, off": {
+      "type": "speech_prefs",
+      "enabled": false,
+      "mode": "text"
+    },
+    "memory_list": {
+      "type": "memory_list",
+      "id": "m1"
+    },
+    "memory_delete": {
+      "type": "memory_delete",
+      "id": "m2",
+      "entryId": "m-0a1b2c"
+    },
+    "dev_list": {
+      "type": "dev_list",
+      "id": "d1"
+    },
+    "dev_action: add_rule": {
+      "type": "dev_action",
+      "id": "d2",
+      "itemId": "example-item",
+      "action": "add_rule"
+    },
+    "dev_action: ignore": {
+      "type": "dev_action",
+      "id": "d2",
+      "itemId": "example-item",
+      "action": "ignore"
+    },
+    "dev_action: fixed": {
+      "type": "dev_action",
+      "id": "d2",
+      "itemId": "example-item",
+      "action": "fixed"
+    },
+    "dev_action: remove_rule": {
+      "type": "dev_action",
+      "id": "d2",
+      "itemId": "example-item",
+      "action": "remove_rule"
+    },
+    "dev_action: accept": {
+      "type": "dev_action",
+      "id": "d2",
+      "itemId": "example-item",
+      "action": "accept"
+    },
+    "dev_action: cause_stt": {
+      "type": "dev_action",
+      "id": "d2",
+      "itemId": "example-item",
+      "action": "cause_stt"
+    },
+    "dev_action: cause_understanding": {
+      "type": "dev_action",
+      "id": "d2",
+      "itemId": "example-item",
+      "action": "cause_understanding"
+    },
+    "notifications_list": {
+      "type": "notifications_list",
+      "id": "q1"
+    },
+    "notification_action: read": {
+      "type": "notification_action",
+      "id": "q2",
+      "notificationId": "n-0123456789abcdef",
+      "action": "read"
+    },
+    "notification_action: unread": {
+      "type": "notification_action",
+      "id": "q2",
+      "notificationId": "n-0123456789abcdef",
+      "action": "unread"
+    },
+    "notification_action: delete": {
+      "type": "notification_action",
+      "id": "q2",
+      "notificationId": "n-0123456789abcdef",
+      "action": "delete"
+    },
+    "notification_action: suppress": {
+      "type": "notification_action",
+      "id": "q2",
+      "notificationId": "n-0123456789abcdef",
+      "action": "suppress"
+    },
+    "notification_action: urgent_yes": {
+      "type": "notification_action",
+      "id": "q2",
+      "notificationId": "n-0123456789abcdef",
+      "action": "urgent_yes"
+    },
+    "notification_action: urgent_no": {
+      "type": "notification_action",
+      "id": "q2",
+      "notificationId": "n-0123456789abcdef",
+      "action": "urgent_no"
+    },
+    "pc_permissions_list": {
+      "type": "pc_permissions_list",
+      "id": "p1"
+    },
+    "pc_permission_set: on": {
+      "type": "pc_permission_set",
+      "id": "p2",
+      "rowId": "p-0123456789abcdef",
+      "enabled": true
+    },
+    "pc_permission_set: off": {
+      "type": "pc_permission_set",
+      "id": "p2",
+      "rowId": "p-0123456789abcdef",
+      "enabled": false
+    },
+    "pc_permission_delete": {
+      "type": "pc_permission_delete",
+      "id": "p3",
+      "rowId": "p-0123456789abcdef"
+    },
+    "pc_permissions_seen": {
+      "type": "pc_permissions_seen",
+      "id": "p4"
+    },
+    "names_list": {
+      "type": "names_list",
+      "id": "n1"
+    },
+    "names_delete": {
+      "type": "names_delete",
+      "id": "n2",
+      "ids": [
+        "n-0a1b2c",
+        "n-3d4e5f"
+      ]
+    },
+    "pc_wake": {
+      "type": "pc_wake",
+      "id": "w1"
+    }
+  },
+  "devLinkToCore": {
+    "dev_write: memory_note": {
+      "type": "dev_write",
+      "id": "w-1",
+      "kind": "memory_note",
+      "payload": {
+        "example": true
+      }
+    },
+    "dev_write: memory_update": {
+      "type": "dev_write",
+      "id": "w-1",
+      "kind": "memory_update",
+      "payload": {
+        "example": true
+      }
+    },
+    "dev_write: memory_forget": {
+      "type": "dev_write",
+      "id": "w-1",
+      "kind": "memory_forget",
+      "payload": {
+        "example": true
+      }
+    },
+    "dev_write: dev_note": {
+      "type": "dev_write",
+      "id": "w-1",
+      "kind": "dev_note",
+      "payload": {
+        "example": true
+      }
+    },
+    "dev_notify": {
+      "type": "dev_notify",
+      "id": "w-2",
+      "item": {
+        "title": "Örnek bildirim"
+      }
+    }
+  },
+  "coreToClient": {
+    "welcome: required fields only": {
+      "type": "welcome",
+      "protocol": 1,
+      "sessionId": "example-session",
+      "device": "browser"
+    },
+    "welcome: every feature": {
+      "type": "welcome",
+      "protocol": 1,
+      "sessionId": "example-session",
+      "device": "browser",
+      "features": [
+        "speech_stream",
+        "memory",
+        "usage_limit",
+        "dev",
+        "notifications",
+        "notifications_suppress",
+        "ha_urgency_feedback",
+        "pc_permissions",
+        "pc_permissions_delete",
+        "names",
+        "rehearsal",
+        "dev_core",
+        "dev_role",
+        "pc_status",
+        "pc_wake",
+        "dev_misunderstood"
+      ],
+      "version": "1.2.3",
+      "warnings": [
+        "version_base"
+      ]
+    },
+    "state: idle": {
+      "type": "state",
+      "state": "idle"
+    },
+    "state: thinking": {
+      "type": "state",
+      "state": "thinking"
+    },
+    "state: awaiting_confirm": {
+      "type": "state",
+      "state": "awaiting_confirm"
+    },
+    "transcript": {
+      "type": "transcript",
+      "id": "t2",
+      "text": "Örnek lambayı aç"
+    },
+    "assistant_delta": {
+      "type": "assistant_delta",
+      "id": "t1",
+      "text": "Mer"
+    },
+    "assistant_delta: names the running turn after a resume (turn handover)": {
+      "type": "assistant_delta",
+      "id": "t1",
+      "text": ""
+    },
+    "assistant_done": {
+      "type": "assistant_done",
+      "id": "t1",
+      "text": "Merhaba"
+    },
+    "tool: started": {
+      "type": "tool",
+      "id": "t1",
+      "name": "example__TurnOn",
+      "status": "started"
+    },
+    "tool: done": {
+      "type": "tool",
+      "id": "t1",
+      "name": "example__TurnOn",
+      "status": "done"
+    },
+    "tool: denied": {
+      "type": "tool",
+      "id": "t1",
+      "name": "example__TurnOn",
+      "status": "denied"
+    },
+    "tool: error": {
+      "type": "tool",
+      "id": "t1",
+      "name": "example__TurnOn",
+      "status": "error"
+    },
+    "confirm_request": {
+      "type": "confirm_request",
+      "requestId": "c1",
+      "id": "t1",
+      "tool": "example__Unlock",
+      "summary": "Örnek kilit açılsın mı?",
+      "expiresAt": 1893553445000
+    },
+    "confirm_request: offers to remember the name": {
+      "type": "confirm_request",
+      "requestId": "c2",
+      "id": "t1",
+      "tool": "example__TurnOn",
+      "summary": "Örnek Lamba açılsın mı?",
+      "expiresAt": 1893553445000,
+      "remember": {
+        "spoken": "örnek ışık",
+        "target": "Örnek Lamba"
+      }
+    },
+    "confirm_resolved: button": {
+      "type": "confirm_resolved",
+      "requestId": "c1",
+      "approved": true,
+      "by": "button"
+    },
+    "confirm_resolved: voice": {
+      "type": "confirm_resolved",
+      "requestId": "c1",
+      "approved": true,
+      "by": "voice"
+    },
+    "confirm_resolved: timeout": {
+      "type": "confirm_resolved",
+      "requestId": "c1",
+      "approved": false,
+      "by": "timeout"
+    },
+    "speech": {
+      "type": "speech",
+      "id": "t1",
+      "mime": "audio/wav",
+      "data": "AAAA"
+    },
+    "speech_chunk: audio": {
+      "type": "speech_chunk",
+      "id": "t1",
+      "seq": 0,
+      "final": false,
+      "mime": "audio/wav",
+      "data": "AAAA"
+    },
+    "speech_chunk: text": {
+      "type": "speech_chunk",
+      "id": "t1",
+      "seq": 1,
+      "final": false,
+      "text": "Merhaba."
+    },
+    "speech_chunk: end without payload": {
+      "type": "speech_chunk",
+      "id": "t1",
+      "seq": 2,
+      "final": true
+    },
+    "history": {
+      "type": "history",
+      "items": [
+        {
+          "id": "h1",
+          "role": "user",
+          "text": "Merhaba",
+          "ts": 1893553445000
+        },
+        {
+          "id": "h2",
+          "role": "assistant",
+          "text": "Merhaba!",
+          "ts": 1893553446000
+        }
+      ]
+    },
+    "memory": {
+      "type": "memory",
+      "id": "m1",
+      "brief": {
+        "chars": 18,
+        "budget": 1000,
+        "entries": [
+          {
+            "id": "m-0a1b2c",
+            "text": "Örnek not"
+          },
+          {
+            "id": "m-1b2c3d",
+            "text": "Örnek not",
+            "updatedAt": 1893553445000
+          }
+        ]
+      },
+      "topics": [
+        {
+          "topic": "example",
+          "title": "Örnek konu",
+          "chars": 20,
+          "entries": [
+            {
+              "id": "m-3d4e5f",
+              "text": "Örnek konu",
+              "updatedAt": 1893553445000
+            },
+            {
+              "id": "m-4e5f6a",
+              "text": "Örnek konu"
+            }
+          ]
+        }
+      ],
+      "warnings": [
+        {
+          "code": "memory_full"
+        },
+        {
+          "code": "note_full",
+          "topic": "example"
+        }
+      ]
+    },
+    "memory: empty": {
+      "type": "memory",
+      "id": "m1",
+      "brief": {
+        "chars": 0,
+        "budget": 1000,
+        "entries": []
+      },
+      "topics": [],
+      "warnings": []
+    },
+    "dev": {
+      "type": "dev",
+      "id": "d1",
+      "items": [
+        {
+          "itemId": "example-note",
+          "type": "note",
+          "kind": "new_tool",
+          "status": "open",
+          "message": "Örnek not",
+          "count": 1,
+          "firstSeen": "2030-01-02T03:04:05.000Z",
+          "lastSeen": "2030-01-02T04:05:06.000Z"
+        },
+        {
+          "itemId": "example-commands",
+          "type": "note",
+          "kind": "unknown_name",
+          "status": "open",
+          "message": "Örnek not",
+          "count": 1,
+          "firstSeen": "2030-01-02T03:04:05.000Z",
+          "lastSeen": "2030-01-02T04:05:06.000Z",
+          "commands": [
+            {
+              "text": "örnek ışığı aç",
+              "at": "2030-01-02T03:04:05.000Z"
+            }
+          ]
+        },
+        {
+          "itemId": "example-changes",
+          "type": "note",
+          "kind": "tool_changes",
+          "status": "open",
+          "message": "Örnek not",
+          "count": 1,
+          "firstSeen": "2030-01-02T03:04:05.000Z",
+          "lastSeen": "2030-01-02T04:05:06.000Z",
+          "changes": {
+            "added": [
+              "ExampleNew"
+            ],
+            "removed": [
+              "ExampleOld"
+            ]
+          }
+        },
+        {
+          "itemId": "example-misunderstood",
+          "type": "note",
+          "kind": "misunderstood",
+          "status": "open",
+          "message": "Örnek not",
+          "count": 1,
+          "firstSeen": "2030-01-02T03:04:05.000Z",
+          "lastSeen": "2030-01-02T04:05:06.000Z",
+          "input": "voice",
+          "cause": "unknown",
+          "tier": 1,
+          "route": "example-rule"
+        },
+        {
+          "itemId": "example-misunderstood",
+          "type": "note",
+          "kind": "misunderstood",
+          "status": "open",
+          "message": "Örnek not",
+          "count": 1,
+          "firstSeen": "2030-01-02T03:04:05.000Z",
+          "lastSeen": "2030-01-02T04:05:06.000Z",
+          "input": "voice",
+          "cause": "stt",
+          "tier": 2
+        },
+        {
+          "itemId": "example-misunderstood",
+          "type": "note",
+          "kind": "misunderstood",
+          "status": "open",
+          "message": "Örnek not",
+          "count": 1,
+          "firstSeen": "2030-01-02T03:04:05.000Z",
+          "lastSeen": "2030-01-02T04:05:06.000Z",
+          "input": "text",
+          "cause": "understanding",
+          "tier": 0
+        },
+        {
+          "itemId": "example-rule",
+          "type": "rule",
+          "kind": "learned_rule",
+          "status": "candidate",
+          "message": "Örnek not",
+          "count": 1,
+          "firstSeen": "2030-01-02T03:04:05.000Z",
+          "lastSeen": "2030-01-02T04:05:06.000Z",
+          "rule": {
+            "tokens": [
+              "<ad>",
+              "aç"
+            ],
+            "tool": "ExampleTurnOn",
+            "domains": [
+              "light"
+            ],
+            "observations": 3
+          }
+        },
+        {
+          "itemId": "example-rule",
+          "type": "rule",
+          "kind": "learned_rule",
+          "status": "active",
+          "message": "Örnek not",
+          "count": 1,
+          "firstSeen": "2030-01-02T03:04:05.000Z",
+          "lastSeen": "2030-01-02T04:05:06.000Z",
+          "rule": {
+            "tokens": [
+              "<ad>",
+              "<sayi>"
+            ],
+            "tool": "ExampleSet",
+            "domains": [
+              "light"
+            ],
+            "numberRange": {
+              "min": 10,
+              "max": 80
+            },
+            "observations": 5
+          }
+        }
+      ],
+      "open": 7,
+      "canManage": true
+    },
+    "dev: empty, read only": {
+      "type": "dev",
+      "id": "d1",
+      "items": [],
+      "open": 0,
+      "canManage": false
+    },
+    "dev_count": {
+      "type": "dev_count",
+      "open": 3
+    },
+    "notifications": {
+      "type": "notifications",
+      "id": "q1",
+      "items": [
+        {
+          "id": "n-0123456789abcdef",
+          "source": "test",
+          "urgency": "normal",
+          "title": "Örnek bildirim",
+          "body": "",
+          "createdAt": "2030-01-02T03:04:05.000Z",
+          "updatedAt": "2030-01-02T03:04:05.000Z",
+          "readAt": null,
+          "raised": 1
+        },
+        {
+          "id": "n-1123456789abcdef",
+          "source": "test",
+          "urgency": "urgent",
+          "title": "Örnek bildirim",
+          "body": "Örnek metin",
+          "createdAt": "2030-01-02T03:04:05.000Z",
+          "updatedAt": "2030-01-02T04:05:06.000Z",
+          "readAt": "2030-01-02T04:05:06.000Z",
+          "raised": 2
+        },
+        {
+          "id": "n-2123456789abcdef",
+          "source": "ha",
+          "urgency": "normal",
+          "title": "Örnek bildirim",
+          "body": "",
+          "createdAt": "2030-01-02T03:04:05.000Z",
+          "updatedAt": "2030-01-02T03:04:05.000Z",
+          "readAt": null,
+          "raised": 1,
+          "urgencyFeedback": false
+        }
+      ],
+      "unread": 2
+    },
+    "notifications: with an item of the development Core": {
+      "type": "notifications",
+      "id": "q1",
+      "items": [
+        {
+          "id": "n-0123456789abcdef",
+          "source": "dev",
+          "urgency": "normal",
+          "title": "[dev] Örnek bildirim",
+          "body": "",
+          "createdAt": "2030-01-02T03:04:05.000Z",
+          "updatedAt": "2030-01-02T03:04:05.000Z",
+          "readAt": null,
+          "raised": 1,
+          "origin": "dev"
+        }
+      ],
+      "unread": 1
+    },
+    "notification": {
+      "type": "notification",
+      "item": {
+        "id": "n-0123456789abcdef",
+        "source": "test",
+        "urgency": "normal",
+        "title": "Örnek bildirim",
+        "body": "",
+        "createdAt": "2030-01-02T03:04:05.000Z",
+        "updatedAt": "2030-01-02T03:04:05.000Z",
+        "readAt": null,
+        "raised": 1
+      }
+    },
+    "notification: read, takes no urgency feedback": {
+      "type": "notification",
+      "item": {
+        "id": "n-0123456789abcdef",
+        "source": "ha",
+        "urgency": "normal",
+        "title": "Örnek bildirim",
+        "body": "",
+        "createdAt": "2030-01-02T03:04:05.000Z",
+        "updatedAt": "2030-01-02T03:04:05.000Z",
+        "readAt": "2030-01-02T04:05:06.000Z",
+        "raised": 1,
+        "urgencyFeedback": false
+      }
+    },
+    "notification: spoken on this device": {
+      "type": "notification",
+      "item": {
+        "id": "n-0123456789abcdef",
+        "source": "test",
+        "urgency": "urgent",
+        "title": "Örnek bildirim",
+        "body": "",
+        "createdAt": "2030-01-02T03:04:05.000Z",
+        "updatedAt": "2030-01-02T03:04:05.000Z",
+        "readAt": null,
+        "raised": 1
+      },
+      "speak": true
+    },
+    "notification: answer of a turn nobody came back for (turn handover)": {
+      "type": "notification",
+      "item": {
+        "id": "n-0123456789abcdef",
+        "source": "turn",
+        "urgency": "normal",
+        "title": "Bağlantı kopunca yarım kalan isteğin yanıtı",
+        "body": "Örnek yanıt",
+        "createdAt": "2030-01-02T03:04:05.000Z",
+        "updatedAt": "2030-01-02T03:04:05.000Z",
+        "readAt": null,
+        "raised": 1
+      }
+    },
+    "notification: from the development Core": {
+      "type": "notification",
+      "item": {
+        "id": "n-0123456789abcdef",
+        "source": "dev",
+        "urgency": "normal",
+        "title": "[dev] Örnek bildirim",
+        "body": "",
+        "createdAt": "2030-01-02T03:04:05.000Z",
+        "updatedAt": "2030-01-02T03:04:05.000Z",
+        "readAt": null,
+        "raised": 1,
+        "origin": "dev"
+      }
+    },
+    "notification_removed": {
+      "type": "notification_removed",
+      "notificationId": "n-0123456789abcdef"
+    },
+    "pc_permissions": {
+      "type": "pc_permissions",
+      "id": "p1",
+      "rows": [
+        {
+          "rowId": "p-0123456789abcdef",
+          "action": "open",
+          "kind": "app",
+          "group": "apps",
+          "label": "Örnek Uygulama",
+          "enabled": false,
+          "seen": false,
+          "requests": 1,
+          "createdAt": "2030-01-02T03:04:05.000Z",
+          "lastRequestedAt": "2030-01-02T04:05:06.000Z"
+        },
+        {
+          "rowId": "p-1123456789abcdef",
+          "action": "open",
+          "kind": "app",
+          "group": "apps",
+          "label": "Örnek Uygulama",
+          "enabled": true,
+          "seen": true,
+          "requests": 1,
+          "createdAt": "2030-01-02T03:04:05.000Z",
+          "lastRequestedAt": "2030-01-02T04:05:06.000Z",
+          "changedAt": "2030-01-02T04:05:06.000Z"
+        }
+      ],
+      "unseen": 1,
+      "canManage": true,
+      "available": true
+    },
+    "pc_permissions: list not loaded": {
+      "type": "pc_permissions",
+      "id": "p1",
+      "rows": [],
+      "unseen": 0,
+      "canManage": false,
+      "available": false
+    },
+    "pc_permissions_count": {
+      "type": "pc_permissions_count",
+      "unseen": 1
+    },
+    "pc: off": {
+      "type": "pc",
+      "state": "off",
+      "since": 1893553445000
+    },
+    "pc: no_session": {
+      "type": "pc",
+      "state": "no_session",
+      "since": 1893553445000
+    },
+    "pc: full": {
+      "type": "pc",
+      "state": "full",
+      "since": 1893553445000
+    },
+    "pc: dev": {
+      "type": "pc",
+      "state": "dev",
+      "since": 1893553445000
+    },
+    "pc_wake_result: sent": {
+      "type": "pc_wake_result",
+      "id": "w1",
+      "result": "sent",
+      "message": "Örnek ileti",
+      "waitS": 240
+    },
+    "pc_wake_result: locked": {
+      "type": "pc_wake_result",
+      "id": "w1",
+      "result": "locked",
+      "message": "Örnek ileti",
+      "retryAfterS": 600
+    },
+    "pc_wake_result: rate_limited": {
+      "type": "pc_wake_result",
+      "id": "w1",
+      "result": "rate_limited",
+      "message": "Örnek ileti",
+      "retryAfterS": 30
+    },
+    "pc_wake_result: unreachable": {
+      "type": "pc_wake_result",
+      "id": "w1",
+      "result": "unreachable",
+      "message": "Örnek ileti"
+    },
+    "pc_wake_result: not_configured": {
+      "type": "pc_wake_result",
+      "id": "w1",
+      "result": "not_configured",
+      "message": "Örnek ileti"
+    },
+    "pc_wake_result: rejected": {
+      "type": "pc_wake_result",
+      "id": "w1",
+      "result": "rejected",
+      "message": "Örnek ileti"
+    },
+    "pc_wake_result: failed": {
+      "type": "pc_wake_result",
+      "id": "w1",
+      "result": "failed",
+      "message": "Örnek ileti"
+    },
+    "pc_wake_result: read_only": {
+      "type": "pc_wake_result",
+      "id": "w1",
+      "result": "read_only",
+      "message": "Örnek ileti"
+    },
+    "dev_link: up": {
+      "type": "dev_link",
+      "connected": true
+    },
+    "dev_link: down": {
+      "type": "dev_link",
+      "connected": false
+    },
+    "names": {
+      "type": "names",
+      "id": "n1",
+      "items": [
+        {
+          "id": "n-0a1b2c",
+          "spoken": "örnek ışık",
+          "target": {
+            "name": "Örnek Lamba",
+            "domain": "light",
+            "areas": [
+              "Örnek Oda"
+            ]
+          },
+          "status": "active",
+          "missingSince": null,
+          "lastUsedAt": "2030-01-02T04:05:06.000Z",
+          "uses": 2
+        },
+        {
+          "id": "n-3d4e5f",
+          "spoken": "örnek priz",
+          "target": {
+            "name": "Örnek Priz",
+            "domain": "switch",
+            "areas": []
+          },
+          "status": "passive",
+          "missingSince": "2030-01-02T03:04:05.000Z",
+          "lastUsedAt": null,
+          "uses": 0
+        }
+      ]
+    },
+    "dev_write_result: applied": {
+      "type": "dev_write_result",
+      "id": "w-1",
+      "ok": true
+    },
+    "dev_write_result: rejected, with reason": {
+      "type": "dev_write_result",
+      "id": "w-1",
+      "ok": false,
+      "code": "rejected",
+      "message": "Örnek ileti",
+      "reason": "duplicate"
+    },
+    "dev_write_result: bad_request": {
+      "type": "dev_write_result",
+      "id": "w-1",
+      "ok": false,
+      "code": "bad_request",
+      "message": "Örnek ileti"
+    },
+    "dev_write_result: unknown_item": {
+      "type": "dev_write_result",
+      "id": "w-1",
+      "ok": false,
+      "code": "unknown_item",
+      "message": "Örnek ileti"
+    },
+    "dev_write_result: unsupported": {
+      "type": "dev_write_result",
+      "id": "w-1",
+      "ok": false,
+      "code": "unsupported",
+      "message": "Örnek ileti"
+    },
+    "dev_write_result: unavailable": {
+      "type": "dev_write_result",
+      "id": "w-1",
+      "ok": false,
+      "code": "unavailable",
+      "message": "Örnek ileti"
+    },
+    "dev_write_result: internal": {
+      "type": "dev_write_result",
+      "id": "w-1",
+      "ok": false,
+      "code": "internal",
+      "message": "Örnek ileti"
+    },
+    "error: unauthorized": {
+      "type": "error",
+      "id": "t1",
+      "code": "unauthorized",
+      "message": "Örnek ileti"
+    },
+    "error: bad_request": {
+      "type": "error",
+      "id": "t1",
+      "code": "bad_request",
+      "message": "Örnek ileti"
+    },
+    "error: stt_unavailable": {
+      "type": "error",
+      "id": "t1",
+      "code": "stt_unavailable",
+      "message": "Örnek ileti"
+    },
+    "error: tts_unavailable": {
+      "type": "error",
+      "id": "t1",
+      "code": "tts_unavailable",
+      "message": "Örnek ileti"
+    },
+    "error: model_error": {
+      "type": "error",
+      "id": "t1",
+      "code": "model_error",
+      "message": "Örnek ileti"
+    },
+    "error: model_login": {
+      "type": "error",
+      "id": "t1",
+      "code": "model_login",
+      "message": "Örnek ileti"
+    },
+    "error: busy": {
+      "type": "error",
+      "id": "t1",
+      "code": "busy",
+      "message": "Örnek ileti"
+    },
+    "error: unknown_item": {
+      "type": "error",
+      "id": "t1",
+      "code": "unknown_item",
+      "message": "Örnek ileti"
+    },
+    "error: not_allowed": {
+      "type": "error",
+      "id": "t1",
+      "code": "not_allowed",
+      "message": "Örnek ileti"
+    },
+    "error: notifications_unavailable": {
+      "type": "error",
+      "id": "t1",
+      "code": "notifications_unavailable",
+      "message": "Örnek ileti"
+    },
+    "error: pc_permissions_unavailable": {
+      "type": "error",
+      "id": "t1",
+      "code": "pc_permissions_unavailable",
+      "message": "Örnek ileti"
+    },
+    "error: internal": {
+      "type": "error",
+      "id": "t1",
+      "code": "internal",
+      "message": "Örnek ileti"
+    },
+    "error: without id": {
+      "type": "error",
+      "code": "internal",
+      "message": "Örnek ileti"
+    },
+    "error: usage_limit": {
+      "type": "error",
+      "id": "t1",
+      "code": "usage_limit",
+      "message": "Örnek ileti",
+      "retryAt": 1893553445000
+    },
+    "services": {
+      "type": "services",
+      "items": [
+        {
+          "name": "example-ok",
+          "status": "ok",
+          "checkedAt": 1893553445000
+        },
+        {
+          "name": "example-loading",
+          "status": "loading",
+          "checkedAt": 1893553445000
+        },
+        {
+          "name": "example-down",
+          "status": "down",
+          "checkedAt": 1893553445000,
+          "detail": "timeout"
+        },
+        {
+          "name": "example-disabled",
+          "status": "disabled",
+          "checkedAt": 1893553445000,
+          "detail": "off"
+        }
+      ]
+    },
+    "voices": {
+      "type": "voices",
+      "id": "v1",
+      "default": "example-voice",
+      "voices": [
+        {
+          "id": "example-voice",
+          "label": "Örnek ses",
+          "quality": "medium"
+        },
+        {
+          "id": "example-other",
+          "label": "Diğer örnek ses"
+        }
+      ]
+    },
+    "pong": {
+      "type": "pong"
+    }
+  }
+}

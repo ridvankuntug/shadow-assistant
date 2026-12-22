@@ -14,6 +14,7 @@
     "dev": "tsx watch src/index.ts",
     "lint": "eslint .",
     "test": "node --import tsx --test test/*.test.ts",
+    "protocol:examples": "tsx scripts/write-protocol-examples.ts",
     "bench": "tsx scripts/bench-turn.ts",
     "spike:sdk": "tsx scripts/spike-agent-sdk.ts"
   },

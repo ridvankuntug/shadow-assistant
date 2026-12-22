@@ -2,7 +2,8 @@
 
 The Core exposes one WebSocket endpoint that every client (web UI, Android
 shell) uses. TypeScript types for all frames live in a single module:
-[`core/src/protocol.ts`](../core/src/protocol.ts).
+[`core/src/protocol.ts`](../core/src/protocol.ts). The UI keeps its own copy in
+`ui/src/protocol/types.ts`; tests hold the two together (see *Protocol examples*).
 
 - Endpoint: `ws://<core-host>:<CORE_PORT>/ws` (default port `8700`, default bind `127.0.0.1`).
 - Health: `GET http://<core-host>:<CORE_PORT>/health` →
@@ -415,6 +416,40 @@ güncelleyin" while that connection lasts.
 **Agent channel:** the device agent channel (`/agent`) keeps its own number,
 starting at `agentProtocol: 1`, and follows the same rule independently of
 the client protocol above.
+
+## Protocol examples
+
+The frame types exist twice: `core/src/protocol.ts` and `ui/src/protocol/types.ts`
+(T74). [`protocol/examples.json`](../protocol/examples.json) holds example frames of
+every message type in both directions, and `npm test` of **both** packages checks its
+own type file and parser against them.
+
+- **Source:** `core/test/protocol-examples.ts` (invented values only). The JSON is
+  generated; do not edit it by hand.
+- **Renew it:** `npm run protocol:examples` in `core/`. The tests never write the file;
+  the Core test fails while it is out of date.
+- **What is checked** (`protocol/contract.mjs`, with the TypeScript compiler at test
+  time): every example fits the type, without unknown fields; every message type, field,
+  union value and optional field (with and without it) of the type appears in an example.
+  The Core also parses the client frames, the UI the Core frames.
+- **Meant differences** (a frame the UI never sends, a field it ignores) are listed with
+  their reason in `ui/src/protocol/contract.test.ts`; an entry that is no longer a
+  difference fails.
+
+**Adding or changing a message:**
+
+1. Change `core/src/protocol.ts` (type and, for a client frame, `parseClientFrame`).
+2. Add examples in `core/test/protocol-examples.ts`: each new union value, and each
+   optional field once with and once without it. The Core test names what is missing.
+3. `npm run protocol:examples` in `core/`.
+4. Change `ui/src/protocol/types.ts` (type and `parseServerMessage`) until the UI tests pass.
+5. Update the tables below.
+
+**Not caught:** a field the UI declares as a plain `string` where the Core has fixed
+values (`error.code`, `welcome.features`: open on purpose, unknown values are ignored), a
+Core field widened from fixed values to `string`, the content of `dev_write.payload` and
+`dev_notify.item` (open objects in the types), and rules that are not in the types
+(lengths, id patterns, the order of frames).
 
 ## Client → Core
 
