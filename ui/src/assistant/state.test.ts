@@ -31,6 +31,25 @@ const connected: AssistantState = reducer(initialState, { type: "status", ev: { 
 const run = (actions: Action[], from: AssistantState = connected) => actions.reduce(reducer, from);
 const srv = (msg: ServerMessage): Action => ({ type: "server", msg });
 
+describe("turn handover: a turn this side does not know", () => {
+  const delta = (id: string): Action => srv({ type: "assistant_delta", id, text: "" });
+
+  it("becomes the active turn while the Core is not idle, and ends with idle", () => {
+    const s = run([srv({ type: "state", state: "thinking" }), delta("old")]);
+    expect(s.activeTurn).toEqual({ id: "old", seen: true });
+    expect(canStop(s)).toBe(true);
+    expect(run([srv({ type: "assistant_done", id: "old", text: "x" }), srv({ type: "state", state: "idle" })], s).activeTurn).toBeNull();
+  });
+
+  it("is not adopted while the Core is idle (a held answer), when cancelled here, or over another active turn", () => {
+    expect(run([srv({ type: "assistant_done", id: "old", text: "x" })]).activeTurn).toBeNull();
+    const cancelled = run([{ type: "barge_in", turnId: "old" }, srv({ type: "state", state: "thinking" })]);
+    expect(run([delta("old"), srv({ type: "transcript", id: "old", text: "x" })], cancelled).activeTurn).toBeNull();
+    const own = run([{ type: "user_text_sent", id: "t1", text: "x" }, srv({ type: "state", state: "thinking" }), delta("old")]);
+    expect(own.activeTurn?.id).toBe("t1");
+  });
+});
+
 describe("derivePhase — five visible states", () => {
   it("idle by default", () => {
     expect(derivePhase(connected)).toBe("idle");

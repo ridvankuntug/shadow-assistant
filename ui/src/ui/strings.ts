@@ -509,6 +509,7 @@ const NOTIFICATION_SOURCE: Record<string, string> = {
   backup: "Yedekleme",
   ha: "Ev",
   "device-state": "Cihaz durumu",
+  turn: "Yanıt",
   test: "Deneme",
 };
 

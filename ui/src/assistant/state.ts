@@ -818,11 +818,15 @@ function upsertMessage(
 /**
  * Server activity for `turnId`: marks the active turn as seen. A frame for a
  * pending voice answer means the Core started a real turn from it (the confirm
- * had already gone, e.g. by timeout), so it becomes the active turn.
+ * had already gone, e.g. by timeout), so it becomes the active turn. So does a
+ * turn this side does not know while the Core is not idle: after a reconnect
+ * the Core goes on with the turn of the lost socket (docs/02 *Turn handover*),
+ * and only an active turn can be stopped.
  */
 function touchTurn(s: AssistantState, turnId: string): Pick<AssistantState, "activeTurn" | "voiceAnswer"> {
   if (s.voiceAnswer === turnId) return { activeTurn: { id: turnId, seen: true }, voiceAnswer: null };
-  const activeTurn = s.activeTurn && s.activeTurn.id === turnId ? { ...s.activeTurn, seen: true } : s.activeTurn;
+  const adopt = !s.activeTurn && s.serverState !== "idle" && !isCancelled(s, turnId);
+  const activeTurn = adopt || s.activeTurn?.id === turnId ? { id: turnId, seen: true } : s.activeTurn;
   return { activeTurn, voiceAnswer: s.voiceAnswer };
 }
 
@@ -848,8 +852,8 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
       // "incompatible" banner says it all, so that notice is dropped.
       if (a.ev.status === "incompatible" && s.notice && !s.notice.turnId) next.notice = null;
       if (a.ev.status === "connected") return { ...next, notice: s.notice?.code === "connection" ? null : s.notice };
-      // Anything in flight on the server died with the socket; a queued turn
-      // was never sent.
+      // Nothing in flight is known to go on: a Core that kept the turn names it
+      // again after the next welcome (touchTurn). A queued turn was never sent.
       const messages = s.queuedTurn ? failTurn(s.messages, s.queuedTurn) : s.messages;
       return {
         ...next,

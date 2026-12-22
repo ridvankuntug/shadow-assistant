@@ -21,6 +21,7 @@ import {
   type CoreClientLike,
 } from "./controller.ts";
 import {
+  canStop,
   derivePhase,
   devBadgeCount,
   devItemActions,
@@ -327,6 +328,41 @@ describe("AssistantController", () => {
     expect(t.sent[t.sent.length - 1]).toEqual({ type: "user_text", id: "t2", text: "ikinci" });
     expect(t.phase()).toBe("thinking"); // the idle belonged to t1, not to t2
     expect(t.sentTypes().filter((x) => x === "speak")).toHaveLength(0);
+  });
+
+  it("a turn the Core goes on with after a reconnect can be stopped (turn handover)", () => {
+    const t = setup();
+    t.controller.sendText("uzun iş");
+    t.receive({ type: "state", state: "thinking" });
+    t.drop();
+    expect(canStop(t.controller.getState())).toBe(false);
+    t.connect();
+    t.receive({ type: "state", state: "thinking" });
+    t.receive({ type: "assistant_delta", id: "t1", text: "" });
+    expect(canStop(t.controller.getState())).toBe(true);
+    t.controller.stop();
+    expect(t.sent.filter((m) => m.type === "cancel")).toEqual([{ type: "cancel", id: "t1" }]);
+    t.receive({ type: "state", state: "idle" });
+    expect(t.phase()).toBe("idle");
+  });
+
+  it("a cancel lost with the socket is sent again when the Core names the turn, and new turns wait for its end", () => {
+    const t = setup();
+    t.controller.sendText("uzun iş");
+    t.receive({ type: "state", state: "thinking" });
+    t.controller.stop();
+    t.drop();
+    t.connect();
+    t.sent.length = 0;
+    t.receive({ type: "state", state: "thinking" });
+    t.receive({ type: "assistant_delta", id: "t1", text: "" });
+    expect(t.sent).toEqual([{ type: "cancel", id: "t1" }]);
+    expect(canStop(t.controller.getState())).toBe(false);
+    t.controller.sendText("yeni");
+    expect(t.sentTypes()).toEqual(["cancel"]);
+    t.receive({ type: "assistant_done", id: "t1", text: "" });
+    t.receive({ type: "state", state: "idle" });
+    expect(t.sentTypes()).toEqual(["cancel", "user_text"]);
   });
 
   it("does not hold new turns when only local playback was interrupted", () => {

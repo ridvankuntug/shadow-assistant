@@ -126,6 +126,7 @@ describe("development panel texts", () => {
 describe("notification inbox texts", () => {
   it("source labels (unknown as-is), unread count and error texts", () => {
     expect(notificationSourceText("device-state")).toBe("Cihaz durumu");
+    expect(notificationSourceText("turn")).toBe("Yanıt");
     expect(notificationSourceText("yeni-kaynak")).toBe("yeni-kaynak");
     expect(notificationsUnreadText(3)).toBe("3 okunmamış bildirim");
     expect(notificationsErrorText("timeout")).toContain("yanıt vermedi");

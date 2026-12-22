@@ -899,12 +899,19 @@ export class AssistantController {
       return;
     }
     const serverTurnRunning = this.state.activeTurn?.id === target;
-    if (this.connected && this.client?.send({ type: "cancel", id: target }) && serverTurnRunning) {
-      this.resetCancelling();
-      this.cancelling = true;
-      this.settleTimer = setTimeout(() => this.flushQueuedTurn(), CANCEL_SETTLE_MS);
-    }
+    if (this.sendCancel(target) && serverTurnRunning) this.awaitCancelled();
     this.dispatch({ type: "barge_in", turnId: target });
+  }
+
+  private sendCancel(id: string): boolean {
+    return this.connected && this.client?.send({ type: "cancel", id }) === true;
+  }
+
+  /** Holds new turns until the cancelled one has wound down (`state: idle`), at most CANCEL_SETTLE_MS. */
+  private awaitCancelled(): void {
+    this.resetCancelling();
+    this.cancelling = true;
+    this.settleTimer = setTimeout(() => this.flushQueuedTurn(), CANCEL_SETTLE_MS);
   }
 
   /**
@@ -1079,6 +1086,11 @@ export class AssistantController {
         break;
       case "state":
         if (msg.state === "idle" && this.cancelling) this.flushQueuedTurn();
+        break;
+      case "assistant_delta":
+        // An empty delta names the turn a reconnect goes on with (docs/02 *Turn handover*). One that
+        // was cancelled here still runs: the `cancel` was lost with the old socket.
+        if (msg.text === "" && isCancelled(this.state, msg.id) && this.sendCancel(msg.id)) this.awaitCancelled();
         break;
       case "assistant_done":
         if (this.speechStreaming()) {
