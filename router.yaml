@@ -258,12 +258,17 @@ rules:
     tool: pc_media
     op: pause
 
-  # Never a bare "devam et": the media word is required.
+  # Never a bare "devam et": the media word is required. "müziği aç" / "müzik
+  # başlat" (T77.5, user decision) resume what the PC has; with no media session
+  # the answer is "Bilgisayarda çalan bir şey yok." and nothing is opened. Only
+  # the bare word: "müzik setini aç", "müzik odasının ışığını aç" stay with Home
+  # Assistant, "müzik çal" (play something new) with the model.
   - id: pc-media-play
     tier: 0
     patterns:
       - "{@media-dat} {@resume}"
       - "{@media-word} {@resume-acc}"
+      - "{bilgisayardaki|bilgisayarda|bilgisayardan|} {müziği|müzik} {@open|@launch|@start}"
     service: shadow-pc
     tool: pc_media
     op: play

@@ -701,7 +701,7 @@ to a model (as `declined` today).
 | `pc-volume-set` | "sesi yüzde 30 yap", "ses düzeyini %50'ye ayarla" | `pc_volume set` |
 | `pc-volume-down` / `pc-volume-up` (T77: one rule per fixed `op`) | "sesi kıs / azalt", "sesi aç / artır / yükselt" | `pc_volume down/up` (asks) |
 | `pc-mute` / `pc-unmute` | "sesi kapat", "sessize al" / "sesi geri aç", "sessizden çıkar" | `pc_volume mute/unmute` |
-| `pc-media-pause` / `-play` / `-next` / `-previous` | "müziği durdur / duraklat", "müziğe devam et", "sonraki şarkı", "önceki parça" | `pc_media` |
+| `pc-media-pause` / `-play` / `-next` / `-previous` | "müziği durdur / duraklat", "müziğe devam et", "müziği aç", "sonraki şarkı", "önceki parça" | `pc_media` |
 | `pc-lock` | "ekranı kilitle", "bilgisayarı kilitle" | `pc_lock` |
 | `pc-power` | "bilgisayarı uyut / kapat / yeniden başlat" | `pc_sleep` / `pc_shutdown` / `pc_restart` (confirm as always) |
 | `pc-wake` | "bilgisayarı / PC'yi aç", "bilgisayarı açar mısın" | `pc_wake` (service `shadow-wake`, T36.1) |
@@ -1181,7 +1181,7 @@ the relative volume `confirm`.
    | Rule | Examples | Call |
    |---|---|---|
    | `pc-media-pause` | "duraklat", "müziği / şarkıyı / videoyu durdur / duraklat" | `pc_media pause` |
-   | `pc-media-play` | "müziğe / şarkıya devam et", "müziği devam ettir", "müziği oynat" | `pc_media play` |
+   | `pc-media-play` | "müziğe / şarkıya devam et", "müziği devam ettir", "müziği oynat"; T77.5: "müziği / müzik aç / başlat / çalıştır" | `pc_media play` |
    | `pc-media-next` | "sonraki şarkı / parça", "şarkıyı geç" | `pc_media next` |
    | `pc-media-previous` | "önceki şarkı / parça", "önceki şarkıya dön" | `pc_media previous` |
    | `pc-volume-set` | "sesi yüzde 30 yap", "ses düzeyini %50'ye ayarla" | `pc_volume set` (`<sayi>` 0–100; outside: not claimed) |
@@ -1191,6 +1191,18 @@ the relative volume `confirm`.
 
    - Bare "devam et" is **not** a rule (a chat continuation); the play rule
      needs a media word.
+   - "müziği aç" (T77.5, user decision: the PC, not HA `device-on`): resumes the
+     media session, as "müziğe devam et". Only the bare word `müziği` / `müzik`
+     (optionally "bilgisayarda / bilgisayardaki / bilgisayardan" before it): a HA
+     device whose name holds more words ("müzik setini aç") keeps `device-on`,
+     "müzik ışığını aç" `light-on`; one named exactly "Müzik" is no longer
+     reached by "müziği aç". "müzik çal" stays with the model (play something
+     new).
+     **No session (`no_media`): only the answer** "Bilgisayarda çalan bir şey
+     yok."; nothing is opened. **Kullanıcı kararı: varsayılan** (reversible).
+     Opening the YouTube Music site instead was not taken: the page does not
+     start playing by itself, it opens a window (D8 lock / fullscreen rules) and
+     needs a second tool call and row (`open_site`) behind one sentence.
    - A rule names fixed args (`op`) and, for `set`, `percent` from `<sayi>`:
      `router-config` gains a fixed-args field for PC rules
      (`PC_RULE_TOOLS` + `pc_media`, `pc_volume`).
@@ -1588,3 +1600,6 @@ the relative volume `confirm`.
   unmutes, the level first and then the unmute (tray `PcVolume.cs`; the
   `pc_volume` description says so). Needs the new tray; nothing in the
   protocol changed.
+- 2026-12-23: T77.5 built (user decision): "müziği / müzik aç, başlat, çalıştır"
+  is `pc-media-play` (router.yaml only), no longer HA `device-on`; no media
+  session → the short `no_media` answer, nothing opened. Live check with T77.3.

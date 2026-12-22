@@ -242,6 +242,15 @@ test("tier 0: the T77 phrasings run pc_media / pc_volume with the fixed op (and 
     ["şarkıya devam et", "pc-media-play", "pc_media", { op: "play" }],
     ["müziği devam ettir", "pc-media-play", "pc_media", { op: "play" }],
     ["müziği oynat", "pc-media-play", "pc_media", { op: "play" }],
+    // T77.5: "aç / başlat / çalıştır" with the bare music word resume the PC too.
+    ["müziği aç", "pc-media-play", "pc_media", { op: "play" }],
+    ["Müziği açar mısın?", "pc-media-play", "pc_media", { op: "play" }],
+    ["müzik aç", "pc-media-play", "pc_media", { op: "play" }],
+    ["müziği başlat", "pc-media-play", "pc_media", { op: "play" }],
+    ["müzik başlat", "pc-media-play", "pc_media", { op: "play" }],
+    ["müziği çalıştır", "pc-media-play", "pc_media", { op: "play" }],
+    ["bilgisayarda müziği aç", "pc-media-play", "pc_media", { op: "play" }],
+    ["bilgisayardan müzik aç", "pc-media-play", "pc_media", { op: "play" }],
     ["sonraki şarkı", "pc-media-next", "pc_media", { op: "next" }],
     ["sonraki parça", "pc-media-next", "pc_media", { op: "next" }],
     ["şarkıyı geç", "pc-media-next", "pc_media", { op: "next" }],
@@ -281,6 +290,68 @@ test("tier 0: bare 'devam et', <sayi> over 100 and a named HA speaker are not cl
   assert.equal(route("bilgisayarı kapat").rule, "pc-shutdown");
   assert.equal(route("bilgisayarı aç").rule, "pc-wake");
   assert.equal(route("salonu kapat").rule, "device-off");
+});
+
+test("tier 0 (T77.5): only the bare music word is the PC; Home Assistant names holding it, other targets and free wishes are not", () => {
+  // A device whose name holds the word (or any other device) keeps its rule and its whole name.
+  const ha: Array<[string, string, string]> = [
+    ["salon ışığını aç", "light-on", "salon"],
+    ["müzik odasının ışığını aç", "light-on", "müzik odasının"],
+    ["müzik ışığını aç", "light-on", "müzik"],
+    ["müzik setini aç", "device-on", "müzik setini"],
+    ["müzik sistemini çalıştır", "device-on", "müzik sistemini"],
+    ["medya oynatıcıyı aç", "device-on", "medya oynatıcıyı"],
+    ["salondaki müziği aç", "device-on", "salondaki müziği"],
+    ["salonu aç", "device-on", "salonu"],
+  ];
+  for (const [text, rule, name] of ha) {
+    const d = route(text);
+    assert.equal(d.rule, rule, text);
+    assert.equal(d.direct?.service, "home-assistant", text);
+    assert.equal(d.direct?.name, name, text);
+  }
+  for (const text of ["müzik çal", "müzik açık mı", "müziği açma", "tarkan müziği çal", "müziği aç ve sesi kıs"]) {
+    assert.notEqual(route(text).rule, "pc-media-play", text);
+  }
+  // The other PC rules keep theirs, also when "müzik" is a target with a row of its own name.
+  const claimed = new TieredRouter({
+    config: cfg,
+    models: { 1: "m1", 2: "m2", 3: "m3" },
+    pc: { claim: (name) => ({ tool: "pc_open_site", args: { site: name }, rowId: "r", label: name }) },
+  });
+  assert.equal(claimed.route({ text: "youtube müziği aç", source: "text", device: "d" }).rule, "pc-open");
+  assert.equal(claimed.route({ text: "müziği aç", source: "text", device: "d" }).rule, "pc-media-play");
+  assert.equal(route("sesi aç").rule, "pc-volume-up");
+});
+
+test("tier 0 (T77.5): 'müziği aç' end to end: resumes, already playing, no session, PC off (no call, no model), row off", async () => {
+  const d = route("müziği aç").direct;
+  assert.ok(d);
+  const s = await setup();
+  const run = () =>
+    runPcDirectPlan(d, {
+      state: () => s.tracker.snapshot().state,
+      call: async (tool, args) => ({ result: await s.call(tool, args), gate: { behavior: "allow", updatedInput: args }, aborted: false }),
+    });
+  assert.deepEqual(await run(), { kind: "reply", text: "Devam ettiriyorum.", status: "done" });
+  assert.deepEqual(s.channel.sent, [{ op: "run", action: "pc_media", params: { op: "play" } }]);
+  assert.equal(s.asked[0]?.opts.confirm, undefined, "write: no ask");
+  s.channel.answer = { ok: true, code: "done", data: { already: true } };
+  assert.deepEqual(await run(), { kind: "reply", text: "Zaten çalıyor.", status: "done" });
+  // No media session: a short answer; no fallback to the model and nothing opened.
+  s.channel.answer = { ok: false, code: "no_media" };
+  s.channel.sent = [];
+  assert.deepEqual(await run(), { kind: "reply", text: "Bilgisayarda çalan bir şey yok.", status: "error" });
+  assert.deepEqual(s.channel.sent.map((r) => r.action), ["pc_media"]);
+  // Switched-off row: refused before the gate, nothing sent.
+  s.channel.sent = [];
+  s.asked.length = 0;
+  for (const row of (await s.store.list()).rows) await s.store.setEnabled(MANAGER, row.rowId, false);
+  const refused = await run();
+  assert.equal(refused.kind, "reply");
+  assert.deepEqual([s.channel.sent, s.asked], [[], []]);
+  const off = await runPcDirectPlan(d, { state: () => "off", call: async () => assert.fail("no call while the PC is off") });
+  assert.deepEqual(off, { kind: "reply", text: "Bilgisayar kapalı. Bu komut şu an çalışmıyor.", status: "error" });
 });
 
 test("router.yaml validation: op is required and per tool on pc_media / pc_volume, <sayi> only with pc_volume set", () => {
