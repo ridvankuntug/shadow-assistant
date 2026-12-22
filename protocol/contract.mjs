@@ -62,7 +62,12 @@ function typeFacts(ts, checker, node, type, path, out) {
     else if (checker.isArrayType(t)) typeFacts(ts, checker, node, checker.getTypeArguments(t)[0], `${path}[]`, out);
     else if (t.flags & ts.TypeFlags.Object) {
       out.add(`${path}: object`);
-      for (const prop of checker.getPropertiesOfType(t)) {
+      const props = checker.getPropertiesOfType(t);
+      // Only a fully open object (`Record<string, unknown>`) may have an index signature: its content is not checked.
+      if (checker.getIndexInfosOfType(t).some((i) => props.length > 0 || !(i.type.flags & ts.TypeFlags.Unknown))) {
+        throw new Error(`protocol/contract.mjs cannot check the index signature of ${checker.typeToString(t)} at ${path}`);
+      }
+      for (const prop of props) {
         const at = `${path}.${prop.name}`;
         if (prop.flags & ts.SymbolFlags.Optional) out.add(`${at} is absent`);
         typeFacts(ts, checker, node, checker.getTypeOfSymbolAtLocation(prop, node), at, out);

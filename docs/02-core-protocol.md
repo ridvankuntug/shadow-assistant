@@ -448,7 +448,9 @@ own type file and parser against them.
 **Not caught:** a field the UI declares as a plain `string` where the Core has fixed
 values (`error.code`, `welcome.features`: open on purpose, unknown values are ignored), a
 Core field widened from fixed values to `string`, the content of `dev_write.payload` and
-`dev_notify.item` (open objects in the types), and rules that are not in the types
+`dev_notify.item` (open objects in the types), a field that is optional in only some
+variants of one message type (variants are counted together; today only
+`dev_write_result` has any, and the UI does not read it), and rules that are not in the types
 (lengths, id patterns, the order of frames).
 
 ## Client → Core
