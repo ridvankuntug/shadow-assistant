@@ -73,6 +73,7 @@ before(async () => {
         handle: async (f: { type: string }) => {
           if (f.type === "ping") send({ type: "pong" });
         },
+        drop: async () => void closedSessions.push(info.sessionId),
         close: async () => void closedSessions.push(info.sessionId),
       }) as unknown as Session,
   });
@@ -339,7 +340,7 @@ test("close() stops every listener and closes the TLS sessions", async () => {
     tokens: loadDeviceTokens({ DEVICE_TOKEN_BROWSER: TOKEN }),
     logger: { info: () => {}, warn: () => {} },
     createSession: (info) =>
-      ({ info, handle: async () => {}, close: async () => void sessions.push(info.sessionId) }) as unknown as Session,
+      ({ info, handle: async () => {}, drop: async () => void sessions.push(info.sessionId), close: async () => void sessions.push(info.sessionId) }) as unknown as Session,
   });
   const { port: p1 } = await s.listen(0, "127.0.0.1");
   const { port: p2 } = await s.listenPlain(0, "127.0.0.1");
@@ -363,7 +364,7 @@ test("/ws over TLS with a host name: its origin is accepted too, nothing else", 
   const s = createCoreServer({
     tokens: loadDeviceTokens({ DEVICE_TOKEN_BROWSER: TOKEN }),
     logger: { info: () => {}, warn: (m: string) => void w.push(m) },
-    createSession: (info) => ({ info, handle: async () => {}, close: async () => {} }) as unknown as Session,
+    createSession: (info) => ({ info, handle: async () => {}, drop: async () => {}, close: async () => {} }) as unknown as Session,
   });
   try {
     const { port, origin: first, origins } = await s.listenTls({

@@ -185,7 +185,7 @@ async function start(over: Partial<AgentChannelOptions> & { source?: string; wit
     logger,
     version: "0.2.61",
     agent,
-    createSession: (info) => ({ info, handle: async () => {}, close: async () => {} }) as unknown as Session,
+    createSession: (info) => ({ info, handle: async () => {}, drop: async () => {}, close: async () => {} }) as unknown as Session,
   });
   servers.push(server);
   const { port } = await server.listen(0, "127.0.0.1");

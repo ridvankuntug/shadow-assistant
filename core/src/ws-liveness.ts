@@ -20,6 +20,42 @@
 export const LIVENESS_INTERVAL_MS = 30_000;
 export const MAX_UNANSWERED_PINGS = 2;
 
+/** T79.3: how long a `hello` waits for the device's older socket to show a sign of life (docs/02 §Turn handover). */
+export const TAKEOVER_PROBE_MS = 3_000;
+const PROBE_POLL_MS = 25;
+
+export interface ProbePeer {
+  bytesRead(): number;
+  ping(): void;
+  /** The connection is open (not closing, not closed). */
+  isOpen(): boolean;
+}
+
+/**
+ * Whether the peer is there now: one ping, then true at the first byte (its pong or anything else),
+ * false when none came within `timeoutMs` or the connection began to close. Never rejects.
+ */
+export function probe(peer: ProbePeer, timeoutMs: number = TAKEOVER_PROBE_MS): Promise<boolean> {
+  if (!peer.isOpen()) return Promise.resolve(false);
+  const before = peer.bytesRead();
+  peer.ping();
+  return new Promise((resolve) => {
+    const end = (alive: boolean) => {
+      clearInterval(poll);
+      clearTimeout(limit);
+      resolve(alive);
+    };
+    // Closing first: a close frame is a byte too.
+    const poll = setInterval(() => {
+      if (!peer.isOpen()) end(false);
+      else if (peer.bytesRead() !== before) end(true);
+    }, PROBE_POLL_MS);
+    const limit = setTimeout(() => end(false), timeoutMs);
+    poll.unref();
+    limit.unref();
+  });
+}
+
 export interface LivenessPeer {
   /** Total bytes received on the connection so far. */
   bytesRead(): number;

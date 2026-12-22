@@ -167,7 +167,7 @@ async function piCore(o: { token?: string; enabled?: boolean } = {}): Promise<Pi
     devRole: new DevRole({ config: { devices: new Set(["devcore"]), source: "127.0.0.1", enabled }, handlers, logger }),
     createSession: (info, send) => {
       const detach = center.attach({ sessionId: info.sessionId, device: info.device, speaks: () => false, deliver: send });
-      return { info, handle: async () => {}, close: async () => detach() } as unknown as Session;
+      return { info, handle: async () => {}, drop: async () => detach(), close: async () => detach() } as unknown as Session;
     },
   });
   const { port } = await server.listen(0, "127.0.0.1");
@@ -593,7 +593,7 @@ test("server devLink: dev_link after welcome and on every change; absent (role p
             },
           }
         : {}),
-      createSession: (info) => ({ info, handle: async () => {}, close: async () => {} }) as unknown as Session,
+      createSession: (info) => ({ info, handle: async () => {}, drop: async () => {}, close: async () => {} }) as unknown as Session,
     });
   const s = mk(true);
   const { port } = await s.listen(0, "127.0.0.1");

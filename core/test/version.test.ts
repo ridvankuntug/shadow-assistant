@@ -106,7 +106,7 @@ test("welcome (T12.3): carries the Core version and warns on another X.Y, never 
     tokens: loadDeviceTokens({ DEVICE_TOKEN_BROWSER: token }),
     logger: { info: () => {}, warn: () => {} },
     version: "0.2.61",
-    createSession: (info) => ({ info, handle: async () => {}, close: async () => {} }) as unknown as Session,
+    createSession: (info) => ({ info, handle: async () => {}, drop: async () => {}, close: async () => {} }) as unknown as Session,
   });
   const { port } = await s.listen(0, "127.0.0.1");
   const welcome = (clientVersion?: string) =>

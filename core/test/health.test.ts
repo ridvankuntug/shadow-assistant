@@ -383,7 +383,7 @@ test("server: GET /health carries the per-service detail code", async () => {
     tokens: loadDeviceTokens({ DEVICE_TOKEN_BROWSER: TOKEN }),
     logger: quiet,
     health: () => ({ services: publicServiceHealth(defs, monitor.snapshot()) }),
-    createSession: (info) => ({ info, handle: async () => {}, close: async () => {} }) as unknown as Session,
+    createSession: (info) => ({ info, handle: async () => {}, drop: async () => {}, close: async () => {} }) as unknown as Session,
   });
   const { port } = await server.listen(0, "127.0.0.1");
   try {
@@ -611,7 +611,7 @@ test("server: new client gets services after welcome + state; changes are broadc
     tokens: loadDeviceTokens({ DEVICE_TOKEN_BROWSER: TOKEN }),
     logger: quiet,
     serviceHealth: monitor,
-    createSession: (info) => ({ info, handle: async () => {}, close: async () => {} }) as unknown as Session,
+    createSession: (info) => ({ info, handle: async () => {}, drop: async () => {}, close: async () => {} }) as unknown as Session,
   });
   const { port } = await server.listen(0, "127.0.0.1");
   try {
@@ -661,7 +661,7 @@ test("server: before the first round no services frame is sent on connect", asyn
     tokens: loadDeviceTokens({ DEVICE_TOKEN_BROWSER: TOKEN }),
     logger: quiet,
     serviceHealth: monitor,
-    createSession: (info) => ({ info, handle: async () => {}, close: async () => {} }) as unknown as Session,
+    createSession: (info) => ({ info, handle: async () => {}, drop: async () => {}, close: async () => {} }) as unknown as Session,
   });
   const { port } = await server.listen(0, "127.0.0.1");
   try {
@@ -713,7 +713,7 @@ test("server: GET /health has `inbox` only for loopback requests", async () => {
     logger: quiet,
     health: () => ({ services: [] }),
     inbox: () => ({ dev: open }),
-    createSession: (info) => ({ info, handle: async () => {}, close: async () => {} }) as unknown as Session,
+    createSession: (info) => ({ info, handle: async () => {}, drop: async () => {}, close: async () => {} }) as unknown as Session,
   });
   const { port } = await server.listen(0, "127.0.0.1");
   try {
@@ -741,7 +741,7 @@ test("server: GET /health has `inbox` only for loopback requests", async () => {
     tokens: loadDeviceTokens({ DEVICE_TOKEN_BROWSER: TOKEN }),
     logger: quiet,
     inbox: () => ({ dev: 1, notifications: 0, notificationsUnavailable: true }),
-    createSession: (info) => ({ info, handle: async () => {}, close: async () => {} }) as unknown as Session,
+    createSession: (info) => ({ info, handle: async () => {}, drop: async () => {}, close: async () => {} }) as unknown as Session,
   });
   assert.deepEqual((await getFrom(flagged, "/health", "127.0.0.1")).body.inbox, { dev: 1, notifications: 0, notificationsUnavailable: true });
   assert.equal("inbox" in (await getFrom(flagged, "/health", "192.0.2.10")).body, false);
@@ -749,7 +749,7 @@ test("server: GET /health has `inbox` only for loopback requests", async () => {
   const plain = createCoreServer({
     tokens: loadDeviceTokens({ DEVICE_TOKEN_BROWSER: TOKEN }),
     logger: quiet,
-    createSession: (info) => ({ info, handle: async () => {}, close: async () => {} }) as unknown as Session,
+    createSession: (info) => ({ info, handle: async () => {}, drop: async () => {}, close: async () => {} }) as unknown as Session,
   });
   assert.equal("inbox" in (await getFrom(plain, "/health", "127.0.0.1")).body, false);
 });
@@ -767,7 +767,7 @@ test("server: dev_count reaches every authenticated socket, not an unauthenticat
     logger: quiet,
     devCount,
     features: ["dev"],
-    createSession: (info) => ({ info, handle: async () => {}, close: async () => {} }) as unknown as Session,
+    createSession: (info) => ({ info, handle: async () => {}, drop: async () => {}, close: async () => {} }) as unknown as Session,
   });
   const { port } = await server.listen(0, "127.0.0.1");
   try {

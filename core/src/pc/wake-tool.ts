@@ -49,9 +49,11 @@
  * boots into development mode connects to the development Core, not this
  * one, so it ends as "henüz bağlanmadı".
  *
- * A wait stopped that way leaves the user without an outcome: the phone's
- * socket closing mid-wait closes its session, which cancels the turn, and the
- * SDK records the cut call as "rejected" (T78.1, seen live). With `notify` the
+ * A lost socket alone does not stop the wait: the turn goes on without it and
+ * its own answer tells the outcome (T79.3, docs/02 §Turn handover). What stops
+ * it is the user's "Durdur" and the 120 s limit of a turn without a socket (the
+ * session then raises no failure notice of its own); the SDK records the cut
+ * call as "rejected" (T78.1, seen live). With `notify` the
  * wait then goes on detached from the call, until the same ~2 min from the
  * `sent` are over, and its outcome ("açıldı" / "henüz bağlanmadı") is raised
  * once to the home inbox (`WAKE_NOTIFICATION`, keyed: a later wake replaces

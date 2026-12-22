@@ -316,6 +316,8 @@ export async function main(): Promise<void> {
   const pcProbeConfig = loadPcProbeConfig(env);
   for (const w of pcProbeConfig.warnings) logger.warn(`[shadow-core] ${w}`);
   const pcProbe = pcProbeConfig.config ? new PcReachProbe(pcProbeConfig.config, { log: (m) => logger.warn(m) }) : undefined;
+  /** Shutdown only (T79.3): a failure notice already covers the cut wake, so its own outcome is not raised too. */
+  let wakeReported = false;
   let wakeNotify: ((notice: WakeNotice) => Promise<unknown>) | undefined = undefined;
   const wakeToolService = agentConfig.config
     ? wakeService({
@@ -323,9 +325,9 @@ export async function main(): Promise<void> {
         state: () => pcState.state,
         // T68.3: after a sent wake the tool waits (~2 min at most) for the agent channel and says whether the PC came up.
         subscribe: (listener) => pcState.subscribe(listener),
-        // T78.1: a wait cut off (the phone's socket closed, a cancel) tells its outcome through the inbox instead.
+        // T78.1: a wait cut off (a cancel, the limit of a turn without a socket) tells its outcome through the inbox instead.
         // The center is built further down (before any session opens); until then a notice is dropped.
-        notify: async (notice) => wakeNotify?.(notice),
+        notify: async (notice) => (wakeReported ? undefined : wakeNotify?.(notice)),
         log: (m) => logger.warn(m),
         status: {
           snapshot: () => pcState.snapshot(),
@@ -761,7 +763,7 @@ export async function main(): Promise<void> {
     version: coreVersion,
     agent: agentChannel,
     logger,
-    createSession: (info, send) =>
+    createSession: (info, send, checkpoint) =>
       new Session(
         {
           agent,
@@ -820,9 +822,13 @@ export async function main(): Promise<void> {
           gateWords,
           modelLogin: claudeLogin,
           wake: wakeClient,
+          wakeReported: () => {
+            wakeReported = true;
+          },
         },
         info,
         send,
+        checkpoint,
       ),
     // Name, flag, status and short detail code only: no URL or token leaves through /health.
     health: () => ({ services: publicServiceHealth(cfg.services.services, monitor.snapshot()) }),
@@ -979,6 +985,9 @@ export async function main(): Promise<void> {
           { name: "notification center", run: () => notificationCenter.close() },
         ],
         flush: [
+          // First, so its raises are in the inbox chain before the notifications flush: answers whose "server"
+          // close step was skipped or hangs (T79.3).
+          { name: "turn handover", run: () => server.handOver() },
           { name: "usage log", run: () => usageLog.flush() },
           { name: "learned rules", run: () => learnedRules?.flush() },
           // Coalesced turn notes not yet on disk.

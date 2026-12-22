@@ -4,6 +4,10 @@
  *
  * Transport-agnostic: frames come in through `handle()` and go out through
  * the `send` callback, so the whole flow is unit-testable without sockets.
+ *
+ * A session outlives its socket (T79.3, docs/02 §Turn handover): `drop()`
+ * detaches it while work is pending, `resume()` binds it to the same device's
+ * next socket, and without one the answer ends in the inbox.
  */
 import { createHash } from "node:crypto";
 // Type-only: agent.ts loads the provider SDK, which session.ts must never do.
@@ -30,7 +34,7 @@ import type { DeviceRegistry } from "./device-registry.js";
 import type { PcPermissionStore } from "./pc/permissions.js";
 import { runPcDirectPlan, type PcCallReport } from "./pc/direct.js";
 import { PC_SERVICE } from "./pc/tool-availability.js";
-import { WAKE_SERVICE } from "./pc/wake-tool.js";
+import { WAKE_SERVICE, WAKE_TOOL } from "./pc/wake-tool.js";
 import { WEATHER_SERVICE, WEATHER_TOOL, runWeatherDirectPlan } from "./weather-tool.js";
 import type { PcStateName } from "./pc-state.js";
 import { qualifiedToolName, type GatewayToolResult } from "./mcp-gateway.js";
@@ -194,6 +198,28 @@ const MAX_TURN_TOOL_NAMES = 16;
 /** close() waits at most this long for turn tails (usage at `settled`, timing, speech) before session_end. */
 export const TAIL_WAIT_MS = 3_000;
 
+/** T79.3 (docs/02 §Turn handover): a turn without a socket runs at most this long, counted from each detach. */
+export const DETACHED_TURN_MAX_MS = 120_000;
+/** T79.3: a finished answer waits this long after the detach for the device to reconnect, then it goes to the inbox. */
+export const RECONNECT_GRACE_MS = 15_000;
+/** Message ids remembered for the repeated-id guard of a resumed session. */
+const MAX_ACCEPTED_IDS = 200;
+/** Turns whose final frames wait for a pong; only a peer that never answers a ping gets near it. */
+const MAX_UNDELIVERED = 5;
+/** Characters of the answer in the inbox item of a turn that lost its socket. */
+export const HANDOVER_BODY_CHARS = 500;
+
+/** The inbox item of a turn that lost its socket (T79.3); the title never holds the question or the answer. */
+export const HANDOVER_NOTICE = {
+  source: "turn",
+  answerTitle: "Bağlantı kopunca yarım kalan isteğin yanıtı",
+  cut: "… (devamı sohbet geçmişinde)",
+  noText: "İstek bitti, yanıt metni yok.",
+  failedTitle: "İsteğin tamamlanamadı",
+  failedBody: "Bağlantı koptu ve istek bitirilemedi.",
+  wrote: " Başlamış bir işlem yapılmış olabilir; yeniden istemeden önce kontrol et.",
+} as const;
+
 const LEVEL_RANK: Record<PermissionLevel, number> = { read: 0, write: 1, confirm: 2 };
 
 /** Error messages of a refused `pc_permission_set` / `pc_permission_delete` (never names a device or a target). */
@@ -291,7 +317,7 @@ export interface SessionDeps {
    * `notification_action`; absent = `bad_request`. Its quiet hours also
    * silence the spoken confirm summary (docs/14 Decision 11).
    */
-  notifications?: Pick<NotificationCenter, "attach" | "turnStarted" | "speechOn" | "list" | "act" | "quietNow">;
+  notifications?: Pick<NotificationCenter, "attach" | "turnStarted" | "speechOn" | "list" | "act" | "quietNow" | "raise">;
   /**
    * The PC permission list (T17.2, feature `pc_permissions`, docs/11 D3):
    * `pc_permissions_list` / `pc_permission_set` / `pc_permission_delete` (T39) /
@@ -346,6 +372,10 @@ export interface SessionDeps {
    * present but not configured: every `pc_wake` is answered `not_configured`.
    */
   wake?: { wake(caller: string): Promise<WakeResult> };
+  /** T79.3: a failure notice was raised for a turn with an open `pc_wake` call (shutdown); its tool must raise none. */
+  wakeReported?: () => void;
+  /** T79.3 times for tests; default DETACHED_TURN_MAX_MS and RECONNECT_GRACE_MS. */
+  handover?: { maxMs?: number; graceMs?: number };
 }
 
 /** router.yaml words the write gate uses (index.ts passes `CompiledRouterConfig.learning`). */
@@ -433,7 +463,36 @@ interface ActiveTurn {
    * turn, so the count holds across tier-1 -> tier-2 escalation.
    */
   repeats: RepeatGuard;
+  /** T79.3: the final frames are out (sent, or held while detached): nothing is left to wait for or to report as failed. */
+  finished?: boolean;
+  /** T79.3: bound to a new socket while it ran; the next message may barge in once per resume. */
+  resumed?: boolean;
+  /** T79.3: text was produced before the resume, so no further delta is sent (`assistant_done` brings it all). */
+  muted?: boolean;
+  /** A confirm summary was spoken: after a lost socket the turn stays silent. */
+  spokeConfirm?: boolean;
+  /** The gate allowed a `write` or `confirm` call: a failure notice then says something may have been done. */
+  wrote?: boolean;
+  /** Tool use ids of allowed `pc_wake` calls still open: cut off, the tool raises its own notice (T78.1). */
+  wakeCalls?: Set<string>;
 }
+
+/** Final frames of one turn or utterance that no pong has confirmed yet (T79.3, docs/02 §Delivery check). */
+interface Undelivered {
+  id: string;
+  /** The turn they belong to; absent for an utterance that never became one and for a fixed reply. */
+  turn: ActiveTurn | undefined;
+  /** The transcript of a voice turn, sent again in front of the frames. */
+  transcript: string | undefined;
+  frames: FinalFrame[];
+  answer: string;
+  failed: boolean;
+  /** The last checkpoint sent after these frames. */
+  seq: number;
+}
+
+type FinalFrame = Extract<ServerFrame, { type: "assistant_done" | "error" }>;
+type ConfirmFrame = Extract<ServerFrame, { type: "confirm_request" }>;
 
 /**
  * T28.3: the socket's last completed turn, the only turn a correction phrase can flag.
@@ -500,12 +559,33 @@ export class Session {
   private readonly broker: ConfirmBroker;
   private readonly slog: SessionLog;
   private readonly side = new AbortController();
-  /** Audio utterances being transcribed, by turn id (so `cancel` can stop them). */
+  /** Accepted messages that are not a turn yet, by id (so `cancel` can stop them): audio being transcribed, a barge-in waiting for the old turn. */
   private readonly transcribing = new Map<string, AbortController>();
   /** Settles when the running turn has finished (used by close()). */
   private turnDone: Promise<void> | null = null;
   private closing: Promise<void> | null = null;
   private closed = false;
+  /** T79.3: since when no socket is bound (epoch ms); undefined while one is. */
+  private detachedAt: number | undefined;
+  /** Counts the detaches: what came in under an older number came from an earlier socket. */
+  private epoch = 0;
+  private limitTimer: NodeJS.Timeout | undefined;
+  private graceTimer: NodeJS.Timeout | undefined;
+  /** RECONNECT_GRACE_MS is over since the last detach. */
+  private graceOver = false;
+  /** Final frames without a pong, oldest first. */
+  private undelivered: Undelivered[] = [];
+  private checkpointSeq = 0;
+  /** Ids of accepted `user_text` / `audio` messages with their `epoch`. */
+  private readonly accepted = new Map<string, number>();
+  /** Open confirm cards by request id, as sent (a resume sends them again unchanged). */
+  private readonly cards = new Map<string, ConfirmFrame>();
+  /** Messages a resume named before they became a turn: without one they still owe the client a `state idle`. */
+  private readonly announced = new Set<string>();
+  private latestWork = 0;
+  /** Settles when the session has ended (`drop()`). */
+  private readonly ended: Promise<void>;
+  private markEnded!: () => void;
   /** Tier-0 exchanges not yet shown to the model. */
   private readonly directNotes: DirectNote[] = [];
   /** The last PROVENANCE_WINDOW user utterances of this session, oldest first (the write gate's window). */
@@ -529,19 +609,26 @@ export class Session {
   /** The "result not paired" learning note is logged once per session. */
   private unpairedLogged = false;
   /** This socket as the notification center sees it (undefined without the center). */
-  private readonly notificationListener: NotificationListener | undefined;
-  /** Stops the notification broadcasts to this socket (close()). */
-  private readonly detachNotifications: (() => void) | undefined;
+  private notificationListener: NotificationListener | undefined;
+  /** Stops the notification broadcasts to this socket (detach, close()). */
+  private detachNotifications: (() => void) | undefined;
   /** Device words per domain for the write gate (`SessionDeps.gateWords`, T4.11). */
   private readonly gateDomainWords: Readonly<Record<string, readonly string[]>> | undefined;
   /** No deny name word in the entity's names, aliases or areas: tier 0's static light-set filter (T4.8). */
   private readonly gateNameAllowed: (entity: LiveEntity) => boolean;
 
+  /**
+   * `checkpoint(seq)`: asks the peer to confirm everything sent so far (the server: a WebSocket
+   * ping); the answer comes back as `delivered(seq)`. Without it every sent frame counts as delivered.
+   */
   constructor(
     private readonly deps: SessionDeps,
-    readonly info: SessionInfo,
-    private readonly send: (frame: ServerFrame) => void,
+    private client: SessionInfo,
+    private send: (frame: ServerFrame) => void,
+    private checkpoint?: (seq: number) => void,
   ) {
+    const info = client;
+    this.ended = new Promise((resolve) => (this.markEnded = resolve));
     const routerLearning = deps.learning?.policy.config.learning;
     this.gateDomainWords = deps.gateWords?.domainWords ?? routerLearning?.keywords;
     // The same deny words and the same matcher as tier 0 (router-config.ts), never a copy of them.
@@ -557,17 +644,26 @@ export class Session {
     // Start the device's model session now, so the first turn finds it warm (07 §Prewarm).
     deps.registry?.prewarm(info.device);
     // Synchronous with the server's welcome: a broadcast (always after an await) never precedes it.
-    if (deps.notifications) {
-      this.notificationListener = {
-        sessionId: info.sessionId,
-        device: info.device,
-        speaks: () => this.speechPrefs !== undefined,
-        // T80.1: the Android app says an urgent item with its own TextToSpeech when tts-svc cannot.
-        nativeSpeech: info.client === "android",
-        deliver: (frame) => this.emit(frame),
-      };
-      this.detachNotifications = deps.notifications.attach(this.notificationListener);
-    }
+    this.attachNotifications();
+  }
+
+  /** The device, session id and client; the client part changes with a resume. */
+  get info(): SessionInfo {
+    return this.client;
+  }
+
+  private attachNotifications(): void {
+    const center = this.deps.notifications;
+    if (!center) return;
+    this.notificationListener = {
+      sessionId: this.info.sessionId,
+      device: this.info.device,
+      speaks: () => this.speechPrefs !== undefined,
+      // T80.1: the Android app says an urgent item with its own TextToSpeech when tts-svc cannot.
+      nativeSpeech: this.info.client === "android",
+      deliver: (frame) => this.emit(frame),
+    };
+    this.detachNotifications = center.attach(this.notificationListener);
   }
 
   get busy(): boolean {
@@ -582,28 +678,255 @@ export class Session {
     this.emit(id === undefined ? { type: "error", code, message } : { type: "error", id, code, message });
   }
 
+  // ------------------------------------------------------------ turn handover (T79.3, docs/02 §Turn handover)
+
+  /** Something the user still waits for: a turn, an accepted message that is not one yet, or an unconfirmed answer. */
+  get pending(): boolean {
+    return this.working() || this.undelivered.length > 0;
+  }
+
+  /** No socket is bound, and `resume()` can still bind one. */
+  get detached(): boolean {
+    return this.detachedAt !== undefined && !this.closing;
+  }
+
+  /** When the newest message was accepted (epoch ms); of several detached sessions the newest is resumed. */
+  get workAt(): number {
+    return this.latestWork;
+  }
+
+  /** A turn that still owes its answer, or an accepted message on its way to becoming one; not what the user stopped. */
+  private working(): boolean {
+    if (this.turn && !this.turn.abort.signal.aborted && !this.turn.finished) return true;
+    return [...this.transcribing.values()].some((a) => !a.signal.aborted);
+  }
+
+  /**
+   * The socket is gone. Nothing pending: the session closes. Otherwise it is detached: the turn goes on
+   * without output, for at most DETACHED_TURN_MAX_MS. Settles when the session has ended, also after resumes.
+   */
+  drop(): Promise<void> {
+    if (this.closing || this.detachedAt !== undefined) return this.ended;
+    if (!this.pending) return this.close("socket_closed");
+    this.detachedAt = Date.now();
+    this.epoch++;
+    this.announced.clear();
+    this.send = () => {};
+    this.checkpoint = undefined;
+    this.speechPrefs = undefined;
+    this.detachNotifications?.();
+    // Only a turn cut before its first word may still be spoken after a resume.
+    const turn = this.turn;
+    for (const [id, stream] of [...this.speaking]) {
+      if (!turn || turn.id !== id || turn.text !== "" || turn.spokeConfirm) stream.cancel();
+    }
+    this.graceOver = false;
+    this.limitTimer = setTimeout(() => this.onDetachLimit(), this.deps.handover?.maxMs ?? DETACHED_TURN_MAX_MS);
+    this.graceTimer = setTimeout(() => {
+      this.graceOver = true;
+      this.settleDetached();
+    }, this.deps.handover?.graceMs ?? RECONNECT_GRACE_MS);
+    this.limitTimer.unref?.();
+    this.graceTimer.unref?.();
+    this.deps.logger.info(`[shadow-core] session ${this.info.sessionId} of device '${this.info.device}' goes on without a socket`);
+    this.settleDetached();
+    return this.ended;
+  }
+
+  /**
+   * Binds a new socket of the same device (the caller checked the token) and sends what it needs to
+   * go on: unconfirmed answers, then the running turn with its open cards, or `state idle`. Only for
+   * a `detached` session. Nothing is started, approved or extended here.
+   */
+  resume(client: Pick<SessionInfo, "client" | "clientVersion">, send: (frame: ServerFrame) => void, checkpoint: (seq: number) => void): void {
+    if (!this.detached) throw new Error("resume: the session is not detached");
+    const sameKind = client.client === this.client.client;
+    this.clearDetachTimers();
+    this.detachedAt = undefined;
+    this.client = { ...this.client, client: client.client, clientVersion: client.clientVersion };
+    this.send = send;
+    this.checkpoint = checkpoint;
+    this.attachNotifications();
+    this.deps.logger.info(`[shadow-core] session ${this.info.sessionId} of device '${this.info.device}' resumed on a new socket`);
+
+    for (const u of this.undelivered) {
+      if (u.transcript !== undefined) this.emit({ type: "transcript", id: u.id, text: u.transcript });
+      for (const frame of u.frames) this.emit(frame);
+      u.seq = ++this.checkpointSeq;
+    }
+    if (this.undelivered.length > 0) checkpoint(this.checkpointSeq);
+
+    const turn = this.turn;
+    // Accepted messages that are not a turn yet (audio being transcribed, a waiting barge-in): named like a
+    // running turn, so the client can stop them. Next to a live turn there is only an answer to its card.
+    const waiting = turn && !turn.finished && !turn.abort.signal.aborted ? [] : [...this.transcribing].filter(([, a]) => !a.signal.aborted);
+    if (waiting.length > 0) {
+      this.emit({ type: "state", state: "thinking" });
+      for (const [id] of waiting) {
+        this.announced.add(id);
+        this.emit({ type: "assistant_delta", id, text: "" });
+      }
+      return;
+    }
+    if (!turn || turn.finished) {
+      this.emit({ type: "state", state: "idle" });
+      return;
+    }
+    turn.resumed = true;
+    if (turn.text !== "") turn.muted = true;
+    if (!sameKind) turn.speech?.cancel();
+    if (turn.source === "voice") this.emit({ type: "transcript", id: turn.id, text: turn.utterance.text });
+    this.emit({ type: "state", state: this.broker.size > 0 ? "awaiting_confirm" : "thinking" });
+    // Names the running turn, so the client can stop it (not one that is being stopped already).
+    if (!turn.abort.signal.aborted) this.emit({ type: "assistant_delta", id: turn.id, text: "" });
+    for (const card of this.cards.values()) this.emit(card);
+  }
+
+  /** The message is over: a client that was told of it gets the `state idle` no turn sent. */
+  private endAnnounced(id: string): void {
+    if (this.announced.delete(id) && !this.turn) this.emit({ type: "state", state: "idle" });
+  }
+
+  /** The peer confirmed everything up to `checkpoint(seq)`. */
+  delivered(seq: number): void {
+    this.undelivered = this.undelivered.filter((u) => u.seq > seq);
+  }
+
+  /**
+   * Sends a final frame of a turn (or of an utterance that never became one) and keeps it until a pong
+   * confirms it: a write to a dead socket does not fail. What the user stopped is not kept. `failed`:
+   * the inbox item reports a failure (every `error` does).
+   */
+  private sendFinal(frame: FinalFrame, turn?: ActiveTurn, o: { transcript?: string; failed?: boolean } = {}): void {
+    this.emit(frame);
+    if (turn) turn.finished = true;
+    if (this.closing || turn?.abort.signal.aborted) return;
+    if (!this.checkpoint && this.detachedAt === undefined) return;
+    let u = this.undelivered[this.undelivered.length - 1];
+    if (!u || !turn || u.turn !== turn) {
+      const transcript = o.transcript ?? (turn?.source === "voice" ? turn.utterance.text : undefined);
+      u = { id: frame.id ?? "", turn, transcript, frames: [], answer: "", failed: false, seq: 0 };
+      this.undelivered.push(u);
+      if (this.undelivered.length > MAX_UNDELIVERED) this.undelivered.shift();
+    }
+    u.frames.push(frame);
+    if (frame.type === "assistant_done") u.answer = frame.text;
+    if (frame.type === "error" || o.failed) u.failed = true;
+    u.seq = ++this.checkpointSeq;
+    this.checkpoint?.(u.seq);
+  }
+
+  /** While detached: ends the session once nothing runs and the reconnect grace is over (at once with nothing to hand over). */
+  private settleDetached(): void {
+    if (!this.detached || this.turn || this.transcribing.size > 0) return;
+    if (this.undelivered.length === 0 || this.graceOver) void this.close("socket_closed");
+  }
+
+  /** The time without a socket is over: the turn is stopped, `close()` raises the failure notice. */
+  private onDetachLimit(): void {
+    if (!this.detached) return;
+    // An open pc_wake call raises its own outcome when it is cut off (T78.1): no second item.
+    void this.close("socket_closed", (this.turn?.wakeCalls?.size ?? 0) > 0);
+  }
+
+  private clearDetachTimers(): void {
+    clearTimeout(this.limitTimer);
+    clearTimeout(this.graceTimer);
+  }
+
+  /**
+   * Takes what no socket got and raises it to the inbox, one item per request; called once, by `close()`,
+   * so nothing can go to a session and to the inbox. A turn still running counts as failed only while
+   * detached: with a socket its client sees the close itself.
+   */
+  private raiseUndelivered(wakeTells: boolean): Promise<unknown> {
+    const items = this.undelivered.map((u) => handoverNotice(u.failed ? undefined : u.answer, u.turn?.wrote === true));
+    this.undelivered = [];
+    if (this.detachedAt !== undefined && this.working() && !wakeTells) {
+      items.push(handoverNotice(undefined, this.turn?.wrote === true));
+      // Shutdown: the cut pc_wake call must not add its own item in the process's last seconds.
+      if ((this.turn?.wakeCalls?.size ?? 0) > 0) this.deps.wakeReported?.();
+    }
+    return Promise.all(items.map((item) => this.raiseNotice(item)));
+  }
+
+  /** Never rejects; no text of the item is logged. */
+  private async raiseNotice(item: RaiseInput): Promise<void> {
+    try {
+      const r = await this.deps.notifications?.raise(item);
+      if (!r?.ok) this.deps.logger.warn(`[shadow-core] handover notice not stored: ${r ? r.reason : "no inbox"}`);
+    } catch (err) {
+      this.deps.logger.warn(`[shadow-core] handover notice failed: ${(err as Error)?.name ?? "error"}`);
+    }
+  }
+
+  /** Remembers an accepted message id for the repeated-id guard, once: under the socket it came from. */
+  private accept(id: string): void {
+    this.latestWork = Date.now();
+    this.accepted.delete(id);
+    this.accepted.set(id, this.epoch);
+    if (this.accepted.size > MAX_ACCEPTED_IDS) this.accepted.delete(this.accepted.keys().next().value as string);
+  }
+
+  /** Refuses a message this session already accepted from an earlier socket: a resend never runs a turn twice. */
+  private refuseRepeated(id: string): boolean {
+    const epoch = this.accepted.get(id);
+    if (epoch === undefined || epoch === this.epoch) return false;
+    const running = this.turn?.id === id || this.transcribing.has(id);
+    this.error(running ? "busy" : "bad_request", running ? "a turn is already running" : "this message was already handled", id);
+    return true;
+  }
+
+  /**
+   * A new message while a turn runs: `busy`, unless the turn was resumed and has no card open. Its
+   * client may not know it (so it could not stop it): once per resume the message stops the turn, waits
+   * for its end and then goes on. False: refused, or stopped while it waited.
+   */
+  private async bargeIn(id: string): Promise<boolean> {
+    const turn = this.turn;
+    if (!turn?.resumed || this.broker.size > 0) {
+      this.error("busy", "a turn is already running", id);
+      return false;
+    }
+    turn.resumed = false;
+    this.accept(id);
+    const wait = new AbortController();
+    this.transcribing.get(id)?.abort();
+    this.transcribing.set(id, wait);
+    turn.abort.abort();
+    await this.turnDone?.catch(() => {});
+    if (this.transcribing.get(id) === wait) this.transcribing.delete(id);
+    if (wait.signal.aborted || this.closing) return false;
+    if (this.turn) {
+      this.error("busy", "a turn is already running", id);
+      return false;
+    }
+    return true;
+  }
+
   /**
    * A failed model turn: `model_error`, or `model_login` with a Turkish text
    * when the provider rejected its login (T20; the login watch is told). `why`
    * is the turn's error string (SDK subtypes and codes, no token).
    */
-  private turnFailed(id: string, why: string, kind: TurnResult["errorKind"]): void {
+  private turnFailed(turn: ActiveTurn, why: string, kind: TurnResult["errorKind"]): void {
+    const id = turn.id;
     this.deps.logger.warn(`[shadow-core] turn ${id} failed: ${why}`);
     if (kind === "login") {
       void this.slog.append({ kind: "error", id, code: "model_login", message: why });
-      this.error("model_login", CLAUDE_LOGIN_TURN_MESSAGE, id);
+      this.sendFinal({ type: "error", id, code: "model_login", message: CLAUDE_LOGIN_TURN_MESSAGE }, turn);
       this.deps.modelLogin?.turnFailed();
       return;
     }
     void this.slog.append({ kind: "error", id, code: "model_error", message: why });
-    this.error("model_error", "the model could not complete this turn", id);
+    this.sendFinal({ type: "error", id, code: "model_error", message: "the model could not complete this turn" }, turn);
   }
 
   /** Handles one validated client frame (hello is handled by the server). */
   async handle(frame: ClientFrame): Promise<void> {
     // Frames still in flight when the socket closed must not start work: a turn
     // begun now would never be aborted and could write after session_end.
-    if (this.closing) return;
+    if (this.closing || this.detachedAt !== undefined) return;
     switch (frame.type) {
       case "hello":
         this.error("bad_request", "already authenticated");
@@ -612,8 +935,11 @@ export class Session {
         this.emit({ type: "pong" });
         return;
       case "user_text":
-        if (this.turn) {
-          this.error("busy", "a turn is already running", frame.id);
+        if (this.refuseRepeated(frame.id)) return;
+        if (!this.turn) this.accept(frame.id);
+        else if (!(await this.bargeIn(frame.id))) {
+          this.endAnnounced(frame.id);
+          this.settleDetached();
           return;
         }
         // Checked synchronously: an ordinary turn must start in this same tick (a `cancel` right behind it must find it).
@@ -983,8 +1309,19 @@ export class Session {
   }
 
   private async handleAudio(id: string, mime: string, data: string): Promise<void> {
-    // Mid-turn audio is only meaningful as a confirm answer.
-    if (this.turn && this.broker.size === 0) {
+    if (this.refuseRepeated(id)) return;
+    try {
+      await this.runAudio(id, mime, data);
+    } finally {
+      this.endAnnounced(id);
+      this.settleDetached();
+    }
+  }
+
+  private async runAudio(id: string, mime: string, data: string): Promise<void> {
+    // Mid-turn audio is only meaningful as a confirm answer, or as a barge-in into a resumed turn.
+    const midTurn = this.turn !== null && this.broker.size === 0;
+    if (midTurn && !this.turn?.resumed) {
       this.error("busy", "a turn is already running", id);
       return;
     }
@@ -997,6 +1334,9 @@ export class Session {
       this.error("bad_request", "audio is empty or larger than 25 MB", id);
       return;
     }
+    if (!midTurn) this.accept(id);
+    else if (!(await this.bargeIn(id))) return;
+    const epoch = this.epoch;
     // A voice answer belongs to the confirmation that was open when the user
     // spoke, never to one opened while whisper was still working.
     const target = this.broker.oldest()?.requestId;
@@ -1014,7 +1354,7 @@ export class Session {
       if (this.lastCompleted === pinned) this.lastCompleted = undefined;
       if (abort.signal.aborted || this.closed) return; // cancelled by the client
       const code = err instanceof SpeechServiceError ? err.code : "stt_unavailable";
-      this.error(code, err instanceof Error ? err.message : "transcription failed", id);
+      this.utteranceFailed(id, code, err instanceof Error ? err.message : "transcription failed", target !== undefined);
       return;
     } finally {
       if (this.transcribing.get(id) === abort) this.transcribing.delete(id);
@@ -1026,7 +1366,7 @@ export class Session {
     this.emit({ type: "transcript", id, text });
     if (text === "") {
       if (this.lastCompleted === pinned) this.lastCompleted = undefined; // T28.3: as above (nothing recognized)
-      this.error("bad_request", "no speech recognized", id);
+      this.utteranceFailed(id, "bad_request", "no speech recognized", target !== undefined, text);
       return;
     }
 
@@ -1036,8 +1376,10 @@ export class Session {
         void this.slog.append({ kind: "user", id, text, source: "voice" });
         // A spoken yes/no is a user utterance too: it moves the write gate's window (fail-safe: fewer old names count).
         this.pushUtterance({ text });
+        // T79.3: a "yes" spoken to a socket that was lost meanwhile approves nothing; the card is asked again.
+        const lost = answer.approved && this.epoch !== epoch;
         // If the target was meanwhile resolved (button/timeout), the answer is dropped.
-        if (this.broker.isPending(target)) {
+        if (!lost && this.broker.isPending(target)) {
           // "evet hep bu" / "evet hatırla": like the card's "Evet, hep bu" (only where it was offered).
           if (answer.approved && answer.remember) this.acceptRemember(target);
           this.broker.resolve(target, answer.approved, "voice");
@@ -1046,7 +1388,7 @@ export class Session {
       }
     }
     if (this.turn) {
-      this.error("busy", "a turn is already running", id);
+      this.utteranceFailed(id, "busy", "a turn is already running", target !== undefined, text);
       return;
     }
     if (this.isMisunderstood(text)) {
@@ -1054,6 +1396,12 @@ export class Session {
       return;
     }
     await this.startTurn(id, text, "voice");
+  }
+
+  /** An utterance that ends without a turn. One spoken to a card (`toCard`) is no request of its own: nothing to hand over. */
+  private utteranceFailed(id: string, code: ErrorCode, message: string, toCard: boolean, transcript?: string): void {
+    if (toCard) this.error(code, message, id);
+    else this.sendFinal({ type: "error", id, code, message }, undefined, { transcript });
   }
 
   /** T28.3: `text` is a correction phrase this Core intercepts (`deps.misunderstood` set); else it is an ordinary turn. */
@@ -1108,7 +1456,7 @@ export class Session {
     if (stateFrames) this.emit({ type: "state", state: "thinking" });
     this.emit({ type: "assistant_delta", id, text });
     speech?.push(text);
-    this.emit({ type: "assistant_done", id, text });
+    this.sendFinal({ type: "assistant_done", id, text });
     void this.slog.append({ kind: "assistant", id, text });
     if (speech) void speech.end();
     if (stateFrames && this.turn === null) this.emit({ type: "state", state: "idle" });
@@ -1119,6 +1467,7 @@ export class Session {
     if (this.closing) return Promise.resolve();
     // The device with the latest turn speaks the next urgent notification.
     this.deps.notifications?.turnStarted(this.info.device, this.info.sessionId);
+    this.announced.delete(id); // the turn sends its own states
     const done = this.runTurn(id, text, source);
     this.turnDone = done;
     return done;
@@ -1199,7 +1548,7 @@ export class Session {
     } catch (err) {
       turn.completed = undefined;
       this.deps.logger.warn(`[shadow-core] turn ${id} crashed: ${(err as Error).message}`);
-      this.error("model_error", "the model could not complete this turn", id);
+      this.sendFinal({ type: "error", id, code: "model_error", message: "the model could not complete this turn" }, turn);
     } finally {
       this.broker.cancelAll(id);
       if (this.turn === turn) this.turn = null;
@@ -1218,6 +1567,7 @@ export class Session {
       this.emit({ type: "state", state: "idle" });
       endActivity?.();
       this.deps.maintenance?.turnEnded(this.info.device);
+      this.settleDetached();
     }
   }
 
@@ -1278,9 +1628,11 @@ export class Session {
    * and the home is not in quiet hours. The card itself is unchanged.
    */
   private speakConfirm(turn: ActiveTurn, identity: ToolIdentity, input: Record<string, unknown>, offer?: RememberOffer, own?: string): void {
-    if (!turn.speech || turn.abort.signal.aborted) return;
+    // Without a socket nobody hears it; the resumed client gets the card itself.
+    if (!turn.speech || turn.abort.signal.aborted || this.detachedAt !== undefined) return;
     if (safe(() => this.deps.notifications?.quietNow() ?? false, false)) return;
     // A tool's own text (docs/11 D4/D8) is already a spoken question.
+    turn.spokeConfirm = true;
     turn.speech.say(own ?? spokenConfirmSummary(identity, input, offer ? { spoken: offer.spoken, target: offer.target.name } : undefined));
   }
 
@@ -1297,7 +1649,11 @@ export class Session {
     turn.text += chunk;
     if (turn.abort.signal.aborted) return;
     turn.firstDeltaAt ??= Date.now();
-    this.emit({ type: "assistant_delta", id: turn.id, text: chunk });
+    if (this.detachedAt !== undefined) {
+      turn.speech?.cancel(); // its beginning can no longer be heard
+      return;
+    }
+    if (!turn.muted) this.emit({ type: "assistant_delta", id: turn.id, text: chunk });
     turn.speech?.push(chunk);
   }
 
@@ -1427,14 +1783,14 @@ export class Session {
     }
     void this.slog.append({ kind: "route", id, tier: 0, rule: plan.rule });
     if (outcome.kind === "cancelled") {
-      this.emit({ type: "assistant_done", id, text: "" });
+      this.sendFinal({ type: "assistant_done", id, text: "" }, turn, { failed: true });
       void this.slog.append({ kind: "assistant", id, text: "", cancelled: true });
       this.recordUsage(usage("cancelled"));
       return true;
     }
     turn.text = "";
     this.live(turn, outcome.text);
-    this.emit({ type: "assistant_done", id, text: outcome.text });
+    this.sendFinal({ type: "assistant_done", id, text: outcome.text }, turn);
     void this.slog.append({ kind: "assistant", id, text: outcome.text });
     // A tier-0 answer is a completed turn, also a short error text ("bulamadım"): it may be what was misunderstood.
     turn.completed = completedRoute(0, decision);
@@ -1495,6 +1851,7 @@ export class Session {
       { turnId: gate.turnId, ...(gate.origin ? { origin: gate.origin } : {}), ...(gate.turnCommand ? { turnCommand: gate.turnCommand } : {}) },
     );
     const result = await invoke(watched);
+    turn.wakeCalls?.clear(); // tier 0 runs one call at a time
     // The gate emitted `started` for an allowed call; this closes it (a refused one was never started).
     if (decision?.behavior === "allow") this.toolFinished(turn.id, qualifiedToolName(service, tool), result.isError);
     return { result, ...(decision ? { gate: decision } : {}), aborted: turn.abort.signal.aborted };
@@ -1725,7 +2082,7 @@ export class Session {
     // One model turn per device across its sockets, also on the legacy fallback
     // (the session's own busy check does not cover a turn that runs beside it).
     if (!registry.beginTurn(device)) {
-      this.error("busy", "a turn is already running on this device", id);
+      this.sendFinal({ type: "error", id, code: "busy", message: "a turn is already running on this device" }, turn);
       return;
     }
     try {
@@ -1781,7 +2138,7 @@ export class Session {
   }
 
   private finishCancelledBeforeModel(turn: ActiveTurn, tier: ModelTier, model: string): void {
-    this.emit({ type: "assistant_done", id: turn.id, text: "" });
+    this.sendFinal({ type: "assistant_done", id: turn.id, text: "" }, turn, { failed: true });
     void this.slog.append({ kind: "assistant", id: turn.id, text: "", cancelled: true });
     this.recordModelUsage(turn, tier, model, { text: "", inputTokens: 0, outputTokens: 0, durationMs: Date.now() - turn.startedAt }, "cancelled");
   }
@@ -1839,14 +2196,14 @@ export class Session {
     const cancelled = turn.abort.signal.aborted;
     const finalText = turn.text;
     if (result.error && !cancelled) {
-      this.turnFailed(id, result.error, result.errorKind);
-      if (finalText) this.emit({ type: "assistant_done", id, text: finalText });
+      this.turnFailed(turn, result.error, result.errorKind);
+      if (finalText) this.sendFinal({ type: "assistant_done", id, text: finalText }, turn);
     } else {
       if (!cancelled) {
         this.deps.modelLogin?.turnSucceeded();
         turn.completed = completedRoute(callTier, decision);
       }
-      this.emit({ type: "assistant_done", id, text: finalText });
+      this.sendFinal({ type: "assistant_done", id, text: finalText }, turn);
     }
     const doneAt = Date.now();
     if (finalText || cancelled) {
@@ -1891,6 +2248,7 @@ export class Session {
         },
         onToolResult: (toolUseId, name, isError, errorText) => {
           this.toolFinished(id, name, isError);
+          turn.wakeCalls?.delete(toolUseId);
           this.observeResult(turn, toolUseId, isError);
           this.noteModelResult(turn, toolUseId, name, isError, errorText);
           this.rememberResult(turn, toolUseId, isError);
@@ -1951,7 +2309,7 @@ export class Session {
     const first = this.attempt(turn, session, { text: envelope, model, tier, escalatable });
     if (first === "closed") return false;
     if (first === "busy") {
-      this.error("busy", "a turn is already running on this device", id);
+      this.sendFinal({ type: "error", id, code: "busy", message: "a turn is already running on this device" }, turn);
       return true;
     }
     // Remove exactly the notes taken (a refused batch may have been merged in meanwhile).
@@ -1998,22 +2356,23 @@ export class Session {
     if (out.status === "usage_limit" && !cancelled) {
       // The limit message is an error frame, never an answer (07 §Usage limit).
       void this.slog.append({ kind: "error", id, code: "usage_limit", message: "usage limit reached" });
-      this.emit({
+      this.sendFinal({
         type: "error",
         id,
         code: "usage_limit",
         message: "usage limit reached",
         ...(out.retryAt !== undefined ? { retryAt: out.retryAt } : {}),
-      });
+      }, turn);
     } else if (out.status !== "ok" && !cancelled) {
-      this.turnFailed(id, out.error ?? out.status, out.status === "error" ? out.errorKind : undefined);
-      if (finalText) this.emit({ type: "assistant_done", id, text: finalText });
+      this.turnFailed(turn, out.error ?? out.status, out.status === "error" ? out.errorKind : undefined);
+      if (finalText) this.sendFinal({ type: "assistant_done", id, text: finalText }, turn);
     } else {
       if (out.status === "ok" && !cancelled) {
         this.deps.modelLogin?.turnSucceeded();
         turn.completed = completedRoute(callTier, decision);
       }
-      this.emit({ type: "assistant_done", id, text: finalText });
+      // Cancelled here without the user's "Durdur" (the device session closed under it): a failure for the user.
+      this.sendFinal({ type: "assistant_done", id, text: finalText }, turn, { failed: cancelled });
     }
     const doneAt = Date.now();
     if (out.status !== "usage_limit" && (finalText || cancelled)) {
@@ -2086,6 +2445,7 @@ export class Session {
           },
           onToolResult: (toolUseId, name, isError, errorText) => {
             this.toolFinished(turn.id, name, isError);
+            turn.wakeCalls?.delete(toolUseId);
             this.observeResult(turn, toolUseId, isError);
             this.noteModelResult(turn, toolUseId, name, isError, errorText);
             this.rememberResult(turn, toolUseId, isError);
@@ -2227,6 +2587,10 @@ export class Session {
       if (r.allowed && turn.repeats.isBlocked(toolName, input)) r = this.denyRepeated(turn, toolName, input);
       this.observeCall(turn, toolName, input, opts.toolUseID, r.allowed, r.level, "gate" in r ? r.gate : undefined);
       if (r.allowed) turn.allowedUseIds.add(opts.toolUseID);
+      if (r.allowed && r.level !== "read") {
+        const { service, tool } = this.deps.policy.levelFor(toolName).identity;
+        if (service === WAKE_SERVICE && tool === WAKE_TOOL) (turn.wakeCalls ??= new Set()).add(opts.toolUseID);
+      }
       if (r.allowed) turn.repeats.noteAllowed(opts.toolUseID, toolName, input);
       if (r.allowed && r.remember) (turn.remembers ??= new Map()).set(opts.toolUseID, r.remember);
       if (r.allowed && r.confirmed && opts.switchRetry !== true) (turn.cardApproved ??= new Map()).set(opts.toolUseID, { toolName, input });
@@ -2353,6 +2717,7 @@ export class Session {
         ...(gate ? { gate } : {}),
       });
       if (level !== "read") {
+        turn.wrote = true;
         this.deps.logger.info(
           `[shadow-core] ${level} tool ${identity.full} allowed for device ${this.info.device}${by ? ` (by ${by})` : ""}`,
         );
@@ -2381,7 +2746,7 @@ export class Session {
     const onAbort = () => this.broker.resolve(request.requestId, false, "cancel");
     signal.addEventListener("abort", onAbort, { once: true });
     this.emit({ type: "state", state: "awaiting_confirm" });
-    this.emit({
+    const card: ConfirmFrame = {
       type: "confirm_request",
       requestId: request.requestId,
       id,
@@ -2389,7 +2754,9 @@ export class Session {
       summary: request.summary,
       expiresAt: request.expiresAt,
       ...(offer ? { remember: { spoken: offer.spoken, target: offer.target.name } } : {}),
-    });
+    };
+    this.cards.set(request.requestId, card);
+    this.emit(card);
     this.speakConfirm(turn, identity, input, offer, summary !== undefined && summary.trim() !== "" ? request.summary : undefined);
     const res = await result;
     this.offers.delete(request.requestId);
@@ -2588,19 +2955,26 @@ export class Session {
 
   private onConfirmResolved(req: ConfirmRequest, res: ConfirmResolution): void {
     const by = res.by === "cancel" ? "button" : res.by; // see ConfirmResolution
+    this.cards.delete(req.requestId);
     this.emit({ type: "confirm_resolved", requestId: req.requestId, approved: res.approved, by });
     // Back to thinking unless another confirmation is still waiting.
     if (this.turn && this.broker.size === 0) this.emit({ type: "state", state: "thinking" });
   }
 
-  /** Socket closed: stop the running turn, deny pending confirms, stop speech calls. */
-  /** Idempotent: every caller gets the same promise, settled once all records are written. */
-  close(reason: string): Promise<void> {
-    this.closing ??= this.doClose(reason);
+  /**
+   * The full stop: stops the running turn, denies pending confirms, stops speech calls, and raises to
+   * the inbox what no socket got (T79.3). A lost socket goes through `drop()` instead.
+   * Idempotent: every caller gets the same promise, settled once all records are written.
+   * `wakeTells`: the turn's open `pc_wake` call reports its own outcome, so no failure notice.
+   */
+  close(reason: string, wakeTells = false): Promise<void> {
+    this.closing ??= this.doClose(reason, wakeTells).finally(this.markEnded);
     return this.closing;
   }
 
-  private async doClose(reason: string): Promise<void> {
+  private async doClose(reason: string, wakeTells: boolean): Promise<void> {
+    this.clearDetachTimers();
+    const raised = this.raiseUndelivered(wakeTells);
     this.detachNotifications?.();
     this.broker.cancelAll();
     this.closed = true;
@@ -2621,9 +2995,22 @@ export class Session {
       ]);
       clearTimeout(timer);
     }
+    await raised;
     await this.slog.append({ kind: "session_end", reason });
     await this.slog.flush();
   }
+}
+
+/** The inbox item of a request whose socket was lost: its answer, or (`answer` undefined) that it failed. */
+function handoverNotice(answer: string | undefined, wrote: boolean): RaiseInput {
+  const base = { source: HANDOVER_NOTICE.source, urgency: "normal" } as const;
+  if (answer === undefined) {
+    return { ...base, title: HANDOVER_NOTICE.failedTitle, body: HANDOVER_NOTICE.failedBody + (wrote ? HANDOVER_NOTICE.wrote : "") };
+  }
+  const text = answer.trim();
+  // Never half of a surrogate pair at the cut.
+  const body = text.length > HANDOVER_BODY_CHARS ? text.slice(0, HANDOVER_BODY_CHARS).replace(/[\uD800-\uDBFF]$/u, "") + HANDOVER_NOTICE.cut : text;
+  return { ...base, title: HANDOVER_NOTICE.answerTitle, body: body || HANDOVER_NOTICE.noText };
 }
 
 /** Folded comparison form of a name or area (as tier 0 and the write gate compare them). */

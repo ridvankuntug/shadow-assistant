@@ -627,7 +627,7 @@ the repeated mistake.
 | Question classifier misses a question | Provenance check still raises an unknown target to confirm; a known target in a missed question ("salon lambası açık mı" phrased oddly) can still act: accepted gap, covered by tests for common forms |
 | Classifier locks a real command | The write asks with a card; the user approves once. Polite forms are excluded and tested |
 | Live-context read in rule 4 fails | Target unknown → confirm |
-| Confirm card times out / is cancelled / socket closes | Not approved (existing rule); nothing stored |
+| Confirm card times out / is cancelled | Not approved (existing rule); nothing stored. A closed socket leaves the card open until its timeout (docs/02 *Turn handover*) |
 | `remember: true` for a request without an offer | Ignored (logged); approval still counts |
 | Write after "Evet, hep bu" fails (`isError`) | Nothing stored |
 | `names.json` corrupt | Quarantined (existing helper), starts empty, logged; tier 0 and the gate work without confirmed names |

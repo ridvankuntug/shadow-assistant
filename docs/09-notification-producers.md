@@ -51,6 +51,10 @@ service the Core depends on going down, and Home Assistant's own alerts.
 
 ### Common rules
 
+These are for producers of recurring conditions. The session's `turn` items
+(T79.3) are not one: keyless, raised once each, for the answer or failure of a
+turn that lost its connection ([`02-core-protocol.md`](02-core-protocol.md#turn-handover)).
+
 - One producer module per source (`source`: `backup`, `service`, `ha`), each a
   small class taking `NotificationCenter` (or a `raise`/`resolve` port), a clock
   and its input; started in `index.ts`, closed in the shutdown chain.

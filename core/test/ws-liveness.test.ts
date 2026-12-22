@@ -134,6 +134,9 @@ async function start(t: TestContext, tls = false) {
       ({
         info,
         handle: async () => {},
+        drop: async () => {
+          closes.push("drop");
+        },
         close: async (why: string) => {
           closes.push(why);
         },
@@ -178,7 +181,7 @@ for (const tls of [false, true]) {
     assert.equal(await c.closed, 1006);
     assert.equal(c.pings, MAX_UNANSWERED_PINGS);
     await until(() => h.closes.length > 0);
-    assert.deepEqual(h.closes, ["socket_closed"]);
+    assert.deepEqual(h.closes, ["drop"]);
     assert.match(
       h.infos.find((m) => m.includes("disconnected")) ?? "",
       /^\[shadow-core\] device 'browser' disconnected \(code 1006, closed by server \(no answer to pings\), after \d+ s\)$/,

@@ -25,6 +25,12 @@
  * in the broadcast set; any other role is `bad_request` + 4400. A device of
  * CORE_DEV_ROLE_DEVICES without `role` is refused (4401), and its bearer token
  * does not work on `POST /device/state` (401).
+ *
+ * Turn handover (T79.3, docs/02 §Turn handover): a session whose socket is lost
+ * while work is pending is detached, not closed. The next accepted `hello` of
+ * the same device (the name bound to the token, nothing the client declares) is
+ * bound to it. An older socket that still looks open is probed first; a live
+ * one (a second tab) keeps its session.
  */
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -46,6 +52,7 @@ import {
   MAX_FRAME_BYTES,
   PROTOCOL_VERSION,
   parseClientFrame,
+  type ClientFrame,
   type ProtocolFeature,
   type ServerFrame,
   type ServiceHealth,
@@ -55,7 +62,7 @@ import type { PcSnapshot } from "./pc-state.js";
 import type { Logger, Session, SessionInfo } from "./session.js";
 import { createStaticHandler } from "./static-files.js";
 import { readCoreVersion, versionBaseDiffers } from "./version.js";
-import { watchLiveness } from "./ws-liveness.js";
+import { probe, watchLiveness } from "./ws-liveness.js";
 
 export const HELLO_TIMEOUT_MS = 5_000;
 
@@ -79,11 +86,14 @@ export function describeSocketClose(code: number, reason: string, byServer: bool
 
 export interface CoreServerOptions {
   tokens: DeviceTokens;
-  createSession: (info: SessionInfo, send: (frame: ServerFrame) => void) => Session;
+  /** `checkpoint(seq)` pings the socket; its pong comes back as `Session.delivered(seq)` (T79.3). */
+  createSession: (info: SessionInfo, send: (frame: ServerFrame) => void, checkpoint: (seq: number) => void) => Session;
   logger: Logger;
   helloTimeoutMs?: number;
   /** Interval of the liveness checks on client sockets; default LIVENESS_INTERVAL_MS (ws-liveness.ts). */
   livenessIntervalMs?: number;
+  /** How long a `hello` waits for an older socket of the device (T79.3); default TAKEOVER_PROBE_MS (ws-liveness.ts). */
+  takeoverProbeMs?: number;
   /** Optional capabilities advertised in `welcome.features`; absent = the field is left out. */
   features?: readonly ProtocolFeature[];
   /**
@@ -140,6 +150,22 @@ export interface CoreServerOptions {
    */
   devLink?: DevLinkStatusSource;
 }
+
+type ClientHello = Extract<ClientFrame, { type: "hello" }>;
+
+/** One client socket with a session bound to it (T79.3). */
+interface BoundSocket {
+  readonly session: Session;
+  /** Whether the peer answers now; false also when the socket closes meanwhile. */
+  probe(): Promise<boolean>;
+  /** Drops a silent socket at once; its session is detached (or closed) before this returns. */
+  terminate(): void;
+}
+
+/** Probe rounds per `hello`: the second one is for a socket that resumed the session during the first. */
+const MAX_PROBE_ROUNDS = 2;
+/** Frames kept while a `hello` waits for the probe; a client sends a handful (lists, prefs). */
+const MAX_EARLY_FRAMES = 200;
 
 export interface DevLinkStatusSource {
   readonly connected: boolean;
@@ -198,6 +224,11 @@ export interface CoreServer {
   /** Binds the TLS listener (UI files, `/ws` with the Origin rule, `/health`). */
   listenTls(opts: TlsListenOptions): Promise<{ port: number; origin: string; origins: string[] }>;
   close(): Promise<void>;
+  /**
+   * Shutdown's last chance (T79.3): ends every session now, so answers no socket got are raised to the
+   * inbox before this returns, also when the time ran out before `close()`. After `close()` a no-op.
+   */
+  handOver(): void;
 }
 
 /**
@@ -450,6 +481,10 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
   const agentWss = opts.agent ? new WebSocketServer({ noServer: true, maxPayload: MAX_AGENT_FRAME_BYTES }) : undefined;
   /** Open sessions (also write-link sessions); close() waits for their records to be flushed. */
   const sessions = new Set<{ close(reason: string): Promise<void> }>();
+  /** Client sockets with a session (T79.3). A session is bound to at most one. */
+  const bound = new Set<BoundSocket>();
+  /** Sessions without a socket that a `hello` of their device may resume (T79.3); they are in `sessions` too. */
+  const detached = new Set<Session>();
   /** The kind of listener each `/ws` upgrade came in on (T21.3: role dev only on a plain one). */
   const listenerOf = new WeakMap<IncomingMessage, ListenerKind>();
   /** Set by close(): no new upgrades or sessions are accepted from then on. */
@@ -559,6 +594,15 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
     };
 
     let session: Session | null = null;
+    /** This connection in `bound`, while `session` is set. */
+    let self: BoundSocket | null = null;
+    /** Frames that came while `hello` waits for the probe of an older socket, in order; undefined = no wait. */
+    let early: Array<{ data: RawData; isBinary: boolean }> | undefined;
+    let earlyBytes = 0;
+    /** Set once the session was given up: nothing more of this socket is handled. */
+    let done = false;
+    /** The device for the close log (the session may be gone by then). */
+    let deviceName: string | undefined;
     /** Set instead of `session` for a `role:"dev"` connection (T21.3). */
     let devLink: DevLinkSession | null = null;
     const helloTimer = setTimeout(
@@ -566,7 +610,148 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
       opts.helloTimeoutMs ?? HELLO_TIMEOUT_MS,
     );
 
-    ws.on("message", (data: RawData, isBinary: boolean) => {
+    /** Asks the peer to confirm what was sent so far: a ping whose payload comes back in the pong. */
+    const checkpoint = (seq: number) => {
+      if (ws.readyState === ws.OPEN) ws.ping(String(seq));
+    };
+    ws.on("pong", (data: Buffer) => {
+      const payload = data.toString("latin1");
+      // The liveness and probe pings have no payload.
+      if (session && /^\d{1,15}$/.test(payload)) session.delivered(Number(payload));
+    });
+
+    /** Gives the session up, once: from then on this connection cannot reach it, whoever holds it next. */
+    const release = () => {
+      done = true;
+      stopLiveness();
+      authed.delete(send);
+      if (self) bound.delete(self);
+      self = null;
+      const s = session;
+      session = null;
+      if (!s) return;
+      void s.drop().finally(() => {
+        sessions.delete(s);
+        detached.delete(s);
+      });
+      if (s.detached) detached.add(s);
+    };
+
+    /**
+     * An accepted `hello`: older sockets of the device with pending work are probed (none: no wait),
+     * silent ones dropped, then the newest detached session is resumed or a new one created.
+     */
+    const bind = async (hello: ClientHello, device: string): Promise<void> => {
+      const probed = new Set<BoundSocket>();
+      for (let round = 0; round < MAX_PROBE_ROUNDS; round++) {
+        const older = [...bound].filter((b) => !probed.has(b) && b.session.info.device === device && b.session.pending);
+        if (older.length === 0) break;
+        early ??= [];
+        await Promise.all(
+          older.map(async (b) => {
+            probed.add(b);
+            if (!(await b.probe())) b.terminate();
+          }),
+        );
+      }
+      if (ws.readyState !== ws.OPEN) return; // lost while it waited: nothing was bound to it
+      if (shuttingDown) {
+        reject(1001, { type: "error", code: "internal", message: "server shutting down" });
+        return;
+      }
+      open(hello, device);
+      const waiting = early ?? [];
+      early = undefined;
+      for (const f of waiting) onMessage(f.data, f.isBinary);
+    };
+
+    /** Binds a session to this socket and greets the client. Synchronous: no other `hello` can take the same session. */
+    const open = (hello: ClientHello, device: string): void => {
+      const client = { client: hello.client, clientVersion: hello.clientVersion };
+      const kept = [...detached].filter((s) => s.detached && s.info.device === device).sort((a, b) => b.workAt - a.workAt)[0];
+      const bindTo = kept ?? opts.createSession({ sessionId: randomUUID(), device, ...client }, send, checkpoint);
+      session = bindTo;
+      deviceName = device;
+      self = {
+        session: bindTo,
+        probe: () =>
+          probe(
+            {
+              bytesRead: () => req.socket.bytesRead,
+              ping: () => ws.ping(),
+              isOpen: () => ws.readyState === ws.OPEN && !done,
+            },
+            opts.takeoverProbeMs,
+          ),
+        terminate: () => {
+          if (done) return;
+          closedByServer = true;
+          serverCause = "no answer to a ping, the device connected again";
+          ws.terminate();
+          release();
+        },
+      };
+      bound.add(self);
+      const sessionId = bindTo.info.sessionId;
+      opts.logger.info(`[shadow-core] device '${device}' connected (session ${sessionId})`);
+      send({
+        type: "welcome",
+        protocol: PROTOCOL_VERSION,
+        sessionId,
+        device,
+        ...(opts.features && opts.features.length > 0 ? { features: [...opts.features] } : {}),
+        version,
+        // M3 (docs/13 §6.1): another X.Y is accepted, only flagged; patch numbers are never compared.
+        ...(versionBaseDiffers(version, hello.clientVersion) ? { warnings: ["version_base" as const] } : {}),
+      });
+      if (kept) {
+        detached.delete(kept);
+        kept.resume(client, send, checkpoint); // sends the state itself
+      } else {
+        sessions.add(bindTo);
+        send({ type: "state", state: "idle" });
+      }
+      const items = opts.serviceHealth?.snapshot();
+      if (items) send({ type: "services", items });
+      if (opts.pcState) {
+        const pc = opts.pcState.snapshot();
+        send({ type: "pc", state: pc.state, since: pc.since });
+      }
+      if (opts.devLink) send({ type: "dev_link", connected: opts.devLink.connected });
+      authed.add(send);
+      stopLiveness = watchLiveness(
+        {
+          bytesRead: () => req.socket.bytesRead,
+          // Not while closing: `ws` ends a socket whose close handshake stays unanswered itself.
+          ping: () => {
+            if (ws.readyState === ws.OPEN) ws.ping();
+          },
+          onDead: () => {
+            if (ws.readyState !== ws.OPEN) return;
+            closedByServer = true;
+            serverCause = "no answer to pings";
+            // No close handshake with a silent peer; the close event below releases the session as usual.
+            ws.terminate();
+          },
+        },
+        opts.livenessIntervalMs,
+      );
+    };
+
+    const onMessage = (data: RawData, isBinary: boolean): void => {
+      if (done) return;
+      if (early) {
+        early.push({ data, isBinary });
+        earlyBytes += rawByteLength(data);
+        // Together no more than one frame may hold; the wait is only seconds long.
+        if (earlyBytes > MAX_FRAME_BYTES || early.length > MAX_EARLY_FRAMES) {
+          early.length = 0;
+          done = true;
+          closedByServer = true;
+          ws.close(1009, "too much before welcome");
+        }
+        return;
+      }
       if (devLink) {
         // The write link (T21.3): small text frames only. Nothing more is taken once it is closing
         // (frames already in the socket's buffer after a 1009 are dropped, never applied).
@@ -651,49 +836,11 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
           reject(CLOSE_UNAUTHORIZED, { type: "error", code: "unauthorized", message: "this device connects only with role dev" });
           return;
         }
-        const sessionId = randomUUID();
-        session = opts.createSession(
-          { sessionId, device, client: hello.client, clientVersion: hello.clientVersion },
-          send,
-        );
-        sessions.add(session);
-        opts.logger.info(`[shadow-core] device '${device}' connected (session ${sessionId})`);
-        send({
-          type: "welcome",
-          protocol: PROTOCOL_VERSION,
-          sessionId,
-          device,
-          ...(opts.features && opts.features.length > 0 ? { features: [...opts.features] } : {}),
-          version,
-          // M3 (docs/13 §6.1): another X.Y is accepted, only flagged; patch numbers are never compared.
-          ...(versionBaseDiffers(version, hello.clientVersion) ? { warnings: ["version_base" as const] } : {}),
+        // Without an older socket to probe this runs to its end synchronously.
+        bind(hello, device).catch((err: Error) => {
+          opts.logger.warn(`[shadow-core] hello failed: ${err.message}`);
+          reject(1011, { type: "error", code: "internal", message: "internal error" });
         });
-        send({ type: "state", state: "idle" });
-        const items = opts.serviceHealth?.snapshot();
-        if (items) send({ type: "services", items });
-        if (opts.pcState) {
-          const pc = opts.pcState.snapshot();
-          send({ type: "pc", state: pc.state, since: pc.since });
-        }
-        if (opts.devLink) send({ type: "dev_link", connected: opts.devLink.connected });
-        authed.add(send);
-        stopLiveness = watchLiveness(
-          {
-            bytesRead: () => req.socket.bytesRead,
-            // Not while closing: `ws` ends a socket whose close handshake stays unanswered itself.
-            ping: () => {
-              if (ws.readyState === ws.OPEN) ws.ping();
-            },
-            onDead: () => {
-              if (ws.readyState !== ws.OPEN) return;
-              closedByServer = true;
-              serverCause = "no answer to pings";
-              // No close handshake with a silent peer; the close event below ends the session as usual.
-              ws.terminate();
-            },
-          },
-          opts.livenessIntervalMs,
-        );
         return;
       }
 
@@ -711,12 +858,11 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
         opts.logger.warn(`[shadow-core] frame handling failed: ${err.message}`);
         send({ type: "error", code: "internal", message: "internal error" });
       });
-    });
+    };
+    ws.on("message", onMessage);
 
     ws.on("close", (code: number, reason: Buffer) => {
       clearTimeout(helloTimer);
-      stopLiveness();
-      authed.delete(send);
       // close() sends 1001 to every client; shuttingDown is set before that.
       const how = describeSocketClose(code, reason.toString("utf8"), closedByServer || shuttingDown, now() - openedAt, serverCause);
       if (devLink) {
@@ -724,11 +870,8 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
         opts.logger.info(`[shadow-core] device '${l.info.device}' (write link) disconnected (${how})`);
         void l.close().finally(() => sessions.delete(l));
       }
-      if (session) {
-        const s = session;
-        opts.logger.info(`[shadow-core] device '${s.info.device}' disconnected (${how})`);
-        void s.close("socket_closed").finally(() => sessions.delete(s));
-      }
+      if (deviceName !== undefined) opts.logger.info(`[shadow-core] device '${deviceName}' disconnected (${how})`);
+      release();
     });
     ws.on("error", (err) => {
       // A bad incoming frame (ws codes WS_ERR_*, e.g. over maxPayload): ws itself closes with
@@ -769,6 +912,10 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
       const origins = tlsOrigins(t.host, port, t.hostname);
       bound.origins = origins;
       return { port, origin: origins[0] as string, origins: [...origins] };
+    },
+    handOver() {
+      shuttingDown = true;
+      for (const s of sessions) void s.close("server_shutdown").catch(() => {});
     },
     async close() {
       shuttingDown = true;

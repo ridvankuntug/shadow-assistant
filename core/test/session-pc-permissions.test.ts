@@ -305,7 +305,7 @@ test("server: deleting an unseen row sends pc_permissions_count to every socket;
     logger: quiet,
     pcPermissionsCount: store,
     features: ["pc_permissions", "pc_permissions_delete"],
-    createSession: (info) => ({ info, handle: async () => {}, close: async () => {} }) as unknown as Session,
+    createSession: (info) => ({ info, handle: async () => {}, drop: async () => {}, close: async () => {} }) as unknown as Session,
   });
   const { port } = await server.listen(0, "127.0.0.1");
   try {
@@ -375,7 +375,7 @@ test("server: pc_permissions_count reaches every authenticated socket when the u
     pcPermissionsCount: store,
     features: ["dev", "pc_permissions"],
     inbox: () => ({ dev: 0, pc: store.unseen }),
-    createSession: (info) => ({ info, handle: async () => {}, close: async () => {} }) as unknown as Session,
+    createSession: (info) => ({ info, handle: async () => {}, drop: async () => {}, close: async () => {} }) as unknown as Session,
   });
   const { port } = await server.listen(0, "127.0.0.1");
   try {

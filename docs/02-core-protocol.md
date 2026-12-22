@@ -67,7 +67,8 @@ Two independent checks; neither needs anything new from a client (T79.5).
   pong, part of a large `audio` frame still being uploaded. If nothing arrived it
   sends a WebSocket **ping control frame** (not a JSON frame). After **2**
   unanswered pings the next check drops the connection, i.e. 90-120 s after the
-  last byte. The session ends exactly as for any other lost connection.
+  last byte. The session is then treated as for any other lost connection
+  (*Turn handover*). A `hello` of the same device may find the dead socket earlier.
 
 Every WebSocket implementation must answer a control ping (RFC 6455 §5.5.2);
 browsers do it themselves, page JavaScript never sees it. Consequences:
@@ -75,9 +76,9 @@ browsers do it themselves, page JavaScript never sees it. Consequences:
 - A client whose page is running is never pinged by the Core (its own 20 s `ping`
   is enough traffic). A connected but quiet one gets about one ping a minute.
 - A phone whose app process is frozen in the background answers nothing. The
-  Core keeps its connection and running turn for at least 60 s of that (up to
-  120 s, depending on when the last byte came); after that it finds the
-  connection closed and reconnects.
+  Core keeps its connection for at least 60 s of that (up to 120 s, depending on
+  when the last byte came); after that it finds the connection closed and
+  reconnects. A running turn outlives the connection (*Turn handover*).
 - Until a dead socket is dropped, notifications and urgent speech sent to it are
   lost for that client: at most about 2 minutes.
 
@@ -87,10 +88,6 @@ connection the network or the phone's OS cut reads
 `code 1006, connection lost without a close frame`.
 
 ## Turn handover
-
-> **Design, not built yet (T79.2).** Until the tasks below are done, a closed
-> socket still aborts its running turn. Boxes: `[ ]` not started, `[~]` started,
-> `[x]` done.
 
 A phone that goes to the background loses its socket. Its running turn must not
 be lost: it goes on for a limited time, and its answer goes to the same device's
@@ -124,7 +121,8 @@ conversation); give each its own token.
 ### States and times
 
 *Pending work* = a running turn, an utterance still being transcribed, or a
-final answer not confirmed as delivered (below).
+final answer not confirmed as delivered (below). A turn the user stopped is not
+pending work.
 
 | State | Event | Result |
 |---|---|---|
@@ -148,20 +146,23 @@ They are code constants, not settings.
 nothing. After a turn's final frames (`assistant_done`, or the turn's `error`;
 not `tts_unavailable`) the server sends one WebSocket ping with a sequence number
 as payload; its pong means everything before it arrived. Until then the session
-keeps the final frames as *undelivered*. A cancelled turn keeps nothing.
+keeps the final frames as *undelivered* (of the last 5 turns at most). A turn the
+user stopped keeps nothing; one that was cut off without the user (its device
+session closed) counts as failed.
 
 **The old socket still looks open** (up to 120 s, *Connection liveness*). On a
 `hello`, if attached sessions of the same device have pending work, the server
-pings each and waits at most `TAKEOVER_PROBE_MS`:
+pings each and waits at most `TAKEOVER_PROBE_MS` (a second round follows when
+another `hello` took the session meanwhile, so at most 6 s):
 
 - pong or any received byte: a live second tab. It keeps its session, and the
   new socket gets a new one.
-- silence: the socket is terminated and its session detached at once, so this
-  `hello` can resume it.
+- silence, or the socket closes meanwhile: it is terminated and its session
+  detached at once, so this `hello` can resume it.
 
 Without such a session nothing is probed and `welcome` is as fast as today.
 Frames the client sends during the probe are kept in order and handled after
-`welcome`. Of several detached sessions the one with the newest turn is resumed;
+`welcome` (at most 200 frames and one maximum frame size together, else close 1009). Of several detached sessions the one with the newest turn is resumed;
 the others end in the inbox.
 
 ### What the client sees on resume
@@ -171,8 +172,11 @@ the others end in the inbox.
 
 1. `transcript` again, for a voice turn (it may have been lost);
 2. turn running: `state` (`thinking` / `awaiting_confirm`), then
-   `assistant_delta` with an empty `text` (names the running turn), then each
-   open `confirm_request`;
+   `assistant_delta` with an empty `text` (names the running turn; left out for
+   a turn that is being stopped), then each open `confirm_request`. An accepted
+   message that is not a turn yet (still transcribed, or waiting for the old turn
+   to stop) is named the same way, so it can be stopped; if no turn comes of it,
+   `state idle` follows;
 3. answer held: the final frames, then `state idle`.
 
 Then `services`, `pc` and the rest as usual.
@@ -195,8 +199,9 @@ On resume the still-open card is sent again and is answered as usual; if it
 expires first the call is denied (`timeout`) and the answer says so. The time is
 not extended: a late "evet" to an old question is the risk to avoid. The same
 `requestId` in the same broker means one approval runs the call once. An "evet"
-whose transcription finishes while detached is not applied; the card is asked
-again.
+spoken to a socket that was lost before its transcription finished is not
+applied, also when the device is back by then; the card is asked again. A "hayır"
+is applied.
 
 ### Writes run once
 
@@ -207,7 +212,7 @@ again.
   message. As a guard, a resumed session refuses a `user_text` / `audio` whose id
   it accepted before the detach (`busy` while that turn runs, else
   `bad_request`); it never starts a turn. A client must not resend by itself
-  under a new id.
+  under a new id. (The last 200 accepted ids are remembered.)
 
 ### Stop and new messages
 
@@ -217,14 +222,17 @@ again.
   new one. The current UI does this itself by sending `cancel` first, but only
   for turns it knows; without this rule an older UI would get `busy` and could
   not stop the turn. It applies once per resume; a further message meanwhile is
-  `busy`. With a card open the rules stay as today.
+  `busy`. With a card open the rules stay as today. The waiting message counts as
+  pending work, and `cancel` with its id drops it.
 
 ### Inbox item
 
 Raised at most once, from the held final frames, which are taken in the same
 step that ends the session's resumability. So a turn goes to a session or to the
 inbox, never both by design. (If the socket dies between an answer and its pong,
-an already seen answer can come again; that is preferred to losing it.)
+an already seen answer can come again; that is preferred to losing it.) Two
+requests of one session, e.g. an unconfirmed answer and the turn after it, are
+two items.
 
 | | Answer | Failure (error, 120 s limit, shutdown) |
 |---|---|---|
@@ -247,7 +255,10 @@ call and the turn's own answer tells the outcome. The tool's detached notice
 (`notifyLater`) stays unchanged for a wait that is really stopped: "Durdur" (the
 outcome still comes, user decision) and the 120 s limit. To avoid two items, the
 limit raises no failure notice when a `pc_wake` call is open at that moment. At
-shutdown the detached wait dies with the process, so the failure notice is raised.
+shutdown the detached wait dies with the process, so the failure notice is raised
+and an outcome that still comes in the last seconds is not.
+The outcome of a wake whose request itself fails exactly when the limit cuts it
+off is not reported.
 
 ### Special cases
 
@@ -256,8 +267,10 @@ shutdown the detached wait dies with the process, so the failure notice is raise
 - **Tier 0:** the same path; nothing special.
 - **Core shutdown:** a detached session raises its held answer, or aborts its turn
   and raises the failure notice, before `session_end`. This happens in the
-  `server` close step; the notification flush comes later. An attached session
-  behaves as today.
+  `server` close step, or in the flush phase when that step ran out of time; the
+  notification flush comes after it. An attached session
+  aborts its running turn without an item (its client sees the close), but an
+  answer not confirmed as delivered is raised: its socket may be dead.
 - **Two live tabs:** an existing session is never moved. If one tab closes
   mid-turn and no new socket comes, the answer goes to the inbox, which the other
   tab sees. Until then a model turn in the other tab gets `busy` (one model turn
@@ -268,42 +281,57 @@ shutdown the detached wait dies with the process, so the failure notice is raise
   runs beside the turn. A resume writes no log entry, only a Core log line.
 - **Older clients:** need nothing. They see the final text, can answer the card,
   and a new message stops the turn; only the "Durdur" button is missing for a
-  resumed turn until the UI task below.
+  resumed turn.
+
+### Known gaps
+
+Found in the T79.3 review, not fixed:
+
+- While several accepted messages wait (e.g. two utterances still transcribed, or
+  one waiting for a stopped turn after a second reconnect), the first `state idle`
+  hides "Durdur" for the rest until their turn sends text. A `cancel` with the id
+  still works.
+- Shutdown while a detached turn waits in `pc_wake`: the outcome of another wake,
+  stopped earlier, is not raised if it comes in the process's last seconds.
 
 ### Tasks
 
-1. [ ] **`core/src/session.ts`: detach and resume.** Durum: not started
-   - [ ] `send` and the client info become replaceable; add `pending`, `detached`,
+Built in T79.3.
+
+1. [x] **`core/src/session.ts`: detach and resume.** Durum: done
+   - [x] `send` and the client info become replaceable; add `pending`, `detached`,
      `drop()` (returns the promise settled when the session has ended),
      `resume(client, send, checkpoint)`, `delivered(seq)`.
      `close(reason)` stays the full stop.
-   - [ ] One helper for final frames (every `assistant_done` and turn / utterance
+   - [x] One helper for final frames (every `assistant_done` and turn / utterance
      error); it keeps them as undelivered and calls `checkpoint(seq)`.
-   - [ ] Turn flags: output started, resumed, write allowed, `pc_wake` open
+   - [x] Turn flags: output started, resumed, write allowed, `pc_wake` open
      (read before the abort, which closes the call).
-   - [ ] Timers (injectable for tests), inbox item, shutdown path; add `raise` to
+   - [x] Timers (injectable for tests), inbox item, shutdown path; add `raise` to
      the session's `notifications` dependency.
-   - [ ] Confirm, barge-in and repeated-id rules above.
-2. [ ] **`core/src/server.ts`, `core/src/ws-liveness.ts`: binding** (needs 1).
-   Durum: not started
-   - [ ] `probe()` in `ws-liveness.ts`; ping / pong for the delivery check.
-   - [ ] `hello`: probe, resume or create, early-frame queue; recheck
+   - [x] Confirm, barge-in and repeated-id rules above.
+2. [x] **`core/src/server.ts`, `core/src/ws-liveness.ts`: binding** (needs 1).
+   Durum: done
+   - [x] `probe()` in `ws-liveness.ts`; ping / pong for the delivery check.
+   - [x] `hello`: probe, resume or create, early-frame queue; recheck
      `shuttingDown` and the socket's state after the wait.
-   - [ ] `close` event: `drop()`, at most once per connection, never on a session
+   - [x] `close` event: `drop()`, at most once per connection, never on a session
      already bound to a newer socket. A detached session stays in `sessions`
      until it has ended. Session stubs in existing tests get a `drop`.
-3. [ ] **`core/src/pc/wake-tool.ts`: header comment only** (needs 1).
-4. [ ] **Docs** (needs 1-3): remove the "not built" note here; update *Connection
+3. [x] **`core/src/pc/wake-tool.ts`: header comment only** (needs 1). Durum: done
+4. [x] **Docs** (needs 1-3): remove the "not built" note here; update *Connection
    liveness*, *Turn lifecycle*, *Confirmation flow* (socket close no longer
    denies), the `source` list in *Notifications*, and `docs/09`.
-5. [ ] **UI, separate and optional** (`ui/src/assistant/state.ts`, `controller.ts`,
-   `ui/src/ui/strings.ts`; reaches the phone with the next app release).
-   Durum: not started
-   - [ ] A frame of an unknown, not cancelled turn while `serverState` is not
+   Durum: done
+5. [x] **UI** (`ui/src/assistant/state.ts`, `controller.ts`,
+   `ui/src/ui/strings.ts`; reaches the phone with the next app release):
+   without it a resumed turn has no "Durdur" button.
+   Durum: done
+   - [x] A frame of an unknown, not cancelled turn while `serverState` is not
      `idle` makes it the active turn, so "Durdur" appears.
-   - [ ] An empty `assistant_delta` for a turn cancelled here means the `cancel`
+   - [x] An empty `assistant_delta` for a turn cancelled here means the `cancel`
      was lost: send it again.
-   - [ ] Source label `turn`: "Yanıt".
+   - [x] Source label `turn`: "Yanıt".
 
 No Android (Kotlin) change.
 
@@ -830,7 +858,7 @@ delete them. Development items are not notifications.
 | Field | Meaning |
 |---|---|
 | `id` | `n-` + 16 hex characters; send it back as `notification_action.notificationId`. |
-| `source` | Short producer name (`service`, `backup`, `ha`, `device-state`, `test`). Clients show unknown values as-is. |
+| `source` | Short producer name (`service`, `backup`, `ha`, `device-state`, `turn`, `test`). Clients show unknown values as-is. |
 | `urgency` | `normal` or `urgent`. Clients treat unknown values as `normal`. |
 | `title`, `body` | Short Turkish text; `body` may be empty. |
 | `createdAt`, `updatedAt` | ISO 8601. A producer raising the same condition again replaces title / body / urgency and bumps `updatedAt` and `raised`. |
@@ -1245,7 +1273,9 @@ during a turn gets `error busy`. `cancel` with the running turn's `id` aborts th
 model turn, denies any pending confirmation (`confirm_resolved` with
 `approved: false, by: "button"`; the conversation log records `cancel`), sends
 `assistant_done` with the text streamed so far and returns to `idle`.
-Conversation context is kept across turns of the same session.
+Conversation context is kept across turns of the same session. A closed socket
+does not abort the turn: see *Turn handover*, also for the one case in which a
+new message during a turn is not `busy` but stops it.
 
 ## Voice input
 
@@ -1275,9 +1305,11 @@ first:
   `hatırla` ("evet hep bu", "evet hatırla") is "Evet, hep bu"; a plain "evet"
   approves once;
 - timeout: `expiresAt` (default 60 s, `CORE_CONFIRM_TIMEOUT_MS`) → denied;
-- `cancel` of the turn → denied, reported as `by: "button"` (a client action);
-  on socket close it is denied as well (logged as `cancel`). Planned change:
-  *Turn handover* (T79.2).
+- `cancel` of the turn → denied, reported as `by: "button"` (a client action).
+
+A closed socket resolves nothing: nobody can approve then, and the card is sent
+again to the device's next connection with its original `expiresAt` (*Turn
+handover*).
 
 `confirm_resolved` is emitted exactly once; later answers for the same
 `requestId` are ignored. A denied tool produces `tool … status: denied` and the

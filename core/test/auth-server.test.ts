@@ -81,6 +81,7 @@ before(async () => {
         handle: async (f: { type: string }) => {
           if (f.type === "ping") send({ type: "pong" });
         },
+        drop: async () => {},
         close: async () => {},
       } as unknown as Session;
     },
@@ -206,6 +207,9 @@ test("a session's disconnect log carries the close code, reason and initiator (T
       ({
         info,
         handle: async () => {},
+        drop: async () => {
+          closedWith = "drop";
+        },
         close: async (why: string) => {
           closedWith = why;
         },
@@ -222,7 +226,7 @@ test("a session's disconnect log carries the close code, reason and initiator (T
     while (!infos.some((m) => m.includes("disconnected")) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
     const line = infos.find((m) => m.includes("disconnected"));
     assert.match(line ?? "", /^\[shadow-core\] device 'browser' disconnected \(code 4000, reason "no pong", closed by client, after \d+ s\)$/);
-    assert.equal(closedWith, "socket_closed");
+    assert.equal(closedWith, "drop");
   } finally {
     await s.close();
   }

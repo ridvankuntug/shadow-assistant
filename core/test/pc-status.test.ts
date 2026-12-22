@@ -58,6 +58,7 @@ function server(extra: Partial<CoreServerOptions>) {
         handle: async (f: { type: string }) => {
           if (f.type === "ping") send({ type: "pong" });
         },
+        drop: async () => {},
         close: async () => {},
       }) as unknown as Session,
     ...extra,

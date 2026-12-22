@@ -476,6 +476,7 @@ async function harness(devConfig: DevRoleConfig | undefined, extra: Partial<Core
         handle: async (f: { type: string }) => {
           if (f.type === "ping") send({ type: "pong" });
         },
+        drop: async () => detach(),
         close: async () => detach(),
       } as unknown as Session;
     },
