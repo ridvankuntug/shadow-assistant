@@ -339,12 +339,14 @@ export class LearnedRuleStore {
   /**
    * How one successful run turned out for the user (T75, outcome.ts). Only
    * counted: no status, snapshot or failure count changes. Ignored for a rule
-   * that was removed meanwhile.
+   * that was removed meanwhile, and for a use (`usedAt`, epoch ms) from before
+   * the last activation: the counts started again there.
    */
-  recordResult(id: string, result: RuleResult): Promise<void> {
+  recordResult(id: string, result: RuleResult, usedAt?: number): Promise<void> {
     return this.change<void>(undefined, (data) => {
       const entry = data.rules.find((r) => r.id === id);
       if (!entry || (entry.status !== "active" && entry.status !== "suspended")) return { result: undefined, changed: false };
+      if (usedAt !== undefined && entry.activatedAt !== null && usedAt < Date.parse(entry.activatedAt)) return { result: undefined, changed: false };
       countResult(entry, result);
       return { result: undefined, changed: true };
     });

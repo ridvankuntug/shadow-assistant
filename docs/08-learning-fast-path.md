@@ -356,7 +356,11 @@ runs are not uses (they stay neutral, as for suspension).
 
 **The result of a use**, first match wins. "Window" = 60 s after the answer, compared
 with the arrival of the next utterance (for voice: of the audio, not the end of its
-transcription); "next turn" = the next utterance in the same session.
+transcription); "next turn" = the next utterance in the same session. An utterance
+belongs to the use that was the last one when it was spoken: a command typed during
+its transcription is not the next turn of that use (unless the utterance is lost), and
+a use made by that command gets no result from it. A result that arrives after the
+rule was re-opened, for a use from before that, is not counted.
 
 | Result | When |
 |---|---|

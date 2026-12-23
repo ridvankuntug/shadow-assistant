@@ -638,6 +638,11 @@ export class Session {
   private lastCompleted: CompletedTurn | undefined;
   /** T75: the learned-rule run of `lastCompleted`, until it is judged (docs/08 §Outcome tracking). */
   private learnedRun: RuleRun | undefined;
+  /**
+   * T75: runs whose first reaction is the utterance `by`, spoken but still being transcribed. `later`: the result by
+   * what was typed meanwhile; it counts only if `by` gives none.
+   */
+  private readonly awaitedRuns = new Map<RuleRun, { by: string; later?: RuleResult }>();
   /** Speech streams of turns still being spoken, by turn id (a late `cancel` stops them). */
   private readonly speaking = new Map<string, SpeechStream>();
   /** Work that finishes after a turn's visible end (usage at `settled`, timing); close() waits for it, bounded. */
@@ -1431,6 +1436,7 @@ export class Session {
     try {
       await this.runAudio(id, mime, data);
     } finally {
+      this.releaseRuns(id);
       this.endAnnounced(id);
       this.settleDetached();
     }
@@ -1438,6 +1444,7 @@ export class Session {
 
   private async runAudio(id: string, mime: string, data: string): Promise<void> {
     const heardAt = Date.now();
+    const heardRun = this.learnedRun;
     // Mid-turn audio is only meaningful as a confirm answer, or as a barge-in into a resumed turn.
     const midTurn = this.turn !== null && this.broker.size === 0;
     if (midTurn && !this.turn?.resumed) {
@@ -1462,6 +1469,11 @@ export class Session {
     // Likewise a correction phrase flags the turn that was the last completed one when the audio came (T28.3).
     const pinned = this.lastCompleted;
     this.endQuiet(heardAt);
+    // T75: and it is the reaction to the learned rule used last by then, not to one typed while it is transcribed.
+    // During a turn (an answer to its card) that turn is the reaction.
+    if (heardRun && heardRun === this.learnedRun && !this.turn && !this.awaitedRuns.has(heardRun)) {
+      this.awaitedRuns.set(heardRun, { by: id });
+    }
     const abort = new AbortController();
     this.transcribing.get(id)?.abort();
     this.transcribing.set(id, abort);
@@ -1513,10 +1525,10 @@ export class Session {
     }
     if (this.cancelsLimitWait(id, text, "voice")) return;
     if (this.isMisunderstood(text)) {
-      await this.handleMisunderstood(id, text, "voice", pinned);
+      await this.handleMisunderstood(id, text, "voice", pinned, heardRun);
       return;
     }
-    await this.startTurn(id, text, "voice", heardAt);
+    await this.startTurn(id, text, "voice", { at: heardAt, run: heardRun });
   }
 
   /** An utterance that ends without a turn. One spoken to a card (`toCard`) is no request of its own: nothing to hand over. */
@@ -1552,7 +1564,7 @@ export class Session {
   private forgetCompleted(pinned: CompletedTurn | undefined): void {
     if (pinned === undefined || this.lastCompleted !== pinned) return;
     this.lastCompleted = undefined;
-    this.judgeRun((run) => judgeSilence(run, Date.now()));
+    this.judgeRun(this.learnedRun, (run) => judgeSilence(run, Date.now()));
   }
 
   /** T75: from `at` on, silence after the open learned-rule run is no sign that it was right. */
@@ -1561,12 +1573,36 @@ export class Session {
     if (run) run.quietUntil = Math.min(at, run.quietUntil ?? at);
   }
 
-  /** T75: takes the open learned-rule run, if any, and counts its result (off the turn path). */
-  private judgeRun(judge: (run: RuleRun) => RuleResult): void {
-    const run = this.learnedRun;
+  /**
+   * T75: counts the result of `run` once (off the turn path) if it is open or awaited; the result of an awaited run
+   * is kept until `releaseRuns`, except the explicit `failed`.
+   */
+  private judgeRun(run: RuleRun | undefined, judge: (run: RuleRun) => RuleResult): void {
+    if (!run) return;
+    const awaited = this.awaitedRuns.get(run);
+    if (run === this.learnedRun) this.learnedRun = undefined;
+    else if (!awaited) return; // judged before
+    const result = judge(run);
+    if (awaited && result !== "failed") {
+      awaited.later = result;
+      return;
+    }
+    this.awaitedRuns.delete(run);
+    this.recordRun(run, result);
+  }
+
+  /** T75: the utterance `by` (absent: every one) is dealt with; the results kept for it are counted. */
+  private releaseRuns(by?: string): void {
+    for (const [run, awaited] of this.awaitedRuns) {
+      if (by !== undefined && awaited.by !== by) continue;
+      this.awaitedRuns.delete(run);
+      if (awaited.later !== undefined) this.recordRun(run, awaited.later);
+    }
+  }
+
+  private recordRun(run: RuleRun, result: RuleResult): void {
     const store = this.deps.learning?.store;
-    this.learnedRun = undefined;
-    if (run && store) this.track(store.recordResult(run.ruleId, judge(run)));
+    if (store) this.track(store.recordResult(run.ruleId, result, run.endedAt));
   }
 
   /** T28.3: `text` is a correction phrase this Core intercepts (`deps.misunderstood` set); else it is an ordinary turn. */
@@ -1580,15 +1616,23 @@ export class Session {
    * completed turn. No model call and not a turn: the utterance and the fixed reply
    * are logged as `user` / `assistant` (no route, usage or timing), the write gate's
    * window moves, nothing goes to the model, the snapshot stays.
+   * `heardRun`: for voice, the learned-rule run open at frame arrival (T75).
    */
-  private async handleMisunderstood(id: string, text: string, source: "text" | "voice", pinned: CompletedTurn | undefined): Promise<void> {
+  private async handleMisunderstood(
+    id: string,
+    text: string,
+    source: "text" | "voice",
+    pinned: CompletedTurn | undefined,
+    heardRun?: RuleRun,
+  ): Promise<void> {
     const store = this.deps.misunderstood;
     if (!store || this.closing) return;
     void this.slog.append({ kind: "user", id, text, source });
     this.pushUtterance({ text });
     let reply: string = MISUNDERSTOOD_REPLIES.none;
     const flags = pinned !== undefined && pinned === this.lastCompleted;
-    if (flags) this.judgeRun(() => "failed"); // also where no note is kept
+    // Also where no note is kept; and for a run whose turn is no longer the last one, but was when the user spoke.
+    this.judgeRun(flags ? this.learnedRun : heardRun, () => "failed");
     if (!store.keepsMisunderstood) {
       reply = MISUNDERSTOOD_REPLIES.devCore;
     } else if (flags) {
@@ -1630,14 +1674,19 @@ export class Session {
     if (stateFrames && this.turn === null) this.emitIdle();
   }
 
-  /** `heardAt`: arrival of the utterance; for voice that of the audio, before it was transcribed (T75). */
-  private startTurn(id: string, text: string, source: "text" | "voice", heardAt = Date.now()): Promise<void> {
+  /** `heard`: arrival of the utterance and the learned-rule run open then; for voice those of the audio, before it was transcribed (T75). */
+  private startTurn(
+    id: string,
+    text: string,
+    source: "text" | "voice",
+    heard: { at: number; run: RuleRun | undefined } = { at: Date.now(), run: this.learnedRun },
+  ): Promise<void> {
     // Second guard for paths that awaited (e.g. transcription) after handle()'s check.
     if (this.closing) return Promise.resolve();
     // The device with the latest turn speaks the next urgent notification.
     this.deps.notifications?.turnStarted(this.info.device, this.info.sessionId);
     this.announced.delete(id); // the turn sends its own states
-    const done = this.runTurn(id, text, source, heardAt);
+    const done = this.runTurn(id, text, source, heard);
     this.turnDone = done;
     return done;
   }
@@ -1665,7 +1714,12 @@ export class Session {
     }
   }
 
-  private async runTurn(id: string, text: string, source: "text" | "voice", heardAt: number): Promise<void> {
+  private async runTurn(
+    id: string,
+    text: string,
+    source: "text" | "voice",
+    heard: { at: number; run: RuleRun | undefined },
+  ): Promise<void> {
     const utterance: UserUtterance = { text };
     this.pushUtterance(utterance);
     const turn: ActiveTurn = {
@@ -1723,10 +1777,12 @@ export class Session {
       this.broker.cancelAll(id);
       if (this.turn === turn) this.turn = null;
       const completed = turn.completed !== undefined && !turn.abort.signal.aborted && !turn.cancelled;
-      // T75: this turn is the reaction to the learned rule used before it.
-      this.judgeRun((run) =>
-        judgeNextTurn(run, { text, heardAt, completed, direct: turn.directDone === true, targets: turn.homeTargets }),
+      // T75: this turn is the reaction to the learned rule used before the user spoke. One used since then
+      // (typed during the transcription) got no reaction that can be told: it is not counted.
+      this.judgeRun(heard.run, (run) =>
+        judgeNextTurn(run, { text, heardAt: heard.at, completed, direct: turn.directDone === true, targets: turn.homeTargets }),
       );
+      this.learnedRun = undefined;
       if (turn.completed && completed) {
         this.lastCompleted = {
           turnId: id,
@@ -3186,7 +3242,8 @@ export class Session {
     for (const a of this.transcribing.values()) a.abort();
     // Let the aborted turn write its final records before session_end.
     if (this.turnDone) await this.turnDone.catch(() => {});
-    this.judgeRun((run) => judgeSilence(run, Date.now()));
+    this.judgeRun(this.learnedRun, (run) => judgeSilence(run, Date.now()));
+    this.releaseRuns();
     // Tails (usage at `settled`, timing) normally end within milliseconds of a cancel; never wait long.
     if (this.tails.size > 0) {
       let timer: NodeJS.Timeout | undefined;
