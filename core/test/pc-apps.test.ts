@@ -27,6 +27,7 @@ import {
   type PcApp,
 } from "../src/pc/apps.js";
 import { PcPermissionStore, pcPermissionView } from "../src/pc/permissions.js";
+import { externalText } from "../src/external-text.js";
 import { PC_SERVICE, pcToolAvailability } from "../src/pc/tool-availability.js";
 import { PC_TOOLS_TEXT, PC_USER_TEXT, pcTools, type PcCommandChannel } from "../src/pc/tools.js";
 
@@ -136,6 +137,25 @@ test("matchApp rule 2: the leading words of exactly one name; several are ambigu
   assert.deepEqual(matchApp("epic", APPS), { kind: "found", app: EPIC });
   assert.deepEqual(matchApp("Epic Games", APPS), { kind: "found", app: EPIC });
   assert.deepEqual(matchApp("visual studio", APPS), { kind: "ambiguous", names: ["Visual Studio 2022", "Visual Studio Installer"] });
+});
+
+// T86: the live list; Chrome's installed web apps have ids of their own.
+const CHROME: PcApp = { id: "Chrome", name: "Google Chrome", kind: "win32", exe: "chrome.exe" };
+const REMOTE: PcApp = { id: "Chrome._crx_abcdefgh", name: "Chrome Uzaktan Masaüstü (1)", kind: "win32", exe: "chrome_proxy.exe" };
+
+test("T86.1: 'Chrome' is Google Chrome by its id, never the web app whose name starts with it", () => {
+  for (const spoken of ["Chrome", "chrome'u", "Chrome uygulamasını", "Google Chrome"]) {
+    assert.deepEqual(matchApp(spoken, [REMOTE, CHROME, ...APPS]), { kind: "found", app: CHROME }, spoken);
+  }
+  assert.deepEqual(matchApp("Chrome Uzaktan Masaüstü", [REMOTE, CHROME]), { kind: "found", app: REMOTE });
+  assert.deepEqual(matchApp("chrome", [REMOTE]), { kind: "found", app: REMOTE }, "the only name with the word");
+  // Without the id nothing is picked silently; the leading-word name comes first.
+  const other: PcApp = { ...CHROME, id: "Other.Id" };
+  assert.deepEqual(matchApp("chrome", [other, REMOTE]), { kind: "ambiguous", names: [REMOTE.name, CHROME.name] });
+  // The id counts only for an app whose name has the word too, and an exact name still wins.
+  assert.deepEqual(matchApp("chrome", [REMOTE, { ...CHROME, name: "Tarayıcı" }]), { kind: "found", app: REMOTE });
+  const exact: PcApp = { id: "x", name: "Chrome", kind: "store" };
+  assert.deepEqual(matchApp("chrome", [CHROME, exact]), { kind: "found", app: exact });
 });
 
 test("matchApp rule 3: names containing every spoken word are always asked back, at most five; nothing else is guessed", () => {
@@ -265,9 +285,9 @@ async function setup(o: { state?: AgentStateReport; openWhileLocked?: boolean } 
   /** Switches the one unswitched row on (created off by a refusal first). */
   const allow = async (tool: string, args: Record<string, unknown>) => {
     const r = await call(tool, args);
-    assert.equal(textOf(r), PC_TOOLS_TEXT.notAllowed(true), "first call refused, row added");
     const row = (await store.list()).rows.find((x) => !x.enabled);
     assert.ok(row);
+    assert.equal(textOf(r), PC_TOOLS_TEXT.notAllowed(true, row.label), "first call refused, row added");
     assert.deepEqual(await store.setEnabled(MANAGER, row.rowId, true), { ok: true, changed: true });
     channel.sent = [];
     sink.records = [];
@@ -277,12 +297,14 @@ async function setup(o: { state?: AgentStateReport; openWhileLocked?: boolean } 
   return { store, tracker, channel, sink, call, runs, allow, asked };
 }
 
+/** A PC name in a text for the model. */
+const named = (name: string) => externalText("bilgisayar", name);
 const textOf = (r: { content: Array<{ text: string }> }) => r.content[0]?.text ?? "";
 
 test("pc_open_app (scenario 7): refused first with an off row under 'Uygulamalar', then opens the AppsFolder id once switched on", async () => {
   const s = await setup();
   const r1 = await s.call("pc_open_app", { app: "Steam'i" });
-  assert.equal(textOf(r1), PC_TOOLS_TEXT.notAllowed(true));
+  assert.equal(textOf(r1), PC_TOOLS_TEXT.notAllowed(true, "Steam"));
   assert.deepEqual(s.runs(), [], "nothing runs while the row is off");
   assert.deepEqual(s.asked, [], "a refusal never opens a confirmation");
   const listing = await s.store.list();
@@ -295,7 +317,7 @@ test("pc_open_app (scenario 7): refused first with an off row under 'Uygulamalar
   assert.deepEqual(await s.store.setEnabled(MANAGER, listing.rows[0]!.rowId, true), { ok: true, changed: true });
   // Synonyms land on the same row: "steami", "Steam".
   const r2 = await s.call("pc_open_app", { app: "steami" });
-  assert.equal(textOf(r2), "Uygulamayı bilgisayarda açtım.");
+  assert.equal(textOf(r2), `${named("Steam")} bilgisayarda açıldı.`);
   assert.deepEqual(s.runs(), [{ op: "run", action: "pc_open_app", target: STEAM.id }]);
   assert.equal(s.asked[0]?.opts.summary, "Steam açılsın mı?");
   assert.equal(s.asked[0]?.opts.confirm, undefined, "write level, no fullscreen: no extra confirmation");
@@ -331,7 +353,7 @@ test("not found in a list older than 30 s: listed again and found", async () => 
   channel.apps = [...APPS, { id: "Adobe.Photoshop", name: "Photoshop", kind: "win32", exe: "Photoshop.exe" }];
   const plan = await open.prepare!({ app: "photoshop" }, { origin: {} } as never);
   assert.equal(channel.listCalls, 2);
-  assert.equal((plan as { text?: string }).text, PC_TOOLS_TEXT.notAllowed(true), "found, then refused by the (missing) row");
+  assert.equal((plan as { text?: string }).text, PC_TOOLS_TEXT.notAllowed(true, "Photoshop"), "found, then refused by the (missing) row");
   assert.equal((await store.list()).rows[0]?.label, "Photoshop");
 });
 
@@ -351,7 +373,7 @@ test("ambiguous name: the names go back to the model, no row, nothing run, logge
 test("a denied entry does not make a name ambiguous: the one allowed match is the target", async () => {
   const s = await setup();
   const r = await s.call("pc_open_app", { app: "visual studio" });
-  assert.equal(textOf(r), PC_TOOLS_TEXT.notAllowed(true));
+  assert.equal(textOf(r), PC_TOOLS_TEXT.notAllowed(true, "Visual Studio 2022"));
   assert.equal((await s.store.list()).rows[0]?.label, "Visual Studio 2022");
 });
 
@@ -381,7 +403,7 @@ test("D8 (T31.1): opening is tried while locked (done notes the lock); with the 
   const s = await setup({ state: report({ locked: true }) });
   await s.allow("pc_open_app", { app: "steam" });
   const r = await s.call("pc_open_app", { app: "steam" });
-  assert.equal(textOf(r), `Uygulamayı bilgisayarda açtım. ${PC_USER_TEXT.openedWhileLocked}`);
+  assert.equal(textOf(r), `${named("Steam")} bilgisayarda açıldı. ${PC_USER_TEXT.openedWhileLocked}`);
   assert.deepEqual(s.runs(), [{ op: "run", action: "pc_open_app", target: STEAM.id }]);
   const old = await setup({ state: report({ locked: true }), openWhileLocked: false });
   assert.equal(textOf(await old.call("pc_open_app", { app: "steam" })), PC_TOOLS_TEXT.desktopLocked);
@@ -390,7 +412,7 @@ test("D8 (T31.1): opening is tried while locked (done notes the lock); with the 
   const f = await setup({ state: report({ fullscreen: true }) });
   await f.allow("pc_open_app", { app: "steam" });
   const r2 = await f.call("pc_open_app", { app: "steam" });
-  assert.equal(textOf(r2), "Uygulamayı bilgisayarda açtım.");
+  assert.equal(textOf(r2), `${named("Steam")} bilgisayarda açıldı.`);
   assert.equal(f.asked[0]?.opts.confirm, true);
   assert.equal(f.asked[0]?.opts.summary, PC_TOOLS_TEXT.fullscreenAsk("Steam"));
 });
@@ -399,7 +421,7 @@ test("closing is not a window-opening action: it runs while locked and does not 
   const s = await setup({ state: report({ locked: true, fullscreen: true }) });
   await s.allow("pc_close_app", { app: "steam" });
   const r = await s.call("pc_close_app", { app: "steam" });
-  assert.equal(textOf(r), "Uygulamaya kapat komutu gönderildi.");
+  assert.equal(textOf(r), `${named("Steam")} için kapat komutu gönderildi.`);
   assert.deepEqual(s.runs(), [{ op: "run", action: "pc_close_app", target: STEAM.id }]);
   assert.equal(s.asked[0]?.opts.confirm, undefined);
 });
@@ -408,15 +430,32 @@ test("close and force-close are separate rows; a close row does not allow force-
   const s = await setup();
   await s.allow("pc_close_app", { app: "discord" });
   const f = await s.call("pc_force_close_app", { app: "discord" });
-  assert.equal(textOf(f), PC_TOOLS_TEXT.notAllowed(true));
+  assert.equal(textOf(f), PC_TOOLS_TEXT.notAllowed(true, "Discord"));
   const rows = (await s.store.list()).rows;
   assert.deepEqual(rows.map((r) => r.action).sort(), ["close_app", "force_close_app"]);
   const fc = rows.find((r) => r.action === "force_close_app")!;
   assert.deepEqual(await s.store.setEnabled(MANAGER, fc.rowId, true), { ok: true, changed: true });
   s.asked.length = 0;
   const r = await s.call("pc_force_close_app", { app: "discord" });
-  assert.equal(textOf(r), "Uygulama zorla kapatıldı.");
+  assert.equal(textOf(r), `${named("Discord")} zorla kapatıldı.`);
   assert.equal(s.asked[0]?.opts.summary, "Discord zorla kapatılsın mı? Kaydedilmemiş değişiklikler kaybolabilir.");
+});
+
+test("T86.1: open, close and force-close of 'Chrome' all reach Google Chrome; two that fit are asked back, no row", async () => {
+  const s = await setup();
+  s.channel.appsAnswer = () => ({ ok: true, code: "done", data: { apps: [REMOTE, CHROME] } });
+  for (const tool of ["pc_open_app", "pc_close_app", "pc_force_close_app"]) {
+    await s.allow(tool, { app: "Chrome" });
+    await s.call(tool, { app: "Chrome" });
+    assert.deepEqual(s.runs(), [{ op: "run", action: tool, target: CHROME.id }]);
+  }
+  const two = await setup();
+  two.channel.appsAnswer = () => ({ ok: true, code: "done", data: { apps: [REMOTE, { ...CHROME, id: "Other.Id" }] } });
+  for (const tool of ["pc_open_app", "pc_close_app", "pc_force_close_app"]) {
+    assert.equal(textOf(await two.call(tool, { app: "Chrome" })), APPS_TEXT.ambiguous([REMOTE.name, CHROME.name]), tool);
+  }
+  assert.deepEqual(two.runs(), []);
+  assert.equal((await two.store.list()).rows.length, 0);
 });
 
 test("closing a Store app is not possible (no exe): said, no row; the tray's not_found / failed get the close texts", async () => {
@@ -426,9 +465,9 @@ test("closing a Store app is not possible (no exe): said, no row; the tray's not
   assert.equal((await s.store.list()).rows.length, 0);
   await s.allow("pc_close_app", { app: "steam" });
   s.channel.run = { ok: false, code: "not_found" };
-  assert.match(textOf(await s.call("pc_close_app", { app: "steam" })), /^Uygulama şu an açık değil/);
+  assert.match(textOf(await s.call("pc_close_app", { app: "steam" })), /^<dis_veri kaynak="bilgisayar">Steam<\/dis_veri> şu an açık değil/);
   s.channel.run = { ok: false, code: "failed" };
-  assert.match(textOf(await s.call("pc_close_app", { app: "steam" })), /^Uygulamanın kapatılabilecek bir penceresi yok/);
+  assert.match(textOf(await s.call("pc_close_app", { app: "steam" })), /^<dis_veri kaynak="bilgisayar">Steam<\/dis_veri> uygulamasının kapatılabilecek bir penceresi yok.*Tell the user/);
   s.channel.run = { ok: false, code: "locked" };
   assert.equal(textOf(await s.call("pc_close_app", { app: "steam" })), PC_TOOLS_TEXT.codes.locked, "other codes keep the shared text");
 });

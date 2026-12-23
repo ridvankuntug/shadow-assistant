@@ -101,6 +101,11 @@ export interface PcOpenTarget {
   rowId: string;
   /** The row label (logs and tests; never the spoken text). */
   label: string;
+  /**
+   * T86.3: an app row claimed by an alias, not by its label; `args` then carry the alias, which is resolved again
+   * like a model's call. When it is not this row's app any more, the model takes the turn.
+   */
+  byAlias?: true;
 }
 
 /** The router's PC claim (index.ts, over the permission rows): undefined = the rule does not match. */

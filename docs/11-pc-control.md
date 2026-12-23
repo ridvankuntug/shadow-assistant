@@ -421,7 +421,8 @@ validate args (zod)
   bypass the switch by voice), never a fallback to another tier. The model gets:
   "The user's PC permission list does not allow this. A switched-off row was
   added. Tell the user 'bu komut izinli değil'. Do not retry and do not try
-  another tool for the same goal."
+  another tool for the same goal." For an app command the text names the app that
+  was picked (T86.2): "Google Chrome için bu komut izinli değil."
 - `LocalTool` gains `prepare?(args, ctx)` returning either a final result or a
   plan `{input, summary?}`; the gateway passes `summary` to the gate. The gate's
   `Session.gate()` uses it instead of `summarizeToolCall()` when present. Other
@@ -464,12 +465,25 @@ validate args (zod)
   word tried with the case-suffix stems tier 0 already uses ("steami",
   "discordu"). Against each entry's normalized name and the row aliases:
   1. exact name or alias → that entry;
-  2. the spoken words equal the leading words of exactly one name ("epic" →
-     "Epic Games Launcher") → that entry;
+  2. the spoken words are the whole id of one entry whose name contains them
+     (Google Chrome's id is `Chrome`) → that entry; otherwise they equal the
+     leading words of exactly one name ("epic" → "Epic Games Launcher") and **no
+     other name contains them** → that entry (T86: "chrome" used to pick "Chrome
+     Uzaktan Masaüstü" although "Google Chrome" fits too);
   3. otherwise all entries containing every spoken word → **ambiguous** (≤ 5
      names back; the model asks), or none → **not found**.
   Rule 2/3 ties (several entries) are always ambiguous. No edit-distance
   guessing in v1: a near miss is "bulamadım", never a different program.
+  Open, close and force-close match the same way. Steam games keep the plain
+  leading-word rule 2.
+- **The answer names the app that was picked** (T86.2), by its display name: "Chrome
+  Uzaktan Masaüstü şu an açık değil; bir şey yapılmadı.", "Steam bilgisayarda
+  açıldı."; so a wrong pick is heard.
+- **An alias is only a memory of a match** (T86.3). Row aliases are recorded by the
+  Core when a request is refused; the user never types them. When tier 0 claims an app
+  row by an alias, the alias is resolved again by the rules above; when it is not
+  that row's app any more, nothing runs and the model takes the turn. A wrong alias in
+  `permissions.json` is therefore harmless and is not rewritten.
 - Game launchers and games (below) are matched first for `pc_play_game` and
   also for `pc_open_app` ("World of Warcraft'ı aç" → game row), so the same
   game is not reachable under two rows.

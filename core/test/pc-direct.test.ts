@@ -411,7 +411,7 @@ const rowOf = async (store: PcPermissionStore, label: string) => (await store.li
 
 test("acceptance: a typed 'Steam'i aç' with its row on opens Steam without a model call (tier 0 in the action log)", async () => {
   const h = await harness({ on: [STEAM] });
-  assert.equal(await h.say("Steam'i aç"), "Uygulamayı bilgisayarda açtım.");
+  assert.equal(await h.say("Steam'i aç"), "Steam bilgisayarda açıldı.");
   assert.equal(h.agent.calls, 0, "no model call");
   assert.deepEqual(h.channel.sent, [{ op: "run", action: "pc_open_app", target: "Valve.Steam" }]);
   assert.equal(h.actions.length, 1);
@@ -420,9 +420,9 @@ test("acceptance: a typed 'Steam'i aç' with its row on opens Steam without a mo
   assert.ok(h.frames.some((f) => f.type === "tool" && f.status === "done"), "the tool frame is closed");
 });
 
-test("acceptance: the row off answers 'Bu komut izinli değil.' without a model call and stays off", async () => {
+test("acceptance: the row off answers 'Steam için bu komut izinli değil.' without a model call and stays off", async () => {
   const h = await harness({ off: [STEAM] });
-  assert.equal(await h.say("Steam'i aç"), PC_USER_TEXT.notAllowed);
+  assert.equal(await h.say("Steam'i aç"), "Steam için bu komut izinli değil.");
   assert.equal(h.agent.calls, 0, "no model call, the refusal is never handed to a model");
   assert.deepEqual(h.channel.sent, []);
   assert.ok(!h.frames.some((f) => f.type === "confirm_request"), "never a confirmation");
@@ -523,6 +523,22 @@ test("review fix: a name that now resolves to another app than the claimed row r
   assert.deepEqual(h.channel.sent, [], "Edge Beta is not opened on its own row");
   assert.ok(!h.frames.some((f) => f.type === "confirm_request"));
   // The model path (no claim, the spoken name) is unchanged: that is the T31 matcher's rule 2.
+});
+
+test("T86.3: a wrong alias on a row never opens that row's app: the name is resolved again, else the model takes over", async () => {
+  const remote = { id: "Chrome._crx_x", name: "Chrome Uzaktan Masaüstü", kind: "win32", exe: "chrome_proxy.exe" } as const;
+  const chrome = { id: "Chrome", name: "Google Chrome", kind: "win32", exe: "chrome.exe" } as const;
+  const row: PcTargetRef = { action: "open_app", kind: "app", id: remote.id, label: remote.name, alias: "chrome" };
+  const wrong = await harness({ on: [row], apps: { list: async () => ({ ok: true, apps: [remote, chrome] }) } });
+  assert.equal(await wrong.say("Chrome'u aç"), "model");
+  assert.equal(wrong.agent.calls, 1);
+  assert.deepEqual(wrong.channel.sent, []);
+  assert.deepEqual(wrong.store.targets().map((t) => t.aliases), [["chrome"]], "the stored alias is not touched");
+  // By its own name the row still works, and so does an alias that still resolves to its row.
+  assert.equal(await wrong.say("Chrome Uzaktan Masaüstü'nü aç"), "Chrome Uzaktan Masaüstü bilgisayarda açıldı.");
+  const right = await harness({ on: [row], apps: { list: async () => ({ ok: true, apps: [remote] }) } });
+  assert.equal(await right.say("Chrome'u aç"), "Chrome Uzaktan Masaüstü bilgisayarda açıldı.");
+  assert.equal(right.agent.calls, 0);
 });
 
 test("review fix: a deny-listed or private-address resolution carries its user text (terminal at tier 0)", async () => {

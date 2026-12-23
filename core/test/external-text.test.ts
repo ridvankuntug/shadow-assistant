@@ -252,7 +252,7 @@ const INVENTORY: Record<string, "wraps" | "fixed"> = {
   "pc/media.ts": "fixed",
   "pc/game-mode.ts": "fixed",
   "pc/sites.ts": "fixed",
-  "pc/tools.ts": "fixed",
+  "pc/tools.ts": "wraps",
   "pc/wake-tool.ts": "fixed",
   "memory/extractor.ts": "fixed", // its own <kayitlar>/<konusma> blocks, every angle bracket inert
   "agent.ts": "fixed", // sends the finished envelope

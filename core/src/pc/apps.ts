@@ -28,8 +28,10 @@
  * suffix (`stemCandidates`: "steami", "discordu"), and a trailing "uygulaması" /
  * "programı" is dropped. Then:
  *   1. exact name (also with spaces removed: "battlenet" = "Battle.net") → that entry;
- *   2. the spoken words are the leading words of exactly one name ("epic" → "Epic Games
- *      Launcher") → that entry;
+ *   2. the spoken words are the whole id of one entry whose name holds them (T86: "chrome" = Google
+ *      Chrome's id `Chrome`) → that entry; otherwise the leading words of exactly one name ("epic" →
+ *      "Epic Games Launcher"), when no other name holds them (T86: "chrome" also fits "Google
+ *      Chrome", so "Chrome Uzaktan Masaüstü" is never picked silently) → that entry;
  *   3. otherwise every entry whose words contain every spoken word → **ambiguous** (at most
  *      five names back; the model asks), none → **not found** ("bulamadım", no row).
  * Ties are always ambiguous, a single rule-3 hit too (the model asks "X'i mi?"). No
@@ -38,9 +40,9 @@
  * Games first (T33, D5 "Game launchers and games … are matched first"): `pc_open_app` asks
  * `GameNameCheck` (games.ts) before the list; a game name is answered "use pc_play_game", so the
  * Start menu's "World of Warcraft" shortcut is never opened for WoW. Not done here: `pc_find`. Tier 0 (T36, `pc/direct.ts`) claims "‹hedef› aç" only
- * for a target that already has a row and calls `pc_open_app` with that row's label. The row aliases are not matched here:
- * an alias is only ever a spoken name that already resolved to its entry by rules 1–2,
- * so matching it again finds nothing new.
+ * for a target that already has a row and calls `pc_open_app` with that row's label, or with the alias when the
+ * alias matched. The row aliases are not matched here: an alias is only ever a spoken name that resolved to its
+ * entry by rules 1–2, so matching it again finds nothing new (or, since T86, that it was the wrong entry).
  */
 import { z } from "zod";
 import { EXTERNAL_SOURCES, externalText } from "../external-text.js";
@@ -232,8 +234,10 @@ function decide<T extends Named>(hits: readonly T[]): NamedMatch<T> {
 /**
  * docs/11 D5 "Matching" (rules 1–3 of the header) of the spoken `forms` (`spokenAppForms`, or the game
  * forms of games.ts) against `items` by display name. Shared by apps (T31) and Steam games (T33).
+ * `idOf` (apps, T86): rule 2 also knows the entries' ids and gives way to other names with the same words;
+ * without it (games) rule 2 looks at the leading words alone.
  */
-export function matchNamed<T extends Named>(forms: readonly (readonly string[])[], items: readonly T[]): NamedMatch<T> {
+export function matchNamed<T extends Named>(forms: readonly (readonly string[])[], items: readonly T[], idOf?: (item: T) => string): NamedMatch<T> {
   if (forms.length === 0) return { kind: "none" };
   const keyed: Keyed<T>[] = [];
   for (const item of items) {
@@ -247,15 +251,24 @@ export function matchNamed<T extends Named>(forms: readonly (readonly string[])[
     const hits = keyed.filter((k) => k.words.join(" ") === text || k.compact === compact).map((k) => k.item);
     if (hits.length > 0) return decide(hits);
   }
-  // 2. The spoken words are the leading words of a name.
+  // 2. The spoken words are an entry's whole id (`idOf`), then the leading words of a name.
+  const holds = (k: Keyed<T>, f: readonly string[]) => f.every((w) => k.words.includes(w));
+  if (idOf) {
+    for (const f of forms) {
+      const hits = keyed.filter((k) => holds(k, f) && nameKey(idOf(k.item)) === f.join(" ")).map((k) => k.item);
+      if (hits.length > 0) return decide(hits);
+    }
+  }
   for (const f of forms) {
-    const hits = keyed.filter((k) => k.words.length > f.length && f.every((w, i) => k.words[i] === w)).map((k) => k.item);
-    if (hits.length > 0) return decide(hits);
+    const leading = keyed.filter((k) => k.words.length > f.length && f.every((w, i) => k.words[i] === w));
+    if (leading.length === 0) continue;
+    const others = idOf ? keyed.filter((k) => !leading.includes(k) && holds(k, f)) : [];
+    return decide([...leading, ...others].map((k) => k.item));
   }
   // 3. Names containing every spoken word: always asked back.
   const hits: T[] = [];
   for (const k of keyed) {
-    if (forms.some((f) => f.every((w) => k.words.includes(w)))) hits.push(k.item);
+    if (forms.some((f) => holds(k, f))) hits.push(k.item);
   }
   if (hits.length === 0) return { kind: "none" };
   return { kind: "ambiguous", names: distinctNames(hits).slice(0, MAX_AMBIGUOUS_NAMES) };
@@ -263,7 +276,7 @@ export function matchNamed<T extends Named>(forms: readonly (readonly string[])[
 
 /** docs/11 D5 "Matching" (rules 1–3 above) against `apps` (already without denied entries). */
 export function matchApp(spoken: string, apps: readonly PcApp[]): AppMatch {
-  const m = matchNamed(spokenAppForms(spoken), apps);
+  const m = matchNamed(spokenAppForms(spoken), apps, (a) => a.id);
   return m.kind === "found" ? { kind: "found", app: m.item } : m;
 }
 
@@ -470,8 +483,12 @@ export async function resolveApp(action: AppAction, spoken: string, source: AppI
 
 const NOT_HA_APPS = "Bilgisayardaki uygulamalar için yalnız bu aracı kullan; Home Assistant'taki 'Bilgisayar' adlı cihazı bunun için asla kullanma.";
 const APP_ARG = z.string().min(1).max(MAX_APP_NAME_CHARS).describe("Uygulamanın adı, kullanıcının söylediği gibi (ör. 'Steam', 'Discord', 'Hesap Makinesi').");
+const NAME_IT = "Cevapta uygulamayı sistemin verdiği adıyla söyle.";
 const ASK_BACK =
   "Birden çok uygulama uyarsa sistem adlarını verir: kullanıcıya hangisi olduğunu sor, kendin seçme. Bulunamazsa 'bulamadım' de, başka bir uygulama tahmin etme.";
+
+/** `close` / `force_close` of an app that is not running; names the app that was picked (T86.2). */
+const NOT_RUNNING = (app: string) => `${app} şu an açık değil; bir şey yapılmadı.`;
 
 /** The three app tools of `shadow-pc` (table at the top). */
 export function appToolSpecs(source: AppInventorySource, isGame?: GameNameCheck): PcToolSpec[] {
@@ -483,13 +500,12 @@ export function appToolSpecs(source: AppInventorySource, isGame?: GameNameCheck)
       level: "write",
       description:
         "Kullanıcının Windows bilgisayarında yüklü bir uygulamayı açar (Başlat menüsündeki uygulamalar). 'Bilgisayarda Steam'i aç', " +
-        `'Discord'u başlat', 'hesap makinesini aç' için. Web siteleri için değil. ${ASK_BACK} Açıldıysa 'açtım' de. ${NOT_HA_APPS}`,
+        `'Discord'u başlat', 'hesap makinesini aç' için. Web siteleri için değil. ${ASK_BACK} Açıldıysa 'açtım' de. ${NAME_IT} ${NOT_HA_APPS}`,
       done: "Uygulamayı bilgisayarda açtım.",
+      named: (app) => ({ done: `${app} bilgisayarda açıldı.`, codes: { not_found: `${app} bilgisayarda artık bulunamadı; açılmadı.` } }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       shape: { app: APP_ARG },
       opensWindow: true,
-      codes: { not_found: "Uygulama bilgisayarda artık bulunamadı; açılmadı. Tell the user exactly this; do not use another tool instead." },
-      userCodes: { not_found: "Uygulama bilgisayarda artık bulunamadı; açılmadı." },
       resolve: (args) => resolveApp("open_app", String(args.app ?? ""), source, isGame),
     },
     {
@@ -500,14 +516,14 @@ export function appToolSpecs(source: AppInventorySource, isGame?: GameNameCheck)
       description:
         "Kullanıcının Windows bilgisayarında açık bir masaüstü uygulamasını kapatır (pencerelerine 'kapat' gönderir; uygulama " +
         `kaydetmeyi sorabilir). 'Bilgisayarda Steam'i kapat', 'Discord'u kapat' için. ${ASK_BACK} Kapanmazsa kendiliğinden ` +
-        `zorla kapatmayı deneme; kullanıcı isterse o ayrı bir istektir. ${NOT_HA_APPS}`,
+        `zorla kapatmayı deneme; kullanıcı isterse o ayrı bir istektir. ${NAME_IT} ${NOT_HA_APPS}`,
       done: "Uygulamaya kapat komutu gönderildi.",
+      named: (app) => ({
+        done: `${app} için kapat komutu gönderildi.`,
+        codes: { not_found: NOT_RUNNING(app), failed: `${app} uygulamasının kapatılabilecek bir penceresi yok ya da kapatılamadı.` },
+      }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
       shape: { app: APP_ARG },
-      codes: {
-        not_found: "Uygulama şu an açık değil; bir şey yapılmadı. Tell the user exactly this; do not use another tool instead.",
-        failed: "Uygulamanın kapatılabilecek bir penceresi yok ya da kapatılamadı. Tell the user exactly this; do not force-close it on your own.",
-      },
       resolve: (args) => resolveApp("close_app", String(args.app ?? ""), source),
     },
     {
@@ -518,11 +534,11 @@ export function appToolSpecs(source: AppInventorySource, isGame?: GameNameCheck)
       description:
         "Kullanıcının Windows bilgisayarında bir masaüstü uygulamasını zorla kapatır (işlemlerini sonlandırır; kaydedilmemiş " +
         "işler kaybolur). Yalnız kullanıcı açıkça 'zorla kapat' / 'öldür' derse kullan. Sistem her seferinde kullanıcıdan onay alır. " +
-        `${ASK_BACK} ${NOT_HA_APPS}`,
+        `${ASK_BACK} ${NAME_IT} ${NOT_HA_APPS}`,
       done: "Uygulama zorla kapatıldı.",
+      named: (app) => ({ done: `${app} zorla kapatıldı.`, codes: { not_found: NOT_RUNNING(app) } }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
       shape: { app: APP_ARG },
-      codes: { not_found: "Uygulama şu an açık değil; bir şey yapılmadı. Tell the user exactly this; do not use another tool instead." },
       resolve: (args) => resolveApp("force_close_app", String(args.app ?? ""), source),
     },
   ];

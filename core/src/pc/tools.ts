@@ -92,6 +92,7 @@ import {
   type LocalToolResult,
   type LocalUserText,
 } from "../mcp-gateway.js";
+import { EXTERNAL_SOURCES, externalText } from "../external-text.js";
 import type { PcSnapshot } from "../pc-state.js";
 import type { ServiceDef } from "../services.js";
 import type { PcActionConfirm, PcActionDecision, PcActionSink } from "./action-log.js";
@@ -218,6 +219,11 @@ export interface PcToolSpec {
    * here falls back to the generic `PC_USER_TEXT.codes` one.
    */
   userCodes?: Partial<Record<Exclude<PcResponseCode, "done" | "already_locked">, string>>;
+  /**
+   * T86.2 (apps): the `done` text and answer-code texts with the resolved target's display name, Turkish only;
+   * they come before `done`, `codes` and `userCodes`, so the user hears which app was picked.
+   */
+  named?(target: string): { done: string; codes: Partial<Record<Exclude<PcResponseCode, "done" | "already_locked">, string>> };
   annotations: Record<string, unknown>;
   /** Arguments (zod); none when absent. */
   shape?: z.ZodRawShape;
@@ -332,6 +338,8 @@ const NO_FALLBACK = PC_NO_FALLBACK;
  */
 export const PC_USER_TEXT = {
   notAllowed: "Bu komut izinli değil.",
+  /** T86.2: an app command names the app whose row is off. */
+  appNotAllowed: (app: string) => `${app} için bu komut izinli değil.`,
   listUnavailable: "Bilgisayar izin listesi kullanılamıyor; bilgisayar komutları şu an çalışmıyor.",
   noChannel: "Bilgisayar kapalı.",
   desktopLocked: "Bilgisayar kilitli; açınca tekrar söyle.",
@@ -357,9 +365,10 @@ const userText = (text: string, status: LocalUserText["status"]): LocalUserText 
 
 /** Texts for the model (Turkish part for the user). */
 export const PC_TOOLS_TEXT = {
-  notAllowed: (rowAdded: boolean) =>
+  /** `app`: the display name of the app the command resolved to (T86.2). */
+  notAllowed: (rowAdded: boolean, app?: string) =>
     `The user's PC permission list does not allow this.${rowAdded ? " A switched-off row was added." : ""} ` +
-    `Tell the user 'bu komut izinli değil'. Do not retry and do not try another tool for the same goal.`,
+    `Tell the user '${app !== undefined ? `${externalText(EXTERNAL_SOURCES.pc, app)} için ` : ""}bu komut izinli değil'. Do not retry and do not try another tool for the same goal.`,
   listUnavailable: `${PC_USER_TEXT.listUnavailable} ${NO_FALLBACK}`,
   noChannel: `${PC_USER_TEXT.noChannel} ${NO_FALLBACK}`,
   alreadyLocked: "Bilgisayar zaten kilitliydi; bir şey yapılmadı.",
@@ -385,6 +394,16 @@ export const PC_TOOLS_TEXT = {
     timeout: `${PC_USER_TEXT.codes.timeout} ${NO_FALLBACK}`,
   } satisfies Record<Exclude<PcResponseCode, "done" | "already_locked">, string>,
 } as const;
+
+/** The refusal of a row that is off or missing, for the model and for tier 0; an app is named (T86.2). */
+function notAllowedResult(ref: PcTargetRef, rowAdded: boolean): LocalToolResult {
+  const app = ref.kind === "app" ? ref.label : undefined;
+  return {
+    text: PC_TOOLS_TEXT.notAllowed(rowAdded, app),
+    isError: true,
+    user: userText(app !== undefined ? PC_USER_TEXT.appNotAllowed(app) : PC_USER_TEXT.notAllowed, "denied"),
+  };
+}
 
 function rowRef(spec: PcToolSpec): PcTargetRef {
   return { action: spec.action, kind: "system", id: spec.action, label: spec.label };
@@ -422,9 +441,18 @@ function isPrepared(v: unknown): v is PcPrepared {
 
 /**
  * The tool text for one `pc_response` (or the channel's own `interrupted` / `timeout`), with its user text (T36).
- * `params`: what was sent (`spec.doneText`, T77).
+ * `params`: what was sent (`spec.doneText`, T77). `target`: the resolved target's display name (`spec.named`, T86.2).
  */
-export function pcResponseText(spec: PcToolSpec, r: PcResponse, params?: Record<string, unknown>): LocalToolResult {
+export function pcResponseText(spec: PcToolSpec, r: PcResponse, params?: Record<string, unknown>, target?: string): LocalToolResult {
+  if (spec.named && target !== undefined) {
+    const user = spec.named(target);
+    const model = spec.named(externalText(EXTERNAL_SOURCES.pc, target)); // the name comes from the PC
+    if (r.code === "done" && r.ok) return { text: model.done, isError: false, user: userText(user.done, "done") };
+    if (r.code !== "done" && r.code !== "already_locked") {
+      const said = user.codes[r.code];
+      if (said !== undefined) return { text: `${model.codes[r.code]} ${NO_FALLBACK}`, isError: true, user: userText(said, "error") };
+    }
+  }
   if (r.code === "done" && r.ok) {
     const done = spec.doneText ? spec.doneText(r.data, params) : spec.done;
     return { text: done, isError: false, user: userText(done, "done") };
@@ -540,20 +568,20 @@ export function pcTools(
         // After the confirmation: the switch was turned off meanwhile; no second refusal is counted.
         log("info", `${spec.name}: not allowed after the confirmation (row ${row.state})`);
         void record(ctx, "not_allowed", ref, confirm, row.rowId);
-        return { text: PC_TOOLS_TEXT.notAllowed(false), isError: true, user: userText(PC_USER_TEXT.notAllowed, "denied") };
+        return notAllowedResult(ref, false);
       }
       // A new row counts against the turn's limit (reserved before the write, so parallel calls cannot pass it).
       const key = turnKey(ctx);
       if (row.state === "missing" && !reserveNewRow(key)) {
         log("info", `${spec.name}: not allowed (no row; ${MAX_NEW_PC_ROWS_PER_TURN} new rows this turn already, none added)`);
         void record(ctx, "not_allowed", ref, null, null);
-        return { text: PC_TOOLS_TEXT.notAllowed(false), isError: true, user: userText(PC_USER_TEXT.notAllowed, "denied") };
+        return notAllowedResult(ref, false);
       }
       const rec = await o.permissions.recordRefusal(ref);
       if (row.state === "missing" && !(rec.ok && rec.created)) releaseNewRow(key);
       log("info", `${spec.name}: not allowed (row ${row.rowId} ${row.state}${rec.ok ? "" : `, not recorded: ${rec.reason}`})`);
       void record(ctx, "not_allowed", ref, null, row.rowId);
-      return { text: PC_TOOLS_TEXT.notAllowed(rec.ok), isError: true, user: userText(PC_USER_TEXT.notAllowed, "denied") };
+      return notAllowedResult(ref, rec.ok);
     };
     return {
       name: spec.name,
@@ -672,11 +700,11 @@ export function pcTools(
         const decision = pcAnswerDecision(r);
         // A power action that went through, or whose PC dropped the channel while going down, is already logged.
         if (!power || (decision !== "done" && r.code !== "interrupted")) void record(ctx, decision, prepared.ref, prepared.confirm);
-        const result = pcResponseText(spec, r, prepared.params);
+        const result = pcResponseText(spec, r, prepared.params, prepared.ref.label);
         // docs/11 D8 (T31.1): opened while the PC is (still) locked; the user only sees it after unlocking.
         if (spec.opensWindow && decision === "done" && !result.isError && desktop()?.locked === true) {
-          const text = `${spec.done} ${PC_USER_TEXT.openedWhileLocked}`;
-          return { text, isError: false, user: userText(text, "done") };
+          const locked = (text: string) => `${text} ${PC_USER_TEXT.openedWhileLocked}`;
+          return { text: locked(result.text), isError: false, user: userText(locked(result.user?.text ?? result.text), "done") };
         }
         return result;
       },

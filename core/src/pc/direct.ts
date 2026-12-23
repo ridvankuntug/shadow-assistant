@@ -18,7 +18,10 @@
  *   A refusal is never handed to the model: every refusal of the flow (row, list, lock,
  *   deny list, private address, not found) carries its user text.
  * - a `pc_open` call resolves to another row than the claimed one: nothing runs
- *   (`expectRowId`, checked in the flow before the row and the gate).
+ *   (`expectRowId`, checked in the flow before the row and the gate). Claimed by an app row's
+ *   **alias** (T86.3), the turn then goes to the model instead: an alias is only a name that once
+ *   resolved to the row (kept from refusals, never typed by the user), and the matching may have
+ *   changed since ("chrome" on the "Chrome Uzaktan Masaüstü" row). The stored alias stays.
  * - the gate refused: the router.yaml `direct.messages` texts, as for a Home Assistant
  *   rule (`declined`, `read_only`; a cancel says nothing).
  * - the gate allowed but no user text came back (the PC left the channel, the turn
@@ -49,6 +52,7 @@ import { cleanTurkish, fold } from "../turkish.js";
 import { spokenAppForms } from "./apps.js";
 import { siteArgForRow } from "./sites.js";
 import { PC_STATE_TEXT, pcToolVisible } from "./tool-availability.js";
+import { PC_USER_TEXT } from "./tools.js";
 import { WAKE_TOOL, WAKE_USER_TEXT, wakeToolVisible } from "./wake-tool.js";
 
 /** Tier 0's own texts (Turkish, for the user). */
@@ -99,6 +103,8 @@ export async function runPcDirectPlan(plan: DirectPlan, deps: PcDirectDeps): Pro
   const r = await deps.call(call.tool, call.args, call.expectRowId);
   if (r.aborted) return { kind: "cancelled" };
   const user = userTextOf(r.result);
+  // Nothing ran and no row changed: the name is another app's by now (header).
+  if (plan.pcTarget?.byAlias && !r.gate && user?.text === PC_USER_TEXT.targetChanged) return { kind: "fallback", reason: "pc_alias_moved" };
   if (user) return { kind: "reply", text: user.text, status: user.status };
   if (!r.gate) return { kind: "fallback", reason: "pc_not_run" };
   if (r.gate.behavior === "deny") {
@@ -133,8 +139,11 @@ export interface PcRowTarget {
 const key = (s: string) => fold(cleanTurkish(s));
 const compact = (k: string) => k.replace(/ /g, "");
 
-/** The row's tool call, for the row actions tier 0 can open. */
-function rowCall(row: PcRowTarget): PcOpenTarget | undefined {
+/** The row's tool call, for the row actions tier 0 can open; an app row matched by an alias is called with it (`byAlias`). */
+function rowCall(row: PcRowTarget, alias?: string): PcOpenTarget | undefined {
+  if (alias !== undefined && row.action === "open_app" && row.kind === "app") {
+    return { tool: "pc_open_app", args: { app: alias }, rowId: row.rowId, label: row.label, byAlias: true };
+  }
   if (row.action === "open_app" && row.kind === "app") return { tool: "pc_open_app", args: { app: row.label }, rowId: row.rowId, label: row.label };
   if (row.action === "open_site" && row.kind === "site") {
     return { tool: "pc_open_site", args: { site: siteArgForRow(row.id) }, rowId: row.rowId, label: row.label };
@@ -157,12 +166,8 @@ export function claimPcTarget(spoken: string, rows: readonly PcRowTarget[]): PcO
   const keyed = rows.flatMap((row) => {
     const target = rowCall(row);
     if (!target) return [];
-    const keys = new Set<string>();
-    for (const n of [row.label, ...row.aliases]) {
-      const k = key(n);
-      if (k !== "") keys.add(k).add(compact(k));
-    }
-    return [{ target, keys }];
+    const keysOf = (names: readonly string[]) => new Set(names.map(key).filter((k) => k !== "").flatMap((k) => [k, compact(k)]));
+    return [{ row, target, label: keysOf([row.label]), keys: keysOf([row.label, ...row.aliases]) }];
   });
   if (keyed.length === 0) return undefined;
   for (const form of spokenAppForms(spoken)) {
@@ -170,7 +175,8 @@ export function claimPcTarget(spoken: string, rows: readonly PcRowTarget[]): PcO
     const all = keyed.filter((r) => r.keys.has(k) || r.keys.has(compact(k)));
     const games = all.filter((r) => r.target.tool === "pc_play_game");
     const hits = games.length > 0 ? games : all;
-    if (hits.length === 1) return hits[0]?.target;
+    const hit = hits[0];
+    if (hit && hits.length === 1) return hit.label.has(k) || hit.label.has(compact(k)) ? hit.target : rowCall(hit.row, k);
     if (hits.length > 1) return undefined;
   }
   return undefined;

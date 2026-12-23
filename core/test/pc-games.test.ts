@@ -395,11 +395,11 @@ test("games first for pc_open_app: 'World of Warcraft' never opens the Start men
   assert.equal((await s.store.list()).rows.length, 0, "no app row for a game");
   assert.deepEqual(s.runs(), []);
   // Steam (the launcher) is still an app.
-  assert.equal(textOf(await s.call("pc_open_app", { app: "Steam" })), PC_TOOLS_TEXT.notAllowed(true));
+  assert.equal(textOf(await s.call("pc_open_app", { app: "Steam" })), PC_TOOLS_TEXT.notAllowed(true, "Steam"));
   assert.equal((await s.store.list()).rows[0]?.kind, "app");
   // Part of a game's name that picks the game's shortcut by leading words: still the game (review MEDIUM-1).
   assert.equal(textOf(await s.call("pc_open_app", { app: "World of" })), APPS_TEXT.isGame("World of Warcraft Retail"));
   assert.equal((await s.store.list()).rows.length, 1, "still only the Steam app row");
   // Closing is never redirected (a game's process is closed as an app).
-  assert.equal(textOf(await s.call("pc_close_app", { app: "World of Warcraft" })), PC_TOOLS_TEXT.notAllowed(true));
+  assert.equal(textOf(await s.call("pc_close_app", { app: "World of Warcraft" })), PC_TOOLS_TEXT.notAllowed(true, "World of Warcraft"));
 });
