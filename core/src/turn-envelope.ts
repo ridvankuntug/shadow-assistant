@@ -89,7 +89,8 @@ export function wrapDirectNotes(notes: readonly string[]): string {
  * The user message of one model turn: the tier-1 marker line (escalatable
  * turns only), delimited tier-0 records, an optional memory block (docs/06),
  * an optional PC block (T35.1: the open series / film services, `pc/sites.ts`
- * `watchServicesBlock`), then the user's text. Per-turn facts go here, not in
+ * `watchServicesBlock`), an optional Core note about this request (T73.2:
+ * it runs late), then the user's text. Per-turn facts go here, not in
  * the system prompt, so the cached prompt prefix stays the same. The user's
  * text has its reserved tags neutralized, so the Core blocks above stay the
  * only real ones (T35.1 review). The text must be the raw user text: to mark
@@ -101,6 +102,7 @@ export function buildTurnEnvelope(e: {
   notes?: readonly string[];
   memoryBlock?: string;
   pcBlock?: string;
+  coreNote?: string;
 }): string {
   const parts: string[] = [];
   if (e.escalatable) parts.push(TIER1_MARKER);
@@ -108,6 +110,7 @@ export function buildTurnEnvelope(e: {
   if (notes) parts.push(notes);
   if (e.memoryBlock?.trim()) parts.push(e.memoryBlock.trim());
   if (e.pcBlock?.trim()) parts.push(e.pcBlock.trim());
+  if (e.coreNote) parts.push(e.coreNote);
   parts.push(neutralizeReservedTags(e.text));
   return parts.join("\n");
 }

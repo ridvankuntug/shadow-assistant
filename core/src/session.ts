@@ -104,6 +104,7 @@ import { clipForTts, describeVoice, SpeechServiceError, type SttClient, type Tts
 import { SpeechStream } from "./speech-stream.js";
 import { buildTurnEnvelope, ESCALATION_CONTINUE, wrapDirectNotes } from "./turn-envelope.js";
 import { cleanTurkish, fold } from "./turkish.js";
+import { LIMIT_WAIT_CANCELLED, limitWaitText, parseLimitWaitCancel, type LimitRetryQueue } from "./limit-retry.js";
 import { parseMisunderstood } from "./misunderstood.js";
 import { isNamedCall, isQuestionTurn, nameMatchNeedsSnapshot, namedTarget, PROVENANCE_WINDOW, targetProvenance } from "./write-gate.js";
 
@@ -374,6 +375,13 @@ export interface SessionDeps {
   wake?: { wake(caller: string): Promise<WakeResult> };
   /** T79.3: a failure notice was raised for a turn with these open `pc_wake` calls (tool use ids; shutdown): the tool must raise none for them. */
   wakeReported?: (toolUseIds: readonly string[]) => void;
+  /**
+   * T73.2: requests that hit the usage limit wait here for its reset (limit-retry.ts); absent = they
+   * end as `error usage_limit` only (CORE_LIMIT_RETRY=off, and the later run itself).
+   */
+  limitRetry?: Pick<LimitRetryQueue, "wait" | "waiting" | "cancel">;
+  /** A Core note in front of the user's text of every model turn (T73.2: the later run says that it is late). */
+  coreNote?: string;
   /** T79.3 times for tests; default DETACHED_TURN_MAX_MS and RECONNECT_GRACE_MS. */
   handover?: { maxMs?: number; graceMs?: number };
 }
@@ -957,6 +965,7 @@ export class Session {
           return;
         }
         // Checked synchronously: an ordinary turn must start in this same tick (a `cancel` right behind it must find it).
+        if (this.cancelsLimitWait(frame.id, frame.text, "text")) return;
         if (this.isMisunderstood(frame.text)) {
           await this.handleMisunderstood(frame.id, frame.text, "text", this.lastCompleted);
           return;
@@ -1405,6 +1414,7 @@ export class Session {
       this.utteranceFailed(id, "busy", "a turn is already running", target !== undefined, text);
       return;
     }
+    if (this.cancelsLimitWait(id, text, "voice")) return;
     if (this.isMisunderstood(text)) {
       await this.handleMisunderstood(id, text, "voice", pinned);
       return;
@@ -1416,6 +1426,29 @@ export class Session {
   private utteranceFailed(id: string, code: ErrorCode, message: string, toCard: boolean, transcript?: string): void {
     if (toCard) this.error(code, message, id);
     else this.sendFinal({ type: "error", id, code, message }, undefined, { transcript });
+  }
+
+  /**
+   * T73.2: "bekleyen isteği iptal et" while a request of this device waits for the usage limit: drops it,
+   * with a fixed reply and no model call. Without one it is an ordinary turn (false).
+   */
+  private cancelsLimitWait(id: string, text: string, source: "text" | "voice"): boolean {
+    const queue = this.deps.limitRetry;
+    if (!queue || this.closing || !parseLimitWaitCancel(text) || !queue.waiting(this.info.device)) return false;
+    queue.cancel(this.info.device);
+    void this.slog.append({ kind: "user", id, text, source });
+    this.pushUtterance({ text });
+    this.fixedReply(id, LIMIT_WAIT_CANCELLED);
+    return true;
+  }
+
+  /**
+   * T73.2: whether a turn that ended at the usage limit now waits for the reset. Never one that reached a
+   * tool, whatever the tool did: it is not run a second time by itself.
+   */
+  private waitsForLimit(turn: ActiveTurn, retryAt: number, tools: readonly string[] | undefined): boolean {
+    if (turn.toolCalls > 0 || turn.wrote || (tools?.length ?? 0) > 0) return false;
+    return this.deps.limitRetry?.wait({ device: this.info.device, text: turn.utterance.text, retryAt }) === true;
   }
 
   /** T28.3: `text` is a correction phrase this Core intercepts (`deps.misunderstood` set); else it is an ordinary turn. */
@@ -2083,7 +2116,7 @@ export class Session {
     const id = turn.id;
     const tier: ModelTier = decision.tier === 1 || decision.tier === 3 ? decision.tier : 2;
     const escalateTo = tier === 1 ? decision.escalateTo : undefined;
-    void this.slog.append({ kind: "route", id, tier, model: decision.model, ...(decision.rule ? { rule: decision.rule } : {}) });
+    void this.slog.append({ kind: "route", id, tier, model: decision.model, ...(decision.rule ? { rule: decision.rule } : {}), ...(decision.budget ? { budget: true } : {}) });
 
     const registry = this.deps.registry;
     const device = this.info.device;
@@ -2182,7 +2215,7 @@ export class Session {
       return undefined;
     }
     const notes = this.directNotes.splice(0).map((n) => n.text);
-    const prompt = buildTurnEnvelope({ text, notes: seed ? [seed, ...notes] : notes, memoryBlock: memory.block, pcBlock: this.pcTurnBlock() });
+    const prompt = buildTurnEnvelope({ text, notes: seed ? [seed, ...notes] : notes, memoryBlock: memory.block, pcBlock: this.pcTurnBlock(), coreNote: this.deps.coreNote });
     memory.commit();
     seedDelivered();
 
@@ -2317,6 +2350,7 @@ export class Session {
       notes: seed ? [seed, ...noteTexts] : noteTexts,
       memoryBlock: memory.block,
       pcBlock: this.pcTurnBlock(),
+      coreNote: this.deps.coreNote,
     });
     let model = decision.model;
     let callTier: ModelTier = tier;
@@ -2371,13 +2405,21 @@ export class Session {
     if (out.status === "usage_limit" && !cancelled) {
       // The limit message is an error frame, never an answer (07 §Usage limit).
       void this.slog.append({ kind: "error", id, code: "usage_limit", message: "usage limit reached" });
-      this.sendFinal({
-        type: "error",
-        id,
-        code: "usage_limit",
-        message: "usage limit reached",
-        ...(out.retryAt !== undefined ? { retryAt: out.retryAt } : {}),
-      }, turn);
+      if (out.retryAt !== undefined && this.waitsForLimit(turn, out.retryAt, out.tools)) {
+        // The turn is over (T73.2). A normal answer, not an `error`: it is spoken, and every client shows it.
+        const said = limitWaitText(out.retryAt);
+        this.live(turn, finalText ? `\n\n${said}` : said);
+        this.sendFinal({ type: "assistant_done", id, text: turn.text }, turn);
+        void this.slog.append({ kind: "assistant", id, text: turn.text });
+      } else {
+        this.sendFinal({
+          type: "error",
+          id,
+          code: "usage_limit",
+          message: "usage limit reached",
+          ...(out.retryAt !== undefined ? { retryAt: out.retryAt } : {}),
+        }, turn);
+      }
     } else if (out.status !== "ok" && !cancelled) {
       this.turnFailed(turn, out.error ?? out.status, out.status === "error" ? out.errorKind : undefined);
       if (finalText) this.sendFinal({ type: "assistant_done", id, text: finalText }, turn);

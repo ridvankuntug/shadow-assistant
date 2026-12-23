@@ -527,6 +527,84 @@ The escalation costs extra only when it happens, never on every turn as a
 classifier call would. The `max_words` and tier-2 rules route the obvious cases
 straight to Sonnet, which avoids a wasted Haiku call.
 
+## Daily usage threshold
+
+T73.1, [`usage-budget.ts`](../core/src/usage-budget.ts). `CORE_DAILY_BUDGET_USD`
+sets a threshold per local day; near it, tier 3 is off until midnight.
+
+- **Measured in `costUsd`** of the usage records (every tier, memory extraction,
+  compaction and web search included). Tokens of different models and cache reads
+  cannot be added up; the cost weighs them. It is the SDK's estimate, not a bill:
+  on a subscription it only compares days. A record without `costUsd` (first call
+  after a resume, legacy turns that resume a session) counts as 0, so the sum is a
+  lower bound.
+- **Default: off.** The records seen so far hold no tier-3 call, so there is
+  nothing to derive a sensible amount from. Unset, blank, `off` or `0` = off;
+  anything that is not a positive number stops the Core.
+- Tier 3 closes at **80 %** of the amount. A request that a tier-3 rule matches
+  then runs on tier 2; its `route` log entry has `budget: true`. Tiers 0 to 2 are
+  never limited, and nothing is refused.
+- **Asking for the strong model does not override it.** The tier-3 rules *are* the
+  way to ask for it ("derin analiz yap", "adım adım plan"), so an override would
+  make the threshold useless. To get it back the same day, raise or remove the
+  amount and restart the Core.
+- The user is told by one inbox item (source `usage`, key `tier3-off`, `normal`,
+  not spoken) when tier 3 closes. It is removed at the first request or usage
+  record of the next day, which is also when tier 3 is open again.
+- The sum is read from today's usage file at startup, so a restart does not reopen
+  tier 3. Usage is known at the end of a call, so a running call can go past the
+  threshold.
+- No effect with `CORE_ROUTER=off` (there is no tier 3).
+
+## Waiting for the usage limit
+
+T73.2, [`limit-retry.ts`](../core/src/limit-retry.ts) and
+[`limit-retry-run.ts`](../core/src/limit-retry-run.ts). `CORE_LIMIT_RETRY`,
+default on; `off` = every such turn ends as `error usage_limit`.
+
+A turn that ends as `usage_limit` with a reset time is tried **once more** after
+that time. The turn itself ends at once with a normal answer that says so ("Kullanım
+limiti doldu. Bu isteğini saat 14:30 gibi bir kez daha deneyeceğim …"), so it is
+spoken like any answer and every client shows it. Nothing stays open meanwhile: no
+turn, session, socket or device lock. The turn handover times (docs/02) apply to
+the turn that was cut, not to the wait.
+
+**What waits.** Only a turn in which no tool call reached the gate, not even a read:
+a turn that may have done something is never repeated by itself. The reset time must
+be known, in the future and at most 6 hours away (the 5-hour window; not a weekly
+limit). At most 5 requests wait, all devices together; the same text from the same
+device waits once. Anything else gets `error usage_limit` with `retryAt`, as before.
+The legacy runner does not report a limit as such, so its turns do not wait.
+
+**The later run** starts 1 minute after the reset time, one request at a time, and
+may take 120 s:
+
+- **It can only read.** The gate runs with the read-only policy of `CORE_READ_ONLY`:
+  `write` and `confirm` tools are denied, for the model and for tier 0. An hours-old
+  "ışığı kapat" does nothing; the answer says to ask again. No confirm card is opened.
+- It is a model conversation of its own (legacy runner, no device registry): it does
+  not make the device `busy` and does not mix with what the user talks about by then.
+  So it does not see the earlier conversation; the model is told, and says so when the
+  request depends on it.
+- The question and the answer go to the inbox (source `turn`, `normal`, not spoken),
+  which the whole home sees. The run is in the conversation log like a turn.
+- A second limit, an error or the time limit ends it with a "yanıtlanamadı" item. It
+  never waits a second time.
+
+**Cancel.** "Bekleyen isteği iptal et" (also "bekleyeni / beklemeyi iptal et"), by
+voice or text on the same device, drops all its waiting requests, also a running one.
+It needs no model. "Durdur" during the turn stops it before it can wait; after the
+turn has ended it only stops the voice that reads the notice, because clients send the
+same `cancel` when the user simply speaks on.
+
+**Restart.** The queue is in memory only; no request text is stored for it. A planned
+shutdown raises one inbox item per waiting request; a crash loses them. A run whose
+timer fires more than 30 minutes late (the machine slept) is dropped with an item.
+
+Nothing probes the limit or works around it. **T58** (a second provider): a request
+that the second provider can take must go there at once; only one that no provider takes
+waits here. The place to decide is `waitsForLimit` in `session.ts`.
+
 ## Prompt caching and tool loading (T7.5)
 
 What the Agent SDK allows, and what is done:
@@ -603,6 +681,6 @@ In persistent mode a call's usage is known only when the model session reports
 the end of the call, shortly after the answer is shown; the line is written
 then. `costUsd` is the difference of the session's running total and is left
 out for the first call after a resume. A usage-limit stop is recorded as
-`error`. Each model turn also writes a `timing` entry to the conversation log
+`error`, also when the request then waits; its later run writes its own line. Each model turn also writes a `timing` entry to the conversation log
 (not to this file): route, first text, visible end, model duration and first
 speech chunk, in ms from the request ([07 §Usage records](07-speed.md#usage-records-and-the-conversation-log)).

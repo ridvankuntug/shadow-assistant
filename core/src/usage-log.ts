@@ -23,6 +23,8 @@ const optCount = (n: number | undefined): number | undefined => (n === undefined
 export class UsageLog {
   private queue: Promise<void> = Promise.resolve();
   private ready: Promise<void> | undefined;
+  /** Sees every record as it is appended (T73.1, usage-budget.ts). */
+  onRecord: ((record: UsageRecord) => void) | undefined;
 
   constructor(
     readonly dataDir: string,
@@ -49,6 +51,7 @@ export class UsageLog {
 
   /** Appends one record. Writes are serialized; failures are warned, never thrown. */
   append(record: UsageRecord): Promise<void> {
+    this.onRecord?.(record);
     this.queue = this.queue
       .then(async () => {
         const at = this.now();

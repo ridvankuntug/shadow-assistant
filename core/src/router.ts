@@ -69,6 +69,8 @@ export interface RouteDecision {
   rule?: string;
   /** Absent = a router without sources (PassthroughRouter): never learned from. */
   source?: RouteSource;
+  /** T73.1: a tier-3 rule matched, but tier 3 is off for today (usage-budget.ts), so the request runs on tier 2. */
+  budget?: boolean;
   /** `source: "learned"`: the rule's store id, for outcome reporting. */
   learnedId?: string;
   /**
@@ -147,6 +149,8 @@ export interface TieredRouterOptions {
    * synchronously from the permission rows (index.ts). Absent = PC `pc_open` rules never match.
    */
   pc?: { claim: PcTargetClaim };
+  /** T73.1: false = tier-3 requests go to tier 2 (daily usage threshold). Absent = always open. */
+  tier3Open?: () => boolean;
 }
 
 export class TieredRouter implements Router {
@@ -188,6 +192,9 @@ export class TieredRouter implements Router {
         return { ...tier1, rule: hit.rule, source: "static" };
       }
       if (hit.tier === 1) return { ...tier1, rule: hit.rule, source: "static" };
+      if (hit.tier === 3 && this.opts.tier3Open?.() === false) {
+        return { model: models[2], tier: 2, rule: hit.rule, source: "static", budget: true };
+      }
       return { model: models[hit.tier], tier: hit.tier, rule: hit.rule, source: "static" };
     }
     // The one text learned rules match on and learn from.

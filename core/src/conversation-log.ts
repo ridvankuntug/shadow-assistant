@@ -58,6 +58,8 @@ export type LogEntry =
       /** Tier 0 only: why the turn fell back to the model. */
       fallback?: string;
       escalated?: boolean;
+      /** T73.1: a tier-3 request on tier 2, near the daily usage threshold. */
+      budget?: boolean;
     }
   | {
       /**

@@ -336,7 +336,7 @@ generic failure:
   text. `error` frame with the new code `usage_limit` and optional `retryAt`
   (epoch ms, from `rate_limit_info.resetsAt`, which the CLI reports in epoch
   seconds; values below 1e12 are multiplied by 1000). No escalation, no
-  agent restart, no retry. The memory extraction pass (06) is suspended until
+  agent restart, no retry in the turn (once after the reset: [04](04-router.md#waiting-for-the-usage-limit)). The memory extraction pass (06) is suspended until
   `retryAt` (or one hour if unknown).
 - Clients must already treat unknown codes as generic errors
   ([02 §Errors](02-core-protocol.md#errors)), so this is backward compatible. The

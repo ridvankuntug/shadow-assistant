@@ -18,7 +18,7 @@ import { DevNotes, TurnNotes, type DevNoteOp } from "./dev-notes.js";
 import { DevLinkSink, devNotifyForwarder, loadDevLinkConfig } from "./dev-link.js";
 import { dataLayout, DroppedWriteSink, installDataWriteGuard, type DevWriteSink } from "./dev-writes.js";
 import { DEV_NOTIFICATION_SOURCE, DevRole, devWriteHandlers, loadDevRoleConfig, MAX_DEV_NOTIFICATIONS, sharedDevTokens } from "./dev-role.js";
-import { ClaudeSdkProvider, RestartBackoff } from "./device-agent.js";
+import { ClaudeSdkProvider, isUsageLimitText, RestartBackoff } from "./device-agent.js";
 import { DEVICE_SERVICE_NAME, DeviceStateStore, deviceStateService, isUsableDeviceName } from "./device-state.js";
 import { continuityPort, DeviceRegistry } from "./device-registry.js";
 import { BackupProducer, backupStatusPath } from "./backup-producer.js";
@@ -29,6 +29,8 @@ import { createHaAlerts } from "./ha-producer.js";
 import { coreStatusServices, CoreStatusSource } from "./core-status.js";
 import { buildHealthTargets, followPcState, HealthMonitor, publicServiceHealth } from "./health.js";
 import { learnPolicy, learnTargetFilter } from "./learn/extract.js";
+import { LimitRetryQueue } from "./limit-retry.js";
+import { runDelayedRequest, type DelayedRunDeps } from "./limit-retry-run.js";
 import { loadListenerConfig } from "./listeners.js";
 import { LEARNED_RULES_DIR, LearnedRuleStore } from "./learn/store.js";
 import { MemoryExtractor } from "./memory/extractor.js";
@@ -67,6 +69,7 @@ import { createCoreServer } from "./server.js";
 import { DevelopmentTab, NotificationCenter, Session, type Logger, type SessionGateWords, type SessionLearning } from "./session.js";
 import { onShutdownSignal, runShutdown, SHUTDOWN_SIGNALS } from "./shutdown.js";
 import { PiperTtsClient, WhisperClient } from "./speech.js";
+import { DailyUsageBudget } from "./usage-budget.js";
 import { UsageLog } from "./usage-log.js";
 import { VaultReader, vaultTools, type VaultRefresher } from "./vault.js";
 import { setupVault } from "./vault-sync.js";
@@ -352,6 +355,13 @@ export async function main(): Promise<void> {
   const agentCwd = join(layout.stateDir, "agent");
   const agentEnv = subprocessEnv(process.env);
   const usageLog = new UsageLog(layout.stateDir, undefined, (m) => logger.warn(m));
+  // T73.1: created with the log, before anything appends to it, so no record is missed or counted twice.
+  // Only the tiered router has a tier 3.
+  const usageBudget =
+    cfg.router && cfg.dailyBudgetUsd !== undefined
+      ? new DailyUsageBudget({ limitUsd: cfg.dailyBudgetUsd, dataDir: layout.stateDir, log: (m) => logger.warn(m) })
+      : undefined;
+  if (usageBudget) usageLog.onRecord = (r) => usageBudget.add(r);
   // The `web_search` tool: a quarantined one-shot sub-query with only WebSearch, the tier-1 (fast) model,
   // the agent's environment (the machine's Claude login, or ANTHROPIC_API_KEY if set). Level code-fixed `read`.
   const webToolService = webSearchService({
@@ -360,17 +370,15 @@ export async function main(): Promise<void> {
     usage: usageLog,
     log: (level, m) => (level === "warn" ? logger.warn(m) : logger.info(m)),
   });
-  const policy = new PermissionPolicy(
-    [
-      ...cfg.services.services,
-      ...(deviceService ? [deviceService.def] : []),
-      ...(pcToolService ? [pcToolService.def] : []),
-      ...(wakeToolService ? [wakeToolService.def] : []),
-      ...(weatherToolService ? [weatherToolService.def] : []),
-      ...(webToolService ? [webToolService.def] : []),
-    ],
-    { readOnly: cfg.readOnly },
-  );
+  const gatedServices = [
+    ...cfg.services.services,
+    ...(deviceService ? [deviceService.def] : []),
+    ...(pcToolService ? [pcToolService.def] : []),
+    ...(wakeToolService ? [wakeToolService.def] : []),
+    ...(weatherToolService ? [weatherToolService.def] : []),
+    ...(webToolService ? [webToolService.def] : []),
+  ];
+  const policy = new PermissionPolicy(gatedServices, { readOnly: cfg.readOnly });
   const authGates: ReadonlyMap<string, AuthGate> = new Map([["HA_CORE_TOKEN", haAuthGate]]);
   // One MCP client per remote service, shared by tier 0 and the gateway (one SSE connection).
   const mcpClient = new McpDirectClient(cfg.services.services, env, { authGates });
@@ -574,6 +582,7 @@ export async function main(): Promise<void> {
       onUsage: (u) => void usageLog.append(u),
       learned,
       ...(pcToolService ? { pc: { claim: pcTargetClaim } } : {}),
+      ...(usageBudget ? { tier3Open: () => usageBudget.tier3Open() } : {}),
     });
     direct = cfg.router.direct.enabled ? mcpClient : undefined;
   } else {
@@ -625,6 +634,7 @@ export async function main(): Promise<void> {
   });
   await notificationCenter.refresh(); // the first unread count, for /health `inbox`
   wakeNotify = (notice) => notificationCenter.raise(notice); // T78.1 (wake tool above)
+  usageBudget?.start(notificationCenter);
   // Confirmed device names (docs/14 Decision 6, T4.4b): "Evet, hep bu" entries used by tier 0 and the
   // write gate, listed and deleted in the "Cihaz adları" panel. Independent of memory. A corrupt file is
   // quarantined (the Core starts with no confirmed names); the log carries ids and counts only.
@@ -758,6 +768,31 @@ export async function main(): Promise<void> {
         })
       : undefined;
 
+  // T73.2: requests at the usage limit wait for its reset, then run once, read only (limit-retry-run.ts).
+  const delayedDeps: DelayedRunDeps = {
+    agent,
+    services: gatedServices,
+    isLimitText: isUsageLimitText,
+    router,
+    stt,
+    tts,
+    log,
+    logger,
+    direct,
+    tierServices,
+    memory,
+    turnNotes: recordTurnNote,
+    gateWords,
+    modelLogin: claudeLogin,
+  };
+  const limitRetry = cfg.limitRetry
+    ? new LimitRetryQueue({
+        run: (req, signal) => runDelayedRequest(delayedDeps, req, signal),
+        raise: (input) => notificationCenter.raise(input),
+        log: (m) => logger.info(m),
+      })
+    : undefined;
+
   const server = createCoreServer({
     tokens,
     ...(devRole ? { devRole } : {}),
@@ -822,6 +857,7 @@ export async function main(): Promise<void> {
           names: confirmedNames,
           gateWords,
           modelLogin: claudeLogin,
+          ...(limitRetry ? { limitRetry } : {}),
           wake: wakeClient,
           wakeReported: (toolUseIds) => {
             for (const id of toolUseIds) reportedWakes.add(id);
@@ -890,6 +926,9 @@ export async function main(): Promise<void> {
   }
   logger.info(
     `[shadow-core] router=${cfg.router ? "tiered" : "off"} models=1:${cfg.models[1]},2:${cfg.models[2]},3:${cfg.models[3]}`,
+  );
+  logger.info(
+    `[shadow-core] daily usage threshold: ${usageBudget ? `$${cfg.dailyBudgetUsd} (about $${usageBudget.spentUsd.toFixed(2)} today, tier 3 ${usageBudget.tier3Open() ? "on" : "off"})` : "off"}; waiting for the usage limit: ${limitRetry && cfg.agent.persistent ? "on" : "off"}`,
   );
   logger.info(`[shadow-core] model=${cfg.model} readOnly=${cfg.readOnly} devices=${[...tokens.digests.keys()].join(",")}`);
   logger.info(
@@ -961,6 +1000,8 @@ export async function main(): Promise<void> {
     void runShutdown(
       {
         close: [
+          // First: no delayed run starts any more, and what still waits is in the inbox before its flush.
+          { name: "limit retry", run: () => limitRetry?.close() },
           { name: "maintenance", run: () => maintenance?.close() },
           { name: "background", run: () => background.abort() },
           { name: "health monitor", run: () => monitor.close() },

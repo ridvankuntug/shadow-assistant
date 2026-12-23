@@ -1,0 +1,122 @@
+/** Daily usage threshold (T73.1, docs/04 §Daily usage threshold). The clock is injected. */
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { parseDailyBudget } from "../src/config.js";
+import type { RaiseInput } from "../src/notifications.js";
+import { parseRouterConfig } from "../src/router-config.js";
+import { TieredRouter } from "../src/router.js";
+import { BUDGET_NOTICE, DailyUsageBudget } from "../src/usage-budget.js";
+import { UsageLog } from "../src/usage-log.js";
+
+const base = mkdtempSync(join(tmpdir(), "shadow-budget-test-"));
+after(() => rmSync(base, { recursive: true, force: true }));
+
+let counter = 0;
+function setup(o: { limitUsd?: number; file?: string } = {}) {
+  const dataDir = join(base, `d${++counter}`);
+  let at = new Date(2026, 11, 23, 22, 0, 0);
+  if (o.file !== undefined) {
+    mkdirSync(join(dataDir, "usage"), { recursive: true });
+    writeFileSync(join(dataDir, "usage", "2026-12-23.jsonl"), o.file);
+  }
+  const calls: Array<["raise", RaiseInput] | ["resolve", string]> = [];
+  const make = () => new DailyUsageBudget({ limitUsd: o.limitUsd ?? 1, dataDir, now: () => at });
+  const notices = {
+    raise: async (input: RaiseInput) => void calls.push(["raise", input]),
+    resolve: async (source: string, key: string) => void calls.push(["resolve", `${source}:${key}`]),
+  };
+  return { dataDir, make, notices, calls, raises: () => calls.filter((c) => c[0] === "raise"), setTime: (d: Date) => (at = d), now: () => at };
+}
+
+test("tier 3 closes at 80 % of the limit, the user is told once, midnight opens it again", () => {
+  const s = setup();
+  const b = s.make();
+  b.start(s.notices);
+  b.add({ costUsd: 0.79 });
+  assert.equal(b.tier3Open(), true);
+  assert.equal(s.raises().length, 0);
+  b.add({ costUsd: 0.01 });
+  assert.equal(b.tier3Open(), false);
+  b.add({ costUsd: 5 });
+  assert.equal(b.tier3Open(), false);
+  assert.equal(s.raises().length, 1);
+  const item = s.raises()[0]?.[1] as RaiseInput;
+  assert.deepEqual([item.source, item.key, item.urgency], [BUDGET_NOTICE.source, BUDGET_NOTICE.key, "normal"]);
+  assert.match(item.body ?? "", /^23\.12 .*%80/);
+
+  s.setTime(new Date(2026, 11, 24, 0, 0, 0));
+  assert.equal(b.tier3Open(), true);
+  assert.equal(b.spentUsd, 0);
+  assert.deepEqual(s.calls.at(-1), ["resolve", `${BUDGET_NOTICE.source}:${BUDGET_NOTICE.key}`]);
+  b.add({ costUsd: 0.8 });
+  assert.equal(b.tier3Open(), false);
+  assert.equal(s.raises().length, 2, "a new day is told again");
+});
+
+test("records without a usable cost count as 0", () => {
+  const b = setup().make();
+  for (const costUsd of [undefined, Number.NaN, -1, Number.POSITIVE_INFINITY]) b.add({ costUsd });
+  assert.equal(b.spentUsd, 0);
+});
+
+test("a restart keeps today's sum; broken lines are skipped", () => {
+  const s = setup({ file: '{"costUsd":0.5}\n{"model":"none"}\nnull\n{"costUsd":"9"}\n{"costUsd":0.4}\n{"costUs' });
+  const b = s.make();
+  assert.ok(Math.abs(b.spentUsd - 0.9) < 1e-9);
+  assert.equal(b.tier3Open(), false);
+  assert.equal(s.calls.length, 0, "no inbox yet");
+  b.start(s.notices);
+  assert.equal(s.raises().length, 1);
+  assert.equal((s.raises()[0]?.[1] as RaiseInput).renotify, undefined, "an item from before the restart is not shown as new");
+});
+
+test("a restart below the threshold removes an item left from an earlier day", () => {
+  const s = setup();
+  s.make().start(s.notices);
+  assert.deepEqual(s.calls, [["resolve", `${BUDGET_NOTICE.source}:${BUDGET_NOTICE.key}`]]);
+});
+
+test("a failing inbox changes nothing", async () => {
+  const s = setup();
+  const b = s.make();
+  b.start({ raise: () => Promise.reject(new Error("x")), resolve: () => Promise.reject(new Error("x")) });
+  b.add({ costUsd: 2 });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(b.tier3Open(), false);
+});
+
+test("the usage log hands every record on, and the file it wrote seeds the next start", async () => {
+  const s = setup();
+  const b = s.make();
+  const log = new UsageLog(s.dataDir, s.now);
+  log.onRecord = (r) => b.add(r);
+  void log.append({ turnId: "memory-extract", model: "m", inputTokens: 1, outputTokens: 1, durationMs: 1, costUsd: 0.3 });
+  void log.append({ turnId: "t1", tier: 3, model: "m", inputTokens: 1, outputTokens: 1, durationMs: 1, costUsd: 0.2 });
+  await log.flush();
+  assert.equal(b.spentUsd, 0.5);
+  assert.equal(s.make().spentUsd, 0.5);
+});
+
+test("router: a closed tier 3 sends its requests to tier 2, also when the user asks for the strong analysis; other tiers stay", () => {
+  let open = true;
+  const router = new TieredRouter({
+    config: parseRouterConfig('version: 1\nrules:\n  - id: deep\n    tier: 3\n    patterns: ["* derin analiz *"]\n  - id: long\n    tier: 2\n    patterns: ["* özetle *"]\n'),
+    models: { 1: "h", 2: "s", 3: "o" },
+    tier3Open: () => open,
+  });
+  const route = (text: string) => router.route({ text, source: "text", device: "d" });
+  assert.deepEqual(route("bunu derin analiz et"), { model: "o", tier: 3, rule: "deep", source: "static" });
+  open = false;
+  assert.deepEqual(route("bunu derin analiz et"), { model: "s", tier: 2, rule: "deep", source: "static", budget: true });
+  assert.deepEqual(route("bunu özetle"), { model: "s", tier: 2, rule: "long", source: "static" });
+  assert.equal(route("selam").tier, 1);
+});
+
+test("CORE_DAILY_BUDGET_USD: off by default, a positive amount, a typo stops the Core", () => {
+  for (const v of [undefined, "", "  ", "off", "0", "No"]) assert.equal(parseDailyBudget(v), undefined);
+  assert.equal(parseDailyBudget(" 1.5 "), 1.5);
+  for (const v of ["1,5", "-1", "abc", "Infinity"]) assert.throws(() => parseDailyBudget(v), /CORE_DAILY_BUDGET_USD/);
+});

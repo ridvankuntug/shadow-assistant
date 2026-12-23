@@ -29,6 +29,10 @@ export interface CoreConfig {
   models: TierModels;
   /** CORE_ROUTER=off: every turn on `model`, no tier 0, no escalation (pre-T7 behaviour). */
   routerEnabled: boolean;
+  /** CORE_DAILY_BUDGET_USD (T73.1, default off): near this estimated cost per local day tier 3 is off (usage-budget.ts). */
+  dailyBudgetUsd?: number;
+  /** CORE_LIMIT_RETRY (T73.2, default on): requests at the usage limit wait for its reset (limit-retry.ts). */
+  limitRetry: boolean;
   /** router.yaml (undefined when the router is off). */
   router?: CompiledRouterConfig;
   readOnly: boolean;
@@ -206,6 +210,15 @@ function positiveInt(name: string, v: string | undefined, def: number): number {
   return n;
 }
 
+/** CORE_DAILY_BUDGET_USD: a positive amount ("1.5"); unset, blank or `off` / `0` = no threshold. Anything else stops the Core. */
+export function parseDailyBudget(v: string | undefined): number | undefined {
+  const s = v?.trim() ?? "";
+  if (s === "" || /^(0|off|false|no)$/i.test(s)) return undefined;
+  const n = Number(s);
+  if (!Number.isFinite(n) || n <= 0) throw new Error("CORE_DAILY_BUDGET_USD must be a positive number (e.g. 1.5) or off");
+  return n;
+}
+
 export type DataDirSource = "SHADOW_DATA_DIR" | "SHADOW_VAULT_DIR" | "default";
 
 export interface DataDirResolution {
@@ -309,6 +322,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CoreConfig {
   const parsedQuiet = parseQuietHours(env.CORE_QUIET_HOURS);
   const quiet = { quietHours: parsedQuiet.quietHours, ...(parsedQuiet.warning ? { quietHoursWarning: parsedQuiet.warning } : {}) };
   const parsedRole = parseRole(env.SHADOW_ROLE);
+  const dailyBudgetUsd = parseDailyBudget(env.CORE_DAILY_BUDGET_USD);
 
   return {
     host: env.CORE_HOST?.trim() || "127.0.0.1",
@@ -316,6 +330,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CoreConfig {
     model,
     models,
     routerEnabled,
+    ...(dailyBudgetUsd !== undefined ? { dailyBudgetUsd } : {}),
+    limitRetry: onByDefault(env.CORE_LIMIT_RETRY),
     router,
     readOnly: flag(env.CORE_READ_ONLY),
     confirmTimeoutMs: positiveInt("CORE_CONFIRM_TIMEOUT_MS", env.CORE_CONFIRM_TIMEOUT_MS, DEFAULT_CONFIRM_TIMEOUT_MS),
