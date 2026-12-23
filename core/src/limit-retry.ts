@@ -11,6 +11,7 @@
  */
 import type { RaiseInput } from "./notifications.js";
 import { normalizeTurkish } from "./permissions.js";
+import { timedRun } from "./timed-run.js";
 
 /** Longest wait: covers the 5-hour window, not a weekly limit (an answer days later helps nobody). */
 export const LIMIT_WAIT_MAX_MS = 6 * 60 * 60_000;
@@ -149,15 +150,12 @@ export class LimitRetryQueue {
     if (Date.now() > item.req.retryAt + LIMIT_RETRY_SLACK_MS + LIMIT_RETRY_LATE_MS) {
       why = LIMIT_RETRY_NOTICE.late;
     } else {
-      const limit = setTimeout(() => item.abort.abort(), LIMIT_RETRY_RUN_MS);
-      limit.unref?.();
-      try {
-        answer = await this.o.run(item.req, item.abort.signal);
-      } catch (err) {
-        this.o.log?.(`[shadow-core] delayed request failed: ${(err as Error)?.name ?? "error"}`);
-      } finally {
-        clearTimeout(limit);
-      }
+      answer = await timedRun(
+        (signal) => this.o.run(item.req, signal),
+        LIMIT_RETRY_RUN_MS,
+        item.abort,
+        (name) => this.o.log?.(`[shadow-core] delayed request failed: ${name}`),
+      );
     }
     if (!this.items.delete(item)) return; // cancelled or reported meanwhile
     await this.notice(item.req, answer?.trim() || undefined, why);

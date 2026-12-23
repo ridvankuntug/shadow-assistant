@@ -1,6 +1,6 @@
 # 19 - Scheduled jobs and one card per topic
 
-Status: design (T72.1, T76 in the vault plan), 2026-12-23. Nothing is built yet.
+Status: design (T72.1, T76 in the vault plan), 2026-12-23; T72.2 built.
 Builds on the notification store and producers ([`08`](08-learning-fast-path.md#t7w5-notification-store),
 [`09`](09-notification-producers.md)), the usage-limit run of T73
 ([`04`](04-router.md#waiting-for-the-usage-limit)), the external text rule
@@ -49,7 +49,8 @@ built-in job uses it: [user decision 1](#user-decisions).
 
 ```ts
 // core/src/jobs/types.ts
-interface JobDef {
+interface ReadJobDef {                          // the model kind: "Model jobs" below
+  kind: "read";
   id: "morning-summary" | "evening-check";      // also the notification key
   title: string; hint: string;                  // Turkish, sent to the settings page
   defaultTime: string;                          // "HH:MM", Core host local time
@@ -58,11 +59,13 @@ interface JobDef {
   run(read: (name: string) => Promise<string>, ctx: { now: Date; signal: AbortSignal }): Promise<JobResult>;
 }
 type JobResult =
-  | { kind: "card"; title: string; body: string; spoken: string; note: string }
+  | { kind: "card"; title: string; body: string; note: string }   // `spoken` comes with T76
   | { kind: "clear"; note: string };            // nothing to say: the old card is removed
 ```
 
 `note` is a short text of fixed words and numbers for the settings page and the log.
+A job that cannot do its work throws `JobFailure` with a fixed text: the body of the
+failed card. The text of any other error is not shown, stored or logged.
 
 ### D3. Read only, enforced in code
 
@@ -204,12 +207,17 @@ of `reads` + `run`); no built-in job is of this kind.
   Not a second copy.
 - `services` holds only the job's tools as exact `read` rules with service default
   `confirm`; with `readOnly: true` everything else is denied. Read-only alone is not
-  enough: `read_note` and `memory_list` are `read` too.
+  enough: `read_note` and `memory_list` are `read` too. A tool that is not `read` in the
+  Core's own rules, a glob, or a PC / wake tool fails the job.
+- The turn goes straight to the tier-2 model, past the router: a rule could answer the
+  prompt from another tool.
 - `memory` is **not** passed (otherwise personal entries reach the shared inbox), nor
   `limitRetry` (a job never waits for the limit). Log device `job#<id>`.
 - `usage_limit`, or the daily threshold reached (`tier3Open()` false): outcome
   `skipped`, no card, next try the next day. Never queued.
-- Names and states for the prompt go through `externalText`; docs/18 gets a row.
+- The prompt is a constant, so no text from outside is in it; tool results are wrapped by
+  the gateway as in every turn (docs/18 has a row). A job that ever puts names or states
+  into its prompt has to use `externalText`.
 
 ### D11. Settings page and protocol (additive, protocol stays 1; feature `jobs`)
 
@@ -328,11 +336,12 @@ Boxes: `[ ]` not started, `[~]` started, `[x]` done. Order: T76 a, then T72.2, T
   `protocol/examples.json` (generated), `ui/src/protocol/types.ts`,
   `ui/src/assistant/controller.ts`; sentences in `backup-producer.ts`,
   `service-producer.ts`, `claude-login.ts`, `vault-sync.ts`; docs/02, docs/08
-- **T72.2 — Scheduler and runner** — Durum: Başlanmadı
-  - [ ] `core/src/timed-run.ts` (new), `limit-retry.ts` uses it
-  - [ ] `core/src/jobs/types.ts`, `schedule.ts` (pure: which occurrence is due),
+- **T72.2 — Scheduler and runner** — Durum: Tamamlandı
+  - [x] `core/src/timed-run.ts` (new), `limit-retry.ts` uses it
+  - [x] `core/src/jobs/types.ts`, `schedule.ts` (pure: which occurrence is due),
     `store.ts`, `reader.ts`, `runner.ts` (new)
-  - [ ] Model job kind: `runReadOnlyTurn` out of `limit-retry-run.ts`, exact tool list,
+  - [x] Model job kind (`jobs/model.ts`): `runReadOnlyTurn` out of `limit-retry-run.ts` into
+    `read-only-turn.ts`, exact tool list,
     skipped at the usage limit and the daily threshold; docs/18 row
 - **T72.3 — Two jobs and the settings page** — Durum: Başlanmadı
   - [ ] `core/src/jobs/open-things.ts`, `morning.ts`, `evening.ts` (new)

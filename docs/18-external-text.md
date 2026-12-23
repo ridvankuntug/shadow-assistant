@@ -69,6 +69,7 @@ or calls a model is missing here.
 | Conversation summary: result in the new conversation | `device-registry.ts` | the summary | a bare note when stored at once | always in `<bilgi>` |
 | In-place compaction | `memory/lifecycle.ts` | the running conversation | nothing | rule in the instructions |
 | Memory extraction | `memory/extractor.ts` | conversation, entries | `<konusma>` / `<kayitlar>`, all angle brackets inert, rule in its prompt | unchanged |
+| Model kind of a scheduled job (docs/19; no built-in job is one) | `jobs/model.ts` | none of its own: the prompt is a constant; its tools answer through `mcp-gateway.ts` | - | not wrapped |
 | Turn prompts, one-shot calls | `agent.ts`, `device-agent.ts` | none of their own: they send what the paths above made | - | - |
 
 These do not reach a model: notifications and their producers, the
