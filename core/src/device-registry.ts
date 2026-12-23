@@ -56,6 +56,8 @@ export interface ContinuityPort {
   lookup(device: string): Promise<ContinuityPointer | undefined>;
   /** End of a model turn. Never rejects. */
   record(device: string, pointer: ContinuityPointer, at: number): Promise<void>;
+  /** The conversation is not continued any more, also not after a Core restart. Never rejects. */
+  forget(device: string): Promise<void>;
   /** Waits for pending writes (shutdown). Never rejects. */
   flush(): Promise<void>;
 }
@@ -243,6 +245,22 @@ export class DeviceRegistry {
     this.restartIfIdle(device, e);
     if (!this.o.continuity) return Promise.resolve();
     return this.o.continuity.record(device, { provider: this.o.provider.id, sessionId: sid }, this.now()).catch(() => {});
+  }
+
+  /**
+   * The device's next turn starts a new conversation (T82.3: the running one ends with a request the
+   * usage limit left unanswered). The caller holds the turn lock. At once, before the first await.
+   */
+  dropConversation(device: string): Promise<void> {
+    const e = this.entry(device);
+    const s = e.session;
+    e.session = undefined;
+    e.lastSessionId = undefined;
+    e.lastTurnAt = undefined;
+    e.looked = true; // the stored pointer names the dropped conversation
+    s?.close();
+    this.log("info", `[shadow-core] conversation of ${device} dropped after the usage limit; the next turn starts a new one`);
+    return this.o.continuity?.forget(device).catch(() => {}) ?? Promise.resolve();
   }
 
   // --- memory and maintenance (docs/06) ---------------------------------------
@@ -535,8 +553,9 @@ export class DeviceRegistry {
       ...(resume ? { resume } : {}),
       ...(systemAppend ? { systemAppend } : {}),
       onSessionId: (id) => {
-        // `e.session === undefined`: a normal start may report its id before it is assigned.
-        if (e.session === session || (!candidate && e.session === undefined)) e.lastSessionId = id;
+        // `e.session === undefined`: a normal start may report its id before it is assigned. A closed
+        // session (`dropConversation`) may still report one: it must not bring its conversation back.
+        if (e.session === session || (!candidate && e.session === undefined && !session.isClosed)) e.lastSessionId = id;
       },
       onDead: (reason) => {
         if (e.session === session) e.session = undefined;
@@ -578,13 +597,14 @@ export class DeviceRegistry {
  * the provider of every pointer; version 1 entries read as "claude-sdk"). The
  * registry decides whether a stored pointer's provider is its own.
  */
-export function continuityPort(store: Pick<ContinuityStore, "lookup" | "record" | "flush">): ContinuityPort {
+export function continuityPort(store: Pick<ContinuityStore, "lookup" | "record" | "forget" | "flush">): ContinuityPort {
   return {
     async lookup(device) {
       const r = await store.lookup(device);
       return r.resume ? { provider: r.provider, sessionId: r.sessionId, lastTurnAt: r.lastTurnAt } : undefined;
     },
     record: (device, pointer, at) => store.record(device, { provider: pointer.provider, sessionId: pointer.sessionId }, at),
+    forget: (device) => store.forget(device),
     flush: () => store.flush(),
   };
 }

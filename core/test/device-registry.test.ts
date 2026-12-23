@@ -116,6 +116,9 @@ class MemPort implements ContinuityPort {
     this.records.push({ device, pointer, at });
     this.stored.set(device, pointer);
   }
+  async forget(device: string): Promise<void> {
+    this.stored.delete(device);
+  }
   async flush(): Promise<void> {
     this.flushed++;
   }
@@ -284,6 +287,27 @@ test("turnEnded records {provider, sessionId}; fallback turns record their own i
   assert.equal(s.closeCalls, 1);
   assert.equal(port.flushed, 1);
   assert.equal(await reg.acquire("browser"), undefined, "closed registry starts nothing");
+});
+
+test("dropConversation: the next session and the legacy fallback start anew, also after a restart; a late id changes nothing (T82.3)", async () => {
+  const port = new MemPort();
+  const provider = new FakeProvider();
+  const reg = new DeviceRegistry({ provider, model: "haiku", continuity: port });
+  const s = (await reg.acquire("browser")) as FakeSession;
+  s.seeId("sess-A");
+  await reg.turnEnded("browser");
+  assert.equal(port.stored.size, 1);
+  await reg.dropConversation("browser");
+  assert.equal(s.closeCalls, 1);
+  assert.equal(port.stored.size, 0, "a restarted Core does not resume it either");
+  s.seeId("sess-A");
+  assert.equal(await reg.fallbackResume("browser"), undefined);
+  const next = (await reg.acquire("browser")) as FakeSession;
+  assert.notEqual(next, s);
+  assert.equal(next.opts.resume, undefined);
+  next.seeId("sess-B");
+  await reg.turnEnded("browser");
+  assert.equal(port.stored.get("browser")?.sessionId, "sess-B");
 });
 
 test("fallbackResume without a session uses the stored pointer", async () => {

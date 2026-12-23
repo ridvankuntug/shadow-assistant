@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import type { AgentRunner, TurnCallbacks, TurnRequest, TurnResult } from "../src/agent.js";
+import { DeviceRegistry } from "../src/device-registry.js";
 import { CLAUDE_LOGIN_TURN_MESSAGE, type ModelLoginWatch } from "../src/claude-login.js";
 import { ConversationLog } from "../src/conversation-log.js";
 import type { DirectToolClient, DirectToolResult, RemoteMcpClient } from "../src/mcp-direct.js";
@@ -399,6 +400,33 @@ test("usage limit: error usage_limit with retryAt; the text is never an answer; 
   const lines = h.lines();
   assert.ok(!lines.some((l) => l.kind === "assistant"));
   assert.ok(lines.some((l) => l.kind === "error" && l.code === "usage_limit"));
+});
+
+test("a request cut by the usage limit is not in the conversation of the next turn (T82.3)", async () => {
+  const opened: Array<{ resume?: string; live: FakeLive }> = [];
+  let limited = false;
+  const provider = {
+    id: "fake",
+    capabilities: { setModel: true, compact: false, notes: true, resume: true },
+    openSession: (o: { resume?: string }) => {
+      const live = new FakeLive(() => (limited ? { deltas: [], status: "usage_limit", retryAt: Date.now() + 1000 } : { deltas: ["Tamam."] }));
+      opened.push({ resume: o.resume, live });
+      return live;
+    },
+  };
+  const h = harness({ registry: new DeviceRegistry({ provider: provider as never, model: "m" }) as never });
+  await h.say("merhaba");
+  await h.say("nasılsın");
+  assert.equal(opened.length, 1, "an answered conversation goes on");
+  limited = true;
+  await h.say("ışığı kapat");
+  await settle();
+  limited = false;
+  await h.say("saat kaç");
+  assert.equal(opened.length, 2);
+  assert.equal(opened[1]?.resume, undefined);
+  assert.deepEqual(opened[1]?.live.attempts.map((a) => a.text.includes("kapat")), [false]);
+  await h.session.close("t");
 });
 
 test("model error keeps partial text and sends model_error", async () => {

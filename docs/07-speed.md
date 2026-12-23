@@ -338,6 +338,16 @@ generic failure:
   seconds; values below 1e12 are multiplied by 1000). No escalation, no
   agent restart, no retry in the turn (once after the reset: [04](04-router.md#waiting-for-the-usage-limit)). The memory extraction pass (06) is suspended until
   `retryAt` (or one hour if unknown).
+- **The conversation ends there** (T82.3). The request stays in the SDK transcript
+  without an answer, and the CLI leaves its own limit message out of the next API
+  request: the next user message is joined with the old one, live and after a resume
+  (observed with a local stand-in for the API that answered one request with 429). An
+  old "ışığı kapat" could then be carried out with a later "saat kaç". So the Core
+  closes the device's session, removes the continuity pointer and starts a new
+  conversation with the next turn (`DeviceRegistry.dropConversation`). The price is
+  the context of the last minutes. Rejected: a note that the old request is void (the
+  model could still act on it). A turn on the legacy runner does not report a limit
+  as such and keeps its conversation.
 - Clients must already treat unknown codes as generic errors
   ([02 §Errors](02-core-protocol.md#errors)), so this is backward compatible. The
   UI shows a Turkish text ("Kullanım limitine ulaşıldı; HH:MM'de sıfırlanır.").

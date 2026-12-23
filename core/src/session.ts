@@ -269,7 +269,7 @@ export type SessionRegistry = Pick<
   "acquire" | "live" | "prewarm" | "beginTurn" | "endTurn" | "fallbackResume" | "turnEnded" | "capabilities"
 > &
   // Memory and compaction (docs/06); optional so a registry without them still works.
-  Partial<Pick<DeviceRegistry, "sentEntries" | "peekSeedNote" | "seedDelivered" | "isHeld" | "beginActivity" | "waitHold">>;
+  Partial<Pick<DeviceRegistry, "dropConversation" | "sentEntries" | "peekSeedNote" | "seedDelivered" | "isHeld" | "beginActivity" | "waitHold">>;
 
 /** What a session needs from the memory store (docs/06); absent = CORE_MEMORY=off. */
 export type SessionMemory = Pick<MemoryStore, "entries" | "snapshot" | "forget">;
@@ -2541,6 +2541,10 @@ export class Session {
     const cancelled = turn.abort.signal.aborted || out.status === "cancelled";
     turn.cancelled = cancelled;
     const finalText = turn.text;
+    // T82.3: the request stays in the provider's conversation without an answer, and the provider joins it with
+    // the next message: a later "saat kaç" would also carry out this "ışığı kapat". Never continued.
+    const dropped = sent && out.status === "usage_limit" && this.deps.registry?.dropConversation !== undefined;
+    if (dropped) this.track(this.deps.registry?.dropConversation?.(this.info.device) ?? Promise.resolve());
     if (out.status === "usage_limit" && !cancelled) {
       // The limit message is an error frame, never an answer (07 §Usage limit).
       void this.slog.append({ kind: "error", id, code: "usage_limit", message: "usage limit reached" });
@@ -2603,7 +2607,7 @@ export class Session {
     );
     this.track(
       settled.then(async (o) => {
-        if (registry) await registry.turnEnded(device);
+        if (registry && !dropped) await registry.turnEnded(device);
         // Context size of the live conversation = input of the turn's last model call (docs/06
         // §Trigger). `inputTokens` sums every call of the turn; it is only the upper bound used
         // when the provider reports no per-call size.

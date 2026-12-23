@@ -600,6 +600,9 @@ may take 120 s:
   text, no part of the question or of a partial answer). It
   never waits a second time.
 
+**The next normal turn** does not see the cut request: the device's conversation ends
+at the limit (T82.3, [07](07-speed.md#usage-limit)).
+
 **Cancel.** "Bekleyen isteği iptal et" (also "bekleyeni / beklemeyi iptal et"), by
 voice or text on the same device, drops all its waiting requests, also a running one.
 It needs no model. "Durdur" during the turn stops it before it can wait; after the
