@@ -167,7 +167,7 @@ describe("turn lifecycle", () => {
   });
 
   it("tts_unavailable clears the pending speech request", () => {
-    const s = run([{ type: "speech_requested", id: "t1" }, srv({ type: "error", id: "t1", code: "tts_unavailable" })]);
+    const s = run([{ type: "speech_requested", id: "t1" }, srv({ type: "error", id: "t1", code: "tts_unavailable", message: "" })]);
     expect(s.awaitingSpeech).toBeNull();
     expect(derivePhase(s)).toBe("idle");
   });
@@ -370,7 +370,7 @@ describe("several confirms, voice answers", () => {
       req("c1"),
       { type: "audio_sent", id: "t2" },
       srv({ type: "transcript", id: "t2", text: "bilmem" }),
-      srv({ type: "error", id: "t2", code: "busy" }),
+      srv({ type: "error", id: "t2", code: "busy", message: "" }),
     ]);
     expect(s.notice?.code).toBe("not_an_answer");
     expect(s.voiceAnswer).toBeNull();
@@ -827,7 +827,7 @@ describe("device names panel (docs/14 Decision 8)", () => {
       { type: "names_closed" },
     ]);
     expect(s.names).toMatchObject({ status: "ready", requestId: null, deleting: null, staleIds: ["n1", "n2"] });
-    const late = run([srv(frame("n2", [])), srv({ type: "error", id: "n2", code: "internal" })], s);
+    const late = run([srv(frame("n2", [])), srv({ type: "error", id: "n2", code: "internal", message: "" })], s);
     expect(late.notice).toBeNull();
     expect(late.names).toEqual(s.names);
     expect(run([{ type: "names_requested", id: "n1" }, { type: "names_closed" }]).names).toMatchObject({ status: "idle", items: null });

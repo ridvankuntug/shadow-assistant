@@ -3295,7 +3295,7 @@ export interface DevelopmentSources {
   managers: readonly string[];
   logger: Logger;
   /** Called with the items after each `view()` (the suggestions card, docs/19 D13). */
-  onView?: (items: readonly DevItem[]) => void;
+  onView?: (items: readonly DevItem[], complete: boolean) => void;
   /** Delay that coalesces `changed()` calls into one recount. Default DEV_RECOUNT_MS. */
   recountMs?: number;
 }
@@ -3496,7 +3496,7 @@ export class DevelopmentTab {
     const run = this.chain.then(async () => {
       const v = await this.collect();
       this.publish(v.open);
-      safe(() => this.o.onView?.(v.items), undefined);
+      safe(() => this.o.onView?.(v.items, v.complete), undefined);
       return v;
     });
     this.chain = run.catch(() => {});
@@ -3531,7 +3531,7 @@ export class DevelopmentTab {
   private async actOnUrgency(device: string, itemId: string, action: DevAction): Promise<DevActResult> {
     const store = this.o.haUrgency;
     if (!store) return unknownItem();
-    const s = (await store.suggestions()).find((x) => urgencyItemId(x) === itemId);
+    const s = (await store.suggestions())?.find((x) => urgencyItemId(x) === itemId);
     if (!s) return unknownItem();
     if (action !== "accept" && action !== "ignore") return notAllowed();
     const r = action === "accept" ? await store.accept(s.type, s.direction) : await store.dismiss(s.type, s.direction);
@@ -3654,7 +3654,8 @@ export class DevelopmentTab {
     return undefined;
   }
 
-  private async collect(): Promise<{ items: DevItem[]; open: number }> {
+  /** `complete: false`: the urgency file cannot be read, so its suggestions are missing from `items`. */
+  private async collect(): Promise<{ items: DevItem[]; open: number; complete: boolean }> {
     const [rules, tools, turns, urgency] = await Promise.all([
       this.o.rules ? this.o.rules.list() : Promise.resolve([]),
       this.o.toolNotes ? this.o.toolNotes.read().then((f) => f.notes) : Promise.resolve([]),
@@ -3668,12 +3669,12 @@ export class DevelopmentTab {
       ...toolGroups.others.map((n) => noteItem(noteItemId("t", toolNoteKey(n)), n)),
       ...toolGroups.groups.map(toolChangesItem),
       ...turns.map((n) => noteItem(noteItemId("n", turnNoteKey(n)), n)),
-      ...urgency.map(urgencyItem),
+      ...(urgency ?? []).map(urgencyItem),
     ].sort((a, b) => Date.parse(b.lastSeen) - Date.parse(a.lastSeen));
     const open =
       ruleItems.filter((i) => i.status === "candidate" || i.status === "suspended").length +
       noteItems.filter((i) => i.status === "open").length;
-    return { items: [...ruleItems, ...noteItems], open };
+    return { items: [...ruleItems, ...noteItems], open, complete: urgency !== undefined };
   }
 
   private publish(open: number): void {

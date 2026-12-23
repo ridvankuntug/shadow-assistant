@@ -629,7 +629,7 @@ export async function main(): Promise<void> {
     haUrgency,
     managers: cfg.devDevices,
     logger,
-    ...(decisions ? { onView: (items) => decisions.view(items) } : {}),
+    ...(decisions ? { onView: (items, complete) => decisions.view(items, complete) } : {}),
   });
   await devTab.view(); // the first badge count, for /health `inbox`
   // The home's notification inbox (docs/08 T7.w.5); producers call notificationCenter.raise()/resolve() (docs/09).

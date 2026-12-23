@@ -87,7 +87,9 @@ Not in role dev or rehearsal.
   producer keeps the key open (its end still resolves it) and does not retry the
   text. A new condition (first raise, a new failed backup run, the urgent
   escalation) raises without it and creates the item as before. Fixes the delete
-  race of the earlier "list, then raise" check. The HA producer does not use it
+  race of the earlier "list, then raise" check. Such an update does not bump `raised`
+  (T82.6), so a phone in the background does not show an unread card again; a raise with
+  `renotify` does. The HA producer does not use it
   (an HA update of a deleted item recreates it by decision, see (c)).
 
 ### (a) Backup failure

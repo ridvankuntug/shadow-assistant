@@ -214,7 +214,7 @@ test("unreadable file: start levels, feedback refused, never overwritten; read a
   assert.equal(await s.level("pn:http-login"), "urgent", "start level while unreadable");
   assert.deepEqual(await s.feedback("pn:x", "urgent", "c"), { ok: false, reason: "unavailable" });
   assert.equal(await s.accept("pn:x", "urgent"), "unavailable");
-  assert.deepEqual(await s.suggestions(), []);
+  assert.equal(await s.suggestions(), undefined, "unknown, not none");
   assert.equal(logs.filter((l) => l.includes("could not be read")).length, 1, "logged once per spell");
   assert.equal(readFileSync(join(dir, HA_URGENCY_FILE), "utf8"), before, "never overwritten");
   locked.on = false;

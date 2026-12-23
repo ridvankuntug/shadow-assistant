@@ -528,6 +528,7 @@ const NOTIFICATION_SOURCE: Record<string, string> = {
   decision: "Karar bekleyen",
   "claude-login": "Claude girişi",
   "vault-sync": "Vault eşitleme",
+  "pc-wake": "Bilgisayarı uyandırma",
   test: "Deneme",
 };
 

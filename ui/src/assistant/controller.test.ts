@@ -2162,6 +2162,8 @@ describe("notification inbox (T7.w.5c)", () => {
     t.receive({ type: "notification", item: item("n-1", { readAt: READ }) }); // read elsewhere
     t.receive({ type: "notification", item: item("n-1") }); // marked unread again: not a new raise
     expect(t.notified()).toHaveLength(2);
+    t.receive({ type: "notification", item: item("n-1", { body: "Yeni metin" }) }); // a text update: not a new raise
+    expect(t.notified()).toHaveLength(2);
     t.receive({ type: "notification", item: item("n-1", { raised: 2 }) }); // raised again (renotify)
     expect(t.notified()).toHaveLength(3);
     t.setVisible(true);
@@ -2273,7 +2275,7 @@ describe("notification inbox (T7.w.5c)", () => {
       expect(t.badge()).toBe(1);
       // An action answered the same way sets it again and keeps the shown items.
       t.controller.notificationAction("n-1", "read");
-      t.receive({ type: "error", id: t.controller.getState().notifications.requestId ?? "", code: "notifications_unavailable" });
+      t.receive({ type: "error", id: t.controller.getState().notifications.requestId ?? "", code: "notifications_unavailable", message: "" });
       s = t.controller.getState();
       expect(s.notifications).toMatchObject({ status: "error", unavailable: true, acting: null });
       expect(s.notifications.items?.map((i) => i.id)).toEqual(["n-1"]);
@@ -2285,14 +2287,14 @@ describe("notification inbox (T7.w.5c)", () => {
     it("while unavailable the inbox is asked for again every minute until it answers; a drop stops it (T7.w.13)", () => {
       const t = inbox(null);
       const lists = () => t.sent.filter((m) => m.type === "notifications_list").length;
-      t.receive({ type: "error", id: t.listId(), code: "notifications_unavailable" });
+      t.receive({ type: "error", id: t.listId(), code: "notifications_unavailable", message: "" });
       expect(lists()).toBe(1);
       vi.advanceTimersByTime(NOTIFICATIONS_RETRY_MS - 1);
       expect(lists()).toBe(1);
       vi.advanceTimersByTime(1);
       expect(lists()).toBe(2);
       // Still unreadable: the next minute asks again.
-      t.receive({ type: "error", id: t.listId(), code: "notifications_unavailable" });
+      t.receive({ type: "error", id: t.listId(), code: "notifications_unavailable", message: "" });
       vi.advanceTimersByTime(NOTIFICATIONS_RETRY_MS);
       expect(lists()).toBe(3);
       // Readable again: "!" clears, the badge shows the count, no more retries.
@@ -2303,7 +2305,7 @@ describe("notification inbox (T7.w.5c)", () => {
       expect(lists()).toBe(3);
       // Unavailable again, then the socket drops: no request after the drop.
       t.controller.requestNotifications();
-      t.receive({ type: "error", id: t.listId(), code: "notifications_unavailable" });
+      t.receive({ type: "error", id: t.listId(), code: "notifications_unavailable", message: "" });
       expect(lists()).toBe(4);
       t.drop();
       vi.advanceTimersByTime(NOTIFICATIONS_RETRY_MS * 3);
@@ -2315,7 +2317,7 @@ describe("notification inbox (T7.w.5c)", () => {
       vi.advanceTimersByTime(NOTIFICATIONS_TIMEOUT_MS);
       expect(t.controller.getState().notifications).toMatchObject({ errorCode: "timeout", unavailable: false });
       expect(t.controller.requestNotifications()).toBe(true);
-      t.receive({ type: "error", id: t.listId(), code: "internal" });
+      t.receive({ type: "error", id: t.listId(), code: "internal", message: "" });
       expect(t.controller.getState().notifications).toMatchObject({ errorCode: "internal", unavailable: false });
     });
 
@@ -2358,6 +2360,7 @@ describe("İzinler page (T17.2, feature pc_permissions)", () => {
     rowId: "p-0123456789abcdef",
     action: "open_app",
     kind: "app",
+    group: "",
     label: "Steam",
     enabled: false,
     seen: false,

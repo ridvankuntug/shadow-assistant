@@ -36,6 +36,7 @@ const row = (o: Partial<PcPermissionRow> = {}): PcPermissionRow => ({
   rowId: "p-0123456789abcdef",
   action: "open_app",
   kind: "app",
+  group: "",
   label: "Steam",
   enabled: false,
   seen: false,
@@ -73,7 +74,7 @@ describe("parseServerMessage: pc_permissions / pc_permissions_count", () => {
       unseen: 1,
       canManage: false,
       available: true,
-      // `group` kept when it is a string (T35.1), dropped otherwise (the row stays).
+      // `group` kept when it is a string (T35.1), "" otherwise (the row stays).
       rows: [{ ...row(), changedAt: "2026-11-14T18:06:00.000Z" }, { ...row({ rowId: "p-2" }), group: "watch" }, row({ rowId: "p-3" })],
     });
     for (const broken of [
@@ -115,7 +116,7 @@ describe("reducer: İzinler", () => {
     s = reducer(s, { type: "server", msg: { type: "pc_permissions_count", unseen: 3 } });
     expect(pcPermissionsBadgeCount(s)).toBe(3);
     // A late error of the replaced request is dropped, not a chat notice.
-    s = reducer(s, { type: "server", msg: { type: "error", id: "a", code: "internal" } });
+    s = reducer(s, { type: "server", msg: { type: "error", id: "a", code: "internal", message: "" } });
     expect(s.notice).toBeNull();
     s = reducer(s, { type: "server", msg: { type: "welcome", protocol: 1, sessionId: "s2", device: "browser", features: ["pc_permissions"] } });
     expect(s.pcPermissions).toEqual(initialState.pcPermissions);

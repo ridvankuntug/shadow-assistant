@@ -286,12 +286,14 @@ called after each `view()`. The producer counts rules with status `candidate` or
 - Text: "Onayını bekleyen öneri var" / "Geliştirme sayfasında kararını bekleyen 2 öneri
   var." A count only: the suggestions quote what someone said.
 - A new item id → raise with `renotify`. Fewer items → text update with
-  `onlyIfExists`, so a deleted card stays deleted. None left → `resolve`.
+  `onlyIfExists`, so a deleted card stays deleted and an unread one is not shown again on a
+  phone in the background. None left → `resolve`.
 - After a restart a deleted card may come once more (common rule of docs/09). The ids are
   in memory only, so the first look compares with the number in the card that is there: a
   higher one is news, the same one is not.
-- While `ha-urgency.json` cannot be read, its suggestions count as none: the card, and a
-  "Tekrar gösterme" of it, may end early and the card come back later.
+- While `ha-urgency.json` cannot be read (T82.6), what is known is a lower bound: more
+  rules than the card says still raise it, but its number never goes down and neither the
+  card nor a "Tekrar gösterme" of it ends. The next view after the file is back decides.
 - `normal`, never spoken. Not in role dev or rehearsal.
 
 This narrows "Development items are not notifications" (docs/08) for the items that

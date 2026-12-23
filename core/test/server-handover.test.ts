@@ -5,7 +5,7 @@
  * WebSocket ping (`autoPong: false`) and sends nothing.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test, type TestContext } from "node:test";
@@ -355,6 +355,14 @@ test("handOver() alone (the close step never ran): the answers are raised before
   assert.deepEqual(h.raised.map((r) => [r.title, r.body]), [[HANDOVER_NOTICE.answerTitle, undefined]]);
   await h.shutdown();
   assert.equal(h.raised.length, 1);
+});
+
+test("the Core's shutdown calls handOver() as its first flush, before the inbox flush (the wiring in index.ts)", () => {
+  const index = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
+  const flush = index.slice(index.indexOf("flush: ["));
+  const first = /^flush: \[\s*(?:\/\/.*\s*)*\{ name: "[^"]+", run: \(\) => server\.handOver\(\) \},/;
+  assert.match(flush, first);
+  assert.ok(flush.indexOf("server.handOver()") < flush.indexOf("run: () => notificationCenter.flush()"));
 });
 
 test("too many frames during the probe close the new socket, the session stays for the next one", async (t) => {

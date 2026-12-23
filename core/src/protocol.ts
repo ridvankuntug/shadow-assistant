@@ -609,7 +609,7 @@ export interface NotificationInfo {
   updatedAt: string;
   /** ISO 8601 when read (on any device), null while unread. */
   readAt: string | null;
-  /** How many times the producer raised it (1 for a new item). */
+  /** How many times the producer raised it (1 for a new item); a mere text update does not count. */
   raised: number;
   /**
    * T21.3: `"dev"` for an item the development Core sent over its write link

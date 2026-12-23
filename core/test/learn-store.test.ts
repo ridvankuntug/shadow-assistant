@@ -540,6 +540,22 @@ describe("results of uses (T75)", () => {
     assert.equal(await results(s), undefined);
   });
 
+  test("the late result of a use from before the re-opening is not counted", async () => {
+    const { s, c, id } = await active(freshDir());
+    const before = c.now();
+    c.tick();
+    for (let i = 0; i < 3; i++) await s.recordOutcome(id, "failure", "tool_error");
+    await s.recordResult(id, "mixed", before);
+    assert.deepEqual(await results(s), { worked: 0, mixed: 1, failed: 3, unknown: 0 }, "suspended, not re-opened: still counted");
+    c.tick();
+    assert.equal((await s.activate(id, "phone")).ok, true);
+    await s.recordResult(id, "mixed", before);
+    assert.equal(await results(s), undefined);
+    c.tick();
+    await s.recordResult(id, "worked", c.now());
+    assert.deepEqual(await results(s), { worked: 1, mixed: 0, failed: 0, unknown: 0 });
+  });
+
   test("removing or rejecting the rule deletes its results; a late result does not bring them back", async () => {
     const dir = freshDir();
     const { s, id } = await active(dir);

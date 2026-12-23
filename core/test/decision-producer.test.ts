@@ -91,7 +91,38 @@ test("news makes the card unread again, also at the same count; fewer only chang
   assert.deepEqual([card?.body, card?.readAt !== null], [body(1), true]);
   await h.view(item("r-3"));
   card = await h.card();
-  assert.deepEqual([card?.body, card?.readAt, card?.raised], [body(1), null, 3]);
+  assert.deepEqual([card?.body, card?.readAt, card?.raised], [body(1), null, 2]);
+});
+
+test("while the urgency file cannot be read: the card stays with its number, also a \"Tekrar gösterme\"; more rules still raise it", async () => {
+  const h = setup();
+  await h.view(item("r-1"), ha("h-1"));
+  const before = await h.card();
+  const again = setup({ dir: h.dir });
+  const partial = async (...items: DevItem[]) => {
+    again.producer.view(items, false);
+    await again.producer.idle();
+  };
+  await partial();
+  await partial(item("r-1"));
+  assert.deepEqual([await again.card(), again.raises], [before, 0]);
+  await again.view(item("r-1"), ha("h-1"));
+  assert.deepEqual([await again.card(), again.raises], [before, 0], "readable again: the same number is no news");
+  await partial(item("r-2"));
+  assert.equal(again.raises, 0, "the number never goes down");
+  await partial(item("r-1"), item("r-2"), item("r-3"));
+  assert.deepEqual([await again.text(), again.raises], [body(3), 1]);
+  await again.view();
+  assert.equal(await again.card(), undefined);
+
+  const s = setup();
+  await s.view(ha("h-1"));
+  await s.act("suppress");
+  const later = setup({ dir: s.dir });
+  later.producer.view([], false);
+  await later.producer.idle();
+  await later.view(ha("h-1"));
+  assert.equal(await later.card(), undefined);
 });
 
 test("a deleted card is not brought back by a decrease, but by a new suggestion", async () => {
@@ -201,4 +232,13 @@ test("the Development tab hands its items over after each view; a throwing liste
   });
   assert.equal((await tab.view()).open, 1);
   assert.equal(waitingIds(views[0] ?? []).length, 1);
+});
+
+test("the Development tab says when the urgency suggestions could not be read", async () => {
+  const seen: boolean[] = [];
+  for (const known of [[], undefined]) {
+    const haUrgency = { suggestions: async () => known, accept: async () => "ok" as never, dismiss: async () => "ok" as never };
+    await new DevelopmentTab({ haUrgency, managers: [], logger: quiet, onView: (_items, complete) => seen.push(complete) }).view();
+  }
+  assert.deepEqual(seen, [true, false]);
 });

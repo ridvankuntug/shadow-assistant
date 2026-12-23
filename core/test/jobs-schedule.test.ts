@@ -40,6 +40,13 @@ test("a clock set back on the same day does not run the day again", () => {
   assert.equal(day("23:00", at(2026, 12, 22, 23, 2), { lastDay: "2026-12-22" }), undefined);
 });
 
+test("a clock set back to an earlier day runs nothing until the last run day has passed", () => {
+  assert.equal(day("23:00", at(2026, 12, 21, 23, 0), { lastDay: "2026-12-22" }), undefined);
+  assert.equal(day("23:30", at(2026, 12, 22, 0, 10), { lastDay: "2026-12-22" }), undefined); // yesterday's, past midnight
+  assert.equal(day("23:00", at(2026, 12, 31, 23, 0), { lastDay: "2027-01-01" }), undefined);
+  assert.equal(day("23:00", at(2026, 12, 23, 23, 0), { lastDay: "2026-12-22" }), "2026-12-23");
+});
+
 test("times", () => {
   for (const t of ["00:00", "09:05", "23:59"]) assert.ok(isJobTime(t), t);
   for (const t of ["24:00", "9:00", "09:60", "09:00:00", "", " 09:00", 900, null]) assert.equal(isJobTime(t), false, String(t));

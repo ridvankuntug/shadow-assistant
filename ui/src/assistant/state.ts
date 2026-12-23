@@ -1395,6 +1395,7 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
       return { ...s, voices: { status: "ready", requestId: msg.id, defaultVoice: msg.default, voices: msg.voices } };
 
     case "pong":
+    case "dev_write_result": // only on the development Core's link
       return s;
 
     case "dev":

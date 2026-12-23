@@ -181,9 +181,12 @@ test("onlyIfExists (T20.2): updates an existing keyed item, never creates one (m
   assert.equal(upd.item.id, first.item.id);
   assert.equal(upd.item.body, "b");
   assert.equal(upd.item.urgency, "urgent");
-  assert.equal(upd.item.raised, 2);
+  assert.equal(upd.item.raised, 1, "a text update is no new raise");
   assert.notEqual(upd.item.readAt, null, "no renotify: stays read");
   assert.equal(upd.item.updatedAt, iso(c.now()));
+
+  const again1 = await store.raise({ ...KEY, title: "x", onlyIfExists: true, renotify: true });
+  assert.deepEqual(again1.ok && [again1.item.raised, again1.item.readAt], [2, null], "renotify counts");
 
   // Deleted by the user: missing; the inbox stays empty on disk.
   assert.equal(await store.delete(first.item.id), true);

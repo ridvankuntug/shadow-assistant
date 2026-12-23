@@ -212,10 +212,12 @@ function harness(o: { misunderstood?: boolean; devRole?: boolean; heard?: Array<
   const observed: Extracted[] = [];
   const outcomes: Array<[string, string, string | undefined]> = [];
   const results: Array<[string, RuleResult]> = [];
+  const usedAt: Array<number | undefined> = [];
   const spy = {
-    recordResult: (id: string, result: RuleResult) => {
+    recordResult: (id: string, result: RuleResult, at?: number) => {
       results.push([id, result]);
-      return store.recordResult(id, result);
+      usedAt.push(at);
+      return store.recordResult(id, result, at);
     },
     observe: (x: Extracted) => {
       observed.push(x);
@@ -261,6 +263,7 @@ function harness(o: { misunderstood?: boolean; devRole?: boolean; heard?: Array<
     observed,
     outcomes,
     results,
+    usedAt,
     ha,
     agent,
     frames,
@@ -780,4 +783,71 @@ test("T75 review: the correction phrase is `failed` also on a Core that keeps no
   await h.say("yanlış anladın");
   await h.say("salon ışığını aç");
   assert.deepEqual(kinds(h), ["failed"]);
+});
+
+/** RUN (use 1), an utterance still being transcribed, and what was typed meanwhile. */
+async function overtaken(typed: string[], o: { misunderstood?: boolean } = {}) {
+  let finish!: (text: string | Error) => void;
+  const stt = new Promise<string>((res, rej) => (finish = (t) => (typeof t === "string" ? res(t) : rej(t))));
+  const { h } = await withActiveRule({ ...o, heard: [() => stt] });
+  await h.say(RUN);
+  const firstEnded = Date.now();
+  const voice = audio(h, "a1");
+  await new Promise((r) => setTimeout(r, 20));
+  for (const t of typed) await h.say(t);
+  return { h, firstEnded, heard: async (text: string | Error) => { finish(text); await voice; } };
+}
+const RUN_SALON = "salon lambası parlaklığı yüzde 55 olsun";
+
+test("an objection spoken before a typed learned run ended is the reaction to the use before it", async () => {
+  const { h, heard, firstEnded } = await overtaken([RUN_SALON]);
+  assert.deepEqual(kinds(h), [], "use 1 waits for the utterance spoken first");
+  await heard("hayır öyle değil");
+  assert.deepEqual(kinds(h), ["mixed"]);
+  assert.ok((h.usedAt[0] ?? Infinity) <= firstEnded, "counted for use 1");
+  await drain(h);
+  assert.equal(h.results.length, 1, "nothing for use 2");
+});
+
+test("the spoken utterance is lost: the typed command judges use 1, and use 2 stays open", async () => {
+  for (const lost of ["", new Error("stt down")]) {
+    const { h, heard } = await overtaken([RUN_SALON]);
+    await heard(lost);
+    assert.deepEqual(kinds(h), ["worked"]);
+    await h.say("hayır");
+    assert.deepEqual(kinds(h), ["worked", "mixed"]);
+  }
+});
+
+test("a correction phrase spoken before a typed learned run ended fails use 1 only", async () => {
+  const { h, heard } = await overtaken([RUN_SALON], { misunderstood: true });
+  await heard("yanlış anladın");
+  assert.deepEqual(kinds(h), ["failed"]);
+  await h.say("mutfak ışığını aç");
+  assert.deepEqual(kinds(h), ["failed", "worked"]);
+});
+
+test("a typed correction phrase judges use 1 at once; the utterance spoken before it does not count again", async () => {
+  const { h, heard } = await overtaken(["yanlış anladın"], { misunderstood: true });
+  assert.deepEqual(kinds(h), ["failed"]);
+  await heard("hayır");
+  await drain(h);
+  assert.deepEqual(kinds(h), ["failed"]);
+});
+
+test("no use was open when the user spoke: the typed learned run gets no result from it", async () => {
+  let finish!: (text: string) => void;
+  const { h } = await withActiveRule({ heard: [() => new Promise<string>((res) => (finish = res))] });
+  const voice = audio(h, "a1");
+  await h.say(RUN);
+  finish("hayır");
+  await voice;
+  await drain(h);
+  assert.deepEqual(h.results, []);
+});
+
+test("closing while the utterance is transcribed: use 1 keeps the typed command's result", async () => {
+  const { h } = await overtaken([RUN_SALON]);
+  await drain(h);
+  assert.deepEqual(kinds(h).sort(), ["unknown", "worked"]);
 });

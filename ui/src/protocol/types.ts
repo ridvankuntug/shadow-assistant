@@ -14,12 +14,14 @@ export type ServerState = "idle" | "thinking" | "awaiting_confirm";
 // ---------------------------------------------------------------------------
 // Client -> Core
 
+/** This client always sends `client` and `clientVersion`; `client: "core"` with `role` is the development Core's link. */
 export type HelloMessage = {
   type: "hello";
   protocol: number;
   token: string;
-  client: ClientKind;
-  clientVersion: string;
+  client?: ClientKind | "core";
+  clientVersion?: string;
+  role?: "dev";
 };
 export type UserTextMessage = { type: "user_text"; id: string; text: string };
 export type AudioMessage = { type: "audio"; id: string; mime: string; data: string };
@@ -38,7 +40,7 @@ export type SpeakMessage = { type: "speak"; id: string; text: string; voice?: st
 /** Asks for the tts-svc voice list (answered by `voices` or `error tts_unavailable`). */
 export type VoicesRequestMessage = { type: "voices"; id: string };
 export type CancelMessage = { type: "cancel"; id: string };
-export type HistoryRequestMessage = { type: "history_request"; limit: number };
+export type HistoryRequestMessage = { type: "history_request"; limit?: number };
 export type PingMessage = { type: "ping" };
 /** How streamed speech is delivered: tts-svc clips (`audio`) or sentence text for native TTS (`text`). */
 export type SpeechMode = "audio" | "text";
@@ -140,7 +142,7 @@ export type ClientMessage =
 // ---------------------------------------------------------------------------
 // Core -> Client
 
-/** Optional Core capabilities this client uses (`welcome.features`). */
+/** Optional Core capabilities (`welcome.features`), as the Core names them. */
 export type CoreFeature =
   | "speech_stream"
   | "memory"
@@ -157,6 +159,8 @@ export type CoreFeature =
   | "rehearsal"
   /** T21.1: the Core is the development Core (SHADOW_ROLE=dev): the UI shows the "GELİŞTİRME" band. */
   | "dev_core"
+  /** T21.3: the Core takes the development Core's write link; nothing for this client. */
+  | "dev_role"
   /** T13.4: the Core sends the PC state as `pc` frames (docs/02 *PC state*). */
   | "pc_status"
   /** T65.1: the Core wakes the PC (`pc_wake` -> `pc_wake_result`); listed only while waking is configured on it. */
@@ -215,10 +219,11 @@ export type HistoryItem = {
 export type HistoryMessage = { type: "history"; items: HistoryItem[] };
 /**
  * `code` as in docs/02 §Errors, kept a string: unknown codes are generic errors.
+ * `message`: "" when a Core sent none.
  * `retryAt` (epoch ms): when a `usage_limit` resets, if the Core knows it.
  * `notifications_unavailable`: the Core cannot read its notifications file (inbox unknown, not empty).
  */
-export type ErrorMessage = { type: "error"; id?: string; code: string; message?: string; retryAt?: number };
+export type ErrorMessage = { type: "error"; id?: string; code: string; message: string; retryAt?: number };
 export type PongMessage = { type: "pong" };
 /** Health of one Core service (docs/02-core-protocol.md, "Service health"). */
 export type ServiceHealthStatus = "ok" | "loading" | "down" | "disabled";
@@ -330,6 +335,8 @@ export type NotificationInfo = {
   updatedAt: string;
   readAt: string | null;
   raised: number;
+  /** T21.3: `"dev"` = sent by the development Core (the title then starts with "[dev] "); absent = the Core's own item. */
+  origin?: "dev";
   /** T49: `false` = the Core never takes urgency feedback on this item (HA `ha:access`); absent = as `source` says. */
   urgencyFeedback?: false;
   /** T76: the sentence to say instead of title + body (only when the frame has `speak`); absent = title + body. */
@@ -355,9 +362,9 @@ export type PcPermissionRow = {
   kind: string;
   /**
    * T35.1: the page heading the Core computed (`power`, `apps`, `games`, `sites`, `search`,
-   * `watch`, `audio`); absent from older Cores (the page then guesses from `kind` / `action`).
+   * `watch`, `audio`); "" from older Cores (the page then guesses from `kind` / `action`).
    */
-  group?: string;
+  group: string;
   label: string;
   enabled: boolean;
   seen: boolean;
@@ -388,6 +395,11 @@ export type PcMessage = { type: "pc"; state: PcState; since: number };
  * "[dev] Pi'ye ulaşılamıyor, yazmalar yerelde kaydediliyor".
  */
 export type DevLinkMessage = { type: "dev_link"; connected: boolean };
+/** Answer to one write of the development Core's link (docs/02 "Development Core link"); never sent to this client. */
+export type DevWriteResultMessage =
+  | { type: "dev_write_result"; id: string; ok: true }
+  | { type: "dev_write_result"; id: string; ok: false; code: DevWriteErrorCode; message: string; reason?: string };
+export type DevWriteErrorCode = "bad_request" | "rejected" | "unknown_item" | "unsupported" | "unavailable" | "internal";
 /** PC permission badge count change, broadcast to every authenticated socket. */
 export type PcPermissionsCountMessage = { type: "pc_permissions_count"; unseen: number };
 /**
@@ -463,6 +475,7 @@ export type ServerMessage =
   | PcPermissionsCountMessage
   | PcMessage
   | DevLinkMessage
+  | DevWriteResultMessage
   | JobsMessage
   | NamesMessage
   | PcWakeResultMessage
@@ -737,6 +750,7 @@ function toNotificationInfo(v: unknown): NotificationInfo | null {
     updatedAt: v.updatedAt as string,
     readAt: v.readAt as string | null,
     raised: v.raised,
+    ...(v.origin === "dev" ? { origin: "dev" as const } : {}),
     ...(v.urgencyFeedback === false ? { urgencyFeedback: false as const } : {}),
     ...(str(v, "spoken") ? { spoken: v.spoken as string } : {}),
   };
@@ -764,6 +778,7 @@ function toPcPermissionRow(v: unknown): PcPermissionRow | null {
     rowId: (v.rowId as string).slice(0, 128),
     action: (v.action as string).slice(0, 64),
     kind: (v.kind as string).slice(0, 32),
+    group: str(v, "group") ? (v.group as string).slice(0, 32) : "",
     label: (v.label as string).slice(0, 200),
     enabled: v.enabled as boolean,
     seen: v.seen as boolean,
@@ -772,7 +787,6 @@ function toPcPermissionRow(v: unknown): PcPermissionRow | null {
     lastRequestedAt: v.lastRequestedAt as string,
   };
   if (str(v, "changedAt")) row.changedAt = v.changedAt as string;
-  if (str(v, "group")) row.group = (v.group as string).slice(0, 32);
   return row;
 }
 
@@ -899,6 +913,23 @@ function toPcWakeResult(o: Obj): PcWakeResultMessage | null {
   };
 }
 
+const DEV_WRITE_ERRORS = ["bad_request", "rejected", "unknown_item", "unsupported", "unavailable", "internal"] as const;
+
+function toDevWriteResult(o: Obj): DevWriteResultMessage | null {
+  if (!str(o, "id")) return null;
+  const id = o.id as string;
+  if (o.ok === true) return { type: "dev_write_result", id, ok: true };
+  if (o.ok !== false || !oneOf(o, "code", DEV_WRITE_ERRORS) || !str(o, "message")) return null;
+  return {
+    type: "dev_write_result",
+    id,
+    ok: false,
+    code: o.code as DevWriteErrorCode,
+    message: o.message as string,
+    ...(str(o, "reason") ? { reason: o.reason as string } : {}),
+  };
+}
+
 /** `speak` is kept only when it is exactly `true`. */
 function toNotification(o: Obj): NotificationMessage | null {
   const item = toNotificationInfo(o.item);
@@ -970,7 +1001,7 @@ export function parseServerMessage(raw: string): ServerMessage | null {
       if (!str(o, "code") || (o.id !== undefined && !str(o, "id"))) return null;
       // A malformed `retryAt` is dropped; the error itself still counts.
       const { retryAt, ...rest } = o;
-      const error = rest as ErrorMessage;
+      const error = { ...rest, message: str(o, "message") ? o.message : "" } as ErrorMessage;
       if (typeof retryAt === "number" && Number.isFinite(retryAt)) error.retryAt = retryAt;
       return error;
     }
@@ -1000,6 +1031,8 @@ export function parseServerMessage(raw: string): ServerMessage | null {
       return { type: "pc", state: oneOf(o, "state", PC_STATES) ? (o.state as PcState) : "off", since: o.since as number };
     case "dev_link":
       return typeof o.connected === "boolean" ? { type: "dev_link", connected: o.connected } : null;
+    case "dev_write_result":
+      return toDevWriteResult(o);
     case "jobs":
       return toJobs(o);
     case "names":

@@ -57,7 +57,7 @@ export interface NotificationItem {
   updatedAt: string;
   /** ISO 8601 when read, null while unread. */
   readAt: string | null;
-  /** How many times the producer raised it (1 for a new item). */
+  /** How many times the producer raised it (1 for a new item); a text update (`onlyIfExists` without `renotify`) does not count. */
   raised: number;
   /**
    * T21.3 (docs/13 §7.7): `"dev"` on an item the development Core sent over its
@@ -273,7 +273,8 @@ export class NotificationStore {
             if (clean.spoken !== undefined) existing.spoken = clean.spoken;
             else delete existing.spoken;
             existing.updatedAt = stamp;
-            existing.raised++;
+            // A text update is no new raise: clients show an unread item again when `raised` changes.
+            if (!clean.onlyIfExists || clean.renotify) existing.raised++;
             if (clean.renotify) existing.readAt = null;
             return { result: { ok: true, item: copy(existing), created: false }, changed: true };
           }

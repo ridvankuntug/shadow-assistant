@@ -48,7 +48,7 @@ const VALID: ServerMessage[] = [
   { type: "confirm_resolved", requestId: "c1", approved: false, by: "timeout" },
   { type: "speech", id: "t1", mime: "audio/wav", data: "UklGRg==" },
   { type: "history", items: [{ id: "h1", role: "user", text: "a", ts: 1 }] },
-  { type: "error", code: "unauthorized" },
+  { type: "error", code: "unauthorized", message: "" },
   { type: "error", id: "t1", code: "stt_unavailable", message: "down" },
   {
     type: "services",
@@ -563,7 +563,7 @@ describe("parseServerMessage protocol additions (speech_stream, memory, usage_li
   it("error: a malformed retryAt is dropped, the error still counts", () => {
     for (const retryAt of ["soon", null, Number.NaN]) {
       const msg = parseServerMessage(JSON.stringify({ type: "error", id: "t1", code: "usage_limit", retryAt }));
-      expect(msg).toEqual({ type: "error", id: "t1", code: "usage_limit" });
+      expect(msg).toEqual({ type: "error", id: "t1", code: "usage_limit", message: "" });
       expect(msg && "retryAt" in msg).toBe(false);
     }
   });

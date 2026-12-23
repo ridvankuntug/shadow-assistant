@@ -30,7 +30,7 @@
  * - Corrupt file: quarantined (`.corrupt-<ts>` copy kept, one warning) and empty.
  * - Unreadable file (locked, permissions) or a corrupt one that could not be
  *   moved aside: one warning per spell; `level()` answers the start level,
- *   `suggestions()` none, and feedback / accept / dismiss answer `unavailable`
+ *   `suggestions()` undefined (unknown, not none), and feedback / accept / dismiss answer `unavailable`
  *   (nothing is written over that file). Every later call reads it again.
  * - Writes are atomic and immediate (the actions are rare); a failed write keeps
  *   the in-memory state and is retried by the next change or `flush()`.
@@ -228,9 +228,9 @@ export class HaUrgencyStore {
     });
   }
 
-  /** The current suggestions, oldest run first. Unreadable file: none. Never rejects. */
-  suggestions(): Promise<UrgencySuggestion[]> {
-    return this.change<UrgencySuggestion[]>([], (map) => ({
+  /** The current suggestions, oldest run first; undefined while the file cannot be read. Never rejects. */
+  suggestions(): Promise<UrgencySuggestion[] | undefined> {
+    return this.change<UrgencySuggestion[] | undefined>(undefined, (map) => ({
       result: [...map.values()]
         .filter((r) => this.suggests(map, r))
         .map((r) => ({ type: r.type, direction: r.direction as UrgencyDirection, count: r.count, firstAt: r.firstAt ?? "", lastAt: r.lastAt ?? "" }))

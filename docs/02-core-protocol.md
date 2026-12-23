@@ -436,9 +436,9 @@ own type file and parser against them.
   time): every example fits the type, without unknown fields; every message type, field,
   union value and optional field (with and without it) of the type appears in an example.
   The Core also parses the client frames, the UI the Core frames.
-- **Meant differences** (a frame the UI never sends, a field it ignores) are listed with
-  their reason in `ui/src/protocol/contract.test.ts`; an entry that is no longer a
-  difference fails.
+- **No difference is left** between the two type files (T82.6): the UI's types also hold
+  what only the development Core's link uses. The UI's parser is more lenient than its types
+  for older Cores (a missing `error.message` or `pc_permissions.rows[].group` reads as "").
 
 **Adding or changing a message:**
 
@@ -910,9 +910,9 @@ approval (source `decision`, [docs/19 D13](19-scheduled-jobs.md#d13-the-suggesti
 | `urgency` | `normal` or `urgent`. Clients treat unknown values as `normal`. |
 | `title`, `body` | Short Turkish text; `body` may be empty. |
 | `spoken` | Optional (T76, added in protocol 1 without a version bump): one line, at most 200 characters, to say instead of title + body when the frame has `"speak":true`. The field alone never makes a client speak: on a `normal` item it is only carried. Absent = title + body are read. System notifications and the inbox show title + body. |
-| `createdAt`, `updatedAt` | ISO 8601. A producer raising the same condition again replaces title / body / urgency and bumps `updatedAt` and `raised`. |
+| `createdAt`, `updatedAt` | ISO 8601. A producer raising the same condition again replaces title / body / urgency and bumps `updatedAt` and `raised`; a mere text update bumps only `updatedAt`. |
 | `readAt` | ISO 8601 when read on any device, `null` while unread. Shared by every device. |
-| `raised` | How many times the producer raised it (1 for a new item). |
+| `raised` | How many times the producer raised it (1 for a new item). Clients show an unread item again when it changes. |
 | `origin` | Optional (T21.3): `"dev"` on an item the development Core sent over its write link (`source` is then `dev` and `title` starts with `[dev] `). Absent on the Core's own items. |
 | `urgencyFeedback` | Optional (T49, added in protocol 1 without a version bump): `false` on a `source:"ha"` item that never takes `urgent_yes` / `urgent_no` (the `ha:access` item; the Core would answer `bad_request`). Clients then do not offer "Bu acildi" / "Acil değildi" on it. Absent = offered as before (feature `ha_urgency_feedback` + `source:"ha"`). |
 

@@ -10,6 +10,8 @@
  * - Which suggestions were seen is in memory only. The first look after a start compares with the
  *   number in the card that is there: only a higher one is news. A deleted card may come once
  *   more after a restart (the common rule of docs/09).
+ * - While the urgency file cannot be read the view is incomplete: its items are a lower bound. They
+ *   may raise the card, but never lower its number or remove it (nor a "Tekrar gösterme" of it).
  * - A failed store call is tried again after RETRY_MS, or at the next view.
  *
  * `normal`, never spoken. Not in role dev (not built) or rehearsal (not started).
@@ -55,9 +57,15 @@ const defaultTimers: ProducerTimers = {
   clear: (handle) => clearTimeout(handle as NodeJS.Timeout),
 };
 
+interface Waiting {
+  ids: readonly string[];
+  /** False: more may wait (the urgency file cannot be read). */
+  complete: boolean;
+}
+
 export class DecisionProducer {
   /** What waits now; undefined before the first view. */
-  private wanted: readonly string[] | undefined;
+  private wanted: Waiting | undefined;
   /** What the card stands for; undefined until the first look after a start. */
   private seen: ReadonlySet<string> | undefined;
   private started = false;
@@ -76,8 +84,8 @@ export class DecisionProducer {
   }
 
   /** `DevelopmentTab` `onView`. Never throws. */
-  view(items: readonly DevItem[]): void {
-    this.wanted = waitingIds(items);
+  view(items: readonly DevItem[], complete = true): void {
+    this.wanted = { ids: waitingIds(items), complete };
     this.kick();
   }
 
@@ -100,8 +108,8 @@ export class DecisionProducer {
   }
 
   /** Until the card matches the last view. Never rejects. */
-  private async run(first: readonly string[]): Promise<void> {
-    let done: readonly string[] | undefined;
+  private async run(first: Waiting): Promise<void> {
+    let done: Waiting | undefined;
     let ok = true;
     for (let next = first; ok && done !== next && !this.closed; next = this.wanted ?? next) {
       ok = await this.apply(next).catch(() => false);
@@ -113,9 +121,10 @@ export class DecisionProducer {
   }
 
   /** False (or a rejection) = the store call failed; `seen` is then unchanged. */
-  private async apply(ids: readonly string[]): Promise<boolean> {
+  private async apply({ ids, complete }: Waiting): Promise<boolean> {
     const next = new Set(ids);
     if (next.size === 0) {
+      if (!complete) return true;
       // Also at the first look: a card or a "Tekrar gösterme" record of an earlier run ends here.
       if (this.seen?.size !== 0 && (await this.o.notifications.resolve(DECISION_SOURCE, SUGGESTIONS_KEY))) {
         this.o.logger.info("[shadow-core] suggestions card resolved");
@@ -124,6 +133,8 @@ export class DecisionProducer {
       return true;
     }
     const news = await this.news(ids);
+    // A lower bound counts only above the last number; else `seen` stays and the next complete view decides.
+    if (!complete && (news !== "new" || next.size <= (this.seen?.size ?? 0))) return true;
     if (news !== "none") {
       const text = bodyFor(next.size);
       const r = await this.o.notifications.raise({
