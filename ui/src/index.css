@@ -948,6 +948,33 @@ input {
   font-size: var(--font-base);
   line-height: 1.4;
 }
+.core-screen-note {
+  margin: var(--space-md) 0 0;
+  font-size: var(--font-base);
+}
+.core-screen-note:empty {
+  display: none;
+}
+/* "Bağlanıyor…" (T83.1). With reduced motion the ring stands still; the text says the same. */
+.core-screen-spinner {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin-right: var(--space-sm);
+  vertical-align: -0.125em;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: core-screen-spin 0.8s linear infinite;
+}
+@keyframes core-screen-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.core-screen-actions .kit-button[data-disabled] {
+  opacity: 0.7;
+}
 .core-screen-actions {
   display: flex;
   flex-direction: column;

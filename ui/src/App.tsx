@@ -52,6 +52,7 @@ import { ConfirmCard } from "./ui/ConfirmCard.tsx";
 import { Composer } from "./ui/Composer.tsx";
 import { ConnectScreen } from "./ui/ConnectScreen.tsx";
 import { CoreScreenHost } from "./ui/CoreScreen.tsx";
+import { CoreRetry } from "./ui/coreRetry.ts";
 import { coreScreenView, watchCoreCheck, type CoreScreenAction } from "./ui/coreScreen.ts";
 import { UpdateScreenHost } from "./ui/UpdateScreen.tsx";
 import { runUpdateAction, updateScreenView, watchUpdate, type UpdateAction } from "./ui/updateScreen.ts";
@@ -437,16 +438,27 @@ export default function App({ adapter, controller }: Props) {
   // also a repeat, which brings a screen closed with "Adresi değiştir" back (as the native panel did).
   const coreCheck = adapter.app?.coreCheck;
   const [shellCore, setShellCore] = useState(() => coreCheck?.current() ?? null);
+  // "Tekrar dene" (T83.1): "Bağlanıyor…" until the shell's next status.
+  const [coreRetry] = useState(() => new CoreRetry());
+  const coreRetryView = useSyncExternalStore(coreRetry.subscribe, coreRetry.view, coreRetry.view);
+  const closeCoreScreen = () => {
+    coreRetry.reset();
+    setShellCore(null);
+  };
   // Subscribes, then reads again: a status sent before the subscription is not lost.
-  useEffect(() => (coreCheck ? watchCoreCheck(coreCheck, setShellCore) : undefined), [coreCheck]);
+  useEffect(
+    () => (coreCheck ? watchCoreCheck(coreCheck, (s) => coreRetry.status(s, setShellCore)) : undefined),
+    [coreCheck, coreRetry],
+  );
+  useEffect(() => () => coreRetry.reset(), [coreRetry]);
   const coreView = shellCore && coreScreenView(shellCore);
   const onCoreAction = (id: CoreScreenAction) => {
     if (!coreCheck) return;
-    if (id === "retry") coreCheck.retry();
+    if (id === "retry") coreRetry.start(() => coreCheck.retry());
     else if (id === "settings") coreCheck.openAppSettings();
     else {
       // Back to the page, at its connection settings (both Core addresses, T65.2).
-      setShellCore(null);
+      closeCoreScreen();
       setPanel("connect");
     }
   };
@@ -542,7 +554,7 @@ export default function App({ adapter, controller }: Props) {
   useBackLayer(pcWakeMessage !== undefined, () => controller.dismissPcWake());
   useBackLayer(gameModeMessage !== undefined, () => controller.dismissGameModeOff());
   // The Core screen: back to the page, as "Adresi değiştir" (the next check shows it again).
-  useBackLayer(coreView !== null, () => setShellCore(null), BackLevel.coreScreen);
+  useBackLayer(coreView !== null, closeCoreScreen, BackLevel.coreScreen);
   // The update screen: closed; a running step goes on in the shell and shows its result.
   useBackLayer(updateOpen, () => updateFlow?.cancel(), BackLevel.updateScreen);
 
@@ -551,7 +563,7 @@ export default function App({ adapter, controller }: Props) {
   // The update screen goes over that too (an update may be what fixes the connection).
   const withCoreScreen = (page: ReactNode) => (
     <UpdateScreenHost view={updateView} screenKey={shellUpdate?.state ?? "idle"} onAction={onUpdateAction}>
-      <CoreScreenHost view={coreView} onAction={onCoreAction}>
+      <CoreScreenHost view={coreView} retry={coreRetryView} onAction={onCoreAction}>
         {page}
       </CoreScreenHost>
     </UpdateScreenHost>

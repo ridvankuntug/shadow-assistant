@@ -921,6 +921,16 @@ export const FORGOTTEN_TEXT = "Shadow buradan öncesini hatırlamıyor.";
  */
 export const CORE_SCREEN_BRAND = "SHADOW";
 export const CORE_RETRY_LABEL = "Tekrar dene";
+/** T83.1: on the button while the shell checks again. */
+export const CORE_RETRYING_LABEL = "Bağlanıyor…";
+export const CORE_RETRY_NO_ANSWER_TEXT = "Denemeden yanıt gelmedi. Yeniden deneyebilirsin.";
+/** T83.1: under a screen that came back after "Tekrar dene"; the time tells two tries apart. */
+export function coreRetryFailedText(state: "unreachable" | "cleartext" | "localNetwork", at: Date): string {
+  const time = [at.getHours(), at.getMinutes(), at.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
+  return state === "localNetwork"
+    ? `Yeniden soruldu, izin hâlâ verilmedi (${time}).`
+    : `Yeniden denendi, yine bağlanılamadı (${time}).`;
+}
 export const CORE_CHANGE_ADDRESS_LABEL = "Adresi değiştir";
 export const CORE_OPEN_SETTINGS_LABEL = "Ayarları aç";
 export const CORE_UNREACHABLE_TITLE = "Çekirdeğe ulaşılamıyor";
