@@ -35,7 +35,8 @@
  *   it; a row the user switched off stays off, a removed one stays away (its id is in `removed`)
  *   and comes back **off** on its next request, like any other. When the file cannot be read, is
  *   corrupt, or is missing next to a quarantined copy, these rows start **off**: what the user
- *   chose is not known. With the main list unavailable they are unavailable too.
+ *   chose is not known, and until the user changes one of them a refusal is only counted in memory
+ *   (the file may be sound and only locked). With the main list unavailable they are unavailable too.
  *
  * The file holds action, target kind / id / label, the spoken aliases that
  * resolved to the target, the switch and counters. No device token, no
@@ -323,6 +324,8 @@ export class PcPermissionStore {
   private readonly defaultsFile: string;
   /** Row id -> target of the default-on rows. */
   private readonly defaults = new Map<string, { ref: PcTargetRef; id: string }>();
+  /** The default-on rows in memory are what the file says; false after it could not be read, until the user's change is written. */
+  private defaultsTrusted = true;
   /** Undefined before load() and while unavailable. */
   private rows: PcPermissionRow[] | undefined;
   private state: "not_loaded" | "available" | "unavailable" = "not_loaded";
@@ -424,7 +427,8 @@ export class PcPermissionStore {
         });
       }
     }
-    // Untrusted: the file is left as it is until the user changes a row.
+    // Untrusted: the file is left as it is until the user changes a row (`recordRefusal` checks this too).
+    this.defaultsTrusted = trusted;
     if (added && trusted) await this.write(this.defaultsFile, this.defaultsOf(rows));
     return rows;
   }
@@ -594,7 +598,11 @@ export class PcPermissionStore {
           },
         ];
       }
-      if (!(await this.commit(next))) return { ok: false, reason: "write_failed" };
+      // Not a user's choice: it must not replace a file whose switches are not known (header).
+      if (!this.defaultsTrusted && this.defaults.has(key.rowId)) {
+        this.rows = next;
+        this.publish();
+      } else if (!(await this.commit(next))) return { ok: false, reason: "write_failed" };
       return { ok: true, rowId: key.rowId, created: !cur };
     });
   }
@@ -615,6 +623,7 @@ export class PcPermissionStore {
         ? await this.write(this.defaultsFile, this.defaultsOf(after))
         : await this.write(this.file, { version: 1, rows: after });
       if (!ok) return false;
+      if (isDefault) this.defaultsTrusted = true;
       this.rows = isDefault ? [...cur.filter((r) => !inPart(r)), ...after] : [...after, ...cur.filter((r) => !inPart(r))];
       this.publish();
     }

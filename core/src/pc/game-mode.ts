@@ -8,8 +8,9 @@
  * - **On.** The services that speak the answer are the ones being stopped, so the answer goes first:
  *   "Oyun modunu açıyorum…" (not "açtım": nothing has happened yet). The `pc_request` is sent once the
  *   turn has ended and its speech is out (`ToolCallOrigin.replied`, session.ts, which also bounds that
- *   wait). A turn cancelled before its answer was out sends nothing. The permission row and the PC are
- *   checked again right before sending.
+ *   wait; an answer interrupted by the user's next message waits for that message too, so "kapat" can still
+ *   withdraw it). A turn cancelled before its answer was out sends nothing. The permission row and the PC
+ *   are checked again right before sending.
  * - **Off.** Asked at once and answered with the outcome, for at most `OFF_ANSWER_WAIT_MS` ("Kapattım");
  *   after that the answer is "kapatıyorum" and the outcome follows as below. The UI button waits for the
  *   real outcome (`ToolCallOrigin.awaitOutcome`).
@@ -63,6 +64,9 @@ export const GAME_MODE_TEXT = {
   stateUnknown: "Bilgisayarın durumu henüz gelmedi; birkaç saniye sonra tekrar dene.",
   notSaved: " Durum bilgisayara kaydedilemedi; bilgisayar yeniden başlarsa eski haline dönebilir.",
   notAllowed: "Oyun modu açılmadı: izni bu arada kapatıldı.",
+  notConnected: "Oyun modu açılmadı: bilgisayar bağlı değil.",
+  noSession: "Oyun modu açılmadı: bilgisayarda oturum açık değil.",
+  noState: "Oyun modu açılmadı: bilgisayarın durumu henüz gelmedi. Birkaç saniye sonra tekrar dene.",
 } as const;
 
 /** What a later outcome raises (`NotificationCenter.raise`'s input, the part used here). */
@@ -127,9 +131,11 @@ export function gameModeFailureText(on: boolean, r: PcResponse): string {
       return `${failed}: bilgisayarda başka bir Docker işlemi sürüyor. Birazdan tekrar dene.`;
     case "timeout":
       return `Docker işlemi uzun sürüyor; ${unknown}`;
-    default:
-      return `${failed}: bilgisayar komutu yerine getiremedi.`;
+    case undefined:
+      // The service's own `failed` (the pipe broke, the tray did not answer in time): the tray may have done it.
+      if (r.code === "failed") return `Bilgisayardan sonuç alınamadı; ${unknown}`;
   }
+  return `${failed}: bilgisayar komutu yerine getiremedi.`;
 }
 
 const done = (text: string, model = text): LocalToolResult => ({ text: model, isError: false, user: { text, status: "done" } });
@@ -213,6 +219,12 @@ export class PcGameMode {
       await this.raise(GAME_MODE_TEXT.notAllowed);
       return NOT_SENT;
     }
+    const gone = this.unsendable();
+    if (gone) {
+      io.record("unavailable");
+      await this.raise(gone);
+      return NOT_SENT;
+    }
     change.sent = true;
     const r = await io.request(GAME_MODE_REQUEST_TIMEOUT_MS);
     this.recordAnswer(io, r);
@@ -225,6 +237,15 @@ export class PcGameMode {
     const pc = this.o.state()?.pc;
     if (!pc) return GAME_MODE_TEXT.stateUnknown;
     return pc.gameModeControl ? undefined : GAME_MODE_TEXT.update;
+  }
+
+  /** Why the PC cannot be asked any more, after "açıyorum" was already said. */
+  private unsendable(): string | undefined {
+    const now = this.o.state();
+    if (now?.state === "no_session") return GAME_MODE_TEXT.noSession;
+    if (now?.state !== "full") return GAME_MODE_TEXT.notConnected;
+    if (!now.pc) return GAME_MODE_TEXT.noState;
+    return now.pc.gameModeControl ? undefined : GAME_MODE_TEXT.update;
   }
 
   private refuse(io: PcRunIo, text: string): LocalToolResult {

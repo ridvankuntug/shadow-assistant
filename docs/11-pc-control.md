@@ -1337,11 +1337,21 @@ phrases; a visible button turns game mode off.
   produced and sent (`ToolCallOrigin.replied`); at most 30 s, so a TTS error or
   a lost client does not hold it; a turn without speech does not wait; a voice
   turn of an older client that sends its own `speak` gets 1.5 s to do so;
-  (3) the row is checked again and the request goes to the PC. A turn cancelled
-  before its answer sends nothing. The Core does not know when the client has
+  (3) a `cancel` during that speech, or a message that arrives during it, does
+  not release the request yet: clients send the same `cancel` for "Durdur" and
+  before every new message, push-to-talk included. The Core waits up to 8 s
+  (`REPLY_NEXT_INPUT_GRACE_MS`) for the client's next message, then until that
+  one is dealt with (transcription, turn and its speech), all of it at most 30 s
+  more. "Kapat" withdraws the "on"; after anything else, or when nothing comes
+  (a mere "Durdur"), it goes on; (4) the row, the PC state and
+  `gameModeControl` are checked again and the request goes to the PC; when they
+  no longer allow it, nothing is sent and a notification says why ("açılmadı:
+  …"). A turn cancelled before its answer sends nothing. The Core does not know when the client has
   finished **playing**; the audio already delivered plays on without tts-svc.
 - **A failure after the answer** (docker, PC gone, timeout) is raised as a
   notification (source `pc`, title "Oyun modu"); the next success resolves it.
+  `interrupted`, `timeout` and a `failed` without `reason` (the service lost the
+  tray or stopped waiting) say the outcome is unknown, not that it failed.
 - **"Off"** is asked at once. The tool answers with the result when it comes
   within a short wait (`OFF_ANSWER_WAIT_MS`), else "kapatıyorum", and a later
   failure is raised as above; the button always waits for the real outcome.

@@ -4,12 +4,14 @@
  */
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import * as nodeFs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, mock, test } from "node:test";
 import { PC_RESPONSE_CODES, type PcRequest, type PcResponse } from "../src/agent-channel.js";
 import type { AgentRunner, TurnResult } from "../src/agent.js";
+import type { AtomicFs } from "../src/atomic-file.js";
 import { ConversationLog } from "../src/conversation-log.js";
 import { McpGateway } from "../src/mcp-gateway.js";
 import { PcStateTracker, type PcDesktopState } from "../src/pc-state.js";
@@ -38,7 +40,7 @@ import { PermissionPolicy } from "../src/permissions.js";
 import { parseClientFrame, type ServerFrame } from "../src/protocol.js";
 import { loadRouterFile } from "../src/router-config.js";
 import { TieredRouter } from "../src/router.js";
-import { REPLY_SPEAK_GRACE_MS, REPLY_SPEECH_LIMIT_MS, Session, type SessionDeps } from "../src/session.js";
+import { REPLY_NEXT_INPUT_GRACE_MS, REPLY_SPEAK_GRACE_MS, REPLY_SPEECH_LIMIT_MS, Session, type SessionDeps } from "../src/session.js";
 import { SpeechServiceError } from "../src/speech.js";
 
 const base = mkdtempSync(join(tmpdir(), "shadow-pc-game-mode-test-"));
@@ -108,6 +110,23 @@ class FakeTts {
   voices = async () => ({ default: "v", voices: ["v"] });
 }
 
+/** whisper-svc: hears `text`, when a test holds it only after that. */
+class FakeStt {
+  hold: Deferred<void> | undefined;
+  calls = 0;
+  constructor(public text: string) {}
+  async transcribe(_audio: Buffer, _mime: string, signal?: AbortSignal) {
+    this.calls++;
+    if (this.hold) await Promise.race([this.hold.promise, new Promise((_, no) => signal?.addEventListener("abort", () => no(new Error("aborted")), { once: true }))]);
+    return { text: this.text };
+  }
+}
+
+/** Lets everything that needs no timer happen (also while setTimeout is mocked). */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 100; i++) await new Promise((r) => setImmediate(r));
+}
+
 class NoModel implements AgentRunner {
   calls = 0;
   async runTurn(): Promise<TurnResult> {
@@ -123,6 +142,7 @@ async function setup(o: { pc?: PcDesktopState | null; state?: "off"; readOnly?: 
   const events: Event[] = [];
   const pc = new FakePc(events);
   const tts = new FakeTts(events);
+  const stt = new FakeStt(o.heard ?? "oyun modunu aç");
   const model = new NoModel();
   const records: PcActionRecord[] = [];
   const notices: GameModeNotice[] = [];
@@ -151,7 +171,7 @@ async function setup(o: { pc?: PcDesktopState | null; state?: "off"; readOnly?: 
     agent: model,
     policy: new PermissionPolicy([pcServiceDef()], { readOnly: o.readOnly === true }),
     router,
-    stt: { transcribe: async () => ({ text: o.heard ?? "oyun modunu aç" }) },
+    stt,
     tts,
     log: new ConversationLog(join(base, `log${n}`)),
     logger: { info: () => {}, warn: () => {} },
@@ -174,7 +194,7 @@ async function setup(o: { pc?: PcDesktopState | null; state?: "off"; readOnly?: 
   };
   const speech = (enabled = true) => session.handle({ type: "speech_prefs", enabled, mode: "audio" });
   const voice = (id: string) => session.handle({ type: "audio", id, mime: "audio/wav", data: Buffer.from("RIFF").toString("base64") });
-  return { events, pc, tts, model, records, notices, resolved: () => resolvedNotices, store, tracker, report, session, frames, say, voice, answer, speech };
+  return { events, pc, tts, stt, model, records, notices, resolved: () => resolvedNotices, store, tracker, report, session, frames, say, voice, answer, speech };
 }
 
 // ------------------------------------------------------------------ order: the answer, its speech, then the stop
@@ -219,14 +239,6 @@ test("on: speech that fails, is cancelled or never ends does not hold game mode 
   await failed.say("t1", "oyun modunu aç");
   await until("asked after a tts error", () => failed.pc.sent.length === 1);
 
-  // The user stops the speech ("cancel" of a finished turn): the answer was given.
-  const stopped = await setup();
-  await stopped.speech();
-  stopped.tts.hold = deferred<void>();
-  await stopped.say("t1", "oyun modunu aç");
-  await stopped.session.handle({ type: "cancel", id: "t1" });
-  await until("asked after a cancelled speech", () => stopped.pc.sent.length === 1);
-
   // tts-svc hangs: the upper limit.
   const hung = await setup();
   await hung.speech();
@@ -242,6 +254,136 @@ test("on: speech that fails, is cancelled or never ends does not hold game mode 
     assert.equal(hung.pc.sent.length, 0);
     mock.timers.tick(1);
     for (let i = 0; i < 50 && hung.pc.sent.length === 0; i++) await new Promise((r) => setImmediate(r));
+    assert.equal(hung.pc.sent.length, 1);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+// ------------------------------------------------------------------ the answer's speech interrupted (the UI's barge-in)
+
+/** "Oyun modunu aç" answered, its speech still being made. */
+async function opening() {
+  const s = await setup();
+  await s.speech();
+  s.tts.hold = deferred<void>();
+  await s.say("t1", "oyun modunu aç");
+  assert.equal(s.answer("t1"), GAME_MODE_TEXT.opening);
+  return s;
+}
+const cancel = (s: Awaited<ReturnType<typeof setup>>, id: string) => s.session.handle({ type: "cancel", id });
+
+test("cancel, then a typed 'kapat': the 'aç' is withdrawn, nothing reaches the PC", async () => {
+  const s = await opening();
+  await cancel(s, "t1");
+  await settle();
+  assert.deepEqual(s.pc.sent, [], "the cancel alone does not release it");
+  s.tts.hold = undefined;
+  await s.say("t2", "oyun modunu kapat");
+  assert.equal(s.answer("t2"), GAME_MODE_TEXT.withdrawn);
+  await tick(50);
+  assert.deepEqual(s.pc.sent, []);
+  assert.deepEqual(s.notices, []);
+
+  // Both frames back to back, as the UI sends them for a typed message.
+  const b = await opening();
+  await Promise.all([cancel(b, "t1"), b.say("t2", "oyun modunu kapat")]);
+  assert.equal(b.answer("t2"), GAME_MODE_TEXT.withdrawn);
+  b.tts.hold?.resolve();
+  await tick(50);
+  assert.deepEqual(b.pc.sent, []);
+  // And it can be opened again.
+  b.tts.hold = undefined;
+  await b.say("t3", "oyun modunu aç");
+  await until("asked", () => b.pc.sent.length === 1);
+});
+
+test("cancel at push-to-talk, then a spoken 'kapat': whisper is not stopped under it, the 'aç' is withdrawn", async () => {
+  const s = await opening();
+  await cancel(s, "t1"); // pressed
+  await tick(100); // speaking
+  s.stt.text = "oyun modunu kapat";
+  s.stt.hold = deferred<void>();
+  s.tts.hold = undefined;
+  const said = s.voice("v2"); // released
+  await tick(50);
+  assert.equal(s.stt.calls, 1);
+  assert.deepEqual(s.pc.sent, [], "still transcribing");
+  s.stt.hold.resolve();
+  await said;
+  assert.equal(s.answer("v2"), GAME_MODE_TEXT.withdrawn);
+  await tick(50);
+  assert.deepEqual(s.pc.sent, []);
+});
+
+test("a spoken 'kapat' without a cancel (no audio had arrived yet) is waited for too", async () => {
+  const s = await opening();
+  s.stt.text = "oyun modunu kapat";
+  s.stt.hold = deferred<void>();
+  const said = s.voice("v2");
+  s.tts.hold?.resolve(); // the first answer's speech ends while whisper works
+  await tick(50);
+  assert.deepEqual(s.pc.sent, []);
+  s.stt.hold.resolve();
+  await said;
+  assert.equal(s.answer("v2"), GAME_MODE_TEXT.withdrawn);
+  await tick(50);
+  assert.deepEqual(s.pc.sent, []);
+});
+
+test("cancel, then something else: the 'aç' goes after that turn and its speech", async () => {
+  const s = await opening();
+  await cancel(s, "t1");
+  s.tts.hold = deferred<void>();
+  await s.say("t2", "saat kaç");
+  assert.match(s.answer("t2") ?? "", /Saat/);
+  await tick(30);
+  assert.deepEqual(s.pc.sent, [], "tts-svc still speaks the second answer");
+  s.tts.hold.resolve();
+  await until("asked", () => s.pc.sent.length === 1);
+  assert.equal(s.events.at(-1), "pc pc_game_mode_on");
+
+  // Pressed again while the first try was transcribed: the second one counts.
+  const again = await opening();
+  await cancel(again, "t1");
+  again.tts.hold = undefined;
+  again.stt.hold = deferred<void>();
+  const lost = again.voice("v2");
+  await cancel(again, "v2");
+  await lost;
+  await tick(30);
+  assert.deepEqual(again.pc.sent, []);
+  again.stt.hold = undefined;
+  again.stt.text = "oyun modunu kapat";
+  await again.voice("v3");
+  assert.equal(again.answer("v3"), GAME_MODE_TEXT.withdrawn);
+  await tick(30);
+  assert.deepEqual(again.pc.sent, []);
+});
+
+test("only cancel ('Durdur'): the speech stops, the 'aç' still goes, after a short wait; a hanging next turn is bounded", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const s = await opening();
+    const hung = await opening();
+    await cancel(s, "t1");
+    await settle();
+    mock.timers.tick(REPLY_NEXT_INPUT_GRACE_MS - 1);
+    await settle();
+    assert.equal(s.pc.sent.length, 0);
+    mock.timers.tick(1);
+    await settle();
+    assert.equal(s.pc.sent.length, 1);
+
+    await cancel(hung, "t1");
+    hung.stt.hold = deferred<void>(); // whisper never answers
+    void hung.voice("v2");
+    await settle();
+    mock.timers.tick(REPLY_SPEECH_LIMIT_MS - 1);
+    await settle();
+    assert.equal(hung.pc.sent.length, 0);
+    mock.timers.tick(1);
+    await settle();
     assert.equal(hung.pc.sent.length, 1);
   } finally {
     mock.timers.reset();
@@ -296,6 +438,24 @@ test("the permission switched off while the answer is spoken: nothing is sent, t
   await until("notice", () => s.notices.length === 1);
   assert.equal(s.notices[0]?.body, GAME_MODE_TEXT.notAllowed);
   assert.deepEqual(s.pc.sent, []);
+});
+
+test("the PC gone, signed out or older by the time the answer is spoken: nothing is sent, 'açılmadı' with the reason", async () => {
+  const cases: Array<[(s: Awaited<ReturnType<typeof setup>>) => void, string]> = [
+    [(s) => s.tracker.disconnected(), GAME_MODE_TEXT.notConnected],
+    [(s) => s.tracker.report({ session: "none", tray: false, pc: null }), GAME_MODE_TEXT.noSession],
+    [(s) => s.report(null), GAME_MODE_TEXT.noState],
+    [(s) => s.report({ locked: false, fullscreen: false, gameMode: false }), GAME_MODE_TEXT.update],
+  ];
+  for (const [change, text] of cases) {
+    const s = await opening();
+    change(s);
+    s.tts.hold?.resolve();
+    await until(text, () => s.notices.length === 1);
+    assert.equal(s.notices[0]?.body, text);
+    assert.deepEqual(s.pc.sent, []);
+    assert.equal(s.records.at(-1)?.decision, "unavailable");
+  }
 });
 
 test("off while on still waits for its speech withdraws it; on twice is said once", async () => {
@@ -357,6 +517,14 @@ test("on while game mode is on: said so, the PC is not asked", async () => {
   assert.equal(s.answer("t1"), GAME_MODE_TEXT.alreadyOn);
   await tick(20);
   assert.deepEqual(s.pc.sent, []);
+});
+
+test("a failed answer without a reason (pipe broken, service gave up) does not claim that nothing happened", () => {
+  const text = (on: boolean, data?: unknown) => gameModeFailureText(on, { requestId: "r", ok: false, code: "failed", ...(data ? { data } : {}) });
+  assert.match(text(true), /açılıp açılmadığı henüz bilinmiyor/);
+  assert.match(text(false), /kapanıp kapanmadığı henüz bilinmiyor/);
+  assert.doesNotMatch(text(true) + text(false), /açılamadı|kapatılamadı/);
+  assert.match(text(true, { reason: "docker_missing" }), /açılamadı/);
 });
 
 test("every PC answer code gives a Turkish failure text", () => {
@@ -530,4 +698,47 @@ test("defaults that cannot be read start off (the user's choice is unknown); a c
   const broken = freshDir();
   writeFileSync(join(broken, PC_PERMISSIONS_FILE), "{ not json");
   assert.deepEqual(states(await reopen(broken)), ["unavailable", "unavailable"]);
+});
+
+test("defaults only locked at startup: a refusal does not overwrite the file, the user's change does", async () => {
+  const dir = freshDir();
+  const first = await reopen(dir);
+  await first.setEnabled(MANAGER, OFF_ROW, false);
+  const path = join(dir, PC_PERMISSION_DEFAULTS_FILE);
+  const sound = readFileSync(path, "utf8");
+  const reopenLocked = async () => {
+    const fs: AtomicFs = {
+      mkdir: nodeFs.mkdir,
+      open: nodeFs.open,
+      rename: nodeFs.rename,
+      unlink: nodeFs.unlink,
+      readdir: (d) => nodeFs.readdir(d),
+      readFile: async (f, e) => {
+        if (f === path) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+        return nodeFs.readFile(f, e);
+      },
+    };
+    const s = new PcPermissionStore({ dir, managers: [MANAGER], defaultOn: GAME_MODE_REFS, retryDelaysMs: [], fs });
+    await s.load();
+    return s;
+  };
+  const locked = await reopenLocked();
+  assert.deepEqual(states(locked), ["off", "off"]);
+  const refused = await locked.recordRefusal(GAME_MODE_REFS[0] as PcTargetRef);
+  assert.deepEqual(refused, { ok: true, rowId: ON_ROW, created: false });
+  assert.equal((await locked.list()).rows.find((r) => r.rowId === ON_ROW)?.requests, 1);
+  await locked.markAllSeen();
+  await locked.recordRefusal(VOLUME); // the main list is written as ever
+  assert.equal(locked.lookup(VOLUME).state, "off");
+  assert.equal(readFileSync(path, "utf8"), sound);
+  assert.deepEqual(states(await reopen(dir)), ["on", "off"], "the next start reads the user's choice again");
+
+  // Switching or removing a row is the user's choice: written, and from then on refusals are too.
+  assert.deepEqual(await locked.setEnabled(MANAGER, OFF_ROW, true), { ok: true, changed: true });
+  assert.deepEqual(states(await reopen(dir)), ["off", "on"]);
+  await locked.recordRefusal(GAME_MODE_REFS[0] as PcTargetRef);
+  assert.equal((await (await reopen(dir)).list()).rows.find((r) => r.rowId === ON_ROW)?.requests, 2);
+  const other = await reopenLocked();
+  assert.deepEqual(await other.deleteRow(MANAGER, ON_ROW), { ok: true });
+  assert.deepEqual(states(await reopen(dir)), ["missing", "off"]);
 });

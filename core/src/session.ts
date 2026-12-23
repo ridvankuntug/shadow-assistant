@@ -215,6 +215,11 @@ export const RECONNECT_GRACE_MS = 15_000;
 export const REPLY_SPEECH_LIMIT_MS = 30_000;
 /** T91: how long after a voice turn a client that never sent `speech_prefs` may take to ask for its speech with `speak`. */
 export const REPLY_SPEAK_GRACE_MS = 1_500;
+/**
+ * T91: how long after a `cancel` of the answer's speech the user's next message may take to arrive. Clients
+ * send that cancel when push-to-talk is pressed, so this covers saying a short command, not only typing Enter.
+ */
+export const REPLY_NEXT_INPUT_GRACE_MS = 8_000;
 /** Message ids remembered for the repeated-id guard of a resumed session. */
 const MAX_ACCEPTED_IDS = 200;
 /** Turns whose final frames wait for a pong; only a peer that never answers a ping gets near it. */
@@ -579,6 +584,26 @@ async function atMost(p: Promise<unknown>, ms: number): Promise<void> {
   clearTimeout(timer);
 }
 
+/** The client's next message after some moment (T91, `Session.nextInputHandled`). */
+interface NextInput {
+  /** Set when it came; `done` settles when it is dealt with (for a turn, transcription included: when that is over). */
+  input?: { id: string; done: Promise<void> };
+  arrived: Promise<void>;
+  arrive(input: { id: string; done: Promise<void> }): void;
+}
+
+function nextInput(): NextInput {
+  let resolve!: () => void;
+  const next: NextInput = {
+    arrived: new Promise<void>((r) => (resolve = r)),
+    arrive(input) {
+      next.input = input;
+      resolve();
+    },
+  };
+  return next;
+}
+
 /** Latest `speech_prefs` of the client; absent = no `speech_chunk` frames. */
 interface SpeechPrefs {
   mode: SpeechMode;
@@ -666,6 +691,8 @@ export class Session {
   /** `speak` requests being synthesized, by id, and who waits for one to come (`clientSpoke`, T91). */
   private readonly speakRequests = new Map<string, Promise<void>>();
   private readonly awaitedSpeak = new Map<string, () => void>();
+  /** What the client says next (T91, `replied`): replaced by every `cancel`, and by a message that follows another one. */
+  private nextInput: NextInput | undefined;
   /**
    * T28.3: the last turn that ended normally; cleared when a turn starts (a cancelled or
    * failed turn leaves it cleared). Never replaced by a correction phrase.
@@ -1045,6 +1072,16 @@ export class Session {
     // Frames still in flight when the socket closed must not start work: a turn
     // begun now would never be aborted and could write after session_end.
     if (this.closing || this.detachedAt !== undefined) return;
+    if (frame.type === "cancel") this.nextInput = nextInput();
+    const done = this.handleFrame(frame);
+    if (frame.type === "user_text" || frame.type === "audio") {
+      if (!this.nextInput || this.nextInput.input) this.nextInput = nextInput();
+      this.nextInput.arrive({ id: frame.id, done });
+    }
+    await done;
+  }
+
+  private async handleFrame(frame: ClientFrame): Promise<void> {
     switch (frame.type) {
       case "hello":
         this.error("bad_request", "already authenticated");
@@ -1910,15 +1947,37 @@ export class Session {
   /**
    * `ToolCallOrigin.replied` (T91): the turn is over and every part of its spoken answer has been sent, so
    * the speech services are no longer needed for it (the client plays what it has). At once after a turn
-   * without speech; at most REPLY_SPEECH_LIMIT_MS after any other.
+   * without speech; at most REPLY_SPEECH_LIMIT_MS after any other. When the user interrupted that speech or
+   * spoke meanwhile, what they said is handled first (`nextInputHandled`): it may take the request back.
    */
   private async replied(turn: ActiveTurn): Promise<"delivered" | "cancelled"> {
     await turn.over;
     if (turn.cancelled || turn.abort.signal.aborted) return "cancelled";
+    const before = this.nextInput;
     if (turn.speech) await atMost(turn.speech.done, REPLY_SPEECH_LIMIT_MS);
     // A client from before `speech_prefs` asks for the whole answer with `speak` (its id is the turn's) after `assistant_done`.
     else if (turn.source === "voice" && !this.prefsSeen) await this.clientSpoke(turn.id);
+    if (this.nextInput !== before) await atMost(this.nextInputHandled(), REPLY_SPEECH_LIMIT_MS);
     return "delivered";
+  }
+
+  /**
+   * T91: the message after the last `cancel` (or the one that came without a cancel) is dealt with and its
+   * own answer spoken; at once if none comes within REPLY_NEXT_INPUT_GRACE_MS (a mere "Durdur"). Starts over
+   * when that one is interrupted too. A cancel says nothing about why: clients send the same one for
+   * "Durdur" and before every new message. The caller bounds the whole wait.
+   */
+  private async nextInputHandled(): Promise<void> {
+    for (;;) {
+      const next = this.nextInput;
+      if (!next) return;
+      if (!next.input) await atMost(next.arrived, REPLY_NEXT_INPUT_GRACE_MS);
+      if (next.input) {
+        await next.input.done.catch(() => {}); // reported by handle()'s caller
+        await this.speaking.get(next.input.id)?.done;
+      }
+      if (this.nextInput === next) return;
+    }
   }
 
   private async clientSpoke(id: string): Promise<void> {

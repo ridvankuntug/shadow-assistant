@@ -856,6 +856,38 @@ describe("streamed speech (speech_stream)", () => {
     expect(playedData(t)).toEqual(["A"]);
   });
 
+  it("what the Core gets after an answer that is still spoken: the same cancel for typing, talking and Durdur (T91)", async () => {
+    const answered = (heard: boolean) => {
+      const t = setup(undefined, STREAM);
+      t.controller.sendText("oyun modunu aç");
+      t.receive({ type: "state", state: "thinking" });
+      if (heard) t.receive(chunk("t1", 0, "A"));
+      t.receive({ type: "assistant_done", id: "t1", text: "Oyun modunu açıyorum." });
+      t.receive({ type: "state", state: "idle" });
+      t.sent.length = 0;
+      return t;
+    };
+    const typed = answered(true);
+    typed.controller.sendText("oyun modunu kapat");
+    expect(typed.sent).toEqual([{ type: "cancel", id: "t1" }, { type: "user_text", id: "t2", text: "oyun modunu kapat" }]);
+
+    const spoken = answered(true);
+    await spoken.controller.startTalk();
+    expect(spoken.sent).toEqual([{ type: "cancel", id: "t1" }]); // at the press, long before the audio
+    await spoken.controller.stopTalk();
+    expect(spoken.sentTypes()).toEqual(["cancel", "audio"]);
+
+    const stopped = answered(true);
+    stopped.controller.stop();
+    expect(stopped.sent).toEqual([{ type: "cancel", id: "t1" }]);
+
+    // No clip had arrived yet: no cancel at all.
+    const early = answered(false);
+    await early.controller.startTalk();
+    await early.controller.stopTalk();
+    expect(early.sentTypes()).toEqual(["audio"]);
+  });
+
   it("talking over the spoken confirm summary: it stops, nothing is cancelled, the answer after the confirm is spoken (docs/14 Decision 11)", async () => {
     const t = setup(undefined, STREAM);
     t.controller.sendText("kapıyı aç");
