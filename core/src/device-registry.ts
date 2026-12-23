@@ -99,8 +99,12 @@ interface Entry {
   lastTurnAt?: number;
   /** A model turn of this device is running (any socket, session or legacy fallback). */
   turnBusy?: boolean;
+  /** Start of that turn (epoch ms), before its request was logged; undefined once it dropped its conversation. */
+  turnFrom?: number;
   /** Turns of any tier in progress (tier 0 and its confirmations included): maintenance treats the device as busy. */
   active: number;
+  /** Start of the latest of them (epoch ms). */
+  activeFrom?: number;
   /** The continuity port was asked once for this device (only the first start after a Core start needs it). */
   looked?: boolean;
   /** That question while it is open; shared by concurrent callers. */
@@ -214,17 +218,21 @@ export class DeviceRegistry {
   /**
    * Takes the device's turn lock; false when another turn of the device (from
    * any socket) is running: that turn gets `busy`. Release with `endTurn`.
+   * `startedAt`: when the turn began (before routing); a conversation it starts counts from there (`contextFrom`).
    */
-  beginTurn(device: string): boolean {
+  beginTurn(device: string, startedAt = this.now()): boolean {
     const e = this.entry(device);
     if (e.turnBusy) return false;
     e.turnBusy = true;
+    e.turnFrom = startedAt;
     return true;
   }
 
   endTurn(device: string): void {
     const e = this.entries.get(device);
-    if (e) e.turnBusy = false;
+    if (!e) return;
+    e.turnBusy = false;
+    e.turnFrom = undefined;
   }
 
   /** Conversation id a legacy fallback turn should resume (persistent mode). */
@@ -234,13 +242,13 @@ export class DeviceRegistry {
     if (live?.sessionId) return live.sessionId;
     await this.lookupOnce(device, e);
     this.expire(device, e);
-    if (e.lastSessionId === undefined) e.contextFrom = this.now();
+    if (e.lastSessionId === undefined) e.contextFrom = this.newContextFrom(e);
     return e.lastSessionId;
   }
 
   /**
    * T88.1: from which moment on (epoch ms) the model of the device's next turn knows what was said;
-   * `Infinity` = nothing, that turn starts a new conversation. A compaction keeps a summary, so it does
+   * `Infinity` = nothing, that turn starts a new conversation (one doing so right now counts from its own start). A compaction keeps a summary, so it does
    * not count as forgetting. Starts no session.
    */
   async contextFrom(device: string): Promise<number> {
@@ -250,7 +258,15 @@ export class DeviceRegistry {
       if (!this.live(device)) this.expire(device, e);
     }
     const kept = this.live(device) !== undefined || (this.capabilities.resume && e.lastSessionId !== undefined);
-    return kept ? (e.contextFrom ?? 0) : Infinity;
+    return kept ? (e.contextFrom ?? 0) : (e.turnFrom ?? Infinity);
+  }
+
+  /**
+   * `contextFrom` of a conversation that starts now: the start of the turn it starts for, whose request was
+   * logged before the session opened. A prewarm still starting when a turn arrives has only `activeFrom`.
+   */
+  private newContextFrom(e: Entry): number {
+    return e.turnFrom ?? (e.active > 0 ? e.activeFrom : undefined) ?? this.now();
   }
 
   /**
@@ -282,6 +298,7 @@ export class DeviceRegistry {
     e.lastTurnAt = undefined;
     e.looked = true; // the stored pointer names the dropped conversation
     e.contextFrom = this.now();
+    e.turnFrom = undefined; // the running turn's request is dropped with it
     e.sent.clear(); // also for legacy turns, which start no session
     s?.close();
     this.log("info", `[shadow-core] conversation of ${device} dropped (its last request has no answer); the next turn starts a new one`);
@@ -324,6 +341,7 @@ export class DeviceRegistry {
   beginActivity(device: string): () => void {
     const e = this.entry(device);
     e.active++;
+    e.activeFrom = this.now();
     let released = false;
     return () => {
       if (released) return;
@@ -537,7 +555,7 @@ export class DeviceRegistry {
     // A new conversation has had no turn yet.
     if (!resume) {
       e.lastTurnAt = undefined;
-      e.contextFrom = this.now();
+      e.contextFrom = this.newContextFrom(e);
     }
     const gen = this.briefGen;
     const systemAppend = await this.readSystemAppend(device);

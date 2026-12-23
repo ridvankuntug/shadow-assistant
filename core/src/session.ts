@@ -475,6 +475,8 @@ interface ActiveTurn {
    * session closed): like a cancel, nothing more is spoken.
    */
   cancelled?: boolean;
+  /** Its `error` line is written (`logTurnError`). */
+  errorLogged?: boolean;
   /** Time the turn waited for a running compaction (docs/06), for the `timing` record. */
   waitedForCompactMs?: number;
   /** Set for a turn the learner may look at (`source: "default"`, learning on). */
@@ -1072,13 +1074,27 @@ export class Session {
     const id = turn.id;
     this.deps.logger.warn(`[shadow-core] turn ${id} failed: ${why}`);
     if (kind === "login") {
-      void this.slog.append({ kind: "error", id, code: "model_login", message: why });
+      this.logTurnError(turn, "model_login", why);
       this.sendFinal({ type: "error", id, code: "model_login", message: CLAUDE_LOGIN_TURN_MESSAGE }, turn);
       this.deps.modelLogin?.turnFailed();
       return;
     }
-    void this.slog.append({ kind: "error", id, code: "model_error", message: why });
+    this.logTurnError(turn, "model_error", why);
     this.sendFinal({ type: "error", id, code: "model_error", message: "the model could not complete this turn" }, turn);
+  }
+
+  /** The turn's `error` line, once: without one (or an answer) `turn_request` takes the turn for a running one (T88). */
+  private logTurnError(turn: ActiveTurn, code: ErrorCode, message: string): void {
+    if (turn.errorLogged) return;
+    turn.errorLogged = true;
+    void this.slog.append({ kind: "error", id: turn.id, code, message });
+  }
+
+  /** The device already runs a turn (another socket's): this one ends unanswered. */
+  private turnBusyElsewhere(turn: ActiveTurn): void {
+    const message = "a turn is already running on this device";
+    this.logTurnError(turn, "busy", message);
+    this.sendFinal({ type: "error", id: turn.id, code: "busy", message }, turn);
   }
 
   /** Handles one validated client frame (hello is handled by the server). */
@@ -1931,6 +1947,7 @@ export class Session {
     } catch (err) {
       turn.completed = undefined;
       this.deps.logger.warn(`[shadow-core] turn ${id} crashed: ${(err as Error).message}`);
+      this.logTurnError(turn, "model_error", (err as Error).message);
       this.sendFinal({ type: "error", id, code: "model_error", message: "the model could not complete this turn" }, turn);
     } finally {
       this.broker.cancelAll(id);
@@ -2592,8 +2609,8 @@ export class Session {
     }
     // One model turn per device across its sockets, also on the legacy fallback
     // (the session's own busy check does not cover a turn that runs beside it).
-    if (!registry.beginTurn(device)) {
-      this.sendFinal({ type: "error", id, code: "busy", message: "a turn is already running on this device" }, turn);
+    if (!registry.beginTurn(device, turn.startedAt)) {
+      this.turnBusyElsewhere(turn);
       return;
     }
     try {
@@ -2824,7 +2841,7 @@ export class Session {
     const first = this.attempt(turn, session, { text: envelope, model, tier, escalatable });
     if (first === "closed") return false;
     if (first === "busy") {
-      this.sendFinal({ type: "error", id, code: "busy", message: "a turn is already running on this device" }, turn);
+      this.turnBusyElsewhere(turn);
       return true;
     }
     // Remove exactly the notes taken (a refused batch may have been merged in meanwhile).
@@ -2877,7 +2894,7 @@ export class Session {
     if (dropped) this.track(this.deps.registry?.dropConversation?.(this.info.device) ?? Promise.resolve());
     if (out.status === "usage_limit" && !cancelled) {
       // The limit message is an error frame, never an answer (07 §Usage limit).
-      void this.slog.append({ kind: "error", id, code: "usage_limit", message: "usage limit reached" });
+      this.logTurnError(turn, "usage_limit", "usage limit reached");
       if (out.retryAt !== undefined && this.waitsForLimit(turn, out.retryAt, out.tools)) {
         // The turn is over (T73.2). A normal answer, not an `error`: it is spoken, and every client shows it.
         const said = limitWaitText(out.retryAt);

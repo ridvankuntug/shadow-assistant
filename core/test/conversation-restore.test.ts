@@ -3,11 +3,14 @@
  * (`conversation_request`) and one turn by its id (`turn_request`), from the log files up to the frames.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, utimesSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { ConversationLog, MAX_CONVERSATION_ITEMS, type LogEntry } from "../src/conversation-log.js";
+import { DeviceRegistry, type ContinuityPort } from "../src/device-registry.js";
+import type { AttemptOutcome, AttemptRequest, ModelProvider, ProviderSession } from "../src/model-provider.js";
 import { PermissionPolicy } from "../src/permissions.js";
 import type { ServerFrame } from "../src/protocol.js";
 import { Session, type SessionDeps, type SessionRegistry } from "../src/session.js";
@@ -115,6 +118,7 @@ test("one turn by id: only of the given devices, of any age in the history", asy
 function session(log: ConversationLog, device: string, extra: Partial<SessionDeps> = {}) {
   const frames: ServerFrame[] = [];
   let runs = 0;
+  const sessionId = `sess${++counter}`;
   const s = new Session(
     {
       agent: {
@@ -133,7 +137,7 @@ function session(log: ConversationLog, device: string, extra: Partial<SessionDep
       confirmTimeoutMs: 1000,
       ...extra,
     },
-    { sessionId: `sess${++counter}`, device },
+    { sessionId, device },
     (f) => void frames.push(f),
   );
   const ask = async <T extends "conversation" | "turn">(frame: Parameters<Session["handle"]>[0], type: T) => {
@@ -142,6 +146,7 @@ function session(log: ConversationLog, device: string, extra: Partial<SessionDep
   };
   return {
     s,
+    sessionId,
     frames,
     runs: () => runs,
     conversation: () => ask({ type: "conversation_request", id: "k1" }, "conversation"),
@@ -208,4 +213,169 @@ test("turn_request: the whole answer, also of the delayed run; not another devic
   assert.equal(done.running, undefined);
   assert.equal(done.items.at(-1)?.text, "Tam cevap.");
   await h.s.close("end");
+});
+
+// ---------------------------------------------------------------- with the real registry
+
+/** A registry whose device "phone" last ran a model turn 35 min ago (past its 30 min window). */
+function realRegistry(o: { start?: "ok" | "fails"; outcome?: (req: AttemptRequest) => Partial<AttemptOutcome> } = {}) {
+  const resumed: Array<string | undefined> = [];
+  const provider: ModelProvider = {
+    id: "fake",
+    capabilities: { setModel: true, compact: false, notes: true, resume: true },
+    oneShot: async () => {
+      throw new Error("not used");
+    },
+    openSession: (opts) => {
+      resumed.push(opts.resume);
+      const s = {
+        provider: "fake",
+        model: opts.model,
+        busy: false,
+        isClosed: false,
+        sessionId: opts.resume ?? `conv${resumed.length}`,
+        ready: () => (o.start === "fails" ? Promise.reject(new Error("no start")) : delay(5)),
+        runAttempt: (req: AttemptRequest) => {
+          const extra = o.outcome?.(req) ?? {};
+          if (!extra.error) req.callbacks.onDelta("Cevap.");
+          const done = Promise.resolve<AttemptOutcome>({
+            text: "Cevap.", inputTokens: 1, outputTokens: 1, durationMs: 1, status: "ok", model: req.model, warm: true, queryAgeMs: 1, doneMs: 1, ...extra,
+          });
+          return { done, settled: done, sent: Promise.resolve(true) };
+        },
+        appendNote: async () => true,
+        setModel: async () => {},
+        interrupt: async () => {},
+        close() {
+          s.isClosed = true;
+        },
+      };
+      return s as unknown as ProviderSession;
+    },
+  };
+  const continuity: ContinuityPort = {
+    lookup: async () => ({ provider: "fake", sessionId: "old", lastTurnAt: NOW - 35 * MIN }),
+    record: async () => {},
+    forget: async () => {},
+    flush: async () => {},
+  };
+  return { registry: new DeviceRegistry({ provider, model: "m", continuity, continuityMin: 30, prewarm: false }), resumed };
+}
+
+/** Routing takes a while: the request is logged clearly before the model session starts. */
+const slowRouter = { route: async () => (await delay(15), { model: "m" }) };
+/** The page still shows the older messages (its window is longer than the model's). */
+const wide = { conversationWindowMs: 60 * MIN, router: slowRouter };
+const say = (h: ReturnType<typeof session>, id: string) => h.s.handle({ type: "user_text", id, text: `soru ${id}` });
+const forgottenOf = (c: { items: Array<{ id: string; role: string }>; forgotten: number }) => brief(c.items.slice(0, c.forgotten));
+const errorsOf = (h: ReturnType<typeof session>, id: string) => h.frames.filter((f) => f.type === "error" && f.id === id);
+
+async function withOldTurn() {
+  const s = store();
+  await s.write("a", "phone", [[36, user("old")], [35, answer("old")]]);
+  return new ConversationLog(s.dir);
+}
+
+for (const start of ["ok", "fails"] as const) {
+  test(`forgotten: a new conversation starts with its first request, not between it and the answer (session start ${start})`, async () => {
+    const { registry, resumed } = realRegistry({ start });
+    const log = await withOldTurn();
+    let during: { items: Array<{ id: string; role: string }>; forgotten: number } | undefined;
+    const h = session(log, "phone", {
+      ...wide,
+      registry,
+      agent: {
+        runTurn: async (req, cb) => {
+          assert.equal(req.resume, undefined);
+          during = await h.conversation(); // reloaded while the legacy turn runs
+          cb.onDelta("Cevap.");
+          return { text: "Cevap.", sessionId: "legacy1", inputTokens: 1, outputTokens: 1, durationMs: 1 };
+        },
+      },
+    });
+    assert.deepEqual(forgottenOf(await h.conversation()), ["old:user", "old:assistant"]);
+    await say(h, "t1");
+    assert.deepEqual(resumed, [undefined]);
+    const after = await h.conversation();
+    assert.deepEqual(brief(after.items), ["old:user", "old:assistant", "t1:user", "t1:assistant"]);
+    assert.deepEqual(forgottenOf(after), ["old:user", "old:assistant"]);
+    if (start === "fails") {
+      assert.deepEqual(brief(during!.items), ["old:user", "old:assistant", "t1:user"]);
+      assert.deepEqual(forgottenOf(during!), ["old:user", "old:assistant"]);
+    }
+    await h.s.close("end");
+    await registry.close();
+  });
+}
+
+test("forgotten: a session still prewarming when the first request arrives counts from that request too", async () => {
+  const { registry } = realRegistry();
+  const h = session(await withOldTurn(), "phone", { ...wide, registry });
+  const turn = say(h, "t1");
+  await delay(5); // logged, still being routed
+  await registry.acquire("phone");
+  await turn;
+  assert.deepEqual(forgottenOf(await h.conversation()), ["old:user", "old:assistant"]);
+  await h.s.close("end");
+  await registry.close();
+});
+
+test("forgotten after a dropped conversation: everything, then all but the turns of the new one", async () => {
+  let fail = true;
+  const { registry } = realRegistry({ outcome: () => (fail ? { status: "error", error: "api_error", text: "" } : {}) });
+  const h = session(await withOldTurn(), "phone", { ...wide, registry });
+  await say(h, "t1");
+  const dropped = await h.conversation();
+  assert.deepEqual(brief(dropped.items), ["old:user", "old:assistant", "t1:user:unanswered"]);
+  assert.equal(dropped.forgotten, 3);
+  fail = false;
+  await delay(5);
+  await say(h, "t2");
+  const next = await h.conversation();
+  assert.deepEqual(brief(next.items).slice(3), ["t2:user", "t2:assistant"]);
+  assert.equal(next.forgotten, 3);
+  await h.s.close("end");
+  await registry.close();
+});
+
+test("turn_request: a turn that crashed or was refused as busy is not running; one error line each", async () => {
+  const s = store();
+  const errorLines = async (h: ReturnType<typeof session>, id: string) => {
+    await h.turn(id);
+    const file = s.log.session(h.sessionId).file;
+    return readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.kind === "error" && l.id === id).map((l) => l.code);
+  };
+  // Crash before any result.
+  const crash = session(s.log, "phone", { agent: { runTurn: async () => Promise.reject(new Error("boom")) } });
+  await say(crash, "t1");
+  const t1 = await crash.turn("t1");
+  assert.equal(t1.running, undefined);
+  assert.deepEqual(brief(t1.items), ["t1:user:unanswered"]);
+  assert.deepEqual(await errorLines(crash, "t1"), ["model_error"]);
+  // A failed turn that crashes afterwards: still one line.
+  const failed = session(s.log, "phone", {
+    agent: { runTurn: async () => ({ text: "", error: "api", inputTokens: 0, outputTokens: 0, durationMs: 1 }) },
+    maintenance: {
+      turnStarted: () => {},
+      turnEnded: () => {},
+      modelTurnEnded: () => {
+        throw new Error("late");
+      },
+    },
+  });
+  await say(failed, "t2");
+  assert.equal(errorsOf(failed, "t2").length, 2);
+  assert.deepEqual(await errorLines(failed, "t2"), ["model_error"]);
+  // Another socket of the device holds the turn lock.
+  const { registry } = realRegistry();
+  assert.equal(registry.beginTurn("phone"), true);
+  const busy = session(s.log, "phone", { registry });
+  await say(busy, "t3");
+  assert.deepEqual(errorsOf(busy, "t3").map((f) => f.type === "error" && f.code), ["busy"]);
+  const t3 = await busy.turn("t3");
+  assert.equal(t3.running, undefined);
+  assert.deepEqual(brief(t3.items), ["t3:user:unanswered"]);
+  assert.deepEqual(await errorLines(busy, "t3"), ["busy"]);
+  for (const h of [crash, failed, busy]) await h.s.close("end");
+  await registry.close();
 });
