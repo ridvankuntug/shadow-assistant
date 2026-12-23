@@ -251,6 +251,17 @@ test("tier 0: the T77 phrasings run pc_media / pc_volume with the fixed op (and 
     ["müziği çalıştır", "pc-media-play", "pc_media", { op: "play" }],
     ["bilgisayarda müziği aç", "pc-media-play", "pc_media", { op: "play" }],
     ["bilgisayardan müzik aç", "pc-media-play", "pc_media", { op: "play" }],
+    // T82.4: "kapat" pauses; "tekrar", "bana" and "şarkıyı" resume like "müziği aç".
+    ["müziği kapat", "pc-media-pause", "pc_media", { op: "pause" }],
+    ["Müziği kapatır mısın?", "pc-media-pause", "pc_media", { op: "pause" }],
+    ["müzik kapat", "pc-media-pause", "pc_media", { op: "pause" }],
+    ["müzik durdur", "pc-media-pause", "pc_media", { op: "pause" }],
+    ["bilgisayarda müziği kapat", "pc-media-pause", "pc_media", { op: "pause" }],
+    ["müziği tekrar aç", "pc-media-play", "pc_media", { op: "play" }],
+    ["bana müzik aç", "pc-media-play", "pc_media", { op: "play" }],
+    ["bana müziği tekrar açar mısın", "pc-media-play", "pc_media", { op: "play" }],
+    ["şarkıyı aç", "pc-media-play", "pc_media", { op: "play" }],
+    ["bilgisayarda şarkıyı aç", "pc-media-play", "pc_media", { op: "play" }],
     ["sonraki şarkı", "pc-media-next", "pc_media", { op: "next" }],
     ["sonraki parça", "pc-media-next", "pc_media", { op: "next" }],
     ["şarkıyı geç", "pc-media-next", "pc_media", { op: "next" }],
@@ -303,6 +314,14 @@ test("tier 0 (T77.5): only the bare music word is the PC; Home Assistant names h
     ["medya oynatıcıyı aç", "device-on", "medya oynatıcıyı"],
     ["salondaki müziği aç", "device-on", "salondaki müziği"],
     ["salonu aç", "device-on", "salonu"],
+    // T82.4: the same for turning off.
+    ["salondaki hoparlörde müziği kapat", "device-off", "salondaki hoparlörde müziği"],
+    ["salondaki müziği kapat", "device-off", "salondaki müziği"],
+    ["salonda müzik durdur", "device-off", "salonda müzik"],
+    ["müzik setini kapat", "device-off", "müzik setini"],
+    ["müzik ışığını kapat", "light-off", "müzik"],
+    ["salonda şarkıyı aç", "device-on", "salonda şarkıyı"],
+    ["salonda müziği tekrar aç", "device-on", "salonda müziği tekrar"],
   ];
   for (const [text, rule, name] of ha) {
     const d = route(text);
@@ -312,6 +331,9 @@ test("tier 0 (T77.5): only the bare music word is the PC; Home Assistant names h
   }
   for (const text of ["müzik çal", "müzik açık mı", "müziği açma", "tarkan müziği çal", "müziği aç ve sesi kıs"]) {
     assert.notEqual(route(text).rule, "pc-media-play", text);
+  }
+  for (const text of ["müziği kapatma", "müzik kapalı mı", "müziği kapat ve ışığı aç", "bana tarkan müziği aç", "bana şarkı aç"]) {
+    assert.ok(!["pc-media-pause", "pc-media-play"].includes(route(text).rule ?? ""), text);
   }
   // The other PC rules keep theirs, also when "müzik" is a target with a row of its own name.
   const claimed = new TieredRouter({

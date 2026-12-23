@@ -248,19 +248,23 @@ rules:
   # the PC off: "Bilgisayar kapalı. Bu komut şu an çalışmıyor." (no model).
   # `op` is the tool's fixed argument; the set rule takes the percent from <sayi>
   # (over 100: not claimed). Before pc-open and device-on / device-off: "sesi
-  # aç", "müziği durdur" are never an app or a Home Assistant device.
+  # aç", "müziği durdur" are never an app or a Home Assistant device. "müziği
+  # kapat" (T82.4) pauses too, only as the bare word: "müzik setini kapat" and a
+  # named room or speaker stay with Home Assistant.
   - id: pc-media-pause
     tier: 0
     patterns:
       - "{@pause}"
       - "{bilgisayardaki|} {@media-word} {@pause|@stop}"
+      - "{bilgisayardaki|bilgisayarda|bilgisayardan|} {müziği|müzik} {@pause|@stop|@close}"
     service: shadow-pc
     tool: pc_media
     op: pause
 
   # Never a bare "devam et": the media word is required. "müziği aç" / "müzik
   # başlat" (T77.5, user decision) resume what the PC has; with no media session
-  # the answer is "Bilgisayarda çalan bir şey yok." and nothing is opened. Only
+  # the answer is "Bilgisayarda çalan bir şey yok." and nothing is opened. So do
+  # "müziği tekrar aç", "bana müzik aç" and "şarkıyı aç" (T82.4). Only
   # the bare word: "müzik setini aç", "müzik odasının ışığını aç" stay with Home
   # Assistant, "müzik çal" (play something new) with the model.
   - id: pc-media-play
@@ -268,7 +272,8 @@ rules:
     patterns:
       - "{@media-dat} {@resume}"
       - "{@media-word} {@resume-acc}"
-      - "{bilgisayardaki|bilgisayarda|bilgisayardan|} {müziği|müzik} {@open|@launch|@start}"
+      - "{bilgisayardaki|bilgisayarda|bilgisayardan|} {bana|} {müziği|müzik|şarkıyı} {@open|@launch|@start}"
+      - "{bilgisayardaki|bilgisayarda|bilgisayardan|} {bana|} {müziği|müzik|şarkıyı} tekrar {@open}"
     service: shadow-pc
     tool: pc_media
     op: play

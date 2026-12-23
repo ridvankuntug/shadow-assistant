@@ -1180,8 +1180,8 @@ the relative volume `confirm`.
 
    | Rule | Examples | Call |
    |---|---|---|
-   | `pc-media-pause` | "duraklat", "müziği / şarkıyı / videoyu durdur / duraklat" | `pc_media pause` |
-   | `pc-media-play` | "müziğe / şarkıya devam et", "müziği devam ettir", "müziği oynat"; T77.5: "müziği / müzik aç / başlat / çalıştır" | `pc_media play` |
+   | `pc-media-pause` | "duraklat", "müziği / şarkıyı / videoyu durdur / duraklat"; T82.4: "müziği / müzik kapat / durdur" | `pc_media pause` |
+   | `pc-media-play` | "müziğe / şarkıya devam et", "müziği devam ettir", "müziği oynat"; T77.5: "müziği / müzik aç / başlat / çalıştır"; T82.4: "müziği tekrar aç", "bana müzik aç", "şarkıyı aç" | `pc_media play` |
    | `pc-media-next` | "sonraki şarkı / parça", "şarkıyı geç" | `pc_media next` |
    | `pc-media-previous` | "önceki şarkı / parça", "önceki şarkıya dön" | `pc_media previous` |
    | `pc-volume-set` | "sesi yüzde 30 yap", "ses düzeyini %50'ye ayarla" | `pc_volume set` (`<sayi>` 0–100; outside: not claimed) |

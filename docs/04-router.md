@@ -124,7 +124,7 @@ the name back as the user said it ("yatak odası").
 | `temperature-place` | "<ad> sıcaklığı kaç", "<ad>da sıcaklık kaç", "<ad> kaç derece" | `homeassistant__GetLiveContext` |
 | `humidity-home` / `humidity-place` | "nem ne kadar", "evde nem kaç", "<ad> nemi kaç" | `homeassistant__GetLiveContext` |
 | `pc-lock` | "bilgisayarı / ekranı / PC'yi kilitle", "ekranı kilitler misin" | `shadow-pc` `pc_lock` |
-| `pc-media-pause` / `pc-media-play` / `pc-media-next` / `pc-media-previous` | "duraklat", "müziği / şarkıyı / videoyu durdur · duraklat", "müziğe / şarkıya devam et", "müziği devam ettir · oynat", "müziği / müzik aç · başlat · çalıştır", "(bir) sonraki şarkı / parça", "şarkıyı geç", "önceki şarkı / parça (dön)" | `shadow-pc` `pc_media` (`op` fixed per rule) |
+| `pc-media-pause` / `pc-media-play` / `pc-media-next` / `pc-media-previous` | "duraklat", "müziği / şarkıyı / videoyu durdur · duraklat", "müziği / müzik kapat · durdur", "müziğe / şarkıya devam et", "müziği devam ettir · oynat", "(bana) müziği / müzik / şarkıyı (tekrar) aç · başlat · çalıştır", "(bir) sonraki şarkı / parça", "şarkıyı geç", "önceki şarkı / parça (dön)" | `shadow-pc` `pc_media` (`op` fixed per rule) |
 | `pc-volume-set` | "sesi / ses düzeyini (yüzde) <sayi> yap · ayarla" | `shadow-pc` `pc_volume` `set` (`percent` from `<sayi>`) |
 | `pc-volume-down` / `pc-volume-up` | "sesi (biraz) kıs · azalt · düşür", "sesi (biraz) aç · artır · yükselt" | `shadow-pc` `pc_volume` `down` / `up` (asks every time, ±10) |
 | `pc-mute` / `pc-unmute` | "sesi kapat", "(bilgisayarı) sessize al" / "sesi geri · tekrar aç", "sessizden çıkar" | `shadow-pc` `pc_volume` `mute` / `unmute` |
@@ -333,7 +333,8 @@ before `pc-wake`, `pc-open` and `device-on` / `device-off`, so "sesi aç" and
 ("televizyonun sesini kıs") matches none of them and goes to the model.
 "müziği aç" / "müzik başlat" (T77.5) is the PC only as the bare word: "müzik
 setini aç" stays `device-on`, "müzik odasının ışığını aç" `light-on`, "müzik çal"
-the model.
+the model. The same holds for "müziği kapat" (T82.4, pause): "salondaki hoparlörde
+müziği kapat" stays `device-off`.
 
 **`<hedef>`.** The router asks a claim (index.ts, over the in-memory permission
 rows; `pc/direct.ts` `claimPcTarget`): the captured name, as said or without its
