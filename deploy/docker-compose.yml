@@ -77,6 +77,7 @@ services:
       TTS_VOICES: "${TTS_VOICES:-}"
       TTS_AUTO_DOWNLOAD: "${TTS_AUTO_DOWNLOAD:-1}"
       TTS_VOICE_LOAD_WAIT_S: "${TTS_VOICE_LOAD_WAIT_S:-20}"
+      TTS_SUPERTONIC_THREADS: "${TTS_SUPERTONIC_THREADS:-4}"
     volumes:
       # Voices are downloaded (SHA-256 verified) on first start and kept here.
       - tts-voices:/voices

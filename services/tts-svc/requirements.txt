@@ -1,5 +1,7 @@
 # Runtime dependencies. piper-tts is GPL-3.0-or-later (see README "License notes");
 # it is installed at build/run time and is not vendored into this repository.
 piper-tts==1.8.0
+# MIT; the Supertonic 3 model it runs is OpenRAIL-M and is downloaded by tts_svc/voices.py.
+supertonic==1.3.1
 fastapi>=0.110,<1
 uvicorn>=0.29,<1

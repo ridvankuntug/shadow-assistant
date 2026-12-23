@@ -2,7 +2,8 @@
 
 - ``GET /health``      -> 200 ok + voice info (``voices`` = loaded, ``available`` = selectable)
   | 503 ``{"status":"loading"}`` (or ``"error"``)
-- ``POST /synthesize`` -> JSON ``{"text": "...", "voice": "<optional id>"}`` -> 200 ``audio/wav``;
+- ``POST /synthesize`` -> JSON ``{"text": "...", "voice": "<optional id>", "speed": <optional>,
+  "steps": <optional>}`` -> 200 ``audio/wav`` (sample rate per voice, see the WAV header);
   400 empty text / bad body / unknown voice, 413 text > 2000 chars, 503 while loading.
 
 A voice that is available but not loaded yet is downloaded (if needed) and
@@ -11,6 +12,11 @@ at a time. The request waits up to ``TTS_VOICE_LOAD_WAIT_S`` for it and then
 answers 503 ``voice_loading``; the load keeps going, so a later request
 succeeds. A failed load answers 503 ``voice_unavailable`` and is not retried
 for ``VOICE_RETRY_AFTER_S`` (no download loop on a broken network).
+
+Supertonic voices share one model with its own load queue, so its ~400 MB
+download never holds up a Piper voice. While that model is missing, loading or
+failing, and when a synthesis with it fails, the text is spoken with the default
+Piper voice instead (logged; ``X-Voice`` names the voice that really spoke).
 """
 
 from __future__ import annotations
@@ -18,19 +24,28 @@ from __future__ import annotations
 import logging
 import threading
 import time
+import traceback
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from typing import Optional
+from typing import Annotated, Optional
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import SERVICE_NAME, __version__
-from .config import MAX_TEXT_CHARS, Settings
-from .engine import Engine, PiperEngine
-from .voices import available_voice_ids
+from .config import (
+    DEFAULT_STEPS,
+    MAX_SPEED,
+    MAX_STEPS,
+    MAX_TEXT_CHARS,
+    MIN_SPEED,
+    MIN_STEPS,
+    Settings,
+)
+from .engine import Engine, TtsEngine
+from .voices import SUPERTONIC_VOICES, available_voice_ids, is_supertonic, supertonic_missing
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -38,11 +53,23 @@ EngineLoader = Callable[[Settings], Engine]
 
 # After a failed on-demand load, requests for that voice fail fast for this long.
 VOICE_RETRY_AFTER_S = 60.0
+# The voice id under which the shared Supertonic model is loaded.
+_SUPERTONIC_KEY = next(iter(SUPERTONIC_VOICES))
+
+
+# A JSON number (no numeric strings, no NaN/Infinity); out-of-range values are clamped, not refused.
+_Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 
 
 class SynthesizeRequest(BaseModel):
     text: str
     voice: Optional[str] = None
+    speed: Optional[_Number] = None
+    steps: Optional[_Number] = None
+
+
+def _clamp(value: float, low: float, high: float) -> float:
+    return min(max(value, low), high)
 
 
 class _State:
@@ -113,9 +140,10 @@ def _error(status_code: int, code: str, detail: str, **extra: object) -> JSONRes
     return JSONResponse(status_code=status_code, content={"error": code, "detail": detail, **extra})
 
 
-def create_app(settings: Settings, engine_loader: EngineLoader = PiperEngine.load) -> FastAPI:
+def create_app(settings: Settings, engine_loader: EngineLoader = TtsEngine.load) -> FastAPI:
     state = _State()
-    loader = _VoiceLoader()
+    piper_loader = _VoiceLoader()
+    supertonic_loader = _VoiceLoader()
 
     def _available(engine: Engine) -> list[str]:
         return available_voice_ids(settings.voice_dir, allow_download=settings.auto_download, loaded=engine.voices)
@@ -132,6 +160,9 @@ def create_app(settings: Settings, engine_loader: EngineLoader = PiperEngine.loa
         state.engine = engine
         state.status = "ok"
         _LOGGER.info("tts-svc ready in %.1f s (voices: %s)", time.perf_counter() - started, ", ".join(engine.voices))
+        # A configured Supertonic voice loads after the service is ready; Piper speaks meanwhile.
+        if any(is_supertonic(v) for v in settings.voices):
+            supertonic_loader.request(engine, _SUPERTONIC_KEY)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -146,7 +177,7 @@ def create_app(settings: Settings, engine_loader: EngineLoader = PiperEngine.loa
     @app.exception_handler(RequestValidationError)
     async def _bad_request(_: Request, exc: RequestValidationError) -> JSONResponse:
         # Contract: malformed input is a 400, not FastAPI's default 422.
-        return _error(400, "bad_request", "body must be JSON {\"text\": string, \"voice\"?: string}",
+        return _error(400, "bad_request", "body must be JSON {\"text\": string, \"voice\"?: string, \"speed\"?: number, \"steps\"?: number}",
                       errors=jsonable_errors(exc))
 
     def _not_ready() -> JSONResponse:
@@ -178,15 +209,19 @@ def create_app(settings: Settings, engine_loader: EngineLoader = PiperEngine.loa
         if voice not in available:
             return _error(400, "unknown_voice", f"voice {voice!r} is not available",
                           voices=engine.voices, available=available)
-        failed = loader.recent_error(voice)
+        # The Supertonic voices are one model: one load, one remembered error.
+        loader, key = (supertonic_loader, _SUPERTONIC_KEY) if is_supertonic(voice) else (piper_loader, voice)
+        failed = loader.recent_error(key)
         if failed is not None:
             return _error(503, "voice_unavailable", f"loading voice {voice!r} failed: {failed}", voice=voice)
-        done = loader.request(engine, voice)
-        if not done.wait(settings.voice_load_wait_s):
+        # Missing model files take minutes to download: do not hold up the fallback for that.
+        downloading = is_supertonic(voice) and bool(supertonic_missing(settings.voice_dir))
+        done = loader.request(engine, key)
+        if not done.wait(0 if downloading else settings.voice_load_wait_s):
             return _error(503, "voice_loading", f"voice {voice!r} is being downloaded/loaded; retry shortly",
                           status="loading", voice=voice)
         if voice not in engine.voices:
-            failed = loader.recent_error(voice) or "unknown error"
+            failed = loader.recent_error(key) or "unknown error"
             return _error(503, "voice_unavailable", f"loading voice {voice!r} failed: {failed}", voice=voice)
         return None
 
@@ -205,13 +240,30 @@ def create_app(settings: Settings, engine_loader: EngineLoader = PiperEngine.loa
         if voice not in engine.voices:
             unavailable = _ensure_loaded(engine, voice)
             if unavailable is not None:
-                return unavailable
+                if not is_supertonic(voice):
+                    return unavailable
+                _LOGGER.warning("Voice %s is not ready; speaking with %s", voice, settings.piper_voice)
+                voice = settings.piper_voice
+        speed = _clamp(1.0 if req.speed is None else req.speed, MIN_SPEED, MAX_SPEED)
+        steps = round(_clamp(DEFAULT_STEPS if req.steps is None else req.steps, MIN_STEPS, MAX_STEPS))
         started = time.perf_counter()
-        try:
-            wav = engine.synthesize(req.text, voice)
-        except Exception:
-            _LOGGER.exception("Synthesis failed (voice=%s, chars=%d)", voice, len(req.text))
-            return _error(500, "synthesis_failed", "synthesis failed")
+        wav: Optional[bytes] = None
+        if is_supertonic(voice):
+            try:
+                wav = engine.synthesize(req.text, voice, speed=speed, steps=steps)
+            except Exception as exc:
+                # Not the message: the package puts characters of the text into it.
+                _LOGGER.error(
+                    "Synthesis failed (voice=%s, chars=%d, %s); speaking with %s\n%s", voice, len(req.text),
+                    type(exc).__name__, settings.piper_voice, "".join(traceback.format_tb(exc.__traceback__)),
+                )
+                voice = settings.piper_voice
+        if wav is None:
+            try:
+                wav = engine.synthesize(req.text, voice, speed=speed, steps=steps)
+            except Exception:
+                _LOGGER.exception("Synthesis failed (voice=%s, chars=%d)", voice, len(req.text))
+                return _error(500, "synthesis_failed", "synthesis failed")
         elapsed_ms = round((time.perf_counter() - started) * 1000)
         return Response(
             content=wav,

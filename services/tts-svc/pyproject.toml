@@ -1,7 +1,7 @@
 [project]
 name = "tts-svc"
 version = "0.1.0"
-description = "Turkish text-to-speech HTTP service (Piper) for Shadow Assistant"
+description = "Turkish text-to-speech HTTP service (Piper, Supertonic 3) for Shadow Assistant"
 requires-python = ">=3.10"
 license = "MIT"
 

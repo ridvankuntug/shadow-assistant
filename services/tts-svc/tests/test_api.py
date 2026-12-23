@@ -13,8 +13,8 @@ from fastapi.testclient import TestClient
 
 from tts_svc.app import create_app
 from tts_svc.config import MAX_TEXT_CHARS, Settings
-from tts_svc.engine import pcm_to_wav
-from tts_svc.voices import KNOWN_VOICES, VoiceError, ensure_voice, local_voice_ids, voice_paths
+from tts_svc.voices import KNOWN_VOICES, SUPERTONIC_VOICES, VoiceError, ensure_voice, local_voice_ids, voice_paths
+from tts_svc.wav import pcm_to_wav
 
 SR = 22050
 
@@ -25,6 +25,7 @@ class FakeEngine:
         self.default_voice = self.voices[0]
         self.calls: list[tuple[str, str]] = []
         self.loads: list[str] = []
+        self.options: list[tuple[float, int]] = []
 
     def load_voice(self, voice_id: str) -> None:
         self.loads.append(voice_id)
@@ -34,8 +35,9 @@ class FakeEngine:
     def sample_rate(self, voice: str) -> int:
         return SR
 
-    def synthesize(self, text: str, voice: str) -> bytes:
+    def synthesize(self, text: str, voice: str, *, speed: float = 1.0, steps: int = 8) -> bytes:
         self.calls.append((text, voice))
+        self.options.append((speed, steps))
         return pcm_to_wav([b"\x00\x00" * 100], SR)
 
 
@@ -72,7 +74,9 @@ def test_health_ok(client: TestClient) -> None:
     assert body["voice"] == "tr_TR-dfki-medium"
     assert body["voices"] == ["tr_TR-dfki-medium", "tr_TR-fettah-medium"]
     # Loaded first, then the remaining known (downloadable) voices.
-    assert body["available"] == ["tr_TR-dfki-medium", "tr_TR-fettah-medium", "tr_TR-fahrettin-medium"]
+    assert body["available"] == [
+        "tr_TR-dfki-medium", "tr_TR-fettah-medium", "tr_TR-fahrettin-medium", *SUPERTONIC_VOICES
+    ]
     assert body["sample_rate"] == SR
 
 
@@ -180,7 +184,7 @@ def test_unknown_voice_is_400(client: TestClient, engine: FakeEngine) -> None:
 
 def test_engine_failure_is_500() -> None:
     class Boom(FakeEngine):
-        def synthesize(self, text: str, voice: str) -> bytes:
+        def synthesize(self, text: str, voice: str, **_: object) -> bytes:
             raise RuntimeError("onnx exploded")
 
     with TestClient(create_app(Settings(), engine_loader=lambda _s: Boom())) as c:

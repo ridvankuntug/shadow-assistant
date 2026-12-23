@@ -91,3 +91,15 @@ upstream provenance. For any commercial use, switch `TTS_VOICE` to one of the
 CC0 voices (whose license statement comes from the third-party mirror's model
 card) and do not offer `dfki`. Attribution for `dfki`: "dfki (Turkish) Piper
 voice, rhasspy/piper-voices, trained on MaryTTS dfki-ot-data, CC BY-NC-SA 4.0".
+
+## Supertonic 3 model (tts-svc)
+
+The five `tr_TR-f1-supertonic` … `tr_TR-f5-supertonic` voices use one model that
+the service downloads at runtime in the same way (pinned revision, size and
+SHA-256). It is **not** part of this repository or of the tts-svc image.
+
+| Model | Source | License |
+|---|---|---|
+| Supertonic 3 (Supertone Inc.) | https://huggingface.co/Supertone/supertonic-3/tree/724fb5abbf5502583fb520898d45929e62f02c0b (upstream archived; the same weights are in `supertone-oss-archive/supertonic-3`) | **OpenRAIL-M**, with use restrictions — https://huggingface.co/Supertone/supertonic-3/blob/724fb5abbf5502583fb520898d45929e62f02c0b/LICENSE |
+
+The `supertonic` Python package (1.3.1) that runs it is MIT.

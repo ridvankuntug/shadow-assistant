@@ -1,22 +1,23 @@
-"""Synthesis engine: Piper voices (loaded at startup or on demand), text -> 16-bit mono WAV bytes.
+"""Synthesis engines, text -> 16-bit mono WAV bytes: Piper voices (loaded at startup or on
+demand) and Supertonic 3 (supertonic_engine.py), combined by ``TtsEngine``.
 
 The HTTP layer depends only on the small ``Engine`` protocol, so tests can
-swap in a fake without installing piper-tts or downloading a voice.
+swap in a fake without installing the engines or downloading a voice.
 """
 
 from __future__ import annotations
 
-import io
 import logging
 import threading
 import time
-import wave
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
-from .config import Settings
-from .voices import ensure_voice
+from .config import DEFAULT_STEPS, Settings
+from .supertonic_engine import SupertonicEngine
+from .voices import ensure_voice, is_supertonic
+from .wav import pcm_to_wav
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,25 +32,17 @@ class Engine(Protocol):
 
     def sample_rate(self, voice: str) -> int: ...
 
-    def synthesize(self, text: str, voice: str) -> bytes:
-        """Return a complete WAV file (RIFF header + PCM) for ``text``."""
+    def synthesize(self, text: str, voice: str, *, speed: float = 1.0, steps: int = DEFAULT_STEPS) -> bytes:
+        """Return a complete WAV file (RIFF header + PCM) for ``text``.
+
+        ``speed`` is relative to the voice's normal pace; ``steps`` (quality)
+        only matters to Supertonic voices. Both are within the config limits.
+        """
         ...
 
     def load_voice(self, voice_id: str) -> None:
         """Make ``voice_id`` available (download if needed, load, warm up). Blocking; may raise."""
         ...
-
-
-def pcm_to_wav(pcm_chunks: Iterable[bytes], sample_rate: int, channels: int = 1, sample_width: int = 2) -> bytes:
-    """Wrap raw PCM chunks in a WAV container. No chunks -> valid zero-length WAV."""
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as wav:
-        wav.setnchannels(channels)
-        wav.setsampwidth(sample_width)
-        wav.setframerate(sample_rate)
-        for chunk in pcm_chunks:
-            wav.writeframes(chunk)
-    return buf.getvalue()
 
 
 VoiceFactory = Callable[[Path, Path], Any]
@@ -64,6 +57,13 @@ def _load_piper_voice(model: Path, config: Path) -> Any:
     for _ in voice.synthesize("Merhaba."):
         pass
     return voice
+
+
+def _speed_config(voice: Any, speed: float) -> Any:
+    from piper import SynthesisConfig
+
+    # length_scale stretches the phonemes: larger = slower. Everything else keeps the voice's own settings.
+    return SynthesisConfig(length_scale=voice.config.length_scale / speed)
 
 
 class PiperEngine:
@@ -96,8 +96,8 @@ class PiperEngine:
 
     @classmethod
     def load(cls, settings: Settings, voice_factory: VoiceFactory = _load_piper_voice) -> "PiperEngine":
-        engine = cls({}, settings.voice, settings, voice_factory)
-        for voice_id in settings.voices:
+        engine = cls({}, settings.piper_voice, settings, voice_factory)
+        for voice_id in settings.piper_voices:
             engine.load_voice(voice_id)
         return engine
 
@@ -124,10 +124,45 @@ class PiperEngine:
     def sample_rate(self, voice: str) -> int:
         return int(self._voices[voice].config.sample_rate)
 
-    def synthesize(self, text: str, voice: str) -> bytes:
+    def synthesize(self, text: str, voice: str, *, speed: float = 1.0, steps: int = DEFAULT_STEPS) -> bytes:
         piper_voice = self._voices[voice]
+        options = {} if speed == 1.0 else {"syn_config": _speed_config(piper_voice, speed)}
         with self._lock:
             # piper yields one chunk per sentence; all share the voice's format
             # (16-bit mono at config.sample_rate).
-            chunks = [chunk.audio_int16_bytes for chunk in piper_voice.synthesize(text)]
+            chunks = [chunk.audio_int16_bytes for chunk in piper_voice.synthesize(text, **options)]
         return pcm_to_wav(chunks, self.sample_rate(voice))
+
+
+class TtsEngine:
+    """The service's engine: routes each voice id to Piper or Supertonic.
+
+    Piper loads at startup as before. Supertonic is loaded by the HTTP layer in the
+    background, so its download or a failure never delays or breaks the Piper voices.
+    """
+
+    def __init__(self, piper: Engine, supertonic: SupertonicEngine, default_voice: str) -> None:
+        self._piper = piper
+        self._supertonic = supertonic
+        self.default_voice = default_voice
+
+    @classmethod
+    def load(cls, settings: Settings) -> "TtsEngine":
+        return cls(PiperEngine.load(settings), SupertonicEngine(settings), settings.voice)
+
+    def _engine(self, voice: str) -> Engine | SupertonicEngine:
+        return self._supertonic if is_supertonic(voice) else self._piper
+
+    @property
+    def voices(self) -> list[str]:
+        loaded = [*self._piper.voices, *self._supertonic.voices]
+        return sorted(loaded, key=lambda v: v != self.default_voice)  # stable: default first
+
+    def sample_rate(self, voice: str) -> int:
+        return self._engine(voice).sample_rate(voice)
+
+    def load_voice(self, voice_id: str) -> None:
+        self._engine(voice_id).load_voice(voice_id)
+
+    def synthesize(self, text: str, voice: str, *, speed: float = 1.0, steps: int = DEFAULT_STEPS) -> bytes:
+        return self._engine(voice).synthesize(text, voice, speed=speed, steps=steps)

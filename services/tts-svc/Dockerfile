@@ -1,4 +1,4 @@
-# tts-svc: Piper text-to-speech, CPU only.
+# tts-svc: Piper and Supertonic 3 text-to-speech, CPU only.
 #
 #   docker build -t shadow-tts-svc services/tts-svc
 #   docker run --rm -p 127.0.0.1:8702:8702 -v tts-voices:/voices shadow-tts-svc

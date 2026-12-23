@@ -75,17 +75,25 @@ docker compose --env-file ../.env down            # stop; model/voice volumes ar
 ### Voices
 
 tts-svc offers `tr_TR-dfki-medium` (default, CC BY-NC-SA 4.0: non-commercial
-use only), `tr_TR-fahrettin-medium` and `tr_TR-fettah-medium` (both CC0). The
-others are downloaded into the `tts-voices` volume on first use (~63 MB each).
-The first request for a new voice may answer `tts_unavailable` while it
-downloads (`TTS_VOICE_LOAD_WAIT_S`, default 20 s). To fetch them ahead of time,
+use only), `tr_TR-fahrettin-medium` and `tr_TR-fettah-medium` (both CC0), and the
+five female Supertonic 3 voices `tr_TR-f1-supertonic` … `tr_TR-f5-supertonic`
+(OpenRAIL-M). The others are downloaded into the `tts-voices` volume on first use
+(~63 MB per Piper voice, ~400 MB once for all Supertonic voices).
+The first request for a new Piper voice may answer `tts_unavailable` while it
+downloads (`TTS_VOICE_LOAD_WAIT_S`, default 20 s). Until the Supertonic model is
+there, a Supertonic voice (also its "Dene" sample) is spoken by the default Piper
+voice, so fetch it first. To fetch them ahead of time,
 from `deploy/`:
 
 ```powershell
 docker compose run --rm tts-svc python -m tts_svc.voices tr_TR-fahrettin-medium tr_TR-fettah-medium
+docker compose run --rm tts-svc python -m tts_svc.voices tr_TR-f2-supertonic   # model of all Supertonic voices
 ```
 
-The choice is per device in the UI (Ayarlar → Ses, "Dene" plays a sample).
+`TTS_SUPERTONIC_THREADS` (default 4) sets the CPU threads of the Supertonic model.
+
+The choice is per device in the UI (Ayarlar → Ses, "Dene" plays a sample), as are
+"Konuşma hızı" and, for Supertonic voices, "Kalite".
 Licences are listed in `THIRD_PARTY_NOTICES.md`.
 
 ### Pronunciation
