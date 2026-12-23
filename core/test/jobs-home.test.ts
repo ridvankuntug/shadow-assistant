@@ -81,11 +81,13 @@ test("without device_class nothing that may be a door is called closed", () => {
   assert.deepEqual(sort("Giriş|binary_sensor|off", "Balkon|binary_sensor|on", "Hareket|binary_sensor|off|motion").unread, [UNTYPED]);
   assert.deepEqual(sort("Bahçe Girişi|cover|open").unread, [UNTYPED]);
   assert.deepEqual(sort("Bahçe Girişi|cover|closed", "Salon Perdesi|cover|open", "Hareket|binary_sensor|on|motion").unread, []);
+  for (const shade of ["Stor", "Salon Storu", "Storlar", "Mutfak Storları", "Stor 2"]) assert.deepEqual(sort(`${shade}|cover|open`).unread, [], shade);
+  for (const other of ["Storage", "Store", "Garden Storage"]) assert.deepEqual(sort(`${other}|cover|open`).unread, [UNTYPED], other);
 });
 
 test("an entry that cannot be read is said, never dropped; the domain's case does not matter", () => {
   const text = (entry: string) => `Live Context:\n- names: Bekçi\n  domain: light\n  state: 'off'\n${entry}`;
-  for (const entry of ["- names: 101\n  domain: lock\n  state: unlocked", "- name: Kilit\n  domain: lock\n  state: unlocked", "- names: Kilit\n  state: unlocked", "- Kilit"]) {
+  for (const entry of ["- names: 101\n  domain: lock\n  state: unlocked", "- name: Kilit\n  domain: lock\n  state: unlocked", "- names: Kilit\n  state: unlocked", "- names: Kilit\n  domain: ''\n  state: unlocked", "- names: Kilit\n  domain: ' '\n  state: unlocked", "- Kilit"]) {
     assert.deepEqual(readOpenThings(text(entry), WORDS).unread, [UNKNOWN_ENTRIES], entry);
   }
   assert.deepEqual(readOpenThings(text("- names: Kilit\n  domain: Lock\n  state: unlocked"), WORDS).doors, ["Kilit"]);

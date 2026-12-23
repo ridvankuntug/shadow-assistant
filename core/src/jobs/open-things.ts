@@ -31,7 +31,9 @@ const DOOR_COVER_CLASSES = new Set(["door", "garage", "gate", "window"]);
 const DOOR_WORDS = ["kapi", "pencere", "garaj", "door", "window", "gate", "garage"];
 
 /** The same for covers that are no door. */
-const SHADE_WORDS = ["perde", "stor", "jaluzi", "panjur", "tente", "curtain", "blind", "shade", "shutter", "awning"];
+const SHADE_WORDS = ["perde", "jaluzi", "panjur", "tente", "curtain", "blind", "shade", "shutter", "awning"];
+/** "stor" with its Turkish endings; not "Storage" or "Store". */
+const STOR = /^stor(?:u|un|unu|una|unda|undan|a|da|dan|lar.*)?\d*$/;
 
 type State = "open" | "closed" | "unread";
 /** An empty state is not one of these: Home Assistant did not say "unavailable", the field is missing. */
@@ -52,6 +54,7 @@ const ON_OFF: Record<string, State> = { on: "open", off: "closed" };
 const stateIn = (table: Record<string, State>, state: string): State => (Object.hasOwn(table, state) ? (table[state] as State) : "unread");
 const words = (name: string): string[] => fold(cleanTurkish(name)).split(" ");
 const named = (e: LiveEntity, starts: readonly string[]): boolean => e.names.some((n) => words(n).some((w) => starts.some((s) => w.startsWith(s))));
+const shade = (e: LiveEntity): boolean => named(e, SHADE_WORDS) || e.names.some((n) => words(n).some((w) => STOR.test(w)));
 
 export interface OpenThings {
   /** Names as Home Assistant has them, cleaned; not cut to a number yet. */
@@ -79,7 +82,7 @@ function doorState(e: LiveEntity, domain: string, state: string): State | "untyp
     if (domain === "binary_sensor") return door ? "unread" : "untyped";
     const s = stateIn(COVER_STATES, state);
     if (door) return s;
-    return s === "closed" || named(e, SHADE_WORDS) ? undefined : "untyped";
+    return s === "closed" || shade(e) ? undefined : "untyped";
   }
   if (domain === "cover") return DOOR_COVER_CLASSES.has(cls) ? stateIn(COVER_STATES, state) : undefined;
   return DOOR_SENSOR_CLASSES.has(cls) ? stateIn(ON_OFF, state) : undefined;
@@ -128,7 +131,10 @@ export function readOpenThings(text: string, lightWords: readonly string[]): Ope
     if (err instanceof LiveContextError) throw new JobFailure(HOME_UNREAD);
     throw err;
   }
-  const things = sortOpenThings(entities, lightWords);
+  // A blank domain says as little as a missing one; the parser keeps it, tier 0 has no use for it.
+  const known = entities.filter((e) => e.domain.trim() !== "");
+  skipped += entities.length - known.length;
+  const things = sortOpenThings(known, lightWords);
   if (things.lightCount + things.doorCount === 0) throw new JobFailure(HOME_EMPTY);
   if (skipped > 0) things.unread.push(UNKNOWN_ENTRIES);
   return things;
