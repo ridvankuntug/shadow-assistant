@@ -1444,7 +1444,8 @@ export class Session {
 
   private async runAudio(id: string, mime: string, data: string): Promise<void> {
     const heardAt = Date.now();
-    const heardRun = this.learnedRun;
+    // T75: during a turn (an answer to its card) that turn is the reaction to the rule used before it.
+    const heardRun = this.turn ? undefined : this.learnedRun;
     // Mid-turn audio is only meaningful as a confirm answer, or as a barge-in into a resumed turn.
     const midTurn = this.turn !== null && this.broker.size === 0;
     if (midTurn && !this.turn?.resumed) {
@@ -1470,10 +1471,7 @@ export class Session {
     const pinned = this.lastCompleted;
     this.endQuiet(heardAt);
     // T75: and it is the reaction to the learned rule used last by then, not to one typed while it is transcribed.
-    // During a turn (an answer to its card) that turn is the reaction.
-    if (heardRun && heardRun === this.learnedRun && !this.turn && !this.awaitedRuns.has(heardRun)) {
-      this.awaitedRuns.set(heardRun, { by: id });
-    }
+    if (heardRun && !this.awaitedRuns.has(heardRun)) this.awaitedRuns.set(heardRun, { by: id });
     const abort = new AbortController();
     this.transcribing.get(id)?.abort();
     this.transcribing.set(id, abort);

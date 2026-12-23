@@ -851,3 +851,23 @@ test("closing while the utterance is transcribed: use 1 keeps the typed command'
   await drain(h);
   assert.deepEqual(kinds(h).sort(), ["unknown", "worked"]);
 });
+
+test("a correction phrase spoken to a card does not fail the use an earlier utterance still waits for", async () => {
+  const finish: Array<(text: string) => void> = [];
+  const slow = () => new Promise<string>((res) => finish.push(res));
+  const { h } = await withActiveRule({ misunderstood: true, heard: [slow, slow] });
+  await h.say(RUN);
+  const first = audio(h, "a1");
+  h.agent.queue.push({ uses: [{ tool: "intent__HassTurnOff", args: { name: "Salon Lamba", domain: ["light"] } }] });
+  const turn = h.say("orayı kapat");
+  const req = (await h.waitFor((f) => f.type === "confirm_request")) as Extract<ServerFrame, { type: "confirm_request" }>;
+  const toCard = audio(h, "a2");
+  await h.session.handle({ type: "confirm_response", requestId: req.requestId, approved: true });
+  await turn;
+  finish[1]?.("yanlış anladın");
+  await toCard;
+  assert.deepEqual(kinds(h), []);
+  finish[0]?.("hayır");
+  await first;
+  assert.deepEqual(kinds(h), ["mixed"]);
+});
