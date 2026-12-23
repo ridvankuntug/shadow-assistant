@@ -34,12 +34,13 @@ import type { DeviceRegistry } from "./device-registry.js";
 import type { JobRunner } from "./jobs/runner.js";
 import type { JobSetCode } from "./jobs/store.js";
 import type { PcPermissionStore } from "./pc/permissions.js";
-import { runPcDirectPlan, type PcCallReport } from "./pc/direct.js";
-import { PC_SERVICE } from "./pc/tool-availability.js";
+import { PC_DIRECT_TEXT, runPcDirectPlan, type PcCallReport } from "./pc/direct.js";
+import { PC_GAME_MODE_OFF_TOOL } from "./pc/game-mode.js";
+import { PC_SERVICE, pcToolVisible } from "./pc/tool-availability.js";
 import { WAKE_SERVICE, WAKE_TOOL } from "./pc/wake-tool.js";
 import { WEATHER_SERVICE, WEATHER_TOOL, runWeatherDirectPlan } from "./weather-tool.js";
 import type { PcStateName } from "./pc-state.js";
-import { qualifiedToolName, type GatewayToolResult } from "./mcp-gateway.js";
+import { qualifiedToolName, userTextOf, type GatewayToolResult } from "./mcp-gateway.js";
 import { wakeMessage, type WakeResult } from "./wake.js";
 import { isSwitchRetryOf, RETRY_DOMAIN } from "./switch-retry.js";
 import { runDirectPlan, type DenyReason, type DirectOutcome, type GatedCall, type TargetProvenanceHint } from "./direct.js";
@@ -209,6 +210,10 @@ export const TAIL_WAIT_MS = 3_000;
 export const DETACHED_TURN_MAX_MS = 120_000;
 /** T79.3: a finished answer waits this long after the detach for the device to reconnect, then it goes to the inbox. */
 export const RECONNECT_GRACE_MS = 15_000;
+/** T91: a tool acting after its answer waits at most this long for the answer's speech (a client that is gone, tts-svc hanging). */
+export const REPLY_SPEECH_LIMIT_MS = 30_000;
+/** T91: how long after a voice turn a client that never sent `speech_prefs` may take to ask for its speech with `speak`. */
+export const REPLY_SPEAK_GRACE_MS = 1_500;
 /** Message ids remembered for the repeated-id guard of a resumed session. */
 const MAX_ACCEPTED_IDS = 200;
 /** Turns whose final frames wait for a pong; only a peer that never answers a ping gets near it. */
@@ -394,6 +399,8 @@ export interface SessionDeps {
    * present but not configured: every `pc_wake` is answered `not_configured`.
    */
   wake?: { wake(caller: string): Promise<WakeResult> };
+  /** T91, the "Oyun modunu kapat" button: `McpGateway.call(PC_SERVICE, "pc_game_mode_off", …)`. Absent without /agent. */
+  pcGameMode?: { off(gate: PermissionCallback, signal: AbortSignal): Promise<GatewayToolResult>; state(): PcStateName };
   /** T79.3: a failure notice was raised for a turn with these open `pc_wake` calls (tool use ids; shutdown): the tool must raise none for them. */
   wakeReported?: (toolUseIds: readonly string[]) => void;
   /**
@@ -440,6 +447,8 @@ export interface SessionInfo {
 
 interface ActiveTurn {
   id: string;
+  /** Settles when the turn is over and its speech stream has all its text (T91, `replied`). */
+  over: Promise<void>;
   abort: AbortController;
   text: string;
   /** Turn start (frame received; for voice: transcript ready), epoch ms. */
@@ -553,6 +562,20 @@ export const MISUNDERSTOOD_REPLIES = {
   devCore: "Geliştirme çekirdeğinde bu kayıt tutulmuyor.",
 } as const;
 
+/** T91: what the "Oyun modunu kapat" button hears when the tool itself is never reached. */
+export const GAME_MODE_BUTTON_TEXT = {
+  disabled: "Bu çekirdekte bilgisayar komutları kapalı.",
+  readOnly: "Çekirdek salt okunur kipte; oyun modu kapatılmadı.",
+} as const;
+
+/** Resolves with `p`, or after `ms`; leaves no timer behind. Never rejects. */
+async function atMost(p: Promise<unknown>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<void>((resolve) => (timer = setTimeout(resolve, ms)));
+  await Promise.race([p.then(() => {}, () => {}), limit]);
+  clearTimeout(timer);
+}
+
 /** Latest `speech_prefs` of the client; absent = no `speech_chunk` frames. */
 interface SpeechPrefs {
   mode: SpeechMode;
@@ -635,6 +658,11 @@ export class Session {
   /** Sequence number of the next tier-0 note (keeps refused batches in creation order). */
   private noteSeq = 0;
   private speechPrefs: SpeechPrefs | undefined;
+  /** The client knows `speech_prefs` (it sent some, on or off): it never asks for an answer with `speak`. */
+  private prefsSeen = false;
+  /** `speak` requests being synthesized, by id, and who waits for one to come (`clientSpoke`, T91). */
+  private readonly speakRequests = new Map<string, Promise<void>>();
+  private readonly awaitedSpeak = new Map<string, () => void>();
   /**
    * T28.3: the last turn that ended normally; cleared when a turn starts (a cancelled or
    * failed turn leaves it cleared). Never replaced by a correction phrase.
@@ -1045,13 +1073,19 @@ export class Session {
         if (frame.approved && frame.remember === true) this.acceptRemember(frame.requestId);
         this.broker.resolve(frame.requestId, frame.approved, "button");
         return;
-      case "speak":
-        await this.handleSpeak(frame.id, frame.text, frame.voice, tuningOf(frame));
+      case "speak": {
+        const speaking = this.handleSpeak(frame.id, frame.text, frame.voice, tuningOf(frame));
+        this.speakRequests.set(frame.id, speaking);
+        this.awaitedSpeak.get(frame.id)?.();
+        await speaking;
+        if (this.speakRequests.get(frame.id) === speaking) this.speakRequests.delete(frame.id);
         return;
+      }
       case "voices":
         await this.handleVoices(frame.id);
         return;
       case "speech_prefs": {
+        this.prefsSeen = true;
         const wasOn = this.speechPrefs !== undefined;
         this.speechPrefs = frame.enabled ? { mode: frame.mode, ...(frame.voice ? { voice: frame.voice } : {}), tuning: tuningOf(frame) } : undefined;
         // Speech just turned on (first prefs after welcome, or on again): urgent items still pending speech are spoken here.
@@ -1120,6 +1154,9 @@ export class Session {
       case "pc_wake":
         await this.handlePcWake(frame.id);
         return;
+      case "pc_game_mode_off":
+        await this.handleGameModeOff(frame.id);
+        return;
     }
   }
 
@@ -1152,6 +1189,33 @@ export class Session {
       ...(r.retryAfterS !== undefined ? { retryAfterS: r.retryAfterS } : {}),
       ...(r.waitS !== undefined ? { waitS: r.waitS } : {}),
     });
+  }
+
+  /**
+   * `pc_game_mode_off` (T91): the "Oyun modunu kapat" button. The same gateway tool as the spoken command
+   * (PC state, permission row, action log) without a turn, answered with `pc_game_mode_result` once the
+   * outcome is known. The gate here only knows read-only mode: the tool's level is `write`, which never asks.
+   */
+  private async handleGameModeOff(id: string): Promise<void> {
+    const reply = (ok: boolean, message: string) => this.emit({ type: "pc_game_mode_result", id, ok, message });
+    const pc = this.deps.pcGameMode;
+    if (!pc) return reply(false, GAME_MODE_BUTTON_TEXT.disabled);
+    if (!pcToolVisible(PC_GAME_MODE_OFF_TOOL, pc.state())) return reply(false, PC_DIRECT_TEXT.state(pc.state()));
+    if (this.deps.policy.options.readOnly) return reply(false, GAME_MODE_BUTTON_TEXT.readOnly);
+    const { level } = this.deps.policy.levelFor(qualifiedToolName(PC_SERVICE, PC_GAME_MODE_OFF_TOOL));
+    const gate: PermissionCallback = Object.assign(
+      async (_name: string, input: Record<string, unknown>): Promise<PermissionDecision> =>
+        level === "write" ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: "not a write tool" },
+      { origin: { device: this.info.device, sessionId: this.info.sessionId, awaitOutcome: true as const } },
+    );
+    try {
+      const result = await pc.off(gate, this.side.signal);
+      const user = userTextOf(result);
+      reply(!result.isError, user?.text ?? PC_DIRECT_TEXT.unknown);
+    } catch (err) {
+      this.deps.logger.warn(`[shadow-core] pc_game_mode_off failed: ${(err as Error)?.name ?? "error"}`);
+      reply(false, PC_DIRECT_TEXT.unknown);
+    }
   }
 
   // ------------------------------------------------------------ confirmed device names (docs/14 Decision 8)
@@ -1724,8 +1788,10 @@ export class Session {
   ): Promise<void> {
     const utterance: UserUtterance = { text };
     this.pushUtterance(utterance);
+    let markOver!: () => void;
     const turn: ActiveTurn = {
       id,
+      over: new Promise<void>((resolve) => (markOver = resolve)),
       abort: new AbortController(),
       text: "",
       startedAt: Date.now(),
@@ -1806,6 +1872,7 @@ export class Session {
         }
       }
       this.finishSpeech(turn);
+      markOver();
       this.emitIdle();
       endActivity?.();
       this.deps.maintenance?.turnEnded(this.info.device);
@@ -1834,6 +1901,29 @@ export class Session {
     } finally {
       if (onAbort) signal.removeEventListener("abort", onAbort);
     }
+  }
+
+  /**
+   * `ToolCallOrigin.replied` (T91): the turn is over and every part of its spoken answer has been sent, so
+   * the speech services are no longer needed for it (the client plays what it has). At once after a turn
+   * without speech; at most REPLY_SPEECH_LIMIT_MS after any other.
+   */
+  private async replied(turn: ActiveTurn): Promise<"delivered" | "cancelled"> {
+    await turn.over;
+    if (turn.cancelled || turn.abort.signal.aborted) return "cancelled";
+    if (turn.speech) await atMost(turn.speech.done, REPLY_SPEECH_LIMIT_MS);
+    // A client from before `speech_prefs` asks for the whole answer with `speak` (its id is the turn's) after `assistant_done`.
+    else if (turn.source === "voice" && !this.prefsSeen) await this.clientSpoke(turn.id);
+    return "delivered";
+  }
+
+  private async clientSpoke(id: string): Promise<void> {
+    if (!this.speakRequests.has(id)) {
+      await atMost(new Promise<void>((resolve) => this.awaitedSpeak.set(id, resolve)), REPLY_SPEAK_GRACE_MS);
+      this.awaitedSpeak.delete(id);
+    }
+    const speaking = this.speakRequests.get(id);
+    if (speaking) await atMost(speaking, REPLY_SPEECH_LIMIT_MS);
   }
 
   // ------------------------------------------------------------ speech (A2)
@@ -2827,6 +2917,7 @@ export class Session {
       sessionId: this.info.sessionId,
       turnId: turn.id,
       ...(tier !== undefined ? { tier } : {}),
+      replied: () => this.replied(turn),
     };
     const gate = async (toolName: string, input: Record<string, unknown>, opts: GateCallOptions): Promise<PermissionDecision> => {
       this.countToolCall(turn, toolName);

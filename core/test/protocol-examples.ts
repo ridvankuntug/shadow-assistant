@@ -76,6 +76,7 @@ const clientToCore: Record<string, ClientFrame> = {
   names_list: { type: "names_list", id: "n1" },
   names_delete: { type: "names_delete", id: "n2", ids: ["n-0a1b2c", "n-3d4e5f"] },
   pc_wake: { type: "pc_wake", id: "w1" },
+  pc_game_mode_off: { type: "pc_game_mode_off", id: "g1" },
 };
 
 /** The development Core's link (docs/02 "Development Core link"); `payload` / `item` are open objects in the types. */
@@ -165,6 +166,7 @@ const coreToClient: Record<string, ServerFrame> = {
       "dev_role",
       "pc_status",
       "pc_wake",
+      "pc_game_mode",
       "dev_misunderstood",
       "jobs",
       "speech_tuning",
@@ -299,6 +301,9 @@ const coreToClient: Record<string, ServerFrame> = {
   "pc_permissions: list not loaded": { type: "pc_permissions", id: "p1", rows: [], unseen: 0, canManage: false, available: false },
   pc_permissions_count: { type: "pc_permissions_count", unseen: 1 },
   ...each(PC_STATES, (state) => ({ type: "pc", state, since: MS })),
+  "pc: game mode on": { type: "pc", state: "full", since: MS, gameMode: true },
+  "pc_game_mode_result: off": { type: "pc_game_mode_result", id: "g1", ok: true, message: "Örnek ileti" },
+  "pc_game_mode_result: failed": { type: "pc_game_mode_result", id: "g1", ok: false, message: "Örnek ileti" },
   "pc_wake_result: sent": { type: "pc_wake_result", id: "w1", result: "sent", message: "Örnek ileti", waitS: 240 },
   "pc_wake_result: locked": { type: "pc_wake_result", id: "w1", result: "locked", message: "Örnek ileti", retryAfterS: 600 },
   "pc_wake_result: rate_limited": { type: "pc_wake_result", id: "w1", result: "rate_limited", message: "Örnek ileti", retryAfterS: 30 },

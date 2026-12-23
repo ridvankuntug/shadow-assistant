@@ -348,6 +348,26 @@ rules:
     service: shadow-wake
     tool: pc_wake
 
+  # Game mode (T91): the PC's speech containers off / on. Before pc-open and
+  # device-on / device-off, so "oyun modunu kapat" is never an app or a device
+  # of that name. Whole sentences only: a question ("oyun modu açık mı") or a
+  # second clause goes to the model.
+  - id: pc-game-mode-on
+    tier: 0
+    patterns:
+      - "{bilgisayarda|bilgisayarın|} {oyun modunu|oyun modu} {@open|@launch|@start}"
+      - "{bilgisayarda|bilgisayarı|} {oyun moduna} {geç|geçer misin|geçir|geçirir misin|geçelim|al|alır mısın|gir|girer misin}"
+    service: shadow-pc
+    tool: pc_game_mode_on
+
+  - id: pc-game-mode-off
+    tier: 0
+    patterns:
+      - "{bilgisayarda|bilgisayarın|} {oyun modunu|oyun modu} {@close|@stop}"
+      - "{bilgisayarda|bilgisayarı|} {oyun modundan} {çık|çıkar mısın|çıkalım|çıkar}"
+    service: shadow-pc
+    tool: pc_game_mode_off
+
   # "Steam'i aç", "bilgisayarda YouTube'u aç": only a target that already has a
   # row (the first request goes to the model, which resolves it and adds the
   # row). Any other name goes on to device-on and then the model.

@@ -40,6 +40,13 @@ export interface ToolCallOrigin {
   sessionId?: string;
   turnId?: string;
   tier?: number;
+  /**
+   * Resolves once the turn has ended and its spoken answer is out (T91; bounded, never rejects):
+   * `cancelled` when the user cancelled the turn before that. For a tool that must act after its answer.
+   */
+  replied?: () => Promise<"delivered" | "cancelled">;
+  /** The caller waits for the real outcome however long it takes (a UI button, T91), not for a quick answer. */
+  awaitOutcome?: true;
 }
 
 /** Per-call options of the gate. */

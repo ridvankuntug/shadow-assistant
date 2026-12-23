@@ -250,6 +250,7 @@ const INVENTORY: Record<string, "wraps" | "fixed"> = {
   "pc/status-tool.ts": "wraps",
   "weather-tool.ts": "fixed", // HA conditions become Turkish words of weather.ts, the rest is numbers
   "pc/media.ts": "fixed",
+  "pc/game-mode.ts": "fixed",
   "pc/sites.ts": "fixed",
   "pc/tools.ts": "fixed",
   "pc/wake-tool.ts": "fixed",

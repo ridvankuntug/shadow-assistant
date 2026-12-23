@@ -263,6 +263,10 @@
     "pc_wake": {
       "type": "pc_wake",
       "id": "w1"
+    },
+    "pc_game_mode_off": {
+      "type": "pc_game_mode_off",
+      "id": "g1"
     }
   },
   "devLinkToCore": {
@@ -334,6 +338,7 @@
         "dev_role",
         "pc_status",
         "pc_wake",
+        "pc_game_mode",
         "dev_misunderstood",
         "jobs",
         "speech_tuning"
@@ -941,6 +946,24 @@
       "type": "pc",
       "state": "dev",
       "since": 1893553445000
+    },
+    "pc: game mode on": {
+      "type": "pc",
+      "state": "full",
+      "since": 1893553445000,
+      "gameMode": true
+    },
+    "pc_game_mode_result: off": {
+      "type": "pc_game_mode_result",
+      "id": "g1",
+      "ok": true,
+      "message": "Örnek ileti"
+    },
+    "pc_game_mode_result: failed": {
+      "type": "pc_game_mode_result",
+      "id": "g1",
+      "ok": false,
+      "message": "Örnek ileti"
     },
     "pc_wake_result: sent": {
       "type": "pc_wake_result",

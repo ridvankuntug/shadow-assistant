@@ -46,6 +46,7 @@ import { readFileSync } from "node:fs";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import type { LiveEntity } from "./live-context.js";
+import { PC_GAME_MODE_OFF_TOOL, PC_GAME_MODE_ON_TOOL } from "./pc/game-mode.js";
 import { PC_MEDIA_OPS, PC_MEDIA_TOOL, PC_VOLUME_OPS, PC_VOLUME_TOOL } from "./pc/media.js";
 import { PC_SERVICE } from "./pc/tool-availability.js";
 import { WAKE_SERVICE, WAKE_TOOL } from "./pc/wake-tool.js";
@@ -67,8 +68,8 @@ export const isSwitchTool = (t: string): t is (typeof SWITCH_TOOLS)[number] => (
  * `pc_open_site` (`PcOpenTarget`, T36) and `pc_play_game` (T33).
  */
 export const PC_OPEN_RULE_TOOL = "pc_open";
-/** The PC tools a static tier-0 rule may name (docs/11 D7; `pc_media` / `pc_volume` since T77, with a fixed `op`). */
-export const PC_RULE_TOOLS = ["pc_lock", "pc_sleep", "pc_shutdown", "pc_restart", PC_OPEN_RULE_TOOL, PC_MEDIA_TOOL, PC_VOLUME_TOOL] as const;
+/** The PC tools a static tier-0 rule may name (docs/11 D7; `pc_media` / `pc_volume` since T77, with a fixed `op`; game mode since T91). */
+export const PC_RULE_TOOLS = ["pc_lock", "pc_sleep", "pc_shutdown", "pc_restart", PC_OPEN_RULE_TOOL, PC_MEDIA_TOOL, PC_VOLUME_TOOL, PC_GAME_MODE_ON_TOOL, PC_GAME_MODE_OFF_TOOL] as const;
 export type PcRuleTool = (typeof PC_RULE_TOOLS)[number];
 /** The fixed `op` values a PC rule may name, per tool (T77); a PC tool not listed here takes no `op`. */
 export const PC_RULE_OPS: Readonly<Partial<Record<PcRuleTool, readonly string[]>>> = { [PC_MEDIA_TOOL]: PC_MEDIA_OPS, [PC_VOLUME_TOOL]: PC_VOLUME_OPS };

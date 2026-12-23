@@ -277,6 +277,16 @@ export interface PcWakeFrame {
   id: string;
 }
 
+/**
+ * Turns game mode on the PC off (T91, feature `pc_game_mode`): the "Oyun modunu kapat" button, the way
+ * back while voice does not work. The same tool, permission row and read-only rule as the spoken
+ * command. Answered by `pc_game_mode_result` (never `error`) once the PC is done, up to ~2 minutes later.
+ */
+export interface PcGameModeOffFrame {
+  type: "pc_game_mode_off";
+  id: string;
+}
+
 export type ClientFrame =
   | HelloFrame
   | UserTextFrame
@@ -302,7 +312,8 @@ export type ClientFrame =
   | JobSetFrame
   | NamesListFrame
   | NamesDeleteFrame
-  | PcWakeFrame;
+  | PcWakeFrame
+  | PcGameModeOffFrame;
 
 // ------------------------------------------------- role dev session (T21.3)
 
@@ -412,6 +423,8 @@ export type ProtocolFeature =
   | "pc_status"
   /** T65.1 (docs/13 §4.4 option C): the Core wakes the PC (`pc_wake` -> `pc_wake_result`); listed only while waking is configured. */
   | "pc_wake"
+  /** T91: `pc.gameMode` is sent and `pc_game_mode_off` -> `pc_game_mode_result` turns it off; listed with the agent channel. */
+  | "pc_game_mode"
   /**
    * T28.3: the Core records `misunderstood` turn notes (correction phrase) and takes the
    * `dev_action` values `cause_stt` / `cause_understanding`.
@@ -777,11 +790,14 @@ export interface NamesFrame {
  * `welcome` + `state` (+ `services`) and to every authenticated socket when
  * `state` changes. `since`: epoch ms of that change. Clients treat an unknown
  * `state` as `off`; clients that do not know the frame ignore it.
+ * `gameMode` (T91, feature `pc_game_mode`): present and true while game mode is on (whoever turned it
+ * on); a change of it sends the frame too.
  */
 export interface PcFrame {
   type: "pc";
   state: "off" | "no_session" | "full" | "dev";
   since: number;
+  gameMode?: true;
 }
 
 /**
@@ -815,6 +831,17 @@ export interface PcWakeResultFrame {
   message: string;
   retryAfterS?: number;
   waitS?: number;
+}
+
+/**
+ * Outcome of a `pc_game_mode_off` (T91), to the requesting socket only. `message`: a Turkish text to show
+ * as is. `ok`: game mode is off now (also when it was off already).
+ */
+export interface PcGameModeResultFrame {
+  type: "pc_game_mode_result";
+  id: string;
+  ok: boolean;
+  message: string;
 }
 
 /** The PC permission badge count changed; to every authenticated socket (feature `pc_permissions`). */
@@ -868,6 +895,7 @@ export type ServerFrame =
   | PcPermissionsCountFrame
   | PcFrame
   | PcWakeResultFrame
+  | PcGameModeResultFrame
   | DevLinkFrame
   | JobsFrame
   | NamesFrame
@@ -1093,6 +1121,9 @@ export function parseClientFrame(raw: string): ParseResult {
     case "pc_wake":
       if (!isId(data.id)) return bad("pc_wake.id must be a non-empty string");
       return { ok: true, frame: { type: "pc_wake", id: data.id } };
+    case "pc_game_mode_off":
+      if (!isId(data.id)) return bad("pc_game_mode_off.id must be a non-empty string");
+      return { ok: true, frame: { type: "pc_game_mode_off", id: data.id } };
     default:
       return bad(`unknown frame type`);
   }

@@ -56,7 +56,7 @@ const rel = (p: string) => relative(SRC, p).replace(/\\/g, "/");
 
 // ------------------------------------------------------------------ 1. source pins
 
-test("only session.ts and index.ts import the PC permission store (pc/tools.ts, pc/apps.ts, pc/games.ts and pc/media.ts its types, pc/sites.ts canonicalHost); no turn, router, gateway, tier-0 or learning module does", () => {
+test("only session.ts and index.ts import the PC permission store (pc/tools.ts, pc/apps.ts, pc/games.ts, pc/game-mode.ts and pc/media.ts its types, pc/sites.ts canonicalHost); no turn, router, gateway, tier-0 or learning module does", () => {
   const importsStore = (f: string) => {
     const text = readText(f);
     // From outside pc/: ".../pc/permissions.js"; from inside pc/: "./permissions.js" (core/src/permissions.ts is the gate, another file).
@@ -67,7 +67,7 @@ test("only session.ts and index.ts import the PC permission store (pc/tools.ts, 
     .filter(importsStore)
     .map(rel)
     .sort();
-  assert.deepEqual(importers, ["index.ts", "pc/apps.ts", "pc/games.ts", "pc/media.ts", "pc/sites.ts", "pc/tools.ts", "session.ts"]);
+  assert.deepEqual(importers, ["index.ts", "pc/apps.ts", "pc/game-mode.ts", "pc/games.ts", "pc/media.ts", "pc/sites.ts", "pc/tools.ts", "session.ts"]);
   // The media / volume tools (T77) name the target type only.
   const media = readText(join(SRC, "pc", "media.ts"));
   const mediaImports = [...media.matchAll(/^import[^;]*["']\.\/permissions\.js["'];/gm)].map((m) => m[0]);
@@ -80,6 +80,10 @@ test("only session.ts and index.ts import the PC permission store (pc/tools.ts, 
   const games = readText(join(SRC, "pc", "games.ts"));
   const gameImports = [...games.matchAll(/^import[^;]*["']\.\/permissions\.js["'];/gm)].map((m) => m[0]);
   assert.deepEqual(gameImports, ['import type { PcTargetRef } from "./permissions.js";']);
+  // Game mode (T91) names the target type only.
+  const gameMode = readText(join(SRC, "pc", "game-mode.ts"));
+  const gameModeImports = [...gameMode.matchAll(/^import[^;]*["']\.\/permissions\.js["'];/gm)].map((m) => m[0]);
+  assert.deepEqual(gameModeImports, ['import type { PcTargetRef } from "./permissions.js";']);
   // The site tools (T32) need the row-id function of a host only: one import, `canonicalHost` and types.
   const sites = readText(join(SRC, "pc", "sites.ts"));
   const siteImports = [...sites.matchAll(/^import[^;]*["']\.\/permissions\.js["'];/gm)].map((m) => m[0]);

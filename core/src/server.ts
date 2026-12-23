@@ -502,12 +502,19 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
   const unsubscribePc = opts.pcPermissionsCount?.subscribe((unseen) => {
     for (const send of authed) send({ type: "pc_permissions_count", unseen });
   });
-  // The PC state (docs/13 §2.4): the frame carries `state` and `since` only, so a flags-only change is not sent.
-  let lastPcState = opts.pcState?.snapshot().state;
+  // The PC state (docs/13 §2.4): `state`, `since` and game mode (T91); a change of the other flags alone is not sent.
+  const pcFrame = (snap: PcSnapshot): ServerFrame => ({
+    type: "pc",
+    state: snap.state,
+    since: snap.since,
+    ...(snap.pc?.gameMode ? { gameMode: true as const } : {}),
+  });
+  const pcKey = (snap: PcSnapshot) => `${snap.state}|${snap.pc?.gameMode === true}`;
+  let lastPc = opts.pcState ? pcKey(opts.pcState.snapshot()) : undefined;
   const unsubscribePcState = opts.pcState?.subscribe((snap) => {
-    if (snap.state === lastPcState) return;
-    lastPcState = snap.state;
-    for (const send of authed) send({ type: "pc", state: snap.state, since: snap.since });
+    if (pcKey(snap) === lastPc) return;
+    lastPc = pcKey(snap);
+    for (const send of authed) send(pcFrame(snap));
   });
   // Role dev (T21.4): the "[dev] Pi'ye ulaşılamıyor" band follows the link.
   const unsubscribeDevLink = opts.devLink?.subscribe((connected) => {
@@ -736,10 +743,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
       }
       const items = opts.serviceHealth?.snapshot();
       if (items) send({ type: "services", items });
-      if (opts.pcState) {
-        const pc = opts.pcState.snapshot();
-        send({ type: "pc", state: pc.state, since: pc.since });
-      }
+      if (opts.pcState) send(pcFrame(opts.pcState.snapshot()));
       if (opts.devLink) send({ type: "dev_link", connected: opts.devLink.connected });
       authed.add(send);
       startLiveness();

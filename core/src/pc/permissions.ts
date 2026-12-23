@@ -27,6 +27,15 @@
  *   `lookup` + `recordRefusal` only, and `recordRefusal()` only ever creates a
  *   row **off** (so a deleted row comes back off on its next request).
  * - At most MAX_PC_PERMISSION_ROWS rows; at the limit no row is added.
+ * - **Default-on rows** (T91, `defaultOn`): fixed targets that are allowed without a first
+ *   refusal, also on an installation that already has a list. They live in their own file,
+ *   `<SHADOW_DATA_DIR>/pc/permissions-defaults.json` `{version, rows, removed}`: an older Core
+ *   (automatic rollback) would quarantine `permissions.json` over an action it does not know, and
+ *   that would refuse every PC command. A row is created on only while the file has never named
+ *   it; a row the user switched off stays off, a removed one stays away (its id is in `removed`)
+ *   and comes back **off** on its next request, like any other. When the file cannot be read, is
+ *   corrupt, or is missing next to a quarantined copy, these rows start **off**: what the user
+ *   chose is not known. With the main list unavailable they are unavailable too.
  *
  * The file holds action, target kind / id / label, the spoken aliases that
  * resolved to the target, the switch and counters. No device token, no
@@ -41,6 +50,8 @@ import type { PcPermissionInfo } from "../protocol.js";
 
 export const PC_DIR = "pc";
 export const PC_PERMISSIONS_FILE = "permissions.json";
+/** The default-on rows (T91; header). */
+export const PC_PERMISSION_DEFAULTS_FILE = "permissions-defaults.json";
 /** Hard limit on rows (docs/11 D3 "Store"). */
 export const MAX_PC_PERMISSION_ROWS = 300;
 /** Spoken aliases kept per row, newest last. */
@@ -66,6 +77,8 @@ export const PC_ACTIONS = [
   "shutdown",
   "restart",
   "play_game",
+  "game_mode_on",
+  "game_mode_off",
 ] as const;
 export type PcAction = (typeof PC_ACTIONS)[number];
 
@@ -100,6 +113,7 @@ export function pcPermissionGroup(action: PcAction, kind: PcTargetKind, id: stri
     case "search":
       return WATCH_SEARCH_IDS.includes(id) ? "watch" : "search";
     case "system":
+      if (action === "game_mode_on" || action === "game_mode_off") return "games";
       return action === "volume" || action === "media" ? "audio" : "power";
   }
 }
@@ -119,6 +133,8 @@ const ACTION_TARGETS: Record<PcAction, { kinds: readonly PcTargetKind[]; ids?: r
   shutdown: { kinds: ["system"], ids: ["shutdown"] },
   restart: { kinds: ["system"], ids: ["restart"] },
   play_game: { kinds: ["steam", "epic", "battlenet"] },
+  game_mode_on: { kinds: ["system"], ids: ["game_mode_on"] },
+  game_mode_off: { kinds: ["system"], ids: ["game_mode_off"] },
 };
 
 const isAction = (v: unknown): v is PcAction => typeof v === "string" && (PC_ACTIONS as readonly string[]).includes(v);
@@ -246,6 +262,11 @@ interface PcPermissionFile {
   rows: PcPermissionRow[];
 }
 
+/** `permissions-defaults.json`: the default-on rows and the ids of those the user removed. */
+interface PcDefaultsFile extends PcPermissionFile {
+  removed: string[];
+}
+
 export type PcLookup = { state: "unavailable" } | { state: "invalid" } | { state: "missing"; rowId: string } | { state: "on" | "off"; rowId: string };
 
 export type PcRefusalResult =
@@ -290,6 +311,8 @@ export interface PcPermissionStoreOptions {
   retryDelaysMs?: readonly number[];
   /** Default MAX_PC_PERMISSION_ROWS. */
   maxRows?: number;
+  /** Fixed targets whose rows start on (T91; header). Default none. */
+  defaultOn?: readonly PcTargetRef[];
 }
 
 export class PcPermissionStore {
@@ -297,6 +320,9 @@ export class PcPermissionStore {
   private readonly managers: ReadonlySet<string>;
   private readonly now: () => number;
   private readonly maxRows: number;
+  private readonly defaultsFile: string;
+  /** Row id -> target of the default-on rows. */
+  private readonly defaults = new Map<string, { ref: PcTargetRef; id: string }>();
   /** Undefined before load() and while unavailable. */
   private rows: PcPermissionRow[] | undefined;
   private state: "not_loaded" | "available" | "unavailable" = "not_loaded";
@@ -309,6 +335,11 @@ export class PcPermissionStore {
     this.managers = new Set(o.managers);
     this.now = o.now ?? Date.now;
     this.maxRows = o.maxRows ?? MAX_PC_PERMISSION_ROWS;
+    this.defaultsFile = join(o.dir, PC_PERMISSION_DEFAULTS_FILE);
+    for (const ref of o.defaultOn ?? []) {
+      const key = rowKey(ref);
+      if (key) this.defaults.set(key.rowId, { ref, id: key.id });
+    }
   }
 
   /**
@@ -342,14 +373,65 @@ export class PcPermissionStore {
       }
       // No file but a quarantined copy next to it: an earlier start found the list corrupt and
       // nobody restored it. Still unavailable (a fresh empty file would hide the grants in the copy).
-      if (data === undefined && (await this.hasQuarantinedCopy())) {
+      if (data === undefined && (await this.hasQuarantinedCopy(PC_PERMISSIONS_FILE))) {
         this.unavailable(`is missing but a quarantined copy (${PC_PERMISSIONS_FILE}.corrupt-<ts>) exists`);
         return;
       }
-      this.rows = data?.rows ?? [];
+      const main = data?.rows ?? [];
+      this.rows = [...main, ...(await this.loadDefaults()).filter((d) => !main.some((r) => r.id === d.id))];
       this.state = "available";
       this.publish();
     });
+  }
+
+  /** The default-on rows (header); never throws. A row seen for the first time is written at once (best effort). */
+  private async loadDefaults(): Promise<PcPermissionRow[]> {
+    if (this.defaults.size === 0) return [];
+    let known: PcDefaultsFile | undefined;
+    let trusted = true;
+    try {
+      known = await readJsonOrQuarantine(this.defaultsFile, validateDefaults, {
+        fs: this.o.fs,
+        retryDelaysMs: this.o.retryDelaysMs,
+        now: this.now,
+        onQuarantine: () => (trusted = false),
+      });
+      if (known === undefined && trusted) trusted = !(await this.hasQuarantinedCopy(PC_PERMISSION_DEFAULTS_FILE));
+    } catch {
+      trusted = false;
+    }
+    if (!trusted) this.o.log?.(`[shadow-core] pc permission defaults (${PC_PERMISSION_DEFAULTS_FILE}) could not be read: these rows start off`);
+    const at = new Date(this.now()).toISOString();
+    const rows: PcPermissionRow[] = [];
+    let added = false;
+    for (const [rowId, { ref, id }] of this.defaults) {
+      const stored = known?.rows.find((r) => r.id === rowId);
+      if (stored) rows.push(stored);
+      else if (!known?.removed.includes(rowId)) {
+        added = true;
+        rows.push({
+          id: rowId,
+          action: ref.action,
+          target: { kind: ref.kind, id, label: ref.label },
+          aliases: [],
+          enabled: trusted,
+          seen: true,
+          createdAt: at,
+          lastRequestedAt: at,
+          requests: 0,
+          changedAt: null,
+          changedBy: null,
+        });
+      }
+    }
+    // Untrusted: the file is left as it is until the user changes a row.
+    if (added && trusted) await this.write(this.defaultsFile, this.defaultsOf(rows));
+    return rows;
+  }
+
+  private defaultsOf(rows: readonly PcPermissionRow[]): PcDefaultsFile {
+    const own = rows.filter((r) => this.defaults.has(r.id));
+    return { version: 1, rows: own, removed: [...this.defaults.keys()].filter((id) => !own.some((r) => r.id === id)) };
   }
 
   /** False before load() and after a failed load. */
@@ -490,7 +572,8 @@ export class PcPermissionStore {
         next = [...this.rows];
         next[index] = { ...cur, lastRequestedAt: at, requests: cur.requests + 1, aliases: withAlias(cur.aliases, usableAlias) };
       } else {
-        if (this.rows.length >= this.maxRows) {
+        // The default-on rows are fixed and few: they never count against the limit.
+        if (!this.defaults.has(key.rowId) && this.rows.filter((r) => !this.defaults.has(r.id)).length >= this.maxRows) {
           this.o.log?.(`[shadow-core] pc permission list is full (${this.maxRows} rows); a refused request added no row`);
           return { ok: false, reason: "full" };
         }
@@ -516,23 +599,41 @@ export class PcPermissionStore {
     });
   }
 
-  /** Writes `next`; only after success it becomes the in-memory list. */
+  /**
+   * Writes `next`; only after success it becomes the in-memory list. Two files (header): only the one
+   * whose rows changed is written. When both did (`markAllSeen`) and the second write fails, the first
+   * part stands, in memory as on disk, and the answer is still false.
+   */
   private async commit(next: PcPermissionRow[]): Promise<boolean> {
-    const file: PcPermissionFile = { version: 1, rows: next };
+    for (const isDefault of [true, false]) {
+      const inPart = (r: PcPermissionRow) => this.defaults.has(r.id) === isDefault;
+      const cur = this.rows ?? [];
+      const before = cur.filter(inPart);
+      const after = next.filter(inPart);
+      if (before.length === after.length && before.every((r, i) => r === after[i])) continue;
+      const ok = isDefault
+        ? await this.write(this.defaultsFile, this.defaultsOf(after))
+        : await this.write(this.file, { version: 1, rows: after });
+      if (!ok) return false;
+      this.rows = isDefault ? [...cur.filter((r) => !inPart(r)), ...after] : [...after, ...cur.filter((r) => !inPart(r))];
+      this.publish();
+    }
+    return true;
+  }
+
+  private async write(path: string, file: PcPermissionFile | PcDefaultsFile): Promise<boolean> {
     try {
-      await writeFileAtomic(this.file, `${JSON.stringify(file, null, 2)}\n`, { fs: this.o.fs, retryDelaysMs: this.o.retryDelaysMs });
+      await writeFileAtomic(path, `${JSON.stringify(file, null, 2)}\n`, { fs: this.o.fs, retryDelaysMs: this.o.retryDelaysMs });
+      return true;
     } catch (err) {
       this.o.log?.(`[shadow-core] pc permission list could not be written (${errName(err)}); nothing changed`);
       return false;
     }
-    this.rows = next;
-    this.publish();
-    return true;
   }
 
   /** Whether `<file>.corrupt-<ts>` exists. A folder that cannot be listed counts as yes (fail closed), a missing one as no. */
-  private async hasQuarantinedCopy(): Promise<boolean> {
-    const prefix = `${PC_PERMISSIONS_FILE}.corrupt-`;
+  private async hasQuarantinedCopy(file: string): Promise<boolean> {
+    const prefix = `${file}.corrupt-`;
     try {
       const names = this.o.fs ? await this.o.fs.readdir(this.o.dir) : await readdir(this.o.dir);
       return names.some((n) => n.startsWith(prefix));
@@ -642,7 +743,17 @@ function validateFile(v: unknown): PcPermissionFile | undefined {
   return { version: 1, rows };
 }
 
-function validateRow(v: unknown): PcPermissionRow | undefined {
+/** As strict as `validateFile`; a default-on row may never have been asked for (`requests` 0). */
+function validateDefaults(v: unknown): PcDefaultsFile | undefined {
+  if (!isObj(v) || v.version !== 1 || !Array.isArray(v.rows) || !Array.isArray(v.removed)) return undefined;
+  if (v.rows.length > MAX_PC_PERMISSION_ROWS || v.removed.length > MAX_PC_PERMISSION_ROWS) return undefined;
+  if (!v.removed.every((id): id is string => typeof id === "string" && PC_ROW_ID_RE.test(id))) return undefined;
+  const rows = v.rows.map((r) => validateRow(r, 0));
+  if (!rows.every((r): r is PcPermissionRow => r !== undefined) || new Set(rows.map((r) => r.id)).size !== rows.length) return undefined;
+  return { version: 1, rows, removed: [...(v.removed as string[])] };
+}
+
+function validateRow(v: unknown, minRequests = 1): PcPermissionRow | undefined {
   if (!isObj(v) || typeof v.id !== "string" || !PC_ROW_ID_RE.test(v.id) || !isAction(v.action)) return undefined;
   const t = v.target;
   if (!isObj(t) || !isKind(t.kind) || typeof t.id !== "string" || typeof t.label !== "string") return undefined;
@@ -652,7 +763,7 @@ function validateRow(v: unknown): PcPermissionRow | undefined {
   if (!v.aliases.every((a) => typeof a === "string" && a.length > 0 && a.length <= MAX_ALIAS_CHARS)) return undefined;
   if (typeof v.enabled !== "boolean" || typeof v.seen !== "boolean") return undefined;
   if (!isIso(v.createdAt) || !isIso(v.lastRequestedAt) || !isNullableIso(v.changedAt) || !isDeviceName(v.changedBy)) return undefined;
-  if (typeof v.requests !== "number" || !Number.isInteger(v.requests) || v.requests < 1) return undefined;
+  if (typeof v.requests !== "number" || !Number.isInteger(v.requests) || v.requests < minRequests) return undefined;
   return {
     id: v.id,
     action: v.action,

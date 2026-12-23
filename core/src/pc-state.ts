@@ -26,6 +26,11 @@ export interface PcDesktopState {
   locked: boolean;
   fullscreen: boolean;
   gameMode: boolean;
+  /**
+   * The PC runs `pc_game_mode_on` / `pc_game_mode_off` (T91). Absent from an older tray, and from an
+   * older service even with a new tray (it drops the field), so it stands for both.
+   */
+  gameModeControl?: true;
 }
 
 /** One `agent_state` report (docs/13 §1.6), already validated. */
@@ -102,7 +107,8 @@ export class PcStateTracker {
         pc !== null &&
         prev.pc.locked === pc.locked &&
         prev.pc.fullscreen === pc.fullscreen &&
-        prev.pc.gameMode === pc.gameMode);
+        prev.pc.gameMode === pc.gameMode &&
+        prev.pc.gameModeControl === pc.gameModeControl);
     if (prev.state === state && samePc) return;
     this.current = { state, since: prev.state === state ? prev.since : this.now(), pc: pc ? { ...pc } : null };
     const snap = this.snapshot();

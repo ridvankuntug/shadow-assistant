@@ -108,6 +108,8 @@ test("the tools are the actions the PC runs today (T62.1 lock + power, T31 apps,
       "pc_play_game",
       "pc_media",
       "pc_volume",
+      "pc_game_mode_on",
+      "pc_game_mode_off",
     ],
   );
   assert.deepEqual(
@@ -116,7 +118,7 @@ test("the tools are the actions the PC runs today (T62.1 lock + power, T31 apps,
   );
   assert.deepEqual(
     PC_TOOL_SPECS.filter((s) => s.level === "write").map((s) => s.name),
-    [PC_LOCK_TOOL, "pc_open_app", "pc_close_app", "pc_open_site", "pc_web_search", "pc_youtube", "pc_watch", "pc_play_game", "pc_media", "pc_volume"],
+    [PC_LOCK_TOOL, "pc_open_app", "pc_close_app", "pc_open_site", "pc_web_search", "pc_youtube", "pc_watch", "pc_play_game", "pc_media", "pc_volume", "pc_game_mode_on", "pc_game_mode_off"],
   );
   const actions: Record<string, string> = { pc_web_search: "web_search", pc_youtube: "media_search", pc_watch: "media_search" };
   for (const s of PC_TOOL_SPECS) {

@@ -61,6 +61,7 @@ import { watchServicesBlock } from "./pc/sites.js";
 import { combineAvailability, pcToolAvailability, pcToolVisible } from "./pc/tool-availability.js";
 import { pcService } from "./pc/tools.js";
 import { claimPcTarget } from "./pc/direct.js";
+import { GAME_MODE_NOTIFICATION, GAME_MODE_REFS, PC_GAME_MODE_OFF_TOOL } from "./pc/game-mode.js";
 import type { PermissionCallback } from "./model-provider.js";
 import { PcActionLog } from "./pc/action-log.js";
 import { loadPcProbeConfig, PcReachProbe } from "./pc/reach-probe.js";
@@ -278,6 +279,8 @@ export async function main(): Promise<void> {
   const pcPermissions = new PcPermissionStore({
     dir: join(layout.stateDir, PC_DIR),
     managers: cfg.pcPermissionDevices,
+    // T91: on without a first refusal, also on an installation that already has a list; the user can switch them off.
+    defaultOn: GAME_MODE_REFS,
     log: (m) => logger.warn(m),
   });
   await pcPermissions.load(); // the first badge count, for /health `inbox`
@@ -290,12 +293,18 @@ export async function main(): Promise<void> {
   if (pcActions) void pcActions.prune();
   // The `shadow-pc` tools (T62.1): lock and the power actions over the agent channel. Only with /agent configured;
   // their levels are code-fixed (services.yaml cannot declare the name). The shared flow (docs/11 D4, D8, D9): T30.
+  /** T91: an outcome of game mode that comes after its answer; the center is built further down (as `wakeNotify`). */
+  const gameModeInbox: { center?: NotificationCenter } = {};
   const pcToolService = agentConfig.config
     ? pcService({
         channel: () => pcChannel.current,
         permissions: pcPermissionView(pcPermissions),
         state: () => pcState.snapshot(),
         ...(pcActions ? { actions: pcActions } : {}),
+        gameMode: {
+          notify: async (notice) => gameModeInbox.center?.raise(notice),
+          resolved: async () => gameModeInbox.center?.resolve(GAME_MODE_NOTIFICATION.source, GAME_MODE_NOTIFICATION.key),
+        },
         log: (level, m) => (level === "warn" ? logger.warn(m) : logger.info(m)),
       })
     : undefined;
@@ -675,6 +684,7 @@ export async function main(): Promise<void> {
   });
   await notificationCenter.refresh(); // the first unread count, for /health `inbox`
   wakeNotify = (notice) => notificationCenter.raise(notice); // T78.1 (wake tool above)
+  gameModeInbox.center = notificationCenter;
   usageBudget?.start(notificationCenter);
   // Confirmed device names (docs/14 Decision 6, T4.4b): "Evet, hep bu" entries used by tier 0 and the
   // write gate, listed and deleted in the "Cihaz adları" panel. Independent of memory. A corrupt file is
@@ -914,6 +924,14 @@ export async function main(): Promise<void> {
                 },
               }
             : {}),
+          ...(pcToolService
+            ? {
+                pcGameMode: {
+                  off: (gate: PermissionCallback, signal: AbortSignal) => gateway.call(pcToolService.def.name, PC_GAME_MODE_OFF_TOOL, {}, gate, { signal }),
+                  state: () => pcState.state,
+                },
+              }
+            : {}),
           // T36.1: "bilgisayarı aç" through the gateway's `pc_wake`, with the session's own gate (also while the PC is off).
           ...(wakeToolService && direct
             ? {
@@ -972,7 +990,7 @@ export async function main(): Promise<void> {
       // Role dev (T21.1): clients show the "GELİŞTİRME" band.
       ...roleFeatures(cfg.role),
       // Without the agent channel the PC state is never known (always `off`): no feature, no `pc` frame (T13.4).
-      ...(agentConfig.config ? (["pc_status"] as ProtocolFeature[]) : []),
+      ...(agentConfig.config ? (["pc_status", "pc_game_mode"] as ProtocolFeature[]) : []),
       // T65.1: `pc_wake` reaches wake-svc only while waking is configured (otherwise it answers `not_configured`).
       ...(wakeClient.configured ? (["pc_wake"] as ProtocolFeature[]) : []),
       // T21.3: only while the write link can be accepted.

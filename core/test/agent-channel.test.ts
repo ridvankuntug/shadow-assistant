@@ -771,3 +771,23 @@ test("mirror over /agent: without a configured mirror every request is mirror_ro
   a.ws.close();
   await until(() => h.state.state === "off");
 });
+
+test("agent_state.pc.gameModeControl (T91) is optional: only `true` is kept, and a change of it is announced", () => {
+  const pcOf = (extra: string) => {
+    const r = parseAgentFrame(`{"type":"agent_state","session":"active","tray":true,"pc":{"locked":false,"fullscreen":false,"gameMode":true${extra}}}`);
+    assert.ok(r.ok && r.frame.type === "agent_state");
+    return r.frame.report.pc;
+  };
+  const old = { locked: false, fullscreen: false, gameMode: true };
+  assert.deepEqual(pcOf(""), old);
+  assert.deepEqual(pcOf(',"gameModeControl":false'), old);
+  assert.deepEqual(pcOf(',"gameModeControl":"yes"'), old);
+  assert.deepEqual(pcOf(',"gameModeControl":true'), { ...old, gameModeControl: true });
+  const s = new PcStateTracker();
+  let changes = 0;
+  s.subscribe(() => changes++);
+  s.report({ ...FULL, pc: old });
+  s.report({ ...FULL, pc: { ...old, gameModeControl: true } });
+  assert.equal(changes, 2);
+  assert.equal(s.snapshot().pc?.gameModeControl, true);
+});

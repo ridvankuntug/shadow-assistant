@@ -20,6 +20,7 @@
  * | `pc_open_site`, `pc_web_search`, `pc_youtube`, `pc_watch` | write | `sites.ts` (T32, T35) |
  * | `pc_play_game` | write | `games.ts` (T33) |
  * | `pc_media`, `pc_volume` | write; `pc_volume` `up` / `down` ask (`PcResolution.confirm`) | `media.ts` (T77) |
+ * | `pc_game_mode_on`, `pc_game_mode_off` | write | `game-mode.ts` (T91; rows on by default, `PcToolSpec.run`) |
  *
  * One call (docs/11 D4, adapted to v0.2: the agent channel instead of `/pc`; T30):
  * 1. Gateway: arguments, then the PC state (`tool-availability.ts`, T13.2:
@@ -97,13 +98,14 @@ import type { PcActionConfirm, PcActionDecision, PcActionSink } from "./action-l
 import type { PcAction, PcPermissionView, PcTargetRef } from "./permissions.js";
 import { appToolSpecs, NO_APP_INVENTORY, PcAppInventory, type AppInventorySource, type PcAppInventoryOptions } from "./apps.js";
 import { gameForAppName, gameToolSpecs, NO_GAME_INVENTORY, PcGameInventory, type GameInventorySource } from "./games.js";
+import { gameModeToolSpecs, PcGameMode, type PcGameModeOptions } from "./game-mode.js";
 import { siteToolSpecs, type SiteResolveOptions } from "./sites.js";
 import { PC_MEDIA_TOOL_SPECS } from "./media.js";
 import { PC_LOCK_TOOL, PC_NO_FALLBACK, PC_NOT_HA, PC_POWER_TOOLS, PC_SERVICE, PC_TOOL_MESSAGES } from "./tool-availability.js";
 
 /** What the tools need of the agent channel (`AgentChannel.request`). */
 export interface PcCommandChannel {
-  request(req: PcRequest): Promise<PcResponse>;
+  request(req: PcRequest, opts?: { timeoutMs?: number }): Promise<PcResponse>;
   /** The connected agent (`AgentChannel.agent`); its `connectedAt` tells one connection from the next (T31 app list). */
   agent?(): { connectedAt: number } | null;
 }
@@ -131,6 +133,8 @@ export interface PcToolsOptions {
   apps?: AppInventorySource;
   /** The installed games (tests); absent = the tray's game list over `channel` (`PcGameInventory`, T33). */
   games?: GameInventorySource;
+  /** Game mode (T91): where an outcome goes that comes after the answer. */
+  gameMode?: Pick<PcGameModeOptions, "notify" | "resolved" | "offAnswerWaitMs">;
   /** Tests only: overrides `PC_OPEN_WHILE_LOCKED` (not a setting; the constant is the switch). */
   openWhileLocked?: boolean;
 }
@@ -228,6 +232,20 @@ export interface PcToolSpec {
    * Absent: the fixed system row of `action` with `label`. May be async (DNS).
    */
   resolve?(args: Record<string, unknown>): PcResolution | Promise<PcResolution>;
+  /**
+   * Replaces the handler's one request and its answer (T91, game mode), after the row check: the tool
+   * decides itself when the PC is asked and what is said, and writes its own log line (`io.record`).
+   */
+  run?(ctx: LocalCallContext, io: PcRunIo): Promise<LocalToolResult>;
+}
+
+/** What `PcToolSpec.run` gets: this call's request, row and log line. All usable after the call has returned. */
+export interface PcRunIo {
+  /** Sends the tool's `pc_request` (action = the tool name, no target) and resolves with its answer; never rejects. */
+  request(timeoutMs: number): Promise<PcResponse>;
+  /** Whether the permission row is on now. */
+  allowed(): boolean;
+  record(decision: PcActionDecision): void;
 }
 
 /** Shared tail of every tool description: which requests belong here and not to Home Assistant. */
@@ -291,7 +309,7 @@ const SYSTEM_TOOL_SPECS: readonly PcToolSpec[] = [
  * app and game tools get the PC's lists (absent: none, for the static catalogue of names and levels).
  * `pc_open_app` checks the games first (T33, docs/11 D5).
  */
-export function pcToolSpecs(o: { sites?: SiteResolveOptions; apps?: AppInventorySource; games?: GameInventorySource } = {}): PcToolSpec[] {
+export function pcToolSpecs(o: { sites?: SiteResolveOptions; apps?: AppInventorySource; games?: GameInventorySource; gameMode?: PcGameMode } = {}): PcToolSpec[] {
   const games = o.games ?? NO_GAME_INVENTORY;
   return [
     ...SYSTEM_TOOL_SPECS,
@@ -299,6 +317,7 @@ export function pcToolSpecs(o: { sites?: SiteResolveOptions; apps?: AppInventory
     ...siteToolSpecs(o.sites),
     ...gameToolSpecs(games),
     ...PC_MEDIA_TOOL_SPECS,
+    ...gameModeToolSpecs(o.gameMode),
   ];
 }
 
@@ -445,6 +464,7 @@ export function pcTools(
     ...(o.sites ? { sites: o.sites } : {}),
     apps: o.apps ?? new PcAppInventory(listOptions(o)),
     games: o.games ?? new PcGameInventory(listOptions(o)),
+    gameMode: new PcGameMode({ state: () => o.state?.(), ...(o.log ? { log: o.log } : {}), ...o.gameMode }),
   }),
 ): LocalTool[] {
   const log = (level: "info" | "warn", msg: string) => o.log?.(level, `[shadow-core] pc tool ${msg}`);
@@ -611,6 +631,20 @@ export function pcTools(
           log("warn", `${spec.name}: no agent channel`);
           void record(ctx, "unavailable", prepared.ref, prepared.confirm);
           return { text: PC_TOOLS_TEXT.noChannel, isError: true, user: userText(PC_USER_TEXT.noChannel, "error") };
+        }
+        if (spec.run) {
+          return spec.run(ctx, {
+            // Read again: the channel may have been replaced between the answer and a later request.
+            request: async (timeoutMs) => {
+              const r = await (o.channel() ?? channel)
+                .request({ op: "run", action: spec.name }, { timeoutMs })
+                .catch((): PcResponse => ({ requestId: "?", ok: false, code: "failed" }));
+              log(r.ok ? "info" : "warn", `${spec.name}: ${r.requestId} -> ${r.ok ? "ok" : "not ok"} ${r.code}`);
+              return r;
+            },
+            allowed: () => o.permissions.lookup(prepared.ref).state === "on",
+            record: (decision) => void record(ctx, decision, prepared.ref, prepared.confirm),
+          });
         }
         // Power: logged (written, not just queued) before it is sent; its completion cannot be observed (docs/11 D4).
         if (power) {
