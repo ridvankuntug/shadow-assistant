@@ -28,7 +28,7 @@ const newDir = () => join(base, `d${++counter}`);
 
 const EVENING = new Date(2026, 11, 22, 23, 0);
 const at = (h: number, m: number, dayOffset = 0) => new Date(2026, 11, 22 + dayOffset, h, m);
-const card = (note = "ok"): JobResult => ({ kind: "card", title: "Başlık", body: "Metin", note });
+const card = (note = "ok"): JobResult => ({ kind: "card", title: "Başlık", body: "Metin", spoken: "Cümle.", note });
 
 function job(id: JobDef["id"], run: ReadJobDef["run"] = async () => card(), defaultTime = "23:00"): ReadJobDef {
   return { kind: "read", id, title: id === "evening-check" ? "Akşam kontrolü" : "Sabah özeti", hint: "h", defaultTime, timeoutMs: 60_000, reads: { home: { service: "s", tool: "t", args: {} } }, run };
@@ -299,7 +299,7 @@ test("runs once a day, late at most 60 minutes; each day's card replaces the las
     await h.runner.check();
     assert.equal(h.raised.length, count, now.toISOString());
   }
-  assert.deepEqual(h.raised[1], { source: "job", key: "evening-check", urgency: "normal", title: "Başlık", body: "Metin", renotify: true });
+  assert.deepEqual(h.raised[1], { source: "job", key: "evening-check", urgency: "normal", title: "Başlık", body: "Metin", spoken: "Cümle.", renotify: true });
   assert.deepEqual(h.runner.list()[0]?.last, { day: "2026-12-23", outcome: "done", note: "ok" });
 });
 
@@ -335,6 +335,7 @@ test("a failed run raises a card with the job's fixed text; an unexpected error'
     h.now = EVENING;
     await h.runner.check();
     assert.deepEqual([h.raised[0]?.title, h.raised[0]?.body, h.raised[0]?.key, h.outcome()], ["Akşam kontrolü yapılamadı", why, "evening-check", "failed"]);
+    assert.equal(h.raised[0]?.spoken, "Akşam kontrolü yapılamadı.");
     assert.ok(!JSON.stringify([h.logs, h.raised, onDisk(h)]).includes("secret"));
   }
 });

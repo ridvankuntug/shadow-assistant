@@ -254,7 +254,7 @@ const coreToClient: Record<string, ServerFrame> = {
     id: "q1",
     items: [
       notification,
-      { ...notification, id: "n-1123456789abcdef", urgency: "urgent", body: "Örnek metin", updatedAt: LATER, readAt: LATER, raised: 2 },
+      { ...notification, id: "n-1123456789abcdef", urgency: "urgent", body: "Örnek metin", spoken: "Örnek cümle.", updatedAt: LATER, readAt: LATER, raised: 2 },
       { ...notification, id: "n-2123456789abcdef", source: "ha", urgencyFeedback: false },
     ],
     unread: 2,
@@ -271,6 +271,11 @@ const coreToClient: Record<string, ServerFrame> = {
     item: { ...notification, source: "ha", readAt: LATER, urgencyFeedback: false },
   },
   "notification: spoken on this device": { type: "notification", item: { ...notification, urgency: "urgent" }, speak: true },
+  "notification: with its own sentence for speech": {
+    type: "notification",
+    item: { ...notification, urgency: "urgent", body: "Örnek metin", spoken: "Örnek cümle." },
+    speak: true,
+  },
   "notification: answer of a turn nobody came back for (turn handover)": {
     type: "notification",
     item: { ...notification, source: "turn", title: "Bağlantı kopunca yarım kalan isteğin yanıtı", body: "Örnek yanıt" },

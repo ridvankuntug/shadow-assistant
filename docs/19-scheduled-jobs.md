@@ -1,6 +1,6 @@
 # 19 - Scheduled jobs and one card per topic
 
-Status: T72.2 and T72.3 built (2026-12-23), every job off by default; T76 designed, not built; T72.4 (live check) open.
+Status: T72.2 and T72.3 built (2026-12-23), every job off by default; T76 a (`spoken`) built, T76 b designed, not built; T72.4 (live check) open.
 Builds on the notification store and producers ([`08`](08-learning-fast-path.md#t7w5-notification-store),
 [`09`](09-notification-producers.md)), the usage-limit run of T73
 ([`04`](04-router.md#waiting-for-the-usage-limit)), the external text rule
@@ -59,7 +59,7 @@ interface ReadJobDef {                          // the model kind: "Model jobs" 
   run(read: (name: string) => Promise<string>, ctx: { now: Date; signal: AbortSignal }): Promise<JobResult>;
 }
 type JobResult =
-  | { kind: "card"; title: string; body: string; note: string }   // `spoken` comes with T76
+  | { kind: "card"; title: string; body: string; spoken: string; note: string }   // `spoken`: D15
   | { kind: "clear"; note: string };            // nothing to say: the old card is removed
 ```
 
@@ -309,6 +309,8 @@ when its topic is over.
   device, outside quiet hours. On a `normal` card the field is there but not heard.
 - Older clients ignore the field and read title + body. **No Kotlin or C# change**;
   the phone gets the new sentence with the next APK, because the UI is in the APK.
+- The sentences hold counts and fixed words, no device name; the morning one names what
+  failed or is open, not the weather itself.
 - `dev_notify` stays `title`, `body`, `key`: the Pi refuses unknown fields.
 
 ## User decisions
@@ -344,11 +346,12 @@ user's own step (T72.4).
 
 Boxes: `[ ]` not started, `[~]` started, `[x]` done. Order: T76 a, then T72.2, T72.3, T76 b.
 
-- [ ] **T76 a — `spoken` field.** `core/src/notifications.ts`, `core/src/session.ts`
+- [x] **T76 a — `spoken` field.** `core/src/notifications.ts`, `core/src/session.ts`
   (`notificationInfo`), `core/src/protocol.ts`, `core/test/protocol-examples.ts`,
   `protocol/examples.json` (generated), `ui/src/protocol/types.ts`,
   `ui/src/assistant/controller.ts`; sentences in `backup-producer.ts`,
-  `service-producer.ts`, `claude-login.ts`, `vault-sync.ts`; docs/02, docs/08
+  `service-producer.ts`, `claude-login.ts`, `vault-sync.ts`, both jobs and the failed-job card
+  (`JobResult.spoken`); docs/02, docs/08
 - **T72.2 — Scheduler and runner** — Durum: Tamamlandı
   - [x] `core/src/timed-run.ts` (new), `limit-retry.ts` uses it
   - [x] `core/src/jobs/types.ts`, `schedule.ts` (pure: which occurrence is due),

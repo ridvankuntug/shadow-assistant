@@ -622,6 +622,11 @@ export interface NotificationInfo {
    * offer "Bu acildi" / "Acil değildi". Absent = as before (offered by `source`).
    */
   urgencyFeedback?: false;
+  /**
+   * T76: one line (at most 200 characters) to say instead of title + body when the
+   * frame has `speak: true`. Its presence alone never makes a client speak.
+   */
+  spoken?: string;
 }
 
 export interface NotificationsFrame {

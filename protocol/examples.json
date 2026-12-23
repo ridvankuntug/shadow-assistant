@@ -729,7 +729,8 @@
           "createdAt": "2030-01-02T03:04:05.000Z",
           "updatedAt": "2030-01-02T04:05:06.000Z",
           "readAt": "2030-01-02T04:05:06.000Z",
-          "raised": 2
+          "raised": 2,
+          "spoken": "Örnek cümle."
         },
         {
           "id": "n-2123456789abcdef",
@@ -806,6 +807,22 @@
         "updatedAt": "2030-01-02T03:04:05.000Z",
         "readAt": null,
         "raised": 1
+      },
+      "speak": true
+    },
+    "notification: with its own sentence for speech": {
+      "type": "notification",
+      "item": {
+        "id": "n-0123456789abcdef",
+        "source": "test",
+        "urgency": "urgent",
+        "title": "Örnek bildirim",
+        "body": "Örnek metin",
+        "createdAt": "2030-01-02T03:04:05.000Z",
+        "updatedAt": "2030-01-02T03:04:05.000Z",
+        "readAt": null,
+        "raised": 1,
+        "spoken": "Örnek cümle."
       },
       "speak": true
     },

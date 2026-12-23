@@ -167,6 +167,7 @@ test("failed: backup:failed normal, stage in Turkish, no error text", async () =
   assert.equal(r.urgency, "normal");
   assert.equal(r.title, "Yedekleme başarısız");
   assert.match(r.body ?? "", /yükleme aşamasında/);
+  assert.equal(r.spoken, "Yedekleme başarısız oldu.");
   // Re-reads without change raise nothing more.
   h.set(T0 + 60_000);
   await h.check();
@@ -308,6 +309,7 @@ test("older than 72 h: the open item is re-raised urgent with renotify once", as
   await h.check();
   assert.equal(h.center.raises.length, 2);
   assert.equal(h.center.raises[1]!.key, BACKUP_KEY_STALE);
+  assert.deepEqual(h.center.raises.map((r) => r.spoken), ["Son başarılı yedek 26 saatten eski.", "3 günden uzun süredir başarılı yedek yok."]);
   assert.equal(h.center.raises[1]!.urgency, "urgent");
   assert.equal(h.center.raises[1]!.renotify, true);
   for (let i = 1; i <= 5; i++) {

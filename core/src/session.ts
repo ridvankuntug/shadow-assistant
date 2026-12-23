@@ -3772,6 +3772,7 @@ export function notificationInfo(item: NotificationItem): NotificationInfo {
     readAt: item.readAt,
     raised: item.raised,
     ...(item.origin !== undefined ? { origin: item.origin } : {}),
+    ...(item.spoken !== undefined ? { spoken: item.spoken } : {}),
   };
 }
 

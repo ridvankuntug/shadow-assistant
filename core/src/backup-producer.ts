@@ -159,6 +159,8 @@ const STAGE_TR: Record<string, string> = {
 };
 
 const URGENT_NOTE = "3 günden uzun süredir başarılı yedek yok.";
+/** The same at the end of a spoken sentence. */
+const URGENT_SPOKEN = ", 3 günden uzun süredir başarılı yedek yok";
 const LOG_NOTE = "Ayrıntı yedekleme günlüğünde.";
 
 /** What one key should show now. */
@@ -166,6 +168,8 @@ interface Desired {
   urgency: NotificationUrgency;
   title: string;
   body: string;
+  /** Said instead of title + body (docs/19 D15); follows from the other texts, so it needs no comparison. */
+  spoken: string;
   /** The run behind a `backup:failed` item; undefined for `backup:stale`. */
   runId: string | undefined;
   /** When the condition arose (adopted-item comparison). */
@@ -398,6 +402,7 @@ export class BackupProducer {
           urgency,
           title: "Yedekleme başarısız",
           body: [lead, urgent ? URGENT_NOTE : "", LOG_NOTE].filter(Boolean).join(" "),
+          spoken: `Yedekleme başarısız oldu${urgent ? URGENT_SPOKEN : ""}.`,
           runId: s.runId,
           at: s.finishedAt ?? s.startedAt,
         },
@@ -414,6 +419,7 @@ export class BackupProducer {
           body: ["Yedekleme 2 saat 15 dakikadır bitmedi; görev durdurulmuş ya da takılmış olabilir.", urgent ? URGENT_NOTE : "", LOG_NOTE]
             .filter(Boolean)
             .join(" "),
+          spoken: `Yedekleme takıldı${urgent ? URGENT_SPOKEN : ""}.`,
           runId: s.runId,
           at: s.startedAt + BACKUP_STUCK_MS,
         },
@@ -432,6 +438,7 @@ export class BackupProducer {
           urgent ? URGENT_NOTE : "Son başarılı yedek 26 saatten eski.",
           "Zamanlanmış yedekleme görevi çalışmamış olabilir (bilgisayar kapalı mıydı?).",
         ].join(" "),
+        spoken: urgent ? URGENT_NOTE : "Son başarılı yedek 26 saatten eski.",
         runId: undefined,
         at: last + BACKUP_STALE_MS,
       },
@@ -480,6 +487,7 @@ export class BackupProducer {
       urgency: want.urgency,
       title: want.title,
       body: want.body,
+      spoken: want.spoken,
       renotify,
       ...(update ? { onlyIfExists: true } : {}),
     });

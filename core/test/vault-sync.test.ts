@@ -487,6 +487,7 @@ test("push guard (injected): a refusal pushes nothing, logs the reasons, raises 
   assert.equal(h.raised[0]?.source, VAULT_SYNC_SOURCE);
   assert.equal(h.raised[0]?.key, PUSH_REFUSED_KEY);
   assert.equal(h.raised[0]?.body?.includes("x is outside"), false, "no guard text or path in the notification");
+  assert.equal(h.raised[0]?.spoken, "Vault gönderimi durduruldu, Pi'deki vault kopyasına bakman gerekiyor.");
   assert.ok(h.logs.some((l) => l.includes("refused: net change")));
   // Same tip: not raised again.
   await h.sync.sync();

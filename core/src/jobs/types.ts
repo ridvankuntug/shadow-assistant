@@ -7,7 +7,8 @@
 export type JobId = "morning-summary" | "evening-check";
 
 export type JobResult =
-  | { kind: "card"; title: string; body: string; note: string }
+  /** `spoken`: one sentence for speech (docs/19 D15); a job's card is `normal`, so nobody hears it today. */
+  | { kind: "card"; title: string; body: string; spoken: string; note: string }
   /** Nothing to say: the card of an earlier day is removed. */
   | { kind: "clear"; note: string };
 

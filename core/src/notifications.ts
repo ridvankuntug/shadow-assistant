@@ -19,6 +19,8 @@
  *   item is gone (deleted by the user), checked in the same store step.
  * - Items are kept until deleted or resolved; nothing is pruned. The hard limit
  *   (MAX_ITEMS) only refuses new keyless raises (logged).
+ * - `spoken` (T76, docs/19 D15): the sentence to say instead of title + body;
+ *   a raise without it removes the old one.
  * - `readAt` is shared across devices.
  * - Items are held by id (a Map in file order, plus a source + key index):
  *   an action touches one item and copies only that one.
@@ -64,6 +66,11 @@ export interface NotificationItem {
    * from the file is dropped (the item is kept).
    */
   origin?: "dev";
+  /**
+   * T76 (docs/19 D15): one line to say instead of title + body, when the item is spoken at all.
+   * Added like `origin`: no file version bump, an invalid value in the file is dropped.
+   */
+  spoken?: string;
 }
 
 export interface NotificationsFile {
@@ -89,6 +96,12 @@ export interface RaiseInput {
   onlyIfExists?: boolean;
   /** T21.3: set on a new item only (a keyed update keeps the item's origin). Only `"dev"` is valid. */
   origin?: "dev";
+  /**
+   * T76: the sentence to say instead of title + body; made one line and cut to MAX_SPOKEN_CHARS. It
+   * goes with this raise's text: absent (or blank) on an existing key removes the old one. It does
+   * not decide whether the item is spoken.
+   */
+  spoken?: string;
 }
 
 export type RaiseResult =
@@ -137,6 +150,7 @@ export const NOTIFICATIONS_FILE = "notifications.json";
 export const MAX_ITEMS = 5000;
 export const MAX_TITLE_CHARS = 200;
 export const MAX_BODY_CHARS = 2000;
+export const MAX_SPOKEN_CHARS = 200;
 export const MAX_KEY_CHARS = 128;
 
 const SOURCE_RE = /^[a-z][a-z0-9-]{0,31}$/;
@@ -256,6 +270,8 @@ export class NotificationStore {
             existing.title = clean.title;
             existing.body = clean.body;
             existing.urgency = clean.urgency;
+            if (clean.spoken !== undefined) existing.spoken = clean.spoken;
+            else delete existing.spoken;
             existing.updatedAt = stamp;
             existing.raised++;
             if (clean.renotify) existing.readAt = null;
@@ -283,6 +299,7 @@ export class NotificationStore {
           readAt: null,
           raised: 1,
           ...(clean.origin !== undefined ? { origin: clean.origin } : {}),
+          ...(clean.spoken !== undefined ? { spoken: clean.spoken } : {}),
         };
         add(inbox, item);
         return { result: { ok: true, item: copy(item), created: true }, changed: true };
@@ -521,10 +538,20 @@ function newId(items: ReadonlyMap<string, NotificationItem>): string {
   }
 }
 
-function normalizeInput(input: RaiseInput): Required<Omit<RaiseInput, "key" | "origin">> & { key?: string; origin?: "dev" } | undefined {
+/** One line of at most MAX_SPOKEN_CHARS, without half a surrogate pair at its end; undefined when nothing is left. */
+function spokenLine(s: string): string | undefined {
+  const line = s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").replace(/\s+/g, " ").trim();
+  return line.slice(0, MAX_SPOKEN_CHARS).replace(/[\uD800-\uDBFF]$/, "").trim() || undefined;
+}
+
+function normalizeInput(
+  input: RaiseInput,
+): (Required<Omit<RaiseInput, "key" | "origin" | "spoken">> & Pick<RaiseInput, "key" | "origin" | "spoken">) | undefined {
   if (typeof input !== "object" || input === null) return undefined;
-  const { source, key, urgency = "normal", title, body = "", renotify = false, onlyIfExists = false, origin } = input;
+  const { source, key, urgency = "normal", title, body = "", renotify = false, onlyIfExists = false, origin, spoken: rawSpoken } = input;
   if (origin !== undefined && origin !== "dev") return undefined;
+  if (rawSpoken !== undefined && typeof rawSpoken !== "string") return undefined;
+  const spoken = rawSpoken === undefined ? undefined : spokenLine(rawSpoken);
   if (typeof source !== "string" || !SOURCE_RE.test(source)) return undefined;
   if (key !== undefined && (typeof key !== "string" || key.length === 0 || key.length > MAX_KEY_CHARS)) return undefined;
   if (typeof urgency !== "string" || !URGENCIES.has(urgency)) return undefined;
@@ -541,6 +568,7 @@ function normalizeInput(input: RaiseInput): Required<Omit<RaiseInput, "key" | "o
     renotify,
     onlyIfExists,
     ...(origin !== undefined ? { origin } : {}),
+    ...(spoken !== undefined ? { spoken } : {}),
   };
 }
 
@@ -570,6 +598,7 @@ function validateItem(v: unknown): NotificationItem | undefined {
     raised: o.raised,
     // Only the one known value is kept; anything else (a newer Core's value) is dropped, the item stays.
     ...(o.origin === "dev" ? { origin: "dev" as const } : {}),
+    ...(typeof o.spoken === "string" && spokenLine(o.spoken) === o.spoken ? { spoken: o.spoken } : {}),
   };
 }
 

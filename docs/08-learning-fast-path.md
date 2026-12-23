@@ -821,6 +821,9 @@ notifications (no push, no sound) and stay in their own stores.
   an existing key **replaces** title/body/urgency and bumps `updatedAt` and
   `raised`; it becomes unread again only when the producer asks (`renotify:
   true`, e.g. a new reminder time). Without a key every raise is a new item.
+- `spoken` (optional, T76, [docs/19 D15](19-scheduled-jobs.md#d15-spoken)): one line, at
+  most 200 characters, said instead of title + body. It goes with the raise's text: a
+  raise without it removes the old one. It does not change what is spoken or by whom.
 - `resolve(source, key)`: the producer removes its item (the condition is over).
 - The user: mark read / unread, delete. One shared inbox for the home: `readAt` is
   shared across devices.
@@ -864,7 +867,7 @@ resolves it. No field beyond the above is needed.
 - **Urgent = spoken, once, on one device.** At raise time the Core sends a
   `speak: true` flag on the `notification` frame to one session only: the
   connected session with speech enabled whose device had the most recent turn.
-  That client speaks title + body through the existing speech path. User rule:
+  That client speaks `spoken` (without it title + body) through the existing speech path. User rule:
   an urgent item is also spoken once when a client connects if it was not
   spoken at raise time (no speech-enabled socket then); an item already spoken
   is not spoken again. Implemented as pending speech in docs/09 (T7.w.11.4):

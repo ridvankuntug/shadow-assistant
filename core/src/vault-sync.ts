@@ -714,6 +714,7 @@ export class VaultSync {
         body:
           `Pi'deki vault kopyası, asistanın yazma alanı (${AREA_DIR}/) dışında ya da günlük özet klasöründe bir değişiklik ` +
           "göndermek üzereydi. Hiçbir şey gönderilmedi. Ayrıntı Pi çekirdeğinin günlüğünde.",
+        spoken: "Vault gönderimi durduruldu, Pi'deki vault kopyasına bakman gerekiyor.",
         renotify: true,
       });
     } catch {

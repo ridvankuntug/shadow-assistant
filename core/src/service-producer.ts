@@ -188,6 +188,8 @@ interface Want {
   urgency: NotificationUrgency;
   title: string;
   body: string;
+  /** Said instead of title + body (docs/19 D15); follows from the other texts, so it needs no comparison. */
+  spoken: string;
   escalated: boolean;
 }
 
@@ -402,6 +404,7 @@ export class ServiceProducer {
         urgency: escalated ? "urgent" : "normal",
         title: `${t.def.noun} yüklenemedi`,
         body: LOADING_BODY,
+        spoken: `${t.def.noun} yüklenemedi.`,
         escalated,
       });
     }
@@ -412,6 +415,7 @@ export class ServiceProducer {
       urgency: escalated ? "urgent" : "normal",
       title: t.def.downTitle,
       body: escalated ? `${detailText(t.detail)} ${URGENT_NOTE}` : detailText(t.detail),
+      spoken: `${t.def.downTitle}${escalated ? ", kesinti 30 dakikayı geçti" : ""}.`,
       escalated,
     });
     if (retry !== undefined) return retry;
@@ -453,6 +457,7 @@ export class ServiceProducer {
         urgency: want.urgency,
         title: want.title,
         body: want.body,
+        spoken: want.spoken,
         renotify,
         ...(update ? { onlyIfExists: true } : {}),
       });

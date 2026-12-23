@@ -517,7 +517,7 @@ test("devNotifyForwarder: title as stored, key with the source, a re-raise with 
   const fwd = devNotifyForwarder(link);
   const item = (over: Partial<NotificationItem> = {}): NotificationItem =>
     ({ id: "n-0000000000000001", source: "service", key: "whisper-svc", urgency: "urgent", title: "whisper-svc yanıt vermiyor", body: "", createdAt: "", updatedAt: "", readAt: null, raised: 1, ...over }) as NotificationItem;
-  fwd(item(), { created: true, renotify: false });
+  fwd(item({ spoken: "Söylenecek cümle." }), { created: true, renotify: false }); // `spoken` is not sent: the Pi refuses unknown fields
   fwd(item(), { created: false, renotify: false }); // same content: not again
   fwd(item({ body: "3 dakikadır" }), { created: false, renotify: false });
   fwd(item({ body: "3 dakikadır" }), { created: false, renotify: true }); // renotify: again

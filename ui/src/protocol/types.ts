@@ -332,12 +332,14 @@ export type NotificationInfo = {
   raised: number;
   /** T49: `false` = the Core never takes urgency feedback on this item (HA `ha:access`); absent = as `source` says. */
   urgencyFeedback?: false;
+  /** T76: the sentence to say instead of title + body (only when the frame has `speak`); absent = title + body. */
+  spoken?: string;
 };
 /** Answer to `notifications_list` / `notification_action`. */
 export type NotificationsMessage = { type: "notifications"; id: string; items: NotificationInfo[]; unread: number };
 /**
  * A new or changed item, broadcast to every authenticated socket. `speak`
- * (only on a just-raised urgent item, to one socket only): say title + body.
+ * (only on a just-raised urgent item, to one socket only): say `spoken`, else title + body.
  */
 export type NotificationMessage = { type: "notification"; item: NotificationInfo; speak?: true };
 /** An item was deleted or resolved; broadcast to every authenticated socket. */
@@ -736,6 +738,7 @@ function toNotificationInfo(v: unknown): NotificationInfo | null {
     readAt: v.readAt as string | null,
     raised: v.raised,
     ...(v.urgencyFeedback === false ? { urgencyFeedback: false as const } : {}),
+    ...(str(v, "spoken") ? { spoken: v.spoken as string } : {}),
   };
 }
 

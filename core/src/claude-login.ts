@@ -58,6 +58,7 @@ export const CLAUDE_LOGIN_BODY =
   "Çekirdeğin Claude girişi yok, süresi dolmuş ya da geçersiz; model şu an cevap veremiyor. " +
   "Pi'de kurulum belgesindeki (docs/05, \"Claude login\") T11.3 adımıyla yeniden giriş yap. " +
   "Oturum düzelince bu bildirim kendiliğinden kapanır.";
+export const CLAUDE_LOGIN_SPOKEN = "Claude'a yeniden giriş yapman gerekiyor, model şu an cevap veremiyor.";
 /** The chat error text of a turn that failed on the login (code `model_login`). */
 export const CLAUDE_LOGIN_TURN_MESSAGE =
   "Claude oturumu kapalı ya da süresi dolmuş; bu isteğe cevap verilemedi. " +
@@ -337,6 +338,7 @@ export class ClaudeLoginMonitor implements ModelLoginWatch {
         urgency: "normal",
         title: CLAUDE_LOGIN_TITLE,
         body: CLAUDE_LOGIN_BODY,
+        spoken: CLAUDE_LOGIN_SPOKEN,
         renotify: true,
       });
     } catch {

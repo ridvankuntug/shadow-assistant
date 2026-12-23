@@ -904,6 +904,7 @@ delete them. Development items are not notifications.
 | `source` | Short producer name (`service`, `backup`, `ha`, `device-state`, `turn`, `test`). Clients show unknown values as-is. |
 | `urgency` | `normal` or `urgent`. Clients treat unknown values as `normal`. |
 | `title`, `body` | Short Turkish text; `body` may be empty. |
+| `spoken` | Optional (T76, added in protocol 1 without a version bump): one line, at most 200 characters, to say instead of title + body when the frame has `"speak":true`. The field alone never makes a client speak: on a `normal` item it is only carried. Absent = title + body are read. System notifications and the inbox show title + body. |
 | `createdAt`, `updatedAt` | ISO 8601. A producer raising the same condition again replaces title / body / urgency and bumps `updatedAt` and `raised`. |
 | `readAt` | ISO 8601 when read on any device, `null` while unread. Shared by every device. |
 | `raised` | How many times the producer raised it (1 for a new item). |
@@ -930,7 +931,7 @@ them or the producer resolves them.
   exactly one socket carries `"speak":true`: among the sockets whose client
   sent `speech_prefs` with `enabled:true`, the one whose device had the most
   recent turn (ties: that socket's own latest turn, then the newest socket).
-  That client speaks title + body through its usual speech path. With no such
+  That client speaks `spoken`, or title + body without it, through its usual speech path. With no such
   socket the item is **pending speech** (kept in the Core's memory only, lost
   on a Core restart): the next socket that turns speech on (its first
   `speech_prefs` with `enabled:true` after `welcome`, or on again after off)

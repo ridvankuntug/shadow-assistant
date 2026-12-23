@@ -1912,6 +1912,29 @@ describe("notification inbox (T7.w.5c)", () => {
     expect(t.controller.getState().notifications.items?.[0].readAt).toBeNull();
   });
 
+  it("an urgent item with `spoken` is said with that sentence; the phone notification keeps the text", async () => {
+    const t = inbox([]);
+    t.sent.length = 0;
+    t.setVisible(false);
+    const urgent = (id: string, spoken: string) => item(id, { urgency: "urgent", title: "Yedek alınmadı", body: "Uzun açıklama", spoken });
+    t.receive({ type: "notification", item: urgent("n-8", "3 gündür yedek yok."), speak: true });
+    await flush();
+    expect(t.sent).toEqual([{ type: "speak", id: "t2", text: "3 gündür yedek yok." }]);
+    expect(t.adapter.notify).toHaveBeenCalledWith("Yedek alınmadı", "Uzun açıklama", { id: "n-8", urgent: true });
+    t.receive({ type: "notification", item: urgent("n-7", "Söylenmez.") }); // no `speak`: the field alone says nothing
+    t.receive({ type: "speech", id: "t2", mime: "audio/wav", data: "AAAA" });
+    await flush();
+    expect(t.sentTypes()).toEqual(["speak"]);
+  });
+
+  it("a blank `spoken` reads title + body", async () => {
+    const t = inbox([]);
+    t.sent.length = 0;
+    t.receive({ type: "notification", item: item("n-9", { urgency: "urgent", title: "Başlık", body: "Metin", spoken: "  " }), speak: true });
+    await flush();
+    expect(t.sent).toEqual([{ type: "speak", id: "t2", text: "Başlık. Metin" }]);
+  });
+
   it("urgent speech waits for a running turn and follows once it is idle", async () => {
     const t = inbox([]);
     t.controller.sendText("merhaba");

@@ -1282,10 +1282,10 @@ export class AssistantController {
     this.adapter.storage.set(STORAGE_KEYS.notificationsShown, JSON.stringify(shown));
   }
 
-  /** Queues title + body of an urgent item for the usual speech path (only with voice replies on). */
+  /** Queues the sentence (`spoken`, else title + body) of an urgent item for the usual speech path (only with voice replies on). */
   private announce(item: NotificationInfo): void {
     if (!this.voiceReplies) return;
-    const text = clipForSpeech([item.title, item.body].map((t) => t.trim()).filter(Boolean).join(". "));
+    const text = clipForSpeech(item.spoken?.trim() || [item.title, item.body].map((t) => t.trim()).filter(Boolean).join(". "));
     if (!text) return;
     if (this.announcements.length >= MAX_ANNOUNCEMENTS) {
       // Not spoken on its own: counted for the summary after the queue, and

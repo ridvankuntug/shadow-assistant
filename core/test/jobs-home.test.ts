@@ -122,6 +122,7 @@ test("evening: what is open and what could not be read; the title has numbers on
     kind: "card",
     title: "Akşam kontrolü: 2 şey açık, 1 şey okunamadı",
     body: "Saat 23:00 itibarıyla:\nAçık ışıklar: Hol Lambası.\nAçık kapı ve pencereler: Atölye Penceresi.\nOkunamadı: Ön Kapı.",
+    spoken: "Akşam kontrolünde 2 şey açık, 1 şey okunamadı.",
     note: "2 ışık, 2 kapı/pencere; 2 açık, 1 okunamadı",
   });
   const unread = await evening({ home: home("B|light|off", "Ön Kapı|lock|unknown") });
@@ -153,6 +154,17 @@ test("morning: weather and open things, each on its line; a failed part says so"
   assert.deepEqual(await body({ weather: "Bugün açık.", home: home("Ön Kapı|lock|unknown") }), ["Sabah özeti", "Bugün açık.\nOkunamadı: Ön Kapı."]);
   await assert.rejects(morning({ weather: failed, home: failed }), (e: Error) => e instanceof JobFailure && e.message === `Hava durumu alınamadı. ${HOME_UNREAD}`);
   await assert.rejects(morning({ home: failed }), (e: Error) => e instanceof JobFailure && e.message === HOME_UNREAD);
+});
+
+test("morning: the spoken sentence has counts and what failed, no device name", async () => {
+  const spoken = async (reads: Reads) => {
+    const r = await morning(reads);
+    return r.kind === "card" ? r.spoken : r.kind;
+  };
+  const failed = new JobReadError("failed");
+  assert.equal(await spoken({ weather: "Bugün açık.", home: home("A|light|off") }), "Sabah özeti hazır.");
+  assert.equal(await spoken({ weather: failed, home: home("A|light|on", "Ön Kapı|lock|unknown") }), "Sabah özeti hazır: hava durumu alınamadı, 1 şey açık, 1 şey okunamadı.");
+  assert.equal(await spoken({ weather: "Bugün açık.", home: failed }), "Sabah özeti hazır: ev durumu okunamadı.");
 });
 
 test("the jobs only read, with constants, and import no session, gateway, wake or PC module", () => {

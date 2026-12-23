@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import {
   CLAUDE_LOGIN_BODY,
+  CLAUDE_LOGIN_SPOKEN,
   CLAUDE_LOGIN_INTERVAL_MS,
   CLAUDE_LOGIN_KEY,
   CLAUDE_LOGIN_SOURCE,
@@ -177,6 +178,7 @@ test("file missing → one normal item (renotify, Turkish text naming T11.3); re
   const r = center.raises[0]!;
   assert.deepEqual([r.source, r.key, r.urgency, r.renotify], [CLAUDE_LOGIN_SOURCE, CLAUDE_LOGIN_KEY, "normal", true]);
   assert.equal(r.body, CLAUDE_LOGIN_BODY);
+  assert.equal(r.spoken, CLAUDE_LOGIN_SPOKEN);
   assert.match(r.body ?? "", /T11\.3/);
   assert.equal(timers.delay, CLAUDE_LOGIN_INTERVAL_MS, "next check after the interval");
   await m.checkNow();

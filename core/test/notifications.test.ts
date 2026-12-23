@@ -9,6 +9,7 @@ import type { AtomicFs } from "../src/atomic-file.js";
 import {
   MAX_BODY_CHARS,
   MAX_ITEMS,
+  MAX_SPOKEN_CHARS,
   DEFAULT_COALESCE_MS,
   MAX_TITLE_CHARS,
   NOTIFICATIONS_FILE,
@@ -351,6 +352,36 @@ test("corrupt file: not JSON, wrong version or one bad item → whole file quara
   const list = await new NotificationStore({ coalesceMs: 0, dir }).list();
   assert.equal(list.length, 2);
   assert.equal("extra" in list[0]!, false);
+});
+
+test("spoken (T76): stored, replaced, removed by a raise without it; one line, cut; a wrong type is refused", async () => {
+  const dir = freshDir();
+  const store = new NotificationStore({ coalesceMs: 0, dir });
+  const raise = async (spoken?: string) => {
+    const r = await store.raise({ source: "test", key: "k", title: "Başlık", ...(spoken !== undefined ? { spoken } : {}) });
+    assert.ok(r.ok);
+    return r.item.spoken;
+  };
+  assert.equal(await raise("Birinci."), "Birinci.");
+  assert.equal(disk(dir).items[0]?.spoken, "Birinci.");
+  assert.equal(await raise("İkinci."), "İkinci.");
+  assert.equal(await raise(), undefined, "an old sentence never goes with a new text");
+  assert.equal("spoken" in disk(dir).items[0]!, false);
+  assert.equal(await raise(" Bir\r\n iki\u2028üç\u0007 "), "Bir iki üç");
+  assert.equal(await raise(" \n "), undefined);
+  assert.equal((await raise("a".repeat(500)))?.length, MAX_SPOKEN_CHARS);
+  assert.equal(await raise("a".repeat(MAX_SPOKEN_CHARS - 1) + "😀"), "a".repeat(MAX_SPOKEN_CHARS - 1), "no half surrogate pair");
+  assert.deepEqual(await store.raise({ source: "test", title: "B", spoken: 5 as never }), { ok: false, reason: "invalid" });
+});
+
+test("spoken (T76): a file without it loads; an invalid value is dropped, the item stays", async () => {
+  const valid = { source: "test", urgency: "normal", title: "B", body: "", createdAt: iso(0), updatedAt: iso(0), readAt: null, raised: 1 };
+  const values = [undefined, "Cümle.", 5, "", "iki\nsatır", "a".repeat(MAX_SPOKEN_CHARS + 1)];
+  const dir = freshDir();
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, NOTIFICATIONS_FILE), JSON.stringify({ version: 1, items: values.map((spoken, i) => ({ ...valid, id: `n-000000000000000${i}`, spoken })) }));
+  const list = await new NotificationStore({ coalesceMs: 0, dir }).list();
+  assert.deepEqual(list.map((i) => i.spoken), [undefined, "Cümle.", undefined, undefined, undefined, undefined]);
 });
 
 /** Real fs with switches to fail writes (rename) or reads. */

@@ -146,6 +146,12 @@ export function nameList(names: readonly string[]): string {
   return names.slice(0, MAX_NAMES).join(", ") + (more > 0 ? ` ve ${more} tane daha` : "");
 }
 
+/** "2 şey açık, 1 şey okunamadı"; empty when all is closed. Never a name: it goes into titles. */
+export function openSummary(t: OpenThings): string {
+  const open = t.lights.length + t.doors.length;
+  return [open > 0 ? `${open} şey açık` : "", t.unread.length > 0 ? `${t.unread.length} şey okunamadı` : ""].filter(Boolean).join(", ");
+}
+
 /** "12 ışık, 3 kapı/pencere; 1 açık": also tells the user when no door is visible to the Core. */
 export function countNote(t: OpenThings): string {
   const open = t.lights.length + t.doors.length;

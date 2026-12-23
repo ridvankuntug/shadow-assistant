@@ -339,6 +339,7 @@ test("HA: normal at 90 s, still normal at 29:59, urgent with renotify at 30:00 (
   assert.equal(h.center.raises.length, 2);
   const u = h.center.raises[1]!;
   assert.equal(u.key, HA);
+  assert.deepEqual(h.center.raises.map((r) => r.spoken), ["Home Assistant'a ulaşılamıyor.", "Home Assistant'a ulaşılamıyor, kesinti 30 dakikayı geçti."]);
   assert.equal(u.urgency, "urgent");
   assert.equal(u.renotify, true);
   await h.to(120 * M);

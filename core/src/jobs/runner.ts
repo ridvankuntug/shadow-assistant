@@ -201,7 +201,7 @@ export class JobRunner {
       const r = await untilAborted(this.o.model(def, signal), signal);
       if (r.kind === "usage_limit") return { kind: "skipped" };
       const body = r.kind === "answer" ? clipText(r.text, MODEL_ANSWER_CHARS) : "";
-      return body ? { kind: "card", title: def.title, body, note: JOB_TEXT.modelDone } : { kind: "failed", note: JOB_TEXT.failed };
+      return body ? { kind: "card", title: def.title, body, spoken: `${def.title} hazır.`, note: JOB_TEXT.modelDone } : { kind: "failed", note: JOB_TEXT.failed };
     } catch (err) {
       if (err instanceof JobFailure) return { kind: "failed", note: err.message };
       if (signal.aborted) return { kind: "failed", note: JOB_TEXT.timeout }; // dropped by timedRun; not an error to log
@@ -223,18 +223,19 @@ export class JobRunner {
     if (end.kind === "clear") {
       outcome = await this.o.notifications.resolve(JOB_SOURCE, def.id).then((): JobOutcome => "clear", (): JobOutcome => "failed");
     } else {
-      const r = await this.raise(def, end.title, end.body);
+      const r = await this.raise(def, end);
       outcome = r.ok ? "done" : r.reason === "suppressed" ? "suppressed" : "failed";
     }
     return run.cancelled ? ["cancelled"] : [outcome, outcome === "failed" ? JOB_TEXT.notStored : end.note];
   }
 
-  private raise(def: JobDef, title: string, body: string): Promise<RaiseResult> {
-    return this.o.notifications.raise({ source: JOB_SOURCE, key: def.id, urgency: "normal", title, body, renotify: true });
+  private raise(def: JobDef, { title, body, spoken }: { title: string; body: string; spoken: string }): Promise<RaiseResult> {
+    return this.o.notifications.raise({ source: JOB_SOURCE, key: def.id, urgency: "normal", title, body, spoken, renotify: true });
   }
 
   private async raiseFailed(def: JobDef, why: string): Promise<void> {
-    const r = await this.raise(def, `${def.title} yapılamadı`, why);
+    const title = `${def.title} yapılamadı`;
+    const r = await this.raise(def, { title, body: why, spoken: `${title}.` });
     if (!r.ok && r.reason !== "suppressed") this.o.log?.(`[shadow-core] job ${def.id}: its card could not be stored (${r.reason})`);
   }
 }

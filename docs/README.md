@@ -19,7 +19,7 @@ Project documentation and plans.
 - [`16-current-info.md`](16-current-info.md): current information: weather from the Home Assistant weather entity (no key) and web search (T43.1 design; T43.2 built, live check open; T43.3 built, on by default, live check open).
 - [`17-voice-measurements.md`](17-voice-measurements.md): voice measurement sets and steps: speech services before sign-in (20 Turkish samples, M1 headings) and the Android recognizer (30 commands with placeholders, M2 headings) (T7.1 and T8.1; measurements not started).
 - [`18-external-text.md`](18-external-text.md): the wrapper for text from outside that goes to the model, and the inventory of those paths (T71).
-- [`19-scheduled-jobs.md`](19-scheduled-jobs.md): scheduled read-only jobs (morning summary, evening check), one card per topic and the spoken sentence of a card (T72.1 and T76 design; not built).
+- [`19-scheduled-jobs.md`](19-scheduled-jobs.md): scheduled read-only jobs (morning summary, evening check), one card per topic and the spoken sentence of a card (T72.2, T72.3 and the `spoken` field built; suggestions card not built).
 
 Archive (completed plans, kept for history):
 

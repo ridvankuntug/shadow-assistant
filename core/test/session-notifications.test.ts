@@ -223,6 +223,22 @@ test("resolve(): the producer's keyed item is removed for every socket; an unkno
   assert.equal(h.center.unread, 0);
 });
 
+test("`spoken` (T76) goes with the item and never decides who speaks: not a normal item, not in quiet hours", async () => {
+  let now = new Date(2026, 10, 9, 3, 0);
+  const h = home({ quietHours: DEFAULT_QUIET_HOURS, now: () => now });
+  const a = h.connect("phone");
+  await a.speechOn();
+  await h.center.raise({ source: "test", title: "Normal", spoken: "Normal cümle." });
+  await h.center.raise({ source: "test", title: "Acil", urgency: "urgent", spoken: "Acil cümle." });
+  assert.deepEqual(a.of("notification").map((f) => [f.item.spoken, f.speak]), [["Normal cümle.", undefined], ["Acil cümle.", undefined]]);
+  now = new Date(2026, 10, 9, 10, 0);
+  await h.center.raise({ source: "test", title: "Normal", spoken: "Normal cümle." });
+  assert.equal(a.spoken().length, 0);
+  await h.center.raise({ source: "test", title: "Acil", urgency: "urgent", spoken: "Acil cümle." });
+  assert.deepEqual(a.spoken().map((f) => f.item.spoken), ["Acil cümle."]);
+  assert.deepEqual((await a.list()).items.map((i) => i.spoken).sort(), ["Acil cümle.", "Acil cümle.", "Normal cümle.", "Normal cümle."]);
+});
+
 test("urgent: spoken by one socket only (speech on, device with the latest turn), never again after a reconnect", async () => {
   const h = home();
   const phone = h.connect("phone");
