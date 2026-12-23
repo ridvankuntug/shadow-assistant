@@ -21,6 +21,19 @@ export interface AgentHttpSender {
 }
 
 /**
+ * Whether the Core can speak now (T80.1): tts-svc's voice list answers. `voices` caches it, so
+ * with an `agent://` URL the cached list does not count once the PC is gone.
+ */
+export async function coreSpeechReady(
+  viaAgent: boolean,
+  channel: { httpAvailable(): boolean } | undefined,
+  voices: () => Promise<unknown>,
+): Promise<boolean> {
+  if (viaAgent && channel?.httpAvailable() !== true) return false;
+  return voices().then(() => true, () => false);
+}
+
+/**
  * `channel` is read per request (the channel is built after the clients); without
  * one, or while the PC is off or in development mode, the request fails at once
  * like an unreachable host. `timeoutMs`: the service's `timeout_ms` in

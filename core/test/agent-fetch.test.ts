@@ -9,7 +9,7 @@ import type { Socket } from "node:net";
 import { after, test } from "node:test";
 import { WebSocket } from "ws";
 import { AgentChannel, loadAgentConfig, parseAgentFrame, type AgentChannelOptions } from "../src/agent-channel.js";
-import { agentAwareFetch } from "../src/agent-fetch.js";
+import { agentAwareFetch, coreSpeechReady } from "../src/agent-fetch.js";
 import { loadDeviceTokens } from "../src/auth.js";
 import { buildHealthTargets, followPcState, HealthMonitor } from "../src/health.js";
 import { PcStateTracker } from "../src/pc-state.js";
@@ -326,6 +326,51 @@ test("a large upload neither drops the channel nor lets more than one body go ah
   assert.equal((await first).text, "uzun");
   assert.equal((await second).text, "uzun");
   assert.equal(h.state.state, "full");
+});
+
+test("development mode ends the requests that still wait behind a body, unsent", async () => {
+  const h = await start();
+  const pc = await connectPc(h);
+  pc.tcp.pause(); // the bodies stay on their way out, the last request waits
+  // Several: Windows takes the first ones whole into its send buffer.
+  const bodies = [1, 2, 3, 4].map(() => assert.rejects(h.stt.transcribe(Buffer.alloc(8 * 1024 * 1024, 7), "audio/wav"), speechError("stt_unavailable")));
+  const waiting = assert.rejects(h.tts.synthesize("bekleyen"), speechError("tts_unavailable"));
+  await sleep(50);
+  pc.send({ type: "agent_mode", requestId: "m-1", mode: "dev" });
+  await fast(waiting);
+  assert.equal(h.state.state, "dev");
+  pc.tcp.resume();
+  await pc.next("agent_mode_ack");
+  await sleep(50);
+  assert.ok(!pc.frames.some((f) => f.service === "tts-svc"), "the waiting request is never sent");
+  pc.ws.terminate();
+  await Promise.all(bodies);
+});
+
+test("a PC that dies while a body is on its way out is dropped after the time the body gets", async () => {
+  const h = await start({ pingIntervalMs: 50, pongTimeoutMs: 400 });
+  const pc = await connectPc(h);
+  pc.tcp.pause(); // never read again
+  const started = Date.now();
+  await assert.rejects(h.stt.transcribe(Buffer.alloc(2 * 1024 * 1024, 7), "audio/wav"), speechError("stt_unavailable"));
+  assert.equal(h.state.state, "off");
+  assert.ok(h.logs.some((l) => l.includes("no pong")));
+  const took = Date.now() - started; // 2 MiB as base64 at 1 MiB/s = 2.7 s, plus the pong timeouts
+  assert.ok(took > 1_500 && took < 6_000, `dropped after ${took} ms`);
+});
+
+test("T80.1: a cached voice list does not make the Core able to speak once the PC is gone", async () => {
+  const h = await start();
+  const pc = await connectPc(h, { onHttp: () => json({ status: "ok", voice: "tr_TR-dfki-medium" }) });
+  const ready = (viaAgent: boolean) => coreSpeechReady(viaAgent, h.agent, () => h.tts.voices());
+  assert.equal(await ready(true), true);
+  pc.ws.terminate();
+  await until(() => h.state.state === "off", "off");
+  await h.tts.voices(); // still answered from the cache
+  assert.equal(await ready(true), false);
+  assert.equal(await ready(false), true, "with an http(s) URL only the voice list counts");
+  assert.equal(await coreSpeechReady(true, undefined, () => h.tts.voices()), false);
+  assert.equal(await coreSpeechReady(false, undefined, () => Promise.reject(new Error("down"))), false);
 });
 
 test("a large answer that keeps arriving keeps the channel; a peer that stops is still dropped", async () => {

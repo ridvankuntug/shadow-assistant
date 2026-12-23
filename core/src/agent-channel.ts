@@ -648,6 +648,8 @@ export class AgentChannel {
           }
           if (this.active !== conn) return;
           this.opts.state.enterDev();
+          // docs/13 §2.2: nothing goes to the services from here on, also not what still waited.
+          for (const q of conn.httpQueue.splice(0)) conn.http.get(q.requestId)?.({ ok: false, error: "unavailable" });
           logger.info("[shadow-core] agent: development switch announced; pc state dev");
           send({ type: "agent_mode_ack", requestId: frame.requestId });
           return;

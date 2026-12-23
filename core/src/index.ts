@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { getSessionInfo, query } from "@anthropic-ai/claude-agent-sdk";
 import { SdkAgentRunner, subprocessEnv } from "./agent.js";
 import { AgentChannel, loadAgentConfig } from "./agent-channel.js";
-import { AGENT_URL_PREFIX, agentAwareFetch } from "./agent-fetch.js";
+import { AGENT_URL_PREFIX, agentAwareFetch, coreSpeechReady } from "./agent-fetch.js";
 import { AssistantContent } from "./assistant-content.js";
 import { loadDeviceTokens } from "./auth.js";
 import { loadCredentials } from "./credentials.js";
@@ -662,7 +662,7 @@ export async function main(): Promise<void> {
     // T80.1: a web page (no native voice) is asked to speak an urgent item only while tts-svc answers
     // (its voice list: cached 30 s, at most 5 s); else the item waits for a socket that can say it.
     // Through the agent the cached list does not count once the PC is gone.
-    coreSpeechReady: async () => (!ttsViaAgent || pcChannel.current?.httpAvailable() === true) && tts.voices().then(() => true, () => false),
+    coreSpeechReady: () => coreSpeechReady(ttsViaAgent, pcChannel.current, () => tts.voices()),
     suppressions: notificationSuppressions,
     urgencyFeedback: haUrgencyFeedback(haUrgency),
     // CORE_REHEARSAL (T11.5): no urgent speech next to the live Core (second guard; producers below are not started).
