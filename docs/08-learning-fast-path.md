@@ -370,7 +370,8 @@ ends or the session closes, so the last use may be missing from the list for a
 while, and a Core crash loses it. A socket that ends without a close frame counts as
 lost at its last frame or pong, since a dead one is noticed up to 2 minutes later
 (docs/02 §Connection liveness). Limits: a repeat on another client or after the
-session closed is not seen; two intended uses of one device in a row (40 %, then
+session closed is not seen; a Core restart before a dead socket was noticed can count
+that use as `worked`; two intended uses of one device in a row (40 %, then
 60 %) count as `mixed`.
 
 **Storage.** Optional `results: { worked, mixed, failed, unknown }` on the rule's

@@ -48,6 +48,8 @@ async function start(t: TestContext, o: { graceMs?: number; maxMs?: number; prob
   const turns: Turn[] = [];
   const sessions: Session[] = [];
   const closed: string[] = [];
+  /** The `aliveAt` of every `Session.drop` call, in order. */
+  const drops: number[] = [];
   const agent = {
     runTurn: (req: TurnRequest, cb: TurnCallbacks) =>
       new Promise<{ text: string; inputTokens: number; outputTokens: number; durationMs: number }>((resolve) => {
@@ -100,6 +102,11 @@ async function start(t: TestContext, o: { graceMs?: number; maxMs?: number; prob
         closed.push(info.sessionId);
         return close(reason, wakeTells);
       };
+      const drop = s.drop.bind(s);
+      s.drop = (aliveAt) => {
+        drops.push(aliveAt!);
+        return drop(aliveAt);
+      };
       sessions.push(s);
       return s;
     },
@@ -139,7 +146,7 @@ async function start(t: TestContext, o: { graceMs?: number; maxMs?: number; prob
     await until(() => turns.length > n, "turn");
     return s;
   };
-  return { server, raised, turns, sessions, closed, dial, connect, running, shutdown };
+  return { server, raised, turns, sessions, closed, drops, dial, connect, running, shutdown };
 }
 
 test("a dropped socket's turn goes on; the same device's next hello gets the same session, state and answer", async (t) => {
@@ -359,6 +366,54 @@ test("too many frames during the probe close the new socket, the session stays f
   assert.equal(b.frames.length, 0);
   const c = await h.connect();
   assert.equal(c.id(), a.id());
+});
+
+test("drop(aliveAt): the last frame or pong for a socket lost without a close frame, the close itself otherwise (T75)", async (t) => {
+  const h = await start(t);
+  const QUIET = 300;
+  const within = (at: number, from: number, to: number, what: string) =>
+    assert.ok(at >= from && at <= to, `${what}: ${at - from} ms after the lower bound, allowed ${to - from}`);
+
+  // 1006, last sign of life a frame.
+  const a = await h.connect();
+  await pause(50);
+  const sent = Date.now();
+  a.send({ type: "ping" });
+  await until(() => a.of("pong").length > 0);
+  const seen = Date.now();
+  await pause(QUIET);
+  a.ws.terminate();
+  await until(() => h.drops.length === 1);
+  within(h.drops[0]!, sent, seen, "1006 after a frame");
+
+  // 1006, last sign of life a WebSocket pong.
+  const b = await h.connect();
+  await pause(50);
+  const ponged = Date.now();
+  b.ws.pong();
+  await pause(QUIET);
+  const lost = Date.now();
+  b.ws.terminate();
+  await until(() => h.drops.length === 2);
+  within(h.drops[1]!, ponged, lost - QUIET / 2, "1006 after a pong");
+
+  // A close frame: the peer was there until it closed.
+  const c = await h.connect();
+  await pause(QUIET);
+  const closing = Date.now();
+  c.ws.close(1000);
+  await until(() => h.drops.length === 3);
+  within(h.drops[2]!, closing, Date.now(), "close(1000)");
+
+  // An unanswered old socket given up for a new one (`dead: true`): its last frame.
+  const started = Date.now();
+  const d = await h.running({ dead: true });
+  const running = Date.now();
+  await pause(QUIET);
+  const e = await h.connect();
+  assert.equal(e.id(), d.id());
+  assert.equal(h.drops.length, 4);
+  within(h.drops[3]!, started, running, "taken over");
 });
 
 test("probe(): true at the first byte, false on silence and as soon as the socket is closing", async () => {
