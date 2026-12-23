@@ -114,7 +114,7 @@ export const QUALITY_LABEL: Record<Quality, string> = {
 const NOTICE_TEXT: Record<string, string> = {
   unauthorized: "Cihaz anahtarı geçersiz. Bağlantı ayarlarını kontrol et.",
   bad_request: "Çekirdek isteği anlamadı.",
-  stt_unavailable: "Ses tanıma servisine ulaşılamıyor. Yazarak devam edebilirsin.",
+  stt_unavailable: "Sesli komut kullanılamıyor: ses tanıma servisine ulaşılamıyor. Yazarak devam edebilirsin.",
   tts_unavailable: "Seslendirme servisine ulaşılamıyor; cevap yalnızca yazılı.",
   model_error: "Model bir hata verdi. Tekrar dener misin?",
   busy: "Shadow şu an başka bir isteği işliyor.",
@@ -150,7 +150,7 @@ export function announcementsOverflowText(count: number): string {
 export function sttNote(status: SttStatus): { text: string; soft: boolean } | null {
   switch (status) {
     case "off":
-      return { text: "Ses tanıma şu an kapalı — yazarak devam edebilirsin.", soft: false };
+      return { text: "Sesli komut kullanılamıyor — yazarak devam edebilirsin.", soft: false };
     case "loading":
       return { text: "Ses tanıma hazırlanıyor — şimdilik yazarak devam edebilirsin.", soft: false };
     case "failed":

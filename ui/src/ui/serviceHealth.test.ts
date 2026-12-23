@@ -88,7 +88,7 @@ describe("sttStatus (mic availability)", () => {
     ]) {
       expect(st).toBe("off");
       expect(sttBlocked(st)).toBe(true);
-      expect(sttNote(st)).toEqual({ text: "Ses tanıma şu an kapalı — yazarak devam edebilirsin.", soft: false });
+      expect(sttNote(st)).toEqual({ text: "Sesli komut kullanılamıyor — yazarak devam edebilirsin.", soft: false });
     }
     const loading = sttStatus([item("whisper-svc", "loading")]);
     expect(loading).toBe("loading");
