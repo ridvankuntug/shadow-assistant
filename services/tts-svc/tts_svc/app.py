@@ -253,6 +253,9 @@ def create_app(settings: Settings, engine_loader: EngineLoader = TtsEngine.load)
             _LOGGER.warning("Synthesis given up (voice=%s, chars=%d): %s", voice, len(req.text), exc)
             return _error(503, "synthesis_too_slow", "the text cannot be spoken in time", voice=voice)
         except Exception as exc:
+            if not is_supertonic(voice):
+                _LOGGER.exception("Synthesis failed (voice=%s, chars=%d)", voice, len(req.text))
+                return _error(500, "synthesis_failed", "synthesis failed")
             # Not the message: the Supertonic package puts characters of the text into it.
             _LOGGER.error("Synthesis failed (voice=%s, chars=%d, %s)\n%s", voice, len(req.text),
                           type(exc).__name__, "".join(traceback.format_tb(exc.__traceback__)))

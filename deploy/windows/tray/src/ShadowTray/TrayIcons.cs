@@ -7,7 +7,7 @@ namespace ShadowTray;
 /// <summary>
 /// Coloured "V1" icons (bold hexagon outline around a solid hexagon core)
 /// drawn at start-up (no icon files in the repo); each colour also with a dark
-/// pause mark on an enlarged core for game mode (whisper-svc paused), and each
+/// pause mark on an enlarged core for game mode (speech services paused), and each
 /// of those also with a notification dot (unread notifications; docs/08 "Tray").
 /// </summary>
 public sealed class TrayIcons : IDisposable
