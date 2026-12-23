@@ -491,6 +491,13 @@ test("missing file: its path is logged once (info) until the file exists again (
 
 const warningsOf = (c: FakeCenter) => c.raises.filter((r) => r.key === BACKUP_KEY_WARNING);
 const text = (code: string) => BACKUP_WARNINGS_TR.get(code)!;
+/** A whole Core run: start, one round, a clean stop. */
+async function lifetime(h: ReturnType<typeof setup>, file: string) {
+  const { producer } = restart(h, file);
+  await producer.checkNow();
+  await producer.close();
+}
+
 /** The next Core start: a new producer with the same files and inbox. */
 function restart(h: ReturnType<typeof setup>, warningsFile?: string) {
   const logs: string[] = [];
@@ -575,18 +582,18 @@ test("warnings: a Core restart repeats nothing, also after the user deleted the 
   const h = setup();
   const file = join(base, `d${n}`, "notifications", "backup-warnings.json");
   h.write({ ...ok("r1", T0), warnings: ["daily_bad_setting"] });
-  await restart(h, file).producer.checkNow();
+  await lifetime(h, file);
   assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { version: 1, codes: ["daily_bad_setting"] });
-  await restart(h, file).producer.checkNow();
+  await lifetime(h, file);
   h.center.items.clear();
-  await restart(h, file).producer.checkNow();
+  await lifetime(h, file);
   assert.equal(h.center.raises.length, 1);
   h.write({ ...ok("r2", T0), warnings: ["daily_bad_setting", "undecryptable_remote"] });
-  await restart(h, file).producer.checkNow();
+  await lifetime(h, file);
   assert.equal(h.center.raises.length, 2);
   // Cleared while the Core was down: resolved, and the file says so.
   h.write({ ...ok("r3", T0), warnings: [] });
-  await restart(h, file).producer.checkNow();
+  await lifetime(h, file);
   assert.deepEqual(h.center.resolves, [BACKUP_KEY_WARNING]);
   assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).codes, []);
 });
@@ -606,8 +613,55 @@ test("warnings: without a usable state file the open item says what was told", a
   h.write({ ...ok("r2", T0), warnings: ["undecryptable_remote"] });
   await noFile.producer.checkNow();
   await noFile.producer.checkNow();
+  await noFile.producer.checkNow();
   assert.equal(h.center.raises.length, 2);
   assert.equal(noFile.logs.filter((m) => m.includes("not written")).length, 1);
+});
+
+test("warnings: a crash right after the raise loses nothing; the open item wins over an older state file", async () => {
+  const h = setup();
+  const file = join(base, `d${n}`, "backup-warnings.json");
+  writeFileSync(file, JSON.stringify({ version: 1, codes: ["daily_bad_setting"] }));
+  h.write({ ...ok("r1", T0), warnings: ["daily_not_plain"] });
+  await restart(h, file).producer.checkNow();
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).codes, ["daily_bad_setting"]);
+  // The item did not reach the disk: told again. It did: not again, and the file is corrected.
+  h.center.items.clear();
+  await restart(h, file).producer.checkNow();
+  assert.equal(h.center.raises.length, 2);
+  await restart(h, file).producer.checkNow();
+  assert.equal(h.center.raises.length, 2);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).codes, ["daily_not_plain"]);
+});
+
+test("warnings: 'Tekrar gösterme' holds for the codes known then; a new code ends it", async () => {
+  const h = setup();
+  let suppressed = false;
+  const p = new BackupProducer({
+    statusFile: h.file,
+    notifications: {
+      raise: async (i) => (suppressed ? { ok: false, reason: "suppressed" } : h.center.raise(i)),
+      resolve: async (src, key) => {
+        suppressed = false;
+        return h.center.resolve(src, key);
+      },
+      list: () => h.center.list(),
+    },
+    logger: { info: () => {}, warn: () => {} },
+    now: () => T0,
+  });
+  const run = async (...warnings: string[]) => {
+    h.write({ ...ok("r", T0), warnings });
+    await p.checkNow();
+  };
+  await run("rclone_deprecation", "undecryptable_remote");
+  suppressed = true;
+  await run("rclone_deprecation");
+  assert.ok(suppressed);
+  assert.equal(h.center.raises.length, 1);
+  await run("rclone_deprecation", "daily_not_plain");
+  assert.ok(!suppressed);
+  assert.equal(h.center.raises.length, 2);
 });
 
 test("warnings: the inbox unavailable is retried; a removed status file resolves; suppressed counts as told", async () => {

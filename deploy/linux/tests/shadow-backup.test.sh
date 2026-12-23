@@ -436,9 +436,9 @@ runb run
 check '[[ "$(warnings_json)" == "[]" ]]' "another notice is no warning; the next clean run clears the list"
 
 scenario "warnings: files that cannot be decrypted, and several codes"
-printf 'x' > "$REMOTE/foreign.bin"
+printf 'x' > "$REMOTE/deprecated-notes.txt"
 runb run
-check '[[ $RC -eq 0 && "$(warnings_json)" == "[\"undecryptable_remote\"]" ]]' "undecryptable_remote"
+check '[[ $RC -eq 0 && "$(warnings_json)" == "[\"undecryptable_remote\"]" ]]' "undecryptable_remote; a file name is not a deprecation"
 check 'has "could not be decrypted"' "still in the journal"
 mkdir -p "$W/elsewhere19" "$V/$C/Assistant"
 ln -s "$W/elsewhere19" "$V/$C/Assistant/daily"

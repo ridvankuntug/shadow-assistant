@@ -61,8 +61,11 @@
  *   told yet are added. `backup:failed` stays the main message and is raised first.
  * - `running` (stuck or not) and a `warnings` that is not a list change nothing.
  * - The set last told is kept in `<state dir>/notifications/backup-warnings.json` (codes only), so a
- *   Core restart repeats nothing, not even an item the user deleted. Without that file (first
- *   start, a failed write) the sentences in the open item say what was told.
+ *   Core restart repeats nothing, not even an item the user deleted. An open item says it better
+ *   than the file (its sentences are read back), so a failed write repeats nothing either.
+ *   Written one round after the raise (or at close): the inbox reaches the disk with a delay, and
+ *   a crash in between must not leave "told" without the item.
+ * - "Tekrar gösterme" covers the codes known then: a code that comes on top ends it.
  * - Unknown codes and entries of another type all count as one code, `unknown`, with a fixed
  *   sentence: nothing of the file reaches a text.
  *
@@ -312,6 +315,7 @@ export class BackupProducer {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     await this.running;
+    if (this.warningsUnsaved) await this.saveWarnings();
   }
 
   private schedule(): void {
@@ -352,8 +356,9 @@ export class BackupProducer {
 
   /** Brings `backup:warning` to `codes`; a failed store call leaves the state as it was (retried next round). */
   private async applyWarnings(codes: readonly string[] | undefined): Promise<void> {
-    if (codes !== undefined) await this.showWarnings(codes);
+    // First the set of an earlier round: its item is on disk by now (see the module comment).
     if (this.warningsUnsaved) await this.saveWarnings();
+    if (codes !== undefined) await this.showWarnings(codes);
   }
 
   private async showWarnings(codes: readonly string[]): Promise<void> {
@@ -371,7 +376,8 @@ export class BackupProducer {
       return;
     }
     if (this.toldWarnings && sameCodes(this.toldWarnings, codes)) return;
-    const r = await this.o.notifications.raise({
+    const told = this.toldWarnings;
+    const input: RaiseInput = {
       source: BACKUP_SOURCE,
       key: BACKUP_KEY_WARNING,
       urgency: "normal",
@@ -379,7 +385,17 @@ export class BackupProducer {
       body: [...codes.map((c) => BACKUP_WARNINGS_TR.get(c)), LOG_NOTE].join(" "),
       spoken: codes.length === 1 ? "Yedekleme bir uyarı verdi." : `Yedekleme ${codes.length} uyarı verdi.`,
       renotify: true,
-    });
+    };
+    let r = await this.o.notifications.raise(input);
+    if (!r.ok && r.reason === "suppressed" && told && codes.some((c) => !told.includes(c))) {
+      // The user silenced the codes told so far, not this new one.
+      try {
+        await this.o.notifications.resolve(BACKUP_SOURCE, BACKUP_KEY_WARNING);
+      } catch {
+        return; // retried next round
+      }
+      r = await this.o.notifications.raise(input);
+    }
     if (!r.ok && r.reason !== "suppressed") {
       if (r.reason !== "unavailable") this.o.logger.warn(`[shadow-core] backup producer: ${BACKUP_KEY_WARNING} raise refused (${r.reason})`);
       return;
@@ -459,7 +475,9 @@ export class BackupProducer {
       const createdAt = Date.parse(item.createdAt);
       if (Number.isFinite(createdAt)) this.firstNoSuccess = min(this.firstNoSuccess, createdAt);
     }
-    this.toldWarnings = (await this.loadWarnings()) ?? inItem;
+    const saved = await this.loadWarnings();
+    this.toldWarnings = inItem?.length ? inItem : saved;
+    this.warningsUnsaved = this.toldWarnings !== undefined && !(saved && sameCodes(saved, this.toldWarnings));
     this.adopted = true;
     return true;
   }

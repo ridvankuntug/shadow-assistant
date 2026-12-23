@@ -74,7 +74,7 @@ Not in role dev or rehearsal.
   new text would bump `raised` and keep a stale item).
 - Producer state (timers, flap counters) is in memory. After a Core restart an
   open condition may be raised once more, also when the user had deleted it;
-  accepted (decision). The user gets two explicit choices, see
+  accepted (decision; not `backup:warning`, see (a)). The user gets two explicit choices, see
   [Dismiss options](#dismiss-options-gördüm-vs-tekrar-gösterme).
 - **Startup reconcile:** existing items of the producer's `source` are adopted as
   "raised", so a condition that ended while the Core was down is resolved by the
@@ -142,8 +142,11 @@ Not in role dev or rehearsal.
     codes not told yet. `backup:failed` stays the main message and is raised first.
   - `running` or stuck, and a `warnings` that is not a list: nothing changes.
   - The set last told is kept in `<SHADOW_DATA_DIR>/notifications/backup-warnings.json`
-    (codes only), so a Core restart repeats nothing, unlike the other items here. Without a
-    usable file the sentences in the open item say what was told.
+    (codes only), so a Core restart repeats nothing, unlike the other items here. It is
+    written one round after the raise, and the sentences of an open item count more than the
+    file, so a crash or a failed write neither loses a warning nor repeats it.
+  - "Tekrar gösterme" holds for the codes known then: fewer codes stay silent, a code that
+    comes on top ends it and is told. **Varsayılan, kullanıcı kararı bekliyor.**
   - The status file is untrusted: unknown codes and entries of another type all count as one
     code, `unknown`, with a fixed sentence; nothing of the file reaches a text. A file over
     256 KB is invalid.

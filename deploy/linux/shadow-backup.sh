@@ -167,7 +167,8 @@ note_warning() { { printf '%s\n' "$1" >> "$WARN_FILE"; } 2>/dev/null || true; }
 # Sets WARNINGS. Only the fixed words of WARNING_CODES get in, each once.
 collect_warnings() {
   local code list=""
-  if grep -qiE -- "$DEPRECATION_RE" "$RCLONE_LOG" 2>/dev/null; then note_warning rclone_deprecation; fi
+  # Not the "Skipping undecryptable file name" lines: they start with a foreign file's name.
+  if [[ -n "$(grep -iE -- "$DEPRECATION_RE" "$RCLONE_LOG" 2>/dev/null | grep -vi undecryptable)" ]]; then note_warning rclone_deprecation; fi
   for code in "${WARNING_CODES[@]}"; do
     if grep -qxF -- "$code" "$WARN_FILE" 2>/dev/null; then list+="${list:+, }\"$code\""; fi
   done
