@@ -344,6 +344,8 @@ export const PC_USER_TEXT = {
   /** T86.2: an app command names the app whose row is off. */
   appNotAllowed: (app: string) => `${app} için bu komut izinli değil.`,
   listUnavailable: "Bilgisayar izin listesi kullanılamıyor; bilgisayar komutları şu an çalışmıyor.",
+  /** T92: only this command's rows could not be read. */
+  rowsUnavailable: "Bu komutun izinleri okunamadı; komut şu an çalışmıyor.",
   noChannel: "Bilgisayar kapalı.",
   desktopLocked: "Bilgisayar kilitli; açınca tekrar söyle.",
   /** docs/11 D8 (T31.1): appended to a window-opening action's `done` text while the PC is still locked. */
@@ -569,7 +571,8 @@ export function pcTools(
       if (row.state === "unavailable" || row.state === "invalid") {
         log("warn", `${spec.name}: refused, permission list ${row.state}`);
         void record(ctx, "unavailable", ref, confirm, null);
-        return { text: PC_TOOLS_TEXT.listUnavailable, isError: true, user: userText(PC_USER_TEXT.listUnavailable, "error") };
+        const why = row.state === "unavailable" && row.only ? PC_USER_TEXT.rowsUnavailable : PC_USER_TEXT.listUnavailable;
+        return { text: `${why} ${NO_FALLBACK}`, isError: true, user: userText(why, "error") };
       }
       if (!refusal) {
         // After the confirmation: the switch was turned off meanwhile; no second refusal is counted.

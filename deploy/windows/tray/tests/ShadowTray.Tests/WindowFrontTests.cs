@@ -12,7 +12,7 @@ internal sealed class FakeDesktop : IDesktopWindows
     public FrontStep? Works { get; set; } = FrontStep.Attach;
     public List<(IntPtr Window, FrontStep Step)> Steps { get; } = [];
     public List<IntPtr> Flashed { get; } = [];
-    public HashSet<string> Running { get; } = [];
+    public List<(string? ExePath, string? AppId)> Running { get; } = [];
 
 
     public IReadOnlyList<DesktopWindow> List() => Windows.ToList();
@@ -26,7 +26,7 @@ internal sealed class FakeDesktop : IDesktopWindows
     }
 
     public void Flash(IntPtr window) => Flashed.Add(window);
-    public bool IsRunning(string exe) => Running.Contains(exe);
+    public IReadOnlyList<(string? ExePath, string? AppId)> Processes() => Running;
 }
 
 public sealed class WindowFrontTests
@@ -38,13 +38,15 @@ public sealed class WindowFrontTests
     private static readonly PcAppEntry Excel = new("Office.EXCEL", "Excel", false, @"C:\Program Files\Office\EXCEL.EXE");
     private static readonly PcAppEntry Chrome = new("Chrome", "Google Chrome", false, ChromeExe);
     private const string ChromeExe = @"C:\Program Files\Google\Chrome\Application\chrome.exe";
+    private static readonly PcAppEntry BattleNet = new(@"{7C5A40EF}\Battle.net\Battle.net Launcher.exe", "Battle.net", false, @"C:\Program Files (x86)\Battle.net\Battle.net Launcher.exe");
+    private const string SteamHelper = @"C:\Program Files (x86)\Steam\bin\cef\cef.win64\steamwebhelper.exe";
     private static readonly IntPtr User = 1;
 
     private readonly FakeDesktop _desk = new() { Front = User };
     private readonly ManualTime _time = new();
     private readonly ConcurrentQueue<string> _log = new();
     private readonly List<Action> _background = [];
-    private readonly FakeCatalog _catalog = new() { Entries = [Steam, Calc, Discord, Word, Excel, Chrome] };
+    private readonly FakeCatalog _catalog = new() { Entries = [Steam, Calc, Discord, Word, Excel, Chrome, BattleNet] };
     private readonly HookedOpener _opener = new();
     private Action? _onSleep;
     private bool _locked, _fullscreen;
@@ -207,14 +209,77 @@ public sealed class WindowFrontTests
     }
 
     [Fact]
+    public async Task A_game_or_a_close_ends_the_watch_of_a_slow_app()
+    {
+        var ex = Executor(Front());
+        await ex.ExecuteAsync(new PipePcRequest("r-1", "run", "pc_open_app", Steam.Id, null));
+        await ex.ExecuteAsync(new PipePcRequest("r-2", "run", "pc_close_app", Excel.Id, null));
+        _desk.Windows.Add(new DesktopWindow(10, Steam.ExePath, null));
+        _background[0]();
+        Assert.Empty(_desk.Steps);
+    }
+
+    [Fact]
+    public async Task The_main_window_after_a_splash_screen_comes_forward_too()
+    {
+        Opens(10, Steam.ExePath);
+        Assert.Equal("front", Window(await Run("pc_open_app", Steam.Id)));
+        // The splash closes, Windows goes back to the user's window, the main window opens behind it.
+        _desk.Windows.RemoveAll(w => w.Handle == 10);
+        _desk.Front = User;
+        _desk.Windows.Add(new DesktopWindow(11, SteamHelper, null));
+        Assert.Single(_background)();
+        Assert.Equal(11, _desk.Front);
+    }
+
+    [Fact]
+    public async Task A_user_who_went_back_to_his_window_is_not_disturbed_by_the_apps_next_window()
+    {
+        Opens(10, Steam.ExePath);
+        await Run("pc_open_app", Steam.Id);
+        _desk.Front = User; // window 10 is still there: the user chose this
+        _desk.Windows.Add(new DesktopWindow(11, SteamHelper, null));
+        var steps = _desk.Steps.Count;
+        _background[0]();
+        Assert.Equal(steps, _desk.Steps.Count);
+    }
+
+    [Fact]
+    public async Task A_splash_that_closes_meanwhile_is_neither_behind_nor_flashed()
+    {
+        _desk.Works = null;
+        Opens(10, Steam.ExePath);
+        _onSleep = () =>
+        {
+            if (_desk.Steps.Count > 0) _desk.Windows.RemoveAll(w => w.Handle == 10);
+        };
+        Assert.Equal("unknown", Window(await Run("pc_open_app", Steam.Id)));
+        Assert.Empty(_desk.Flashed);
+    }
+
+    [Fact]
+    public async Task A_new_window_later_than_the_grace_still_comes_forward()
+    {
+        _desk.Windows.Add(new DesktopWindow(20, Steam.ExePath, null));
+        Assert.Equal("front", Window(await Run("pc_open_app", Steam.Id)));
+        _desk.Windows.Add(new DesktopWindow(21, Steam.ExePath, null));
+        _background[0]();
+        Assert.Equal(21, _desk.Front);
+    }
+
+    [Fact]
     public async Task The_answer_stays_inside_the_services_wait_even_with_a_slow_app_list()
     {
         _desk.Works = null;
-        _catalog.OnCall = () => _time.Advance(TimeSpan.FromSeconds(2.5));
+        _catalog.OnCall = () => _time.Advance(TimeSpan.FromSeconds(3.4));
         Opens(10, Steam.ExePath);
         var started = _time.GetTimestamp();
-        Assert.Equal("behind", Window(await Run("pc_open_app", Steam.Id)));
-        Assert.InRange(_time.GetElapsedTime(started), TimeSpan.Zero, TimeSpan.FromSeconds(8.5));
+        Assert.Equal("unknown", Window(await Run("pc_open_app", Steam.Id)));
+        Assert.InRange(_time.GetElapsedTime(started), TimeSpan.Zero, TimeSpan.FromSeconds(8));
+        // Focus: the time is up as well, and nothing is claimed.
+        started = _time.GetTimestamp();
+        Assert.Equal(new PipePcResponse("r-2", false, "failed"), await Run("pc_focus_app", Steam.Id, "r-2"));
+        Assert.InRange(_time.GetElapsedTime(started), TimeSpan.Zero, TimeSpan.FromSeconds(8));
     }
 
     // ------------------------------------------------------------------ "öne getir"
@@ -236,8 +301,13 @@ public sealed class WindowFrontTests
     {
         _opener.OnOpen = () => Assert.Fail("opened");
         Assert.Equal(new PipePcResponse("r-1", false, "not_found"), await Run("pc_focus_app", Steam.Id));
-        _desk.Running.Add(Steam.ExePath!);
-        Assert.Equal(new PipePcResponse("r-2", false, "failed"), await Run("pc_focus_app", Steam.Id, "r-2"));
+        _desk.Running.Add((SteamHelper, null));
+        _desk.Running.Add((@"C:\Windows\System32\x.exe", Calc.Id));
+        foreach (var (app, id) in new[] { (Steam, "r-2"), (Calc, "r-2b") })
+        {
+            var r = await Run("pc_focus_app", app.Id, id);
+            Assert.Equal((false, "failed", "none"), (r.Ok, r.Code, Window(r)));
+        }
         Assert.Equal(new PipePcResponse("r-3", false, "not_found"), await Run("pc_focus_app", "nope", "r-3"));
         _locked = true;
         Assert.Equal(new PipePcResponse("r-4", false, "locked"), await Run("pc_focus_app", Steam.Id, "r-4"));
@@ -277,6 +347,11 @@ public sealed class WindowFrontTests
         Assert.Equal(1, Rank(Discord, @"C:\Users\u\AppData\Local\Discord\app-1.0\Discord.exe"));
         Assert.Equal(0, Rank(Discord, @"C:\Apps\editor.exe"));
         Assert.Equal(0, Rank(Steam, null));
+        // A launcher beside the real exe, which has the app's name.
+        Assert.Equal(1, Rank(BattleNet, @"C:\Program Files (x86)\Battle.net\Battle.net.exe"));
+        // A general folder: a program below it is no helper.
+        var tool = new PcAppEntry("foo", "Foo", false, @"D:\Tools\foo.exe");
+        Assert.Equal(0, Rank(tool, @"D:\Tools\Bar\bar.exe"));
         // An exe right below a shared folder says nothing about its neighbours.
         var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         Assert.Equal(0, Rank(new PcAppEntry("x", "X", false, pf + @"\x.exe"), pf + @"\Other\other.exe"));

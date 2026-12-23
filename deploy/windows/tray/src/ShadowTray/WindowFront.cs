@@ -41,8 +41,8 @@ public interface IDesktopWindows
     /// <summary>Flashes the window's taskbar button until it comes to the front.</summary>
     void Flash(IntPtr window);
 
-    /// <summary>Whether a process of this exe (a full path, or a bare name without <c>.exe</c>) runs in this session.</summary>
-    bool IsRunning(string exe);
+    /// <summary>The processes of this session, as far as Windows tells: their exe and, for a packaged app, its id.</summary>
+    IReadOnlyList<(string? ExePath, string? AppId)> Processes();
 }
 
 /// <summary>Where the window of a command is, as checked (never assumed).</summary>
@@ -54,8 +54,11 @@ public enum WindowPlace
     /// <summary>There, but it could not be brought forward; its taskbar button flashes.</summary>
     Behind,
 
-    /// <summary>No window of the target seen (yet).</summary>
+    /// <summary>Not seen in front in the time there was; <see cref="WindowFront"/> goes on looking after an open.</summary>
     Unknown,
+
+    /// <summary><see cref="WindowFront.BringForward"/> only: the app runs, but has no window.</summary>
+    NoWindow,
 
     /// <summary><see cref="WindowFront.BringForward"/> only: the app does not run.</summary>
     NotRunning,
@@ -63,11 +66,12 @@ public enum WindowPlace
 
 /// <summary>Which windows belong to the target of a command (docs/11 T92 "Which window").</summary>
 /// <remarks>
-/// Best first: the window carries the app's id; its process is the app's exe; its process is the app's helper, an exe in
-/// a <b>subfolder</b> of the app's own (Steam's windows belong to <c>steamwebhelper.exe</c>), or, for an app started
-/// through a launcher stub (<see cref="PcAppRules.IsLauncherStub"/>, no exe known), an exe named like the app
-/// ("Discord"). A window that carries another listed app's id, or whose exe is another listed app's, is never a helper;
-/// so an app that is not open is not mistaken for its neighbour.
+/// Best first: the window carries the app's id; its process is the app's exe; its process is the app's helper. A helper
+/// is an exe named like the app in the app's folder or below it (Battle.net's shortcut starts a launcher beside
+/// <c>Battle.net.exe</c>), or any exe in a <b>subfolder</b> of a folder that is named after the app (Steam's windows
+/// belong to <c>steamwebhelper.exe</c>); for an app without a known exe (<see cref="PcAppRules.IsLauncherStub"/>) an exe
+/// with its name anywhere ("Discord"). A window that carries another listed app's id, or whose exe is another listed
+/// app's, is never a helper; so an app that is not open is not mistaken for its neighbour.
 /// </remarks>
 public sealed class WindowTarget
 {
@@ -75,26 +79,31 @@ public sealed class WindowTarget
 
     private readonly string? _appId;
     private readonly string? _exe;
-    private readonly string? _exeName;
+    private readonly string? _name;
     private readonly string? _folder;
+    private readonly bool _ownFolder;
     private readonly HashSet<string> _otherIds = new(Ci);
     private readonly HashSet<string> _otherExes = new(Ci);
     private readonly bool _page;
 
-    private WindowTarget(string? appId, string? exe, string? exeName, bool page)
+    private WindowTarget(string? appId, string? exe, string? name, bool page)
     {
         _appId = appId;
         _exe = exe;
-        _exeName = exeName;
+        _name = string.IsNullOrEmpty(name) ? null : name;
         _folder = exe is null || page ? null : AppFolder(exe);
+        if (_folder is not null)
+        {
+            var folder = Compact(Path.GetFileName(_folder.TrimEnd('\\')));
+            _ownFolder = folder != "" && (folder == _name || folder == Compact(Path.GetFileNameWithoutExtension(exe!)));
+        }
         _page = page;
     }
 
     public static WindowTarget ForApp(PcAppEntry app, IEnumerable<PcAppEntry> inventory)
     {
         ArgumentNullException.ThrowIfNull(app);
-        var stubName = app.ExePath is null && !app.Store ? PcAppRules.Fold(app.Name).Replace(" ", "", StringComparison.Ordinal) : null;
-        var t = new WindowTarget(app.Id, app.ExePath, string.IsNullOrEmpty(stubName) ? null : stubName, page: false);
+        var t = new WindowTarget(app.Id, app.ExePath, app.Store ? null : Compact(app.Name), page: false);
         foreach (var other in inventory)
         {
             if (Ci.Equals(other.Id, app.Id)) continue;
@@ -107,8 +116,7 @@ public sealed class WindowTarget
     /// <summary>A page in the default browser: any of its windows except those of installed web apps.</summary>
     public static WindowTarget ForPage(string browserExe) => new(null, browserExe, null, page: true);
 
-    /// <summary>The exe to ask <see cref="IDesktopWindows.IsRunning"/> about; null for a Store app.</summary>
-    public string? Process => _exe ?? _exeName;
+    private static string Compact(string text) => PcAppRules.Fold(text).Replace(" ", "", StringComparison.Ordinal);
 
     /// <summary>0 = not the target's window; higher is a better fit.</summary>
     public int Rank(DesktopWindow w)
@@ -119,12 +127,13 @@ public sealed class WindowTarget
         if (w.ExePath is null || (w.AppId is not null && _otherIds.Contains(w.AppId))) return 0;
         if (_exe is not null && Ci.Equals(w.ExePath, _exe)) return 2;
         if (_otherExes.Contains(w.ExePath)) return 0;
-        if (_exeName is not null)
-            return PcAppRules.Fold(Path.GetFileNameWithoutExtension(w.ExePath)).Replace(" ", "", StringComparison.Ordinal) == _exeName ? 1 : 0;
+        var named = _name is not null && Compact(Path.GetFileNameWithoutExtension(w.ExePath)) == _name;
+        if (_exe is null) return named ? 1 : 0;
         if (_folder is null || !w.ExePath.StartsWith(_folder, StringComparison.OrdinalIgnoreCase)) return 0;
         var below = w.ExePath[_folder.Length..];
         // A game a store installed below its own folder is not the store's window.
-        return below.Contains('\\', StringComparison.Ordinal) && !below.StartsWith(@"steamapps\", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        if (below.StartsWith(@"steamapps\", StringComparison.OrdinalIgnoreCase)) return 0;
+        return named || (_ownFolder && below.Contains('\\', StringComparison.Ordinal)) ? 1 : 0;
     }
 
     /// <summary>The exe's folder with a trailing <c>\</c>; null when it is a shared one (Windows, Program Files, a drive).</summary>
@@ -161,9 +170,9 @@ public sealed class WindowTarget
 /// <para>
 /// After an open (<see cref="AfterOpen"/>) a window that was not there before is the opened one; when none appears
 /// within <see cref="NewWindowGrace"/>, the app was already running and its topmost window is taken (a browser opens
-/// the page there). An app that shows no window in time answers <see cref="WindowPlace.Unknown"/> and is watched for
-/// another <see cref="LateWatch"/>: a slow start still comes forward, but only while the user has not gone to another
-/// window, no full-screen app has started and no newer command came.
+/// the page there). The app is then watched until <see cref="LateWatch"/> after the open: a slow start, the main window
+/// after a splash screen and a new window that came later than the grace still come forward, but only while the user has
+/// not gone to another window, no full-screen app has started and no newer command came.
 /// </para>
 /// </remarks>
 public sealed class WindowFront
@@ -172,6 +181,12 @@ public sealed class WindowFront
     public static readonly TimeSpan NewWindowGrace = TimeSpan.FromSeconds(1);
 
     public static readonly TimeSpan LateWatch = TimeSpan.FromSeconds(20);
+
+    /// <summary>
+    /// No further step starts this long after a command began: with the slowest step the answer still leaves before the
+    /// service gives up on it (9 s).
+    /// </summary>
+    public static readonly TimeSpan StepsUntil = TimeSpan.FromSeconds(7);
 
     /// <summary>A window counts as in front only if it is still there after this (some windows take the front back at once).</summary>
     public static readonly TimeSpan Hold = TimeSpan.FromMilliseconds(150);
@@ -234,19 +249,30 @@ public sealed class WindowFront
         return exe is null ? null : WindowTarget.ForPage(exe);
     }
 
+    /// <summary>A command that opens nothing itself but must not be disturbed (a game, a close): ends a watch still going on.</summary>
+    public void Supersede() => Interlocked.Increment(ref _command);
+
     /// <summary>
-    /// The window of what was just opened, brought to the front. <paramref name="find"/>: how long to wait for it;
-    /// null when there is nothing to say (locked, or not readable).
+    /// The window of what was just opened, brought to the front. <paramref name="started"/>: when the command began
+    /// (<see cref="TimeProvider.GetTimestamp"/>); <paramref name="find"/>: how long after that a window is waited for.
+    /// Null when there is nothing to say (locked, or not readable).
     /// </summary>
-    public WindowPlace? AfterOpen(Before? before, WindowTarget? target, TimeSpan find)
+    public WindowPlace? AfterOpen(Before? before, WindowTarget? target, long started, TimeSpan find)
     {
         if (before is null || target is null || _isLocked()) return null;
         try
         {
-            var started = _time.GetTimestamp();
-            if (Find(before, target, started, find) is { } window) return Bring(window, target, before);
-            _background(() => WatchLate(before, target, started));
-            return WindowPlace.Unknown;
+            var opened = _time.GetTimestamp();
+            var watch = new Watch(before, target, opened);
+            var place = WindowPlace.Unknown;
+            if (Find(watch, () => _time.GetElapsedTime(started) >= find) is { } window)
+            {
+                place = Bring(window, watch, () => _time.GetElapsedTime(started) >= StepsUntil);
+                // Not decided in time, or gone meanwhile (a splash screen): left to the watch.
+                if (place != WindowPlace.Unknown) watch.Seen(window);
+            }
+            _background(() => WatchLate(watch));
+            return place;
         }
         catch (Exception e)
         {
@@ -255,39 +281,77 @@ public sealed class WindowFront
         }
     }
 
-    /// <summary>The running app's topmost window, brought to the front ("X'i öne getir").</summary>
-    public WindowPlace BringForward(WindowTarget target)
+    /// <summary>
+    /// The running app's topmost window, brought to the front ("X'i öne getir"). <see cref="WindowPlace.Unknown"/>: the
+    /// time was up first.
+    /// </summary>
+    public WindowPlace BringForward(WindowTarget target, long started)
     {
         ArgumentNullException.ThrowIfNull(target);
-        Interlocked.Increment(ref _command);
+        Supersede();
         var best = Best(_windows.List(), target, cloakedToo: true);
-        if (best is not null) return Bring(best.Handle, target, null);
-        return target.Process is { } exe && _windows.IsRunning(exe) ? WindowPlace.Unknown : WindowPlace.NotRunning;
+        if (best is not null) return Bring(best.Handle, null, () => _time.GetElapsedTime(started) >= StepsUntil);
+        return _windows.Processes().Any(p => target.Rank(new DesktopWindow(IntPtr.Zero, p.ExePath, p.AppId)) > 0) ? WindowPlace.NoWindow : WindowPlace.NotRunning;
     }
 
-    private IntPtr? Find(Before before, WindowTarget target, long started, TimeSpan limit, Func<bool>? stop = null)
+    /// <summary>One open: what was there before it, and the windows already dealt with.</summary>
+    private sealed class Watch(Before before, WindowTarget target, long opened)
     {
-        while (stop?.Invoke() != true)
+        private readonly HashSet<IntPtr> _seen = [];
+
+        public Before Before => before;
+        public WindowTarget Target => target;
+        public long Opened => opened;
+
+        /// <summary>The window brought forward last; zero before the first.</summary>
+        public IntPtr Last { get; private set; }
+
+        public void Seen(IntPtr window)
+        {
+            _seen.Add(window);
+            Last = window;
+        }
+
+        public bool IsNew(IntPtr window) => !before.Windows.Contains(window) && !_seen.Contains(window);
+    }
+
+    private IntPtr? Find(Watch watch, Func<bool> stop)
+    {
+        while (true)
         {
             var windows = _windows.List();
-            var fresh = Best(windows.Where(w => !before.Windows.Contains(w.Handle)), target);
-            if (fresh is not null) return fresh.Handle;
-            var elapsed = _time.GetElapsedTime(started);
-            if (elapsed >= NewWindowGrace && Best(windows, target) is { } existing) return existing.Handle;
-            if (elapsed >= limit) return null;
+            if (Best(windows.Where(w => watch.IsNew(w.Handle)), watch.Target) is { } fresh) return fresh.Handle;
+            if (watch.Last == IntPtr.Zero && _time.GetElapsedTime(watch.Opened) >= NewWindowGrace && Best(windows, watch.Target) is { } existing)
+                return existing.Handle;
+            if (stop()) return null;
             _sleep(Poll);
         }
-        return null;
     }
 
-    private void WatchLate(Before before, WindowTarget target, long started)
+    private void WatchLate(Watch watch)
     {
         try
         {
-            bool Stop() => Volatile.Read(ref _command) != before.Command || _isLocked() || _windows.Foreground() != before.Front ||
-                           (_isFullscreen() && !before.Fullscreen);
-            if (Find(before, target, started, LateWatch, Stop) is not { } window || Stop()) return;
-            _log($"late window: {Bring(window, target, before)}");
+            bool Disturbs()
+            {
+                if (Volatile.Read(ref _command) != watch.Before.Command || _isLocked() || (_isFullscreen() && !watch.Before.Fullscreen)) return true;
+                var front = _windows.Foreground();
+                if (front == IntPtr.Zero || front == watch.Last) return false;
+                var windows = _windows.List();
+                // Another window of the app, opened with it.
+                if (windows.FirstOrDefault(w => w.Handle == front) is { } w && !watch.Before.Windows.Contains(front) && watch.Target.Rank(w) > 0) return false;
+                // The window from before: Windows went back to it because the splash screen closed, unless ours is still there (then the user did).
+                return front != watch.Before.Front || (watch.Last != IntPtr.Zero && windows.Any(w => w.Handle == watch.Last));
+            }
+
+            bool Stop() => _time.GetElapsedTime(watch.Opened) >= LateWatch || Disturbs();
+            while (!Stop())
+            {
+                if (Find(watch, Stop) is not { } window || Stop()) return;
+                var place = Bring(window, watch, Disturbs);
+                watch.Seen(window);
+                _log($"late window: {place}");
+            }
         }
         catch (Exception e)
         {
@@ -302,23 +366,29 @@ public sealed class WindowFront
             .OrderBy(x => x.Window.Cloaked).ThenByDescending(x => x.Rank)
             .Select(x => x.Window).FirstOrDefault();
 
-    private WindowPlace Bring(IntPtr window, WindowTarget target, Before? before)
+    /// <summary>
+    /// The steps, each checked. <paramref name="stop"/> is asked before each one: what is not decided by then, or a window
+    /// that is gone, is <see cref="WindowPlace.Unknown"/>.
+    /// </summary>
+    private WindowPlace Bring(IntPtr window, Watch? watch, Func<bool> stop)
     {
-        if (InFront(window, target, before, TimeSpan.Zero)) return WindowPlace.Front;
+        if (InFront(window, watch, TimeSpan.Zero)) return WindowPlace.Front;
         foreach (var step in Enum.GetValues<FrontStep>())
         {
+            if (stop()) return WindowPlace.Unknown;
             _windows.Activate(window, step);
-            if (InFront(window, target, before, StepWait)) return WindowPlace.Front;
+            if (InFront(window, watch, StepWait)) return WindowPlace.Front;
         }
+        if (_windows.List().All(w => w.Handle != window)) return WindowPlace.Unknown;
         _windows.Flash(window);
         return WindowPlace.Behind;
     }
 
     /// <summary>
     /// In front within <paramref name="wait"/> and still after <see cref="Hold"/>. After an open, another new window of
-    /// the app counts too (a splash screen that made way); one that was there <paramref name="before"/> does not.
+    /// the app counts too (the one a splash screen made way for); one that was there before does not.
     /// </summary>
-    private bool InFront(IntPtr window, WindowTarget target, Before? before, TimeSpan wait)
+    private bool InFront(IntPtr window, Watch? watch, TimeSpan wait)
     {
         var started = _time.GetTimestamp();
         while (true)
@@ -336,7 +406,8 @@ public sealed class WindowFront
         {
             if (_windows.IsFront(window)) return true;
             var front = _windows.Foreground();
-            return before is not null && front != IntPtr.Zero && !before.Windows.Contains(front) && _windows.List().FirstOrDefault(w => w.Handle == front) is { } w && target.Rank(w) >= 2;
+            return watch is not null && front != IntPtr.Zero && watch.IsNew(front) &&
+                   _windows.List().FirstOrDefault(w => w.Handle == front) is { } w && watch.Target.Rank(w) > 0;
         }
     }
 }
@@ -346,6 +417,9 @@ public sealed class Win32DesktopWindows : IDesktopWindows
 {
     /// <summary>One call at a time, off the pipe's threads, and given up after a second: a hung window must not hang the tray.</summary>
     private readonly StaQueue _sta = new(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), "window");
+
+    /// <summary>The AppsFolder id of the file explorer, which has no exe there; a folder window does not carry it.</summary>
+    private const string ExplorerId = "Microsoft.Windows.Explorer";
 
     public IReadOnlyList<DesktopWindow> List()
     {
@@ -361,9 +435,10 @@ public sealed class Win32DesktopWindows : IDesktopWindows
             if (pid == 0 || pid == (uint)Environment.ProcessId) return true;
             if (!exes.TryGetValue(pid, out var p)) exes[pid] = p = ProcessInfo(pid);
             // The desktop, the taskbar and the shell's own surfaces are explorer windows too; a folder window is this class.
-            if (string.Equals(Path.GetFileName(p.Path), "explorer.exe", StringComparison.OrdinalIgnoreCase) && ClassOf(h) != "CabinetWClass") return true;
+            var explorer = string.Equals(Path.GetFileName(p.Path), "explorer.exe", StringComparison.OrdinalIgnoreCase);
+            if (explorer && ClassOf(h) != "CabinetWClass") return true;
             var cloaked = DwmGetWindowAttribute(h, DWMWA_CLOAKED, out var c, sizeof(int)) == 0 && c != 0;
-            list.Add(new DesktopWindow(h, p.Path, WindowAppId(h) ?? p.AppId, cloaked));
+            list.Add(new DesktopWindow(h, p.Path, explorer ? ExplorerId : WindowAppId(h) ?? p.AppId, cloaked));
             return true;
         }, IntPtr.Zero);
         return list;
@@ -415,11 +490,13 @@ public sealed class Win32DesktopWindows : IDesktopWindows
         PeekMessage(out _, IntPtr.Zero, 0, 0, 0);
         var me = GetCurrentThreadId();
         var frontThread = GetWindowThreadProcessId(front, out _);
+        var started = Environment.TickCount64;
         var attached = frontThread != me && AttachThreadInput(me, frontThread, true);
         try
         {
             BringWindowToTop(window);
-            SetForegroundWindow(window);
+            // It waits for the window's thread: a call given up on meanwhile (StaQueue) must not take the front later.
+            if (Environment.TickCount64 - started < 900) SetForegroundWindow(window);
         }
         finally
         {
@@ -433,20 +510,18 @@ public sealed class Win32DesktopWindows : IDesktopWindows
         FlashWindowEx(ref f);
     }
 
-    public bool IsRunning(string exe)
+    public IReadOnlyList<(string? ExePath, string? AppId)> Processes()
     {
-        var path = Path.IsPathFullyQualified(exe) ? exe : null;
         using var me = Process.GetCurrentProcess();
-        var found = false;
-        foreach (var p in Process.GetProcessesByName(path is null ? exe : Path.GetFileNameWithoutExtension(path)))
+        var list = new List<(string?, string?)>();
+        foreach (var p in Process.GetProcesses())
         {
             using (p)
             {
-                if (found || p.SessionId != me.SessionId) continue;
-                found = path is null || string.Equals(ProcessInfo((uint)p.Id).Path, path, StringComparison.OrdinalIgnoreCase);
+                if (p.SessionId == me.SessionId && p.Id != me.Id) list.Add(ProcessInfo((uint)p.Id));
             }
         }
-        return found;
+        return list;
     }
 
     /// <summary>The exe Windows opens <c>https</c> links with; null when it is not a plain exe.</summary>

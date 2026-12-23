@@ -305,7 +305,7 @@ public static partial class PcRequestRules
 /// Windows to the front (T92, <see cref="WindowFront"/>): the <c>done</c> of an app, site or search carries
 /// <c>{window: "front"|"behind"|"unknown"}</c>, as checked; no data while locked or when it could not be checked (an
 /// older Core ignores it). <c>pc_focus_app</c> is <c>done</c> only with the window in front; else <c>not_found</c> (not
-/// running), <c>failed</c> with <c>{window: "behind"}</c>, <c>failed</c> alone (runs without a window) or <c>locked</c>.
+/// running), <c>failed</c> with <c>{window: "behind"|"none"}</c> (none: runs without a window), <c>failed</c> alone or <c>locked</c>.
 /// </para>
 /// <para>
 /// <c>pc_lock</c> when the session is already locked: <c>ok:true</c>, <c>already_locked</c>,
@@ -336,8 +336,8 @@ public sealed class PcRequestExecutor
     public static readonly TimeSpan AppRunBudget = TimeSpan.FromSeconds(7);
 
     /// <summary>
-    /// How long after the start of a run the opened window is still looked for (T92); the steps that bring it forward take
-    /// at most about 2 s more, which stays under the service's 9 s. Later windows: <see cref="WindowFront.LateWatch"/>.
+    /// How long after the start of a run the opened window is waited for (T92); the steps that bring it forward end by
+    /// <see cref="WindowFront.StepsUntil"/>. Later windows: <see cref="WindowFront.LateWatch"/>.
     /// </summary>
     public static readonly TimeSpan WindowBudget = TimeSpan.FromSeconds(5.5);
 
@@ -479,6 +479,8 @@ public sealed class PcRequestExecutor
             _log($"warning: pc_request {r.RequestId} rejected: {why}");
             return Answer(r.RequestId, false, PcResponseCodes.Rejected);
         }
+        // Bringing a slow app's window forward must not get in the way of these (T92).
+        if (kind is PcRequestKind.PlayGame or PcRequestKind.CloseApp or PcRequestKind.ForceCloseApp or PcRequestKind.Lock) _front?.Supersede();
         switch (kind)
         {
             case PcRequestKind.Lock:
@@ -651,7 +653,7 @@ public sealed class PcRequestExecutor
         }
         // Last check right before anything happens on the PC.
         if (OutOfTime(r, what, started)) return Answer(r.RequestId, false, PcResponseCodes.Failed);
-        if (kind == PcRequestKind.FocusApp) return Focus(r, WindowTarget.ForApp(app, Inventory(force: false)));
+        if (kind == PcRequestKind.FocusApp) return Focus(r, WindowTarget.ForApp(app, Inventory(force: false)), started);
         if (kind == PcRequestKind.OpenApp)
         {
             var before = _front?.Look();
@@ -683,21 +685,20 @@ public sealed class PcRequestExecutor
     /// <summary>The <c>done</c> of an open, with where its window is (T92).</summary>
     private PipePcResponse Opened(PipePcRequest r, WindowFront.Before? before, WindowTarget? target, long started)
     {
-        var left = WindowBudget - _time.GetElapsedTime(started);
-        var place = _front?.AfterOpen(before, target, left > TimeSpan.Zero ? left : TimeSpan.Zero);
+        var place = _front?.AfterOpen(before, target, started, WindowBudget);
         _log($"pc_request {r.RequestId} {r.Action}: done{(place is null ? "" : $" (window: {place})")}");
         return place is null ? Answer(r.RequestId, true, PcResponseCodes.Done) : new PipePcResponse(r.RequestId, true, PcResponseCodes.Done, WindowData(place.Value));
     }
 
     /// <summary><c>pc_focus_app</c> (T92): <c>done</c> only when the window is in front.</summary>
-    private PipePcResponse Focus(PipePcRequest r, WindowTarget target)
+    private PipePcResponse Focus(PipePcRequest r, WindowTarget target, long started)
     {
-        var place = _front!.BringForward(target);
+        var place = _front!.BringForward(target, started);
         _log($"pc_request {r.RequestId} {r.Action}: {place}");
         return place switch
         {
             WindowPlace.Front => new PipePcResponse(r.RequestId, true, PcResponseCodes.Done, WindowData(place)),
-            WindowPlace.Behind => new PipePcResponse(r.RequestId, false, PcResponseCodes.Failed, WindowData(place)),
+            WindowPlace.Behind or WindowPlace.NoWindow => new PipePcResponse(r.RequestId, false, PcResponseCodes.Failed, WindowData(place)),
             WindowPlace.NotRunning => Answer(r.RequestId, false, PcResponseCodes.NotFound),
             _ => Answer(r.RequestId, false, PcResponseCodes.Failed),
         };
@@ -705,7 +706,7 @@ public sealed class PcRequestExecutor
 
     private static JsonElement WindowData(WindowPlace place) => JsonSerializer.SerializeToElement(new Dictionary<string, string>
     {
-        ["window"] = place switch { WindowPlace.Front => "front", WindowPlace.Behind => "behind", _ => "unknown" },
+        ["window"] = place switch { WindowPlace.Front => "front", WindowPlace.Behind => "behind", WindowPlace.NoWindow => "none", _ => "unknown" },
     });
 
     /// <summary><c>op:"games"</c> (T33): a fresh list of the installed games.</summary>

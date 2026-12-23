@@ -445,7 +445,7 @@ const NOT_HA_SITES = "Bilgisayarda açmak için yalnız bu aracı kullan; Home A
 const pageDone = (what: string) => (data: unknown): string => {
   const place = windowPlace(data);
   if (place === "behind") return `${what} bilgisayarda açtım ama tarayıcı arkada kaldı; görev çubuğundaki düğmesi yanıp sönüyor.`;
-  if (place === "unknown") return `${what} açma komutunu gönderdim; tarayıcı penceresi henüz görünmedi.`;
+  if (place === "unknown") return `${what} açma komutunu gönderdim; tarayıcıyı henüz önde görmedim.`;
   return `${what} bilgisayarda açtım.`;
 };
 

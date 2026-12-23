@@ -1431,23 +1431,28 @@ user's window. No Windows setting is changed.
   within 1 s, the app was already running and its topmost window is taken (a
   browser opens the page there). "In front" is read back from Windows, and again
   150 ms later. If no step helps, the taskbar button flashes.
-- **Which window:** the app's id on the window, then the app's exe, then a helper
-  exe in a subfolder of the app (Steam's `steamwebhelper.exe`; not
-  `steamapps`), or for a launcher stub (Discord) an exe with the app's name.
+- **Which window:** the app's id on the window, then the app's exe, then a
+  helper: an exe with the app's name in its folder or below (`Battle.net.exe`
+  beside the launcher), or any exe in a subfolder of a folder named after the app
+  (Steam's `steamwebhelper.exe`; not `steamapps`); for a launcher stub (Discord)
+  an exe with the app's name.
   Never a window of another app in the list. Sites and searches: the default
   browser, without installed web apps.
-- **Slow apps:** the answer waits at most until about 5.5 s after the start of the
-  command (the service waits 9 s). The tray then watches up to 20 s after the
-  open and still brings the window forward, unless the user went to another window, the PC was locked, a
-  full-screen app started or a newer command came.
+- **Slow apps and splash screens:** the answer waits for a window at most until
+  5.5 s after the start of the command, and no step starts after 7 s (the service
+  waits 9 s). The tray watches up to 20 s after the open and still brings a new
+  window of the app forward (a slow start, the main window after a splash),
+  unless the user went to another window, the PC was locked, a full-screen app
+  started or a newer command came. So "açıldı" can be about the splash.
 - **Wire** (additive): `data.window` `front` | `behind` | `unknown` on the `done`
   of `pc_open_app`, `pc_open_site` and the searches; absent while locked. New
   action `pc_focus_app` (target = app id): `done` only with the window in front;
-  `failed` with `window: "behind"`; `failed` alone (runs, no window); `not_found`
+  `failed` with `window: "behind"` or `"none"` (runs, no window); `failed` alone
+  (not decided in time); `not_found`
   (not running); `locked`.
 - **Texts:** "Steam bilgisayarda açıldı." (in front), "… açıldı ama penceresi
   arkada kaldı; görev çubuğundaki düğmesi yanıp sönüyor.", "Steam için aç komutu
-  gönderildi; penceresi henüz görünmedi."; "Steam öne getirildi."
+  gönderildi; penceresini henüz önde görmedim."; "Steam öne getirildi."
 - **Versions:** an older tray sends no `data.window`: the texts are the old ones.
   An older service or tray answers `pc_focus_app` with `rejected`: "Bilgisayardaki
   Shadow uygulaması güncellenmeli…". An older Core ignores `data.window` and

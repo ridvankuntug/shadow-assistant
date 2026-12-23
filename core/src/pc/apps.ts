@@ -500,7 +500,7 @@ export const FOCUS_UPDATE_TEXT = "Bilgisayardaki Shadow uygulaması güncellenme
 /** The `done` of `pc_open_app` by where the window is (T92); an older tray does not say. */
 function openedText(app: string, place: PcWindowPlace | undefined): string {
   if (place === "behind") return `${app} bilgisayarda açıldı ama penceresi arkada kaldı; görev çubuğundaki düğmesi yanıp sönüyor.`;
-  if (place === "unknown") return `${app} için aç komutu gönderildi; penceresi henüz görünmedi.`;
+  if (place === "unknown") return `${app} için aç komutu gönderildi; penceresini henüz önde görmedim.`;
   return `${app} bilgisayarda açıldı.`;
 }
 
@@ -539,7 +539,9 @@ export function appToolSpecs(source: AppInventorySource, isGame?: GameNameCheck)
           failed:
             windowPlace(data) === "behind"
               ? `${app} açık ama öne getirilemedi; pencere arkada, görev çubuğundaki düğmesi yanıp sönüyor.`
-              : `${app} öne getirilemedi; açık bir penceresi görünmüyor.`,
+              : windowPlace(data) === "none"
+                ? `${app} çalışıyor ama açık bir penceresi yok.`
+                : `${app} öne getirilemedi.`,
           // An older service or tray does not know the command.
           rejected: FOCUS_UPDATE_TEXT,
           unsupported: FOCUS_UPDATE_TEXT,

@@ -283,7 +283,8 @@ interface PcDefaultsFile extends PcPermissionFile {
   removed: string[];
 }
 
-export type PcLookup = { state: "unavailable" } | { state: "invalid" } | { state: "missing"; rowId: string } | { state: "on" | "off"; rowId: string };
+/** `unavailable` with `only`: just this action's rows could not be read (T92), the other commands work. */
+export type PcLookup = { state: "unavailable"; only?: true } | { state: "invalid" } | { state: "missing"; rowId: string } | { state: "on" | "off"; rowId: string };
 
 export type PcRefusalResult =
   | { ok: true; rowId: string; created: boolean }
@@ -587,7 +588,8 @@ export class PcPermissionStore {
    * `unavailable` (the store failed to load: treat as not allowed).
    */
   lookup(ref: Omit<PcTargetRef, "label" | "alias">): PcLookup {
-    if (!this.rows || (MORE_ACTIONS.has(ref.action) && !this.moreAvailable)) return { state: "unavailable" };
+    if (!this.rows) return { state: "unavailable" };
+    if (MORE_ACTIONS.has(ref.action) && !this.moreAvailable) return { state: "unavailable", only: true };
     const key = rowKey(ref);
     if (!key) return { state: "invalid" };
     const row = this.rows.find((r) => r.id === key.rowId);

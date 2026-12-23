@@ -4,7 +4,7 @@
  * The gate and the agent channel are fakes; nothing here touches a real PC.
  */
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -27,7 +27,7 @@ import {
   spokenAppForms,
   type PcApp,
 } from "../src/pc/apps.js";
-import { PcPermissionStore, pcPermissionView } from "../src/pc/permissions.js";
+import { PC_PERMISSION_MORE_FILE, PcPermissionStore, pcPermissionView } from "../src/pc/permissions.js";
 import { externalText } from "../src/external-text.js";
 import { PC_SERVICE, pcToolAvailability } from "../src/pc/tool-availability.js";
 import { NOT_IN_FRONT_NOTE } from "../src/pc/window-place.js";
@@ -256,9 +256,10 @@ class MemorySink {
   }
 }
 
-async function setup(o: { state?: AgentStateReport; openWhileLocked?: boolean } = {}) {
+async function setup(o: { state?: AgentStateReport; openWhileLocked?: boolean; focusFile?: string } = {}) {
   const dir = join(base, `d${++dirs}`);
   mkdirSync(dir, { recursive: true });
+  if (o.focusFile !== undefined) writeFileSync(join(dir, PC_PERMISSION_MORE_FILE), o.focusFile);
   const store = new PcPermissionStore({ dir, managers: [MANAGER] });
   await store.load();
   const tracker = new PcStateTracker();
@@ -504,7 +505,7 @@ test("T92: opening says where the window is; an older tray (no data) and a stran
   assert.equal(behind.user, "Steam bilgisayarda açıldı ama penceresi arkada kaldı; görev çubuğundaki düğmesi yanıp sönüyor.");
   assert.ok(behind.model.endsWith(NOT_IN_FRONT_NOTE));
   const unknown = await said({ window: "unknown" });
-  assert.equal(unknown.user, "Steam için aç komutu gönderildi; penceresi henüz görünmedi.");
+  assert.equal(unknown.user, "Steam için aç komutu gönderildi; penceresini henüz önde görmedim.");
   assert.ok(unknown.model.endsWith(NOT_IN_FRONT_NOTE));
 });
 
@@ -533,13 +534,14 @@ test("T92 pc_focus_app: its own row, off first (an open_app grant does not carry
   assert.equal(await say({ ok: true, code: "done", data: { window: "front" } }), "Steam öne getirildi.");
   assert.deepEqual(s.runs(), [{ op: "run", action: "pc_focus_app", target: STEAM.id }]);
   assert.equal(await say({ ok: false, code: "failed", data: { window: "behind" } }), "Steam açık ama öne getirilemedi; pencere arkada, görev çubuğundaki düğmesi yanıp sönüyor.");
-  assert.equal(await say({ ok: false, code: "failed" }), "Steam öne getirilemedi; açık bir penceresi görünmüyor.");
+  assert.equal(await say({ ok: false, code: "failed", data: { window: "none" } }), "Steam çalışıyor ama açık bir penceresi yok.");
+  assert.equal(await say({ ok: false, code: "failed" }), "Steam öne getirilemedi.");
   assert.equal(await say({ ok: false, code: "not_found" }), "Steam şu an açık değil; bir şey yapılmadı.");
   assert.equal(await say({ ok: false, code: "locked" }), PC_USER_TEXT.codes.locked);
   // An older service refuses the unknown action, an older tray behind a new service too.
   assert.equal(await say({ ok: false, code: "rejected" }), FOCUS_UPDATE_TEXT);
   assert.equal(await say({ ok: false, code: "unsupported" }), FOCUS_UPDATE_TEXT);
-  assert.deepEqual(s.sink.records.map((r) => r.decision), ["done", "failed", "failed", "not_found", "locked", "failed", "failed"]);
+  assert.deepEqual(s.sink.records.map((r) => r.decision), ["done", "failed", "failed", "failed", "not_found", "locked", "failed", "failed"]);
 });
 
 test("T92 pc_focus_app: D8 asks before it covers a fullscreen game, with its own words; a Store app and the explorer are fine", async () => {
@@ -552,4 +554,11 @@ test("T92 pc_focus_app: D8 asks before it covers a fullscreen game, with its own
   const plain = await setup();
   for (const app of ["hesap makinesi", "dosya gezgini"]) await plain.allow("pc_focus_app", { app });
   assert.equal(textOf(await plain.call("pc_focus_app", { app: "komut istemi" })), APPS_TEXT.denied);
+});
+
+test("T92: with only the focus rows unreadable, 'öne getir' says so and the other commands work", async () => {
+  const s = await setup({ focusFile: "{" });
+  assert.equal(userTextOf(await s.call("pc_focus_app", { app: "steam" }))?.text, PC_USER_TEXT.rowsUnavailable);
+  await s.allow("pc_open_app", { app: "steam" });
+  assert.notEqual((await s.call("pc_open_app", { app: "steam" })).isError, true);
 });
