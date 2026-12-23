@@ -583,6 +583,8 @@ const PC_ACTION_VERB: Record<string, string> = {
   shutdown: "kapat",
   restart: "yeniden başlat",
   play_game: "başlat",
+  game_mode_on: "aç",
+  game_mode_off: "kapat",
 };
 
 /** Row label: "‹target› · ‹verb›"; an unknown action shows the target with the action as-is. */
@@ -590,8 +592,9 @@ export function pcPermissionLabel(label: string, action: string): string {
   return `${label} · ${PC_ACTION_VERB[action] ?? action}`;
 }
 
-/** "3 kez istendi" */
+/** "3 kez istendi"; a row that is on from the start (T91, game mode) may never have been asked for. */
 export function pcPermissionRequestsText(requests: number): string {
+  if (requests === 0) return "henüz istenmedi";
   return `${requests} kez istendi`;
 }
 
@@ -826,6 +829,28 @@ export const PC_BAND_TEXT: Record<"off" | "no_session" | "dev", string> = {
 
 /** "Bilgisayarı uyandır" (T65.2, the Core wakes the PC): the PC band (`off`) and the "⋮" menu; also the message's title. */
 export const WAKE_PC_LABEL = "Bilgisayarı uyandır";
+
+/** The game mode band and its button (T91); the label is also the message's title. */
+export const GAME_MODE_BAND = "Oyun modu açık: sesli komut çalışmıyor";
+export const GAME_MODE_OFF_LABEL = "Oyun modunu kapat";
+export const GAME_MODE_OFF_PENDING = "Kapatılıyor…";
+
+/** The message after the button: the Core's own text; without one, the app's text for the outcome. */
+export function gameModeOffText(shown: { kind: string; message: string }): string {
+  if (shown.message) return shown.message;
+  switch (shown.kind) {
+    case "done":
+      return "Oyun modu kapatıldı.";
+    case "offline":
+      return "Çekirdeğe bağlı değil; istek gönderilmedi. Bağlantı gelince tekrar dene.";
+    case "no_answer":
+      return "Çekirdek zamanında yanıt vermedi; oyun modunun kapanıp kapanmadığı bilinmiyor.";
+    case "connection_lost":
+      return "Çekirdekle bağlantı kesildi; oyun modunun kapanıp kapanmadığı bilinmiyor.";
+    default:
+      return "Oyun modu kapatılamadı.";
+  }
+}
 
 /** "45 saniye" / "3 dakika" (whole minutes, rounded up, from 60 s on), as the Core writes it. */
 export function waitText(seconds: number): string {

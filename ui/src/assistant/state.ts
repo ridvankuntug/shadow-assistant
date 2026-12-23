@@ -253,6 +253,14 @@ export type PcWakeView = {
   shown: PcWakeShown | null;
 };
 
+/**
+ * "Oyun modunu kapat" (T91): `pc_game_mode_off` -> `pc_game_mode_result`. One request at a time (`pending`: the
+ * button shows it); [shown] is the message on screen until the user closes it: the Core's answer (`done` / `failed`,
+ * its own text) or what the app knows instead (as `PcWakeShown`).
+ */
+export type GameModeShown = { kind: "done" | "failed" | "offline" | "no_answer" | "connection_lost"; message: string };
+export type GameModeView = { pending: boolean; requestId: string | null; shown: GameModeShown | null };
+
 /** A "Dene" voice sample: a `speak` that belongs to no turn. */
 export type VoicePreview = { id: string; failed: boolean };
 
@@ -273,6 +281,8 @@ export type AssistantState = {
   warnings: string[];
   /** The PC state from the last `pc` frame of this connection (T13.4); null before one (or from a Core without it). */
   pcState: PcState | null;
+  /** Game mode on the PC is on, whoever turned it on (`pc.gameMode`, T91). */
+  pcGameMode: boolean;
   /** The development Core's link to the Pi from the last `dev_link` frame (T21.4); null before one (or from a Core without it). */
   devLinkConnected: boolean | null;
   serverState: ServerState;
@@ -318,6 +328,7 @@ export type AssistantState = {
   jobs: JobsView;
   names: NamesView;
   pcWake: PcWakeView;
+  gameModeOff: GameModeView;
 };
 
 export type Action =
@@ -358,7 +369,11 @@ export type Action =
   | { type: "pc_wake_requested"; id: string }
   | { type: "pc_wake_offline" }
   | { type: "pc_wake_timeout"; id: string }
-  | { type: "pc_wake_dismissed" };
+  | { type: "pc_wake_dismissed" }
+  | { type: "game_mode_off_requested"; id: string }
+  | { type: "game_mode_off_offline" }
+  | { type: "game_mode_off_timeout"; id: string }
+  | { type: "game_mode_off_dismissed" };
 
 export const MAX_MESSAGES = 100;
 const MAX_CANCELLED = 20;
@@ -377,6 +392,7 @@ export const initialState: AssistantState = {
   coreVersion: null,
   warnings: [],
   pcState: null,
+  pcGameMode: false,
   devLinkConnected: null,
   serverState: "idle",
   capture: "off",
@@ -433,6 +449,7 @@ export const initialState: AssistantState = {
   jobs: { status: "idle", requestId: null, acting: null, items: null, canManage: false, errorCode: null, errorMessage: null, staleIds: [] },
   names: { status: "idle", requestId: null, deleting: null, items: null, errorCode: null, errorMessage: null, staleIds: [] },
   pcWake: { pending: false, requestId: null, shown: null },
+  gameModeOff: { pending: false, requestId: null, shown: null },
 };
 
 // ---------------------------------------------------------------------------
@@ -659,6 +676,14 @@ export function pcBand(s: AssistantState): Exclude<PcState, "full"> | null {
  */
 export function pcWakeOffered(s: AssistantState): boolean {
   return hasFeature(s, "pc_wake");
+}
+
+/**
+ * The game mode band with "Oyun modunu kapat" (T91): connected to a Core with `pc_game_mode` that reports
+ * game mode on. Voice does not work then, so this button (or typing) is the way back.
+ */
+export function gameModeBand(s: AssistantState): boolean {
+  return s.connection.status === "connected" && hasFeature(s, "pc_game_mode") && s.pcGameMode;
 }
 
 /** The PC band offers "Bilgisayarı uyandır" only for `off` (docs/13 §2.2; never in `dev`, P2). */
@@ -902,6 +927,9 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
         pcWake: s.pcWake.pending
           ? { pending: false, requestId: null, shown: { kind: "connection_lost", message: "" } }
           : { ...s.pcWake, requestId: null },
+        gameModeOff: s.gameModeOff.pending
+          ? { pending: false, requestId: null, shown: { kind: "connection_lost", message: "" } }
+          : { ...s.gameModeOff, requestId: null },
         serverState: "idle",
         activeTurn: null,
         queuedTurn: null,
@@ -1122,6 +1150,21 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
     case "pc_wake_dismissed":
       return s.pcWake.shown === null ? s : { ...s, pcWake: { ...s.pcWake, shown: null } };
 
+    case "game_mode_off_requested":
+      return { ...s, gameModeOff: { pending: true, requestId: a.id, shown: null } };
+
+    case "game_mode_off_offline":
+      return { ...s, gameModeOff: { ...s.gameModeOff, shown: { kind: "offline", message: "" } } };
+
+    case "game_mode_off_timeout":
+      // The id stays: a late answer still replaces this text.
+      return s.gameModeOff.pending && s.gameModeOff.requestId === a.id
+        ? { ...s, gameModeOff: { ...s.gameModeOff, pending: false, shown: { kind: "no_answer", message: "" } } }
+        : s;
+
+    case "game_mode_off_dismissed":
+      return s.gameModeOff.shown === null ? s : { ...s, gameModeOff: { ...s.gameModeOff, shown: null } };
+
     case "names_timeout":
       return s.names.status === "loading" && s.names.requestId === a.id ? { ...s, names: namesFailed(s.names, "timeout") } : s;
 
@@ -1160,6 +1203,7 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
         warnings: msg.warnings ?? [],
         // A (possibly different) Core sends its own `pc` right after welcome, if it has the feature.
         pcState: null,
+        pcGameMode: false,
         // Same for `dev_link` (role dev only).
         devLinkConnected: null,
         serverState: "idle",
@@ -1383,7 +1427,9 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
       return { ...s, services: msg.items };
 
     case "pc":
-      return msg.state === s.pcState ? s : { ...s, pcState: msg.state };
+      return msg.state === s.pcState && (msg.gameMode === true) === s.pcGameMode
+        ? s
+        : { ...s, pcState: msg.state, pcGameMode: msg.gameMode === true };
 
     case "dev_link":
       return msg.connected === s.devLinkConnected ? s : { ...s, devLinkConnected: msg.connected };
@@ -1508,6 +1554,10 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
       };
       return { ...s, pcWake: { pending: false, requestId: null, shown } };
     }
+
+    case "pc_game_mode_result":
+      if (s.gameModeOff.requestId === null || msg.id !== s.gameModeOff.requestId) return s;
+      return { ...s, gameModeOff: { pending: false, requestId: null, shown: { kind: msg.ok ? "done" : "failed", message: msg.message.trim() } } };
 
     case "pc_permissions_count":
       // Count only; the rows are refreshed when the page opens (or "Yenile").

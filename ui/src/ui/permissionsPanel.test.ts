@@ -226,6 +226,9 @@ describe("İzinler texts and the ⋮ count", () => {
     expect(pcPermissionLabel("YouTube Music", "media_search")).toBe("YouTube Music · ara");
     expect(pcPermissionLabel("X", "new_action")).toBe("X · new_action");
     expect(pcPermissionRequestsText(3)).toBe("3 kez istendi");
+    expect(pcPermissionLabel("Oyun modu", "game_mode_on")).toBe("Oyun modu · aç");
+    expect(pcPermissionLabel("Oyun modu", "game_mode_off")).toBe("Oyun modu · kapat");
+    expect(pcPermissionRequestsText(0)).toBe("henüz istenmedi");
     expect(pcPermissionsErrorText("not_allowed")).toBe("Bu cihaz izinleri değiştiremez.");
     expect(pcPermissionsErrorText("pc_permissions_unavailable")).toBe(PC_PERMISSIONS_UNAVAILABLE);
   });

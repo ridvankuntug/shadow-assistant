@@ -19,7 +19,8 @@
 //               MOCK_NAMES=0 (no `names` feature; names_list/names_delete get bad_request),
 //               MOCK_JOBS=0 (no `jobs` feature; jobs_list/job_set get bad_request),
 //               MOCK_JOBS_MANAGE=0 (canManage false: switches disabled, job_set gets not_allowed),
-//               MOCK_PC=off|no_session|full|dev (feature `pc_status` and that `pc` frame after welcome; T22.2).
+//               MOCK_PC=off|no_session|full|dev (feature `pc_status` and that `pc` frame after welcome; T22.2),
+//               MOCK_GAME_MODE=1|fail (with MOCK_PC=full: game mode on; "Oyun modunu kapat" works or fails; T91).
 // Confirm cards: a message with "kilit"/"kilid" asks for the lock (Evet / Hayır only); one with
 // "pompa" asks with a "Evet, hep bu" offer (`confirm_request.remember`). Answering that card with
 // `confirm_response {approved: true, remember: true}` stores the name (shown by names_list).
@@ -46,6 +47,8 @@ const NOTIFICATIONS = process.env.MOCK_NOTIFICATIONS !== "0";
 const NAMES = process.env.MOCK_NAMES !== "0";
 const JOBS = process.env.MOCK_JOBS !== "0";
 const JOBS_MANAGE = process.env.MOCK_JOBS_MANAGE !== "0";
+// Game mode on the PC (T91): "1" = on, the button turns it off after 1.5 s; "fail" = the button fails.
+let gameMode = ["1", "fail"].includes(process.env.MOCK_GAME_MODE ?? "");
 const PC = ["off", "no_session", "full", "dev"].includes(process.env.MOCK_PC ?? "") ? process.env.MOCK_PC : null;
 // Like the real Core: service tool names without the Agent SDK's mcp__<service>__ prefix.
 const LOCK_TOOL = "intent__HassTurnOff";
@@ -722,6 +725,17 @@ function handleFrame(ctx, msg) {
     case "jobs_list":
     case "job_set":
       return handleJobs(ctx, msg);
+    case "pc_game_mode_off":
+      setTimeout(() => {
+        const ok = process.env.MOCK_GAME_MODE !== "fail";
+        if (ok) gameMode = false;
+        const message = ok
+          ? "Oyun modunu kapattım. Konuşma servisleri başlatıldı; sesli komut birazdan hazır olur."
+          : "Oyun modu kapatılamadı: konuşma servisleri başlatılamadı (Docker hata kodu 1). Biri başlamış olabilir; oyun modu hâlâ açık.";
+        for (const s of authedSockets) send(s, pcFrame());
+        send(ws, { type: "pc_game_mode_result", id: msg.id, ok, message });
+      }, 1500);
+      return;
     case "names_list":
     case "names_delete":
       return handleNames(ctx, msg);
@@ -770,17 +784,21 @@ function onMessage(ctx, raw) {
     ctx.authed = true;
     clearTimeout(ctx.authTimer);
     const welcome = { type: "welcome", protocol: 1, sessionId: randomUUID(), device: "browser" };
-    const features = [...(SPEECH_STREAM ? ["speech_stream", "speech_tuning", "usage_limit"] : []), ...(MEMORY ? ["memory"] : []), ...(DEV ? ["dev"] : []), ...(NOTIFICATIONS ? ["notifications"] : []), ...(NAMES ? ["names"] : []), ...(JOBS ? ["jobs"] : []), ...(PC ? ["pc_status"] : [])];
+    const features = [...(SPEECH_STREAM ? ["speech_stream", "speech_tuning", "usage_limit"] : []), ...(MEMORY ? ["memory"] : []), ...(DEV ? ["dev"] : []), ...(NOTIFICATIONS ? ["notifications"] : []), ...(NAMES ? ["names"] : []), ...(JOBS ? ["jobs"] : []), ...(PC ? ["pc_status", "pc_game_mode"] : [])];
     if (features.length > 0) welcome.features = features;
     send(ctx.ws, welcome);
     send(ctx.ws, { type: "state", state: "idle" });
     send(ctx.ws, { type: "services", items: serviceItems() });
-    if (PC) send(ctx.ws, { type: "pc", state: PC, since: Date.now() });
+    if (PC) send(ctx.ws, pcFrame());
     authedSockets.add(ctx.ws);
     return;
   }
   if (!msg || typeof msg !== "object") return sendError(ctx.ws, "bad_request", "Geçersiz çerçeve");
   handleFrame(ctx, msg);
+}
+
+function pcFrame() {
+  return { type: "pc", state: PC, since: Date.now(), ...(PC === "full" && gameMode ? { gameMode: true } : {}) };
 }
 
 const wss = new WebSocketServer({ port: PORT, host: HOST, path: "/ws" });

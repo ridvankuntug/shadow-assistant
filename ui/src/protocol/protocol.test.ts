@@ -869,6 +869,27 @@ describe("CoreClient", () => {
   });
 });
 
+describe("game mode (T91, feature pc_game_mode)", () => {
+  const parse = (o: unknown) => parseServerMessage(JSON.stringify(o));
+  it("pc.gameMode counts only when true; an older Core sends none", () => {
+    expect(parse({ type: "pc", state: "full", since: 1, gameMode: true })).toEqual({ type: "pc", state: "full", since: 1, gameMode: true });
+    for (const gameMode of [false, "true", 1, undefined]) {
+      expect(parse({ type: "pc", state: "full", since: 1, gameMode })).toEqual({ type: "pc", state: "full", since: 1 });
+    }
+  });
+  it("pc_game_mode_result needs id and ok; a malformed message is empty", () => {
+    expect(parse({ type: "pc_game_mode_result", id: "g1", ok: true, message: "Tamam.", extra: 1 })).toEqual({
+      type: "pc_game_mode_result",
+      id: "g1",
+      ok: true,
+      message: "Tamam.",
+    });
+    expect(parse({ type: "pc_game_mode_result", id: "g1", ok: false })).toEqual({ type: "pc_game_mode_result", id: "g1", ok: false, message: "" });
+    expect(parse({ type: "pc_game_mode_result", ok: true, message: "x" })).toBeNull();
+    expect(parse({ type: "pc_game_mode_result", id: "g1", message: "x" })).toBeNull();
+  });
+});
+
 describe("parseServerMessage: pc_wake_result (T65.1/T65.2, feature pc_wake)", () => {
   const parse = (o: object) => parseServerMessage(JSON.stringify(o));
 

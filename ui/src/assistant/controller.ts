@@ -90,6 +90,8 @@ export const JOBS_TIMEOUT_MS = 8_000;
  * still replaces the text.
  */
 export const PC_WAKE_TIMEOUT_MS = 15_000;
+/** Same for `pc_game_mode_off` (T91): the Core waits up to 120 s for the PC (docker) before it answers. */
+export const GAME_MODE_OFF_TIMEOUT_MS = 130_000;
 /**
  * While the Core cannot read its notifications file ("!" badge), the inbox is
  * asked for again this often, so the badge recovers without a reconnect once
@@ -237,6 +239,7 @@ export class AssistantController {
   private namesTimer: ReturnType<typeof setTimeout> | null = null;
   private jobsTimer: ReturnType<typeof setTimeout> | null = null;
   private pcWakeTimer: ReturnType<typeof setTimeout> | null = null;
+  private gameModeTimer: ReturnType<typeof setTimeout> | null = null;
   /** The İzinler page is open: a list that arrives with new rows is answered with `pc_permissions_seen`. */
   private pcPermissionsOpen = false;
   private notificationsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -381,6 +384,7 @@ export class AssistantController {
     this.clearPcPermissionsTimer();
     this.clearNamesTimer();
     this.clearPcWakeTimer();
+    this.clearGameModeTimer();
     this.clearNotificationsTimer();
     // The Core picked this socket to speak them; a new connection never speaks them again.
     this.clearAnnouncements();
@@ -407,6 +411,7 @@ export class AssistantController {
     this.clearPcPermissionsTimer();
     this.clearNamesTimer();
     this.clearPcWakeTimer();
+    this.clearGameModeTimer();
     this.clearNotificationsTimer();
     this.clearNotificationsRetryTimer();
     this.stopLocalAudio();
@@ -875,6 +880,31 @@ export class AssistantController {
     return true;
   }
 
+  /**
+   * "Oyun modunu kapat" (T91, the game mode band): asks the Core to turn it off (`pc_game_mode_off`); the button
+   * waits (`gameModeOff.pending`) and the answer is shown as a message. One request at a time. True if it went out.
+   */
+  gameModeOff(): boolean {
+    if (!hasFeature(this.state, "pc_game_mode") || this.state.gameModeOff.pending) return false;
+    const id = this.newId();
+    if (!this.connected || !this.client?.send({ type: "pc_game_mode_off", id })) {
+      this.dispatch({ type: "game_mode_off_offline" });
+      return false;
+    }
+    this.dispatch({ type: "game_mode_off_requested", id });
+    this.clearGameModeTimer();
+    this.gameModeTimer = setTimeout(() => {
+      this.gameModeTimer = null;
+      this.dispatch({ type: "game_mode_off_timeout", id });
+    }, GAME_MODE_OFF_TIMEOUT_MS);
+    return true;
+  }
+
+  /** The user closed the game mode message. A request in flight goes on. */
+  dismissGameModeOff(): void {
+    this.dispatch({ type: "game_mode_off_dismissed" });
+  }
+
   /** The user closed the wake message (its button, a swipe or Back). A request in flight goes on. */
   dismissPcWake(): void {
     this.dispatch({ type: "pc_wake_dismissed" });
@@ -1063,6 +1093,11 @@ export class AssistantController {
     this.namesTimer = null;
   }
 
+  private clearGameModeTimer(): void {
+    if (this.gameModeTimer !== null) clearTimeout(this.gameModeTimer);
+    this.gameModeTimer = null;
+  }
+
   private clearPcWakeTimer(): void {
     if (this.pcWakeTimer !== null) clearTimeout(this.pcWakeTimer);
     this.pcWakeTimer = null;
@@ -1124,6 +1159,9 @@ export class AssistantController {
         break;
       case "pc_wake_result":
         if (!this.state.pcWake.pending) this.clearPcWakeTimer();
+        break;
+      case "pc_game_mode_result":
+        if (!this.state.gameModeOff.pending) this.clearGameModeTimer();
         break;
       // Development frames are silent: no notify, vibration or sound (docs/08 §T7.w.4).
       case "dev":

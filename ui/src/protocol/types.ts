@@ -116,6 +116,11 @@ export type NamesDeleteMessage = { type: "names_delete"; id: string; ids: string
  * own box; this client never needs wake-svc's address or token. Answered by `pc_wake_result`.
  */
 export type PcWakeMessage = { type: "pc_wake"; id: string };
+/**
+ * "Oyun modunu kapat" (T91, Core feature `pc_game_mode`): the Core turns game mode on the PC off.
+ * Answered by `pc_game_mode_result` once the PC is done (docker), up to ~2 minutes later.
+ */
+export type PcGameModeOffMessage = { type: "pc_game_mode_off"; id: string };
 
 export type ClientMessage =
   | HelloMessage
@@ -142,7 +147,8 @@ export type ClientMessage =
   | JobSetMessage
   | NamesListMessage
   | NamesDeleteMessage
-  | PcWakeMessage;
+  | PcWakeMessage
+  | PcGameModeOffMessage;
 
 // ---------------------------------------------------------------------------
 // Core -> Client
@@ -170,6 +176,8 @@ export type CoreFeature =
   | "pc_status"
   /** T65.1: the Core wakes the PC (`pc_wake` -> `pc_wake_result`); listed only while waking is configured on it. */
   | "pc_wake"
+  /** T91: `pc.gameMode` says whether game mode is on; `pc_game_mode_off` turns it off. */
+  | "pc_game_mode"
   /** T28.3: the Core records `misunderstood` notes and takes `cause_stt` / `cause_understanding` dev actions. */
   | "dev_misunderstood"
   /** T59.2: `speak` and `speech_prefs` take `speed` and `steps`: the settings page shows both only with it. */
@@ -395,7 +403,15 @@ export type PcPermissionsMessage = {
 /** The PC state the Core knows (docs/13 §2.1). */
 export type PcState = "off" | "no_session" | "full" | "dev";
 /** The PC state (T13.4; feature `pc_status`): after welcome and on every change. `since`: epoch ms of the change. */
-export type PcMessage = { type: "pc"; state: PcState; since: number };
+export type PcMessage = {
+  type: "pc";
+  state: PcState;
+  since: number;
+  /** T91 (feature `pc_game_mode`): only while game mode is on. */
+  gameMode?: true;
+};
+/** Answer to `pc_game_mode_off` (T91; only to the requesting socket). `ok`: game mode is off now. `message`: Turkish, shown as is ("" when malformed). */
+export type PcGameModeResultMessage = { type: "pc_game_mode_result"; id: string; ok: boolean; message: string };
 /**
  * The development Core's link to the Pi (T21.4, docs/02 "Development Core link"; only from a
  * Core with `dev_core`): after welcome and on every change. `connected:false` = the band
@@ -486,6 +502,7 @@ export type ServerMessage =
   | JobsMessage
   | NamesMessage
   | PcWakeResultMessage
+  | PcGameModeResultMessage
   | PongMessage;
 
 // ---------------------------------------------------------------------------
@@ -1036,7 +1053,12 @@ export function parseServerMessage(raw: string): ServerMessage | null {
     case "pc":
       // A `state` this client does not know counts as `off` (docs/02 *PC state*); a missing `since` drops the frame.
       if (!str(o, "state") || !num(o, "since")) return null;
-      return { type: "pc", state: oneOf(o, "state", PC_STATES) ? (o.state as PcState) : "off", since: o.since as number };
+      return {
+        type: "pc",
+        state: oneOf(o, "state", PC_STATES) ? (o.state as PcState) : "off",
+        since: o.since as number,
+        ...(o.gameMode === true ? { gameMode: true as const } : {}),
+      };
     case "dev_link":
       return typeof o.connected === "boolean" ? { type: "dev_link", connected: o.connected } : null;
     case "dev_write_result":
@@ -1047,6 +1069,14 @@ export function parseServerMessage(raw: string): ServerMessage | null {
       return toNames(o);
     case "pc_wake_result":
       return toPcWakeResult(o);
+    case "pc_game_mode_result":
+      if (!str(o, "id") || !bool(o, "ok")) return null;
+      return {
+        type: "pc_game_mode_result",
+        id: o.id as string,
+        ok: o.ok as boolean,
+        message: str(o, "message") ? (o.message as string).slice(0, 500) : "",
+      };
     case "pong":
       return { type: "pong" };
     default:

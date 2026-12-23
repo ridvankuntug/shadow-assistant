@@ -13,6 +13,7 @@ import {
   NOTIFICATIONS_RETRY_MS,
   NOTIFICATIONS_TIMEOUT_MS,
   PC_PERMISSIONS_TIMEOUT_MS,
+  GAME_MODE_OFF_TIMEOUT_MS,
   PC_WAKE_TIMEOUT_MS,
   SPEECH_FINAL_TIMEOUT_MS,
   VOICES_TIMEOUT_MS,
@@ -26,13 +27,14 @@ import {
   devBadgeCount,
   devItemActions,
   devMisunderstoodAvailable,
+  gameModeBand,
   notificationsBadgeCount,
   notificationsSuppressAvailable,
   notificationsUnavailable,
   notificationsUrgencyFeedbackAvailable,
   pcPermissionsBadgeCount,
 } from "./state.ts";
-import { noticeMessage } from "../ui/strings.ts";
+import { gameModeOffText, noticeMessage } from "../ui/strings.ts";
 
 type Deferred<T> = { promise: Promise<T>; resolve: (v: T) => void; reject: (e: unknown) => void };
 function deferred<T>(): Deferred<T> {
@@ -2596,6 +2598,70 @@ describe("confirm card “Evet, hep bu” (docs/14 Decision 7)", () => {
     plain.receive(request());
     plain.controller.respondConfirm(true, true);
     expect(plain.sent).toEqual([{ type: "confirm_response", requestId: "c1", approved: true }]);
+  });
+});
+
+describe("game mode band and its button (T91, feature pc_game_mode)", () => {
+  const on: ServerMessage = { type: "pc", state: "full", since: 1, gameMode: true };
+  const off: ServerMessage = { type: "pc", state: "full", since: 1 };
+
+  it("the band follows pc.gameMode (also turned on from the tray), only with the feature and while connected", () => {
+    const t = setup(undefined, ["pc_status", "pc_game_mode"]);
+    expect(gameModeBand(t.controller.getState())).toBe(false);
+    t.receive(on);
+    expect(gameModeBand(t.controller.getState())).toBe(true);
+    t.receive(off);
+    expect(gameModeBand(t.controller.getState())).toBe(false);
+    t.receive(on);
+    t.drop();
+    expect(gameModeBand(t.controller.getState())).toBe(false);
+    // An older Core (no feature): no band and no frame it would refuse.
+    const older = setup(undefined, ["pc_status"]);
+    older.receive(on);
+    expect(gameModeBand(older.controller.getState())).toBe(false);
+    expect(older.controller.gameModeOff()).toBe(false);
+    expect(older.sent).toEqual([]);
+  });
+
+  it("one press sends one request, shows progress, then the Core's answer", () => {
+    const t = setup(undefined, ["pc_game_mode"]);
+    t.receive(on);
+    expect(t.controller.gameModeOff()).toBe(true);
+    expect(t.controller.gameModeOff()).toBe(false);
+    expect(t.sent).toEqual([{ type: "pc_game_mode_off", id: "t1" }]);
+    expect(t.controller.getState().gameModeOff).toEqual({ pending: true, requestId: "t1", shown: null });
+    t.receive({ type: "pc_game_mode_result", id: "other", ok: true, message: "x" });
+    expect(t.controller.getState().gameModeOff.pending).toBe(true);
+    t.receive({ type: "pc_game_mode_result", id: "t1", ok: false, message: "Oyun modu kapatılamadı." });
+    expect(t.controller.getState().gameModeOff).toEqual({ pending: false, requestId: null, shown: { kind: "failed", message: "Oyun modu kapatılamadı." } });
+    expect(gameModeBand(t.controller.getState())).toBe(true);
+    t.controller.dismissGameModeOff();
+    expect(t.controller.getState().gameModeOff.shown).toBeNull();
+    expect(t.controller.gameModeOff()).toBe(true);
+  });
+
+  it("not connected, or the connection lost while waiting: the message says so", () => {
+    const t = setup(undefined, ["pc_game_mode"]);
+    t.controller.gameModeOff();
+    t.drop();
+    expect(t.controller.getState().gameModeOff).toEqual({ pending: false, requestId: null, shown: { kind: "connection_lost", message: "" } });
+    expect(t.controller.gameModeOff()).toBe(false);
+    expect(t.controller.getState().gameModeOff.shown).toEqual({ kind: "offline", message: "" });
+    for (const kind of ["done", "failed", "offline", "no_answer", "connection_lost"]) expect(gameModeOffText({ kind, message: "" })).not.toBe("");
+  });
+
+  it("no answer in time: not known; a late answer still shows", () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup(undefined, ["pc_game_mode"]);
+      t.controller.gameModeOff();
+      vi.advanceTimersByTime(GAME_MODE_OFF_TIMEOUT_MS);
+      expect(t.controller.getState().gameModeOff).toMatchObject({ pending: false, shown: { kind: "no_answer" } });
+      t.receive({ type: "pc_game_mode_result", id: "t1", ok: true, message: "Kapandı." });
+      expect(t.controller.getState().gameModeOff.shown).toEqual({ kind: "done", message: "Kapandı." });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

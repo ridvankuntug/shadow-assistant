@@ -31,6 +31,7 @@ import {
   pcPermissionsDeleteAvailable,
   pcBand,
   pcBandOffersWake,
+  gameModeBand,
   pcWakeOffered,
   rehearsalBand,
   devCoreBand,
@@ -87,6 +88,10 @@ import {
   pcPermissionsUnseenText,
   PC_BAND_TEXT,
   pcWakeText,
+  GAME_MODE_BAND,
+  GAME_MODE_OFF_LABEL,
+  GAME_MODE_OFF_PENDING,
+  gameModeOffText,
   WAKE_PC_LABEL,
   REHEARSAL_BAND,
   DEV_CORE_BAND,
@@ -117,6 +122,7 @@ const atPermissionsHash = () => atHash("permissions");
 const CONNECTION_MESSAGE = "connection";
 /** The kit message key of the "Bilgisayarı uyandır" answer (T65.2). */
 const PC_WAKE_MESSAGE = "pc-wake";
+const GAME_MODE_MESSAGE = "game-mode-off";
 
 export default function App({ adapter, controller }: Props) {
   const state = useSyncExternalStore(controller.subscribe, controller.getState);
@@ -472,6 +478,20 @@ export default function App({ adapter, controller }: Props) {
   }, [pcWakeMessage, controller]);
   useEffect(() => () => hideMessage(PC_WAKE_MESSAGE), []);
 
+  // The answer to "Oyun modunu kapat" (T91), shown the same way.
+  const gameModeShown = state.gameModeOff.shown;
+  const gameModeMessage = gameModeShown && coreView === null && !updateOpen ? gameModeOffText(gameModeShown) : undefined;
+  useEffect(() => {
+    if (gameModeMessage === undefined) {
+      hideMessage(GAME_MODE_MESSAGE);
+      return;
+    }
+    showMessage(GAME_MODE_MESSAGE, { title: GAME_MODE_OFF_LABEL, text: gameModeMessage, closeLabel: MESSAGE_CLOSE_LABEL }, () =>
+      controller.dismissGameModeOff(),
+    );
+  }, [gameModeMessage, controller]);
+  useEffect(() => () => hideMessage(GAME_MODE_MESSAGE), []);
+
   // What Back closes (T64.7), each as its own close button does. The side panel or the connection
   // settings on screen (their render conditions below), back to where it was opened from; the
   // connection screen shown for a missing or refused configuration is the main screen, not a layer.
@@ -484,6 +504,7 @@ export default function App({ adapter, controller }: Props) {
   useBackLayer(connMessage !== undefined, () => setOutage(dismissOutage));
   // The wake message: as its close button.
   useBackLayer(pcWakeMessage !== undefined, () => controller.dismissPcWake());
+  useBackLayer(gameModeMessage !== undefined, () => controller.dismissGameModeOff());
   // The Core screen: back to the page, as "Adresi değiştir" (the next check shows it again).
   useBackLayer(coreView !== null, () => setShellCore(null), BackLevel.coreScreen);
   // The update screen: closed; a running step goes on in the shell and shows its result.
@@ -670,6 +691,20 @@ export default function App({ adapter, controller }: Props) {
                 {WAKE_PC_LABEL}
               </button>
             )}
+          </Band>
+        )}
+        {/* Game mode on the PC (T91), also when it was turned on from the tray: the way back while voice is off. */}
+        {gameModeBand(state) && (
+          <Band>
+            {GAME_MODE_BAND}
+            <button
+              type="button"
+              className="btn btn-ghost band-action"
+              disabled={state.gameModeOff.pending}
+              onClick={() => controller.gameModeOff()}
+            >
+              {state.gameModeOff.pending ? GAME_MODE_OFF_PENDING : GAME_MODE_OFF_LABEL}
+            </button>
           </Band>
         )}
         <Conversation messages={state.messages} />
