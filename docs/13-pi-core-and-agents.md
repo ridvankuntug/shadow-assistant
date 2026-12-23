@@ -818,7 +818,7 @@ A restricted HTTP forwarder, not typed speech frames:
 {"type":"http_request","requestId":"h-12","service":"whisper-svc","method":"POST",
  "path":"/transcribe?language=tr","contentType":"audio/webm","body":"<base64>","timeoutMs":60000}
 {"type":"http_response","requestId":"h-12","status":200,"contentType":"application/json","body":"<base64>"}
-{"type":"http_response","requestId":"h-12","error":"unreachable"|"timeout"|"not_allowed"|"too_large"}
+{"type":"http_response","requestId":"h-12","error":"unreachable"|"timeout"|"not_allowed"|"too_large"|"busy"}
 {"type":"http_cancel","requestId":"h-12"}
 ```
 
@@ -826,17 +826,45 @@ A restricted HTTP forwarder, not typed speech frames:
   local base URL from the service's configuration (`http://127.0.0.1:8701`,
   `:8702`), and per service the permitted `(method, path)` pairs: whisper-svc
   `POST /transcribe`, `GET /health`; tts-svc `POST /synthesize`, `GET /health`.
-  Anything else: `error:"not_allowed"`. No headers other than `Content-Type`
-  pass in either direction; no redirects are followed.
-- Limits: request body 25 MB (the `audio` limit), response body 25 MB.
-  `timeoutMs` is the Core's per-service timeout (`timeout_ms` in services.yaml);
-  the Core waits `timeoutMs + 5 s` in total, then fails as `stt_unavailable` /
-  `tts_unavailable`. `http_cancel` (turn cancelled, channel closing) aborts the
-  local request.
+  The only query is whisper's `?language=<letters>`. Anything else, and a frame
+  with a bad field, is `error:"not_allowed"`. No headers other than
+  `Content-Type` pass in either direction; no redirects are followed and no
+  proxy is used.
+- **Addresses.** Without a setting the two defaults above. An optional `speech`
+  section in `agent.json` (`{"speech":{"whisper-svc":"http://127.0.0.1:8701"}}`)
+  moves a service; only `http://<loopback IP>:<port>` is accepted (no name,
+  `localhost` included), a bad entry turns that one service off with a warning.
+- **Limits:** request body 25 MB (the `audio` limit), response body 25 MB
+  (`too_large`), 8 running requests per service process (`busy`). `timeoutMs` is
+  the Core's per-service timeout (`timeout_ms` in services.yaml), at most 120 s.
+  The speech clients give up at their own `timeout_ms` (the voice list at 5 s, a
+  health check at 3 s), as with http(s), and that sends `http_cancel`; a request
+  without such a limit ends at `timeoutMs + 5 s`. `http_cancel` aborts the
+  local request without an answer; so does the end of the channel, without a
+  frame.
+- **Old and new versions.** The service lists the capability `voice` (1.3) since
+  it has the forwarder. The Core sends `http_request` only to an agent with
+  `voice`: with an older service every speech use fails at once as
+  `stt_unavailable` / `tts_unavailable` (health: `unreachable`), nothing is sent.
+  An older Core never sends these frames. `agentProtocol` stays 1.
+- **Large frames.** Nothing can pass a frame on the same socket. (a) Each side
+  writes one speech body at a time, so a ping, a `pc_request` or a state report
+  waits behind at most one. (b) The liveness rules of 1.4 allow for it: after
+  sending N bytes the Core's pong deadline and the service's send timeout are
+  longer by N / (1 MiB/s); while a large frame is still arriving, the receiving
+  side keeps the channel as long as its bytes keep coming (checked every 15 s;
+  small frames never count). Ordinary utterances (some 100 KB) delay other
+  frames by well under a second; behind a 25 MB one a `pc_request` can reach its
+  10 s timeout although it still runs afterwards.
+- A malformed or oversized body in an `http_response` gets `error bad_request`
+  like other bad frames, and its request fails at once. A frame above 40 MiB
+  closes the channel (1.1).
 - **Core side:** an `agent://<service>` base URL selects the forwarder as the
   speech clients' `fetchFn`. The Pi sets `WHISPER_SVC_URL=agent://whisper-svc`
   and `TTS_SVC_URL=agent://tts-svc`; `services.yaml` itself does not change
-  (T11.4 "Pi profile" becomes environment only). Health checks of these entries
+  (T11.4 "Pi profile" becomes environment only). `agent://` is accepted for
+  these two services only, each as itself; any other non-http(s) URL still stops
+  the start. Health checks of these entries
   go through the same forwarder (`GET /health`), and are skipped with detail
   `pc_off` / `pc_dev` in those states (2.2).
 
@@ -852,7 +880,8 @@ Base64 inside JSON instead of binary frames: one framing rule on every link (as
 - Audio is held in memory on the Pi only for the request and is never written:
   no file, no log body. The conversation log records the transcript, as today.
 - The service logs service name, path, status, byte counts and duration only;
-  never bodies.
+  never bodies (a good health check only at debug level, a refused request
+  without its path).
 - The PC browser's audio reaches the Pi over TLS (section 4). The Pi -> PC leg
   (`/agent`) is plain on the LAN (Q2); the phone's home leg is plain too, as
   today.
@@ -862,11 +891,19 @@ adapter), T15.3 (off / dev behaviour), T15.4 and T25.1 (latency).
 
 **Not verified.**
 
-- The exact paths and content types of whisper-svc and tts-svc (only the three
-  calls above were seen in `speech.ts`).
 - Round-trip time of a typical utterance through the double hop (T15.4, T25.1).
-- That the conversation log and dev-notes never store audio (expected from the
-  code; T15.2 adds a test).
+- The whole way with the real speech services, the Pi and the phone: the tests
+  use stand-ins on loopback.
+- Bodies above about 1 MB between the service and the speech services on the PC:
+  on a development PC plain loopback HTTP transfers of 1 MB and more stalled now
+  and then, also without any Shadow code (2026-12-23, cause not known). The
+  forwarder writes in parts of 64 KB; a stall ends as `timeout` / `unreachable`.
+
+Checked by T15.2: the paths and content types against `speech.ts` and both
+services (whisper-svc takes any audio type and answers JSON; tts-svc takes and
+answers JSON, its audio is `audio/wav`; its `X-Voice` / `X-Processing-Ms` headers
+are not used by the Core and do not pass), and that the conversation log and
+dev-notes never store audio (`session-misunderstood.test.ts`).
 
 ---
 
@@ -1846,7 +1883,7 @@ The Pi is trusted, but the service treats every frame as input:
 - **Mirror:** the service only asks for paths that the Pi listed and only
   passes them to the tray, which applies the path rules of 7.4.
 - **Sizes:** frames over 40 MiB close the channel; base64 that does not decode
-  is `rejected`.
+  is refused (`not_allowed` for an `http_request`).
 
 ### 8.6 Audit log
 
@@ -2208,3 +2245,14 @@ that uses it.
   them; until the 5.2 forwarder (T15.2) is in, a Pi whose `WHISPER_SVC_URL` /
   `TTS_SVC_URL` still point at its own loopback shows them `down`, and the tray
   stays yellow for that reason (named in its menu) instead of "bilinmiyor".
+- 2026-12-23: T15.2 and T15.3 built (section 5). Service: `SpeechForwarder.cs`
+  (allow-list, limits, log) and the `http_*` frames in `AgentLink.cs`; it needs
+  no new setting. Core: `AgentChannel.http()` and `agent-fetch.ts`, the
+  `fetchFn` of the speech clients and the health checks. Added to the approved
+  design: error `busy`, the optional `speech` section, `voice` as the version
+  switch, one body at a time and the longer liveness limits for large frames.
+  With the PC `off` or `dev` nothing is sent and speech fails at once; the UI
+  says "Sesli komut kullanılamıyor". Urgent speech (T80.1) no longer trusts a
+  cached voice list once the PC is gone. To switch it on: update the PC service
+  and the Core, then set the two `agent://` lines in `core.env`. Not run against
+  the real Pi, PC or speech services.

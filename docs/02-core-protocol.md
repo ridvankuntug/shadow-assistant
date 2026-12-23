@@ -563,8 +563,8 @@ Agent SDK's `mcp__<service>__` prefix.
 |---|---|
 | `unauthorized` | Bad/missing hello or token (socket is closed with 4401). |
 | `bad_request` | Malformed frame, invalid base64/empty audio, audio > 25 MB, no speech recognized, speech service rejected the input, unsupported protocol. |
-| `stt_unavailable` | whisper-svc not configured, unreachable, loading (503) or timed out. |
-| `tts_unavailable` | tts-svc not configured, unreachable, loading or timed out; also a selected voice that is still being downloaded/loaded (retry shortly) or failed to load, and a `voices` request while tts-svc is not ready. |
+| `stt_unavailable` | whisper-svc not configured, unreachable, loading (503) or timed out. With `agent://` addresses (docs/13 §5.2) also, at once, while the PC is `off` or `dev` or its service has no speech forwarder. |
+| `tts_unavailable` | tts-svc not configured, unreachable, loading or timed out; also a selected voice that is still being downloaded/loaded (retry shortly) or failed to load, and a `voices` request while tts-svc is not ready. PC `off` / `dev`: as `stt_unavailable`. |
 | `model_error` | The model turn failed (API, max turns, …). The client should show a short failure message; partial text may follow as `assistant_done`. |
 | `model_login` | The model turn failed because the Core's Claude login was rejected (not logged in, expired or revoked; T20). `message` is a Turkish text the client can show as is (clients without this code show it as an unknown error with its message). The Core also keeps a `claude-login` inbox item while the login is down (docs/09 *(d)*). Otherwise like `model_error`. |
 | `busy` | A turn is already running (one turn per session at a time). On the development Core link: too many frames (see *Development Core link*). |
