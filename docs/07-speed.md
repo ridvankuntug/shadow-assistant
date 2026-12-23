@@ -346,8 +346,11 @@ generic failure:
   closes the device's session, removes the continuity pointer and starts a new
   conversation with the next turn (`DeviceRegistry.dropConversation`). The price is
   the context of the last minutes. Rejected: a note that the old request is void (the
-  model could still act on it). A turn on the legacy runner does not report a limit
-  as such and keeps its conversation.
+  model could still act on it). **The same after an API error** (T82.9; status `error`,
+  also on the legacy runner, which reports a limit as an error too): observed the same
+  way for 500, 400 and a connection lost in the middle of an answer. Not after a cancel,
+  a timeout or the tool-call cap of a live session (the CLI adds `[Request interrupted by user]` after the
+  request) nor after a dead process (`No response requested.`): the conversation goes on.
 - Clients must already treat unknown codes as generic errors
   ([02 §Errors](02-core-protocol.md#errors)), so this is backward compatible. The
   UI shows a Turkish text ("Kullanım limitine ulaşıldı; HH:MM'de sıfırlanır.").
@@ -636,6 +639,7 @@ entry with `escalated`). Scenario 2 called `GetLiveContext` each time.
 |---|---|
 | Agent process fails to start | This turn runs on the legacy runner (`resume` of the last session id); the registry tries again on the next turn (backoff after repeated deaths) |
 | Process dies mid-turn | `model_error`, partial text kept; nothing is replayed; next turn resumes |
+| API error (5xx, 4xx, connection lost) | `model_error`, partial text kept; the conversation is dropped and the next turn starts a new one ([Usage limit](#usage-limit)) |
 | HA SSE dropped while idle | `reconnectMcpServer` before the turn; otherwise a tool error the model reports |
 | `interrupt()` gives no `result` within 5 s | the agent is closed and marked dead; next turn resumes |
 | Usage limit | `error usage_limit` (+`retryAt`); no escalation, no restart |

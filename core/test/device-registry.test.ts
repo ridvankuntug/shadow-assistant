@@ -297,7 +297,9 @@ test("dropConversation: the next session and the legacy fallback start anew, als
   s.seeId("sess-A");
   await reg.turnEnded("browser");
   assert.equal(port.stored.size, 1);
+  reg.sentEntries("browser").markSent([{ id: "m-aaaaaa", updatedAt: 1 }]);
   await reg.dropConversation("browser");
+  assert.equal(reg.sentEntries("browser").size, 0, "the new conversation gets the memory again");
   assert.equal(s.closeCalls, 1);
   assert.equal(port.stored.size, 0, "a restarted Core does not resume it either");
   s.seeId("sess-A");

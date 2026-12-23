@@ -101,7 +101,7 @@ interface Step {
   run?: (req: AttemptRequest) => Promise<void>;
   /** Hold `settled` until released. */
   holdSettle?: boolean;
-  /** Accepted but never sent (e.g. cancelled behind a model switch): `sent` false, status cancelled. */
+  /** Accepted but never sent (e.g. cancelled behind a model switch): `sent` false, `status` (default cancelled). */
   unsent?: boolean;
 }
 
@@ -128,7 +128,7 @@ class FakeLive implements ProviderSession {
       if (step.run) await step.run(req);
       if (!req.signal?.aborted) for (const d of step.deltas ?? []) req.callbacks.onDelta(d);
       if (step.unsent) {
-        return { text: "", inputTokens: 0, outputTokens: 0, durationMs: 0, status: "cancelled", model: req.model, warm: true, queryAgeMs: 5_000, doneMs: 0 };
+        return { text: "", inputTokens: 0, outputTokens: 0, durationMs: 0, status: step.status ?? "cancelled", model: req.model, warm: true, queryAgeMs: 5_000, doneMs: 0 };
       }
       const status: AttemptStatus = req.signal?.aborted ? "cancelled" : (step.status ?? "ok");
       return {
@@ -427,6 +427,78 @@ test("a request cut by the usage limit is not in the conversation of the next tu
   assert.equal(opened[1]?.resume, undefined);
   assert.deepEqual(opened[1]?.live.attempts.map((a) => a.text.includes("kapat")), [false]);
   await h.session.close("t");
+});
+
+/** Real registry; `step` decides each attempt of every session it opens. */
+function droppingHarness(step: (text: string) => Step) {
+  const opened: Array<{ resume?: string; live: FakeLive }> = [];
+  const provider = {
+    id: "fake",
+    capabilities: { setModel: true, compact: false, notes: true, resume: true },
+    openSession: (o: { resume?: string }) => {
+      const live = new FakeLive((req) => step(req.text));
+      opened.push({ resume: o.resume, live });
+      return live;
+    },
+  };
+  const h = harness({ registry: new DeviceRegistry({ provider: provider as never, model: "m" }) as never });
+  return { h, opened };
+}
+
+test("a request left unanswered by an API error is not in the conversation of the next turn; its error frame and partial text stay (T82.9)", async () => {
+  const { h, opened } = droppingHarness((t) =>
+    t.includes("kapat") ? { deltas: ["Yarım"], status: "error", error: "success: API Error: 500" } : { deltas: ["Tamam."] },
+  );
+  await h.say("merhaba");
+  await h.say("ışığı kapat", "t2");
+  await settle();
+  assert.equal(h.of("error")[0]?.code, "model_error");
+  assert.ok(h.of("assistant_done").some((f) => f.text === "Yarım"));
+  await h.say("saat kaç", "t3");
+  assert.equal(opened.length, 2);
+  assert.equal(opened[1]?.resume, undefined);
+  assert.deepEqual(opened[1]?.live.attempts.map((a) => a.text.includes("kapat")), [false]);
+  await h.session.close("t");
+});
+
+for (const status of ["timeout", "cancelled", "tool_cap"] as const) {
+  test(`a turn ended by ${status} keeps its conversation: the provider marks the request as interrupted (T82.9)`, async () => {
+    const { h, opened } = droppingHarness((t) => (t.includes("kapat") ? { status } : { deltas: ["Tamam."] }));
+    await h.say("ışığı kapat");
+    await settle();
+    await h.say("saat kaç", "t2");
+    assert.equal(opened.length, 1);
+    await h.session.close("t");
+  });
+}
+
+test("escalation: an attempt that ends as an error unsent (model switch refused) keeps the conversation; a sent one drops it (T82.9)", async () => {
+  for (const unsent of [true, false]) {
+    const { h, opened } = droppingHarness(
+      (t) => (t.includes("saat") ? { deltas: ["Tamam."] } : t.includes("kapat") ? { deltas: [ESCALATION_MARKER] } : { status: "error", error: "x", unsent }),
+    );
+    await h.say("ışığı kapat");
+    await settle();
+    assert.equal(opened[0]?.live.attempts.length, 2);
+    await h.say("saat kaç", "t2");
+    assert.equal(opened.length, unsent ? 1 : 2);
+    await h.session.close("t");
+  }
+});
+
+test("legacy fallback: an API error drops the conversation instead of recording it (T82.9)", async () => {
+  const h = harness({ live: undefined });
+  const dropped: string[] = [];
+  Object.assign(h.registry, { dropConversation: async (d: string) => void dropped.push(d) });
+  const runTurn = h.agent.runTurn.bind(h.agent);
+  h.agent.runTurn = async (req, cb) => ({ ...(await runTurn(req, cb)), error: "success: API Error: 500" });
+  await h.say("ışığı kapat");
+  assert.deepEqual(dropped, ["browser"]);
+  assert.deepEqual(h.registry.ended, []);
+  h.agent.runTurn = runTurn;
+  await h.say("saat kaç", "t2");
+  assert.deepEqual(dropped, ["browser"]);
+  assert.equal(h.registry.ended.length, 1);
 });
 
 test("model error keeps partial text and sends model_error", async () => {

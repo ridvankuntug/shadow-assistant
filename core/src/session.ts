@@ -2316,7 +2316,11 @@ export class Session {
     if (!registry) {
       const result = await this.runModelLegacy(turn, text, decision, tier, escalateTo, this.sdkSessionId, routeMs);
       if (!result) return; // cancelled before the call: no model turn
-      if (result.sessionId) this.sdkSessionId = result.sessionId;
+      // T82.9, as below: a request an error left unanswered is not continued.
+      if (result.error && !turn.abort.signal.aborted) {
+        this.sdkSessionId = undefined;
+        this.sentHere.clear(); // the new conversation gets the memory again
+      } else if (result.sessionId) this.sdkSessionId = result.sessionId;
       this.deps.maintenance?.modelTurnEnded(device);
       return;
     }
@@ -2345,7 +2349,9 @@ export class Session {
       const result = await this.runModelLegacy(turn, text, decision, tier, escalateTo, base, routeMs, seed, delivered);
       // Cancelled before the call: nothing was sent, so continuity stays where it was.
       if (!result) return;
-      this.track(registry.turnEnded(device, result.sessionId));
+      // T82.9: the error left the request unanswered in the conversation (see runModelPersistent).
+      const failed = result.error !== undefined && !turn.abort.signal.aborted;
+      this.track(failed && registry.dropConversation ? registry.dropConversation(device) : registry.turnEnded(device, result.sessionId));
       this.deps.maintenance?.modelTurnEnded(device);
     } finally {
       registry.endTurn(device);
@@ -2596,8 +2602,11 @@ export class Session {
     turn.cancelled = cancelled;
     const finalText = turn.text;
     // T82.3: the request stays in the provider's conversation without an answer, and the provider joins it with
-    // the next message: a later "saat kaç" would also carry out this "ışığı kapat". Never continued.
-    const dropped = sent && out.status === "usage_limit" && this.deps.registry?.dropConversation !== undefined;
+    // the next message: a later "saat kaç" would also carry out this "ışığı kapat". Never continued. The same after
+    // an API error (T82.9). A cancel, a timeout and a dead process leave their own mark after the request. An
+    // escalation that could not start or was never sent is no API error: the first attempt was answered.
+    const unanswered = out.status === "usage_limit" || (out.status === "error" && !escalationFailed);
+    const dropped = unanswered && (await call.sent) && this.deps.registry?.dropConversation !== undefined;
     if (dropped) this.track(this.deps.registry?.dropConversation?.(this.info.device) ?? Promise.resolve());
     if (out.status === "usage_limit" && !cancelled) {
       // The limit message is an error frame, never an answer (07 §Usage limit).

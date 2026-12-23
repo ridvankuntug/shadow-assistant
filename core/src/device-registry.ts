@@ -248,8 +248,8 @@ export class DeviceRegistry {
   }
 
   /**
-   * The device's next turn starts a new conversation (T82.3: the running one ends with a request the
-   * usage limit left unanswered). The caller holds the turn lock. At once, before the first await.
+   * The device's next turn starts a new conversation (T82.3, T82.9: the running one ends with a request
+   * that the usage limit or an API error left unanswered). The caller holds the turn lock. At once, before the first await.
    */
   dropConversation(device: string): Promise<void> {
     const e = this.entry(device);
@@ -258,8 +258,9 @@ export class DeviceRegistry {
     e.lastSessionId = undefined;
     e.lastTurnAt = undefined;
     e.looked = true; // the stored pointer names the dropped conversation
+    e.sent.clear(); // also for legacy turns, which start no session
     s?.close();
-    this.log("info", `[shadow-core] conversation of ${device} dropped after the usage limit; the next turn starts a new one`);
+    this.log("info", `[shadow-core] conversation of ${device} dropped (its last request has no answer); the next turn starts a new one`);
     return this.o.continuity?.forget(device).catch(() => {}) ?? Promise.resolve();
   }
 
