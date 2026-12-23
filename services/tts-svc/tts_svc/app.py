@@ -14,9 +14,8 @@ succeeds. A failed load answers 503 ``voice_unavailable`` and is not retried
 for ``VOICE_RETRY_AFTER_S`` (no download loop on a broken network).
 
 Supertonic voices share one model with its own load queue, so its ~400 MB
-download never holds up a Piper voice. While that model is missing, loading or
-failing, and when a synthesis with it fails, the text is spoken with the default
-Piper voice instead (logged; ``X-Voice`` names the voice that really spoke).
+download never holds up a Piper voice. No other voice steps in when the chosen
+one cannot speak (user decision): the request fails and the client says so.
 """
 
 from __future__ import annotations
@@ -45,6 +44,7 @@ from .config import (
     Settings,
 )
 from .engine import Engine, TtsEngine
+from .supertonic_engine import SynthesisTooSlow
 from .voices import SUPERTONIC_VOICES, available_voice_ids, is_supertonic, supertonic_missing
 
 _LOGGER = logging.getLogger(__name__)
@@ -160,7 +160,7 @@ def create_app(settings: Settings, engine_loader: EngineLoader = TtsEngine.load)
         state.engine = engine
         state.status = "ok"
         _LOGGER.info("tts-svc ready in %.1f s (voices: %s)", time.perf_counter() - started, ", ".join(engine.voices))
-        # A configured Supertonic voice loads after the service is ready; Piper speaks meanwhile.
+        # A configured Supertonic voice loads after the service is ready.
         if any(is_supertonic(v) for v in settings.voices):
             supertonic_loader.request(engine, _SUPERTONIC_KEY)
 
@@ -214,7 +214,7 @@ def create_app(settings: Settings, engine_loader: EngineLoader = TtsEngine.load)
         failed = loader.recent_error(key)
         if failed is not None:
             return _error(503, "voice_unavailable", f"loading voice {voice!r} failed: {failed}", voice=voice)
-        # Missing model files take minutes to download: do not hold up the fallback for that.
+        # Missing model files take minutes to download: answer at once instead of waiting.
         downloading = is_supertonic(voice) and bool(supertonic_missing(settings.voice_dir))
         done = loader.request(engine, key)
         if not done.wait(0 if downloading else settings.voice_load_wait_s):
@@ -241,31 +241,22 @@ def create_app(settings: Settings, engine_loader: EngineLoader = TtsEngine.load)
         if voice not in engine.voices:
             unavailable = _ensure_loaded(engine, voice)
             if unavailable is not None:
-                if not is_supertonic(voice):
-                    return unavailable
-                _LOGGER.warning("Voice %s is not ready; speaking with %s", voice, settings.piper_voice)
-                voice = settings.piper_voice
+                return unavailable
         speed = _clamp(1.0 if req.speed is None else req.speed, MIN_SPEED, MAX_SPEED)
         steps = round(_clamp(DEFAULT_STEPS if req.steps is None else req.steps, MIN_STEPS, MAX_STEPS))
         started = time.perf_counter()
-        wav: Optional[bytes] = None
-        if is_supertonic(voice):
-            try:
-                waited_s = time.monotonic() - received  # for the model load
-                wav = engine.synthesize(req.text, voice, speed=speed, steps=steps, waited_s=waited_s)
-            except Exception as exc:
-                # Not the message: the package puts characters of the text into it.
-                _LOGGER.error(
-                    "Synthesis failed (voice=%s, chars=%d, %s); speaking with %s\n%s", voice, len(req.text),
-                    type(exc).__name__, settings.piper_voice, "".join(traceback.format_tb(exc.__traceback__)),
-                )
-                voice = settings.piper_voice
-        if wav is None:
-            try:
-                wav = engine.synthesize(req.text, voice, speed=speed, steps=steps)
-            except Exception:
-                _LOGGER.exception("Synthesis failed (voice=%s, chars=%d)", voice, len(req.text))
-                return _error(500, "synthesis_failed", "synthesis failed")
+        # Time spent waiting for the model load counts towards Supertonic's time budget.
+        waited = {"waited_s": time.monotonic() - received} if is_supertonic(voice) else {}
+        try:
+            wav = engine.synthesize(req.text, voice, speed=speed, steps=steps, **waited)
+        except SynthesisTooSlow as exc:
+            _LOGGER.warning("Synthesis given up (voice=%s, chars=%d): %s", voice, len(req.text), exc)
+            return _error(503, "synthesis_too_slow", "the text cannot be spoken in time", voice=voice)
+        except Exception as exc:
+            # Not the message: the Supertonic package puts characters of the text into it.
+            _LOGGER.error("Synthesis failed (voice=%s, chars=%d, %s)\n%s", voice, len(req.text),
+                          type(exc).__name__, "".join(traceback.format_tb(exc.__traceback__)))
+            return _error(500, "synthesis_failed", "synthesis failed")
         elapsed_ms = round((time.perf_counter() - started) * 1000)
         return Response(
             content=wav,

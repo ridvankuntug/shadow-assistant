@@ -1213,9 +1213,9 @@ number stays 1.
 The clips keep the voice's own sample rate (Piper 22.05 kHz, Supertonic 44.1 kHz);
 players take it from the WAV header.
 
-A Supertonic voice that is not ready (its ~400 MB model is still downloading or
-loading) or fails is replaced inside tts-svc by the default Piper voice, so the
-reply is still spoken and no `error` is sent; the failure is in the tts-svc log.
+A Supertonic voice that cannot speak (its ~400 MB model is still downloading, or
+a synthesis fails or would take too long) is reported as `error tts_unavailable`;
+no other tts-svc voice steps in.
 The rest of this section is about Piper voices.
 
 The first `speak` with a voice that tts-svc has not loaded yet makes tts-svc

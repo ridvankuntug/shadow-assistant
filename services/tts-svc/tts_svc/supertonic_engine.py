@@ -27,10 +27,10 @@ MAX_PIECE_CHARS = 300
 PAUSE_S = 0.3
 TARGET_PEAK = 0.95
 SILENCE_PEAK = 0.01  # quieter than this is not speech: left as it is
-# A request that would take longer than this is given up, so that Piper (~20x real
-# time) can still speak the text within the Core's 30 s timeout. Waiting for the
+# A request that would take longer than this is given up: the Core stops waiting after
+# 30 s, and audio nobody waits for would only delay the next request. Waiting for the
 # model load and for earlier requests counts too.
-TIME_BUDGET_S = 20.0
+TIME_BUDGET_S = 27.0
 # Rendering cannot be stopped, so a piece only starts when it should fit. Before the
 # first piece there is no measurement yet: ~1.5x the time measured on the target PC.
 FIRST_PIECE_S_PER_CHAR_STEP = 0.0035

@@ -1,4 +1,4 @@
-"""Supertonic 3: engine, HTTP fallback to Piper, speed/quality parameters, resumable download.
+"""Supertonic 3: engine, HTTP errors, speed/quality parameters, resumable download.
 
 No network, no supertonic package, no model files: the model is a fake.
 """
@@ -174,8 +174,8 @@ def test_text_over_the_time_budget_is_given_up_early(tmp_path: Path) -> None:
     engine.load_voice(F2)
     engine.synthesize("A" * 299 + ". " + "B" * 299 + ".", F2)  # 10 s: fine
     model.calls.clear()
-    with pytest.raises(SynthesisTooSlow, match="1500 characters"):
-        engine.synthesize(" ".join("A" * 299 + "." for _ in range(5)), F2)
+    with pytest.raises(SynthesisTooSlow, match="1800 characters"):
+        engine.synthesize(" ".join("A" * 299 + "." for _ in range(6)), F2)
     assert len(model.calls) == 1
 
 
@@ -187,15 +187,15 @@ def test_waiting_counts_towards_the_time_budget(tmp_path: Path) -> None:
     engine.load_voice(F2)
     model.calls.clear()
     text = "A" * 299 + "."  # one piece, up to ~8.4 s at 8 steps
-    engine.synthesize(text, F2, waited_s=11)
+    engine.synthesize(text, F2, waited_s=18)
     assert len(model.calls) == 1
     with pytest.raises(SynthesisTooSlow):  # waited for the model load
-        engine.synthesize(text, F2, waited_s=12)
+        engine.synthesize(text, F2, waited_s=19)
 
     class BusyLock:  # the previous request ends just before the wait limit
         def acquire(self, timeout: float) -> bool:
-            assert timeout == pytest.approx(20 - 8.4)
-            clock[0] += 11.7
+            assert timeout == pytest.approx(27 - 8.4)
+            clock[0] += 18.7
             return True
 
         def release(self) -> None:
@@ -208,7 +208,7 @@ def test_waiting_counts_towards_the_time_budget(tmp_path: Path) -> None:
     assert len(model.calls) == 1 and released == [1]
 
 
-def test_slow_model_load_over_http_speaks_with_piper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_slow_model_load_over_http_is_given_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import tts_svc.supertonic_engine as engine_module
 
     monkeypatch.setattr(engine_module, "TIME_BUDGET_S", 0.3)
@@ -221,7 +221,8 @@ def test_slow_model_load_over_http_speaks_with_piper(tmp_path: Path, monkeypatch
     c, _, _ = make(tmp_path, factory=slow)
     with c:
         wait_ready(c)
-        assert c.post("/synthesize", json={"text": "Selam.", "voice": F2}).headers["x-voice"] == DEFAULT_VOICE
+        r = c.post("/synthesize", json={"text": "Selam.", "voice": F2})
+        assert r.status_code == 503 and r.json()["error"] == "synthesis_too_slow"
         assert c.post("/synthesize", json={"text": "Selam.", "voice": F2}).headers["x-voice"] == F2
 
 
@@ -282,7 +283,7 @@ def test_malformed_speed_and_steps_are_400(tmp_path: Path, body: str) -> None:
     assert r.status_code == 400 and r.json()["error"] == "bad_request"
 
 
-def test_failed_load_speaks_with_piper_and_is_not_retried_per_voice(tmp_path: Path, caplog) -> None:
+def test_failed_load_is_an_error_and_is_not_retried_per_voice(tmp_path: Path, caplog) -> None:
     model_on_disk(tmp_path)
     attempts: list[int] = []
 
@@ -295,20 +296,20 @@ def test_failed_load_speaks_with_piper_and_is_not_retried_per_voice(tmp_path: Pa
         wait_ready(c)
         for voice in (F2, "tr_TR-f1-supertonic", F2):
             r = c.post("/synthesize", json={"text": "Selam.", "voice": voice})
-            assert r.status_code == 200 and r.headers["x-voice"] == DEFAULT_VOICE
-            assert wav_info(r.content) == (22050, 50)
-    assert len(attempts) == 1 and len(piper.calls) == 3
-    assert "bad model" in caplog.text and "speaking with tr_TR-dfki-medium" in caplog.text
+            assert r.status_code == 503 and r.json()["error"] == "voice_unavailable"
+        assert c.post("/synthesize", json={"text": "Selam."}).status_code == 200  # Piper is not affected
+    assert len(attempts) == 1 and len(piper.calls) == 1
+    assert "bad model" in caplog.text
 
 
-def test_failed_synthesis_speaks_with_piper_without_logging_text(tmp_path: Path, caplog) -> None:
+def test_failed_synthesis_is_an_error_without_logging_text(tmp_path: Path, caplog) -> None:
     model_on_disk(tmp_path)
     c, piper, _ = make(tmp_path, FakeModel(fail=ValueError("unsupported: gizli")))
     with c, caplog.at_level(logging.DEBUG):
         wait_ready(c)
         r = c.post("/synthesize", json={"text": "gizli metin", "voice": F2})
-        assert r.status_code == 200 and r.headers["x-voice"] == DEFAULT_VOICE
-    assert [t for t, _ in piper.calls] == ["gizli metin"]
+        assert r.status_code == 500 and r.json()["error"] == "synthesis_failed"
+    assert piper.calls == []
     assert "ValueError" in caplog.text and "gizli" not in caplog.text
 
 
@@ -331,7 +332,7 @@ def test_download_holds_up_neither_the_reply_nor_piper_voices(tmp_path: Path, mo
         app_engine._piper._voice_factory = lambda *_: FakePiperVoice()
         started = time.monotonic()
         r = c.post("/synthesize", json={"text": "Selam.", "voice": F2})
-        assert r.headers["x-voice"] == DEFAULT_VOICE
+        assert r.status_code == 503 and r.json()["error"] == "voice_loading"
         r = c.post("/synthesize", json={"text": "Selam.", "voice": "tr_TR-fettah-medium"})
         assert r.headers["x-voice"] == "tr_TR-fettah-medium"
         assert time.monotonic() - started < 3
@@ -361,8 +362,8 @@ def test_no_download_allowed(tmp_path: Path) -> None:
     with c:
         wait_ready(c)
         assert not set(SUPERTONIC_VOICES) & set(c.get("/health").json()["available"])
-        # Asked for anyway (e.g. an old choice): still spoken.
-        assert c.post("/synthesize", json={"text": "Selam.", "voice": F2}).headers["x-voice"] == DEFAULT_VOICE
+        r = c.post("/synthesize", json={"text": "Selam.", "voice": F2})
+        assert r.status_code == 400 and r.json()["error"] == "unknown_voice"
     with pytest.raises(VoiceError, match="TTS_AUTO_DOWNLOAD is off"):
         voices.ensure_supertonic(tmp_path, allow_download=False)
 

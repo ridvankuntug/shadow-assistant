@@ -52,7 +52,7 @@ class Settings:
     @property
     def piper_voice(self) -> str:
         """The Piper voice that is always loaded: the default voice, or ``DEFAULT_VOICE``
-        when the default is a Supertonic voice. It speaks whenever Supertonic cannot."""
+        when the default is a Supertonic voice."""
         return DEFAULT_VOICE if is_supertonic(self.voice) else self.voice
 
     @property

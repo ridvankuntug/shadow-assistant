@@ -32,18 +32,15 @@ Optional parameters (JSON numbers; out-of-range values are clamped, absent or `n
 | 500 | `synthesis_failed` | engine error (details in the service log) |
 | 503 | – | startup voices still loading (`{"status":"loading"}`) or failed to load |
 | 503 | `voice_loading` | the selected voice is being downloaded/loaded on demand and did not finish within `TTS_VOICE_LOAD_WAIT_S`; the load continues, retry shortly (body also has `"status":"loading"`, `"voice"`) |
+| 503 | `synthesis_too_slow` | Supertonic only: the audio would not be ready within ~27 s, below the Core's 30 s timeout (long text, or waiting for the model or for earlier requests) |
 | 503 | `voice_unavailable` | loading the selected voice failed (download/hash/model error, see the log); retried no sooner than 60 s later |
 
 Omitted, `null` or empty `voice` uses the default voice. Text that produces no
 speech (e.g. only punctuation) returns a valid, zero-length WAV. Responses carry
-`X-Voice` (the voice that really spoke) and `X-Processing-Ms` headers. There is no auth: bind to loopback only.
+`X-Voice` (the voice used) and `X-Processing-Ms` headers. There is no auth: bind to loopback only.
 
-**Fallback.** A Supertonic voice never answers 503 or 500 because of its own
-engine: while its model is missing, downloading, loading or failing, when a
-synthesis fails, and when the reply would take more than ~20 s (long text, or
-waiting for the model or for earlier requests), the text is
-spoken with the default Piper voice (`tr_TR-dfki-medium` if `TTS_VOICE` is a
-Supertonic voice). The reason is logged, never the text.
+No other voice steps in when the selected one cannot speak: the request fails
+with one of the errors above. The reason is logged, never the text.
 
 Requests are processed one at a time per engine (a lock around synthesis);
 concurrent requests are safe and queue up. Piper synthesis is ~20x faster than real time on CPU,
@@ -76,7 +73,7 @@ for the default voice throughout.
 The five Supertonic voices share one model (~400 MB on disk, loaded in ~3 s;
 the service then uses ~1 GB of memory). It is loaded on first use and has its own
 queue, so its download never holds up a Piper voice. While the files are still
-missing, requests do not wait but use the fallback at once.
+missing, requests do not wait but get 503 `voice_loading` at once.
 
 ## Voices
 
