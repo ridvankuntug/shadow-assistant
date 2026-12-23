@@ -125,7 +125,10 @@ While on, the tray icon shows a pause mark, the tooltip starts with
 yellow. The setting survives restarts
 (`%LOCALAPPDATA%\ShadowAssistant\tray-state.json`); a tray started with game
 mode on says so (balloon) and stops them again. If a docker command
-fails, the check does not move (see `core.log`). The web UI disables the mic
+fails, the check does not move (see `core.log`). Shadow can switch it too (T91,
+docs/11): "oyun modunu aç / kapat" by voice or typing, and the "Oyun modunu
+kapat" button on the web and phone while it is on; this needs the new tray and
+PC service. The web UI disables the mic
 with a note while whisper-svc is down; typing still works. Replies are text only,
 except on the phone, which reads them with Android's own voice.
 

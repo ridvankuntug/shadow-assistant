@@ -485,6 +485,7 @@ variants of one message type (variants are counted together; today only
 | `{"type":"job_set","id":"j2","jobId":"evening-check","enabled":true,"time":"23:00"}` | Set one job's switch and time (feature `jobs`; only `CORE_DEV_DEVICES`). See *Scheduled jobs*. |
 | `{"type":"names_list","id":"n1"}` | Ask for the confirmed device names (feature `names`). See *Device names*. |
 | `{"type":"names_delete","id":"n2","ids":["n-3f9a1c"]}` | Delete confirmed device names (feature `names`). See *Device names*. |
+| `{"type":"pc_game_mode_off","id":"g1"}` | Turn game mode on the PC off (feature `pc_game_mode`); answered by `pc_game_mode_result`. See *PC state*. |
 | `{"type":"pc_wake","id":"w1"}` | Wake the PC through the Core (feature `pc_wake`); answered by `pc_wake_result`. See *Waking the PC*. |
 
 ## Core → Client
@@ -509,7 +510,8 @@ variants of one message type (variants are counted together; today only
 | `{"type":"notification_removed","notificationId":"n-…"}` | A notification was deleted or resolved (every authenticated socket). See *Notifications*. |
 | `{"type":"pc_permissions","id":"p1","rows":[…],"unseen":1,"canManage":true,"available":true}` | Reply to `pc_permissions_list` / `pc_permission_set` / `pc_permission_delete` / `pc_permissions_seen`. See *PC permissions*. |
 | `{"type":"pc_permissions_count","unseen":1}` | The PC permission badge count changed (every authenticated socket; feature `pc_permissions`). See *PC permissions*. |
-| `{"type":"pc","state":"off"\|"no_session"\|"full"\|"dev","since":<epoch ms>}` | The PC state (feature `pc_status`): after `welcome` + `state` (+ `services`) and to every authenticated socket on change. See *PC state*. |
+| `{"type":"pc","state":"off"\|"no_session"\|"full"\|"dev","since":<epoch ms>,"gameMode"?:true}` | The PC state (feature `pc_status`): after `welcome` + `state` (+ `services`) and to every authenticated socket on change. See *PC state*. |
+| `{"type":"pc_game_mode_result","id":"g1","ok":true,"message":"…"}` | Reply to `pc_game_mode_off`, to the requesting socket only. See *PC state*. |
 | `{"type":"pc_wake_result","id":"w1","result":"sent"\|"locked"\|"rate_limited"\|"unreachable"\|"not_configured"\|"rejected"\|"failed"\|"read_only","message":"…","retryAfterS"?:30,"waitS"?:240}` | Reply to `pc_wake`, to the requesting socket only. See *Waking the PC*. |
 | `{"type":"dev_link","connected":false}` | Only from the development Core (feature `dev_core`): whether its link to the Pi is up; after `welcome` + `state` (+ `services`, `pc`) and to every authenticated socket on change. `false`: the UI shows "[dev] Pi'ye ulaşılamıyor, yazmalar yerelde kaydediliyor". See *Development Core link*. |
 | `{"type":"jobs","id":"j1","canManage":true,"items":[…]}` | Reply to `jobs_list` / `job_set`. See *Scheduled jobs*. |
@@ -549,6 +551,7 @@ The protocol number stays 1.
 | `dev_core` | The Core is the development Core (T21.1, docs/13 §7.7, `SHADOW_ROLE=dev`): its log lines and its own notification titles carry `[dev] ` and urgent notifications are not spoken. Clients show a "dev" band while it is listed. It also sends `dev_link` (T21.4, see *Development Core link*). Not the same as `dev` (the Development tab). Old clients ignore it. |
 | `dev_role` | This Core takes the development Core's write link (`hello.role:"dev"`, T21.3, docs/13 §7.7): listed only in role prod while `CORE_DEV_ROLE_DEVICES` and `CORE_AGENT_SOURCE` are set and valid. See *Development Core link*. Normal clients ignore it. |
 | `pc_status` | The Core sends the PC state as `pc` frames (T13.4, docs/13 §2.4). Listed only while the agent channel `/agent` is configured (CORE_AGENT_TOKEN + CORE_AGENT_SOURCE); without it the Core cannot know the PC state and sends no `pc` frame. See *PC state*. Not to be confused with the assistant's model tool `pc_status` (T68.1, docs/11, docs/13 §2.2), which reads the same agent state for the model. |
+| `pc_game_mode` | `pc` frames carry `gameMode` and `pc_game_mode_off` is answered with `pc_game_mode_result` (T91). Listed together with `pc_status`. See *PC state*. |
 | `pc_wake` | The Core wakes the PC (T65.1, docs/13 §4.4 option C): `pc_wake` is answered with `pc_wake_result`. Listed only while CORE_WAKE_URL and CORE_WAKE_TOKEN_FILE are set and valid; without it a client keeps its own wake path (an older Core answers `pc_wake` with `bad_request`, a Core without the settings with `result:"not_configured"`). See *Waking the PC*. |
 
 Old clients ignore `features`. A Core sends `speech_chunk` only after the
@@ -1313,8 +1316,19 @@ from the `/agent` channel and the service's last report (docs/13 §2.1):
 client right after `welcome` + `state` (+ `services`, when the first health
 round has finished), and to every authenticated client whenever `state`
 changes. `since` is the time of the last change of `state`; a Core restart
-starts at `off`. Locked / fullscreen / game mode are not states and are not
-in the frame (a change of them alone sends nothing).
+starts at `off`. Locked / fullscreen are not states and are not in the frame (a
+change of them alone sends nothing). Game mode is not a state either, but
+`"gameMode":true` is in the frame while it is on (T91, absent otherwise), and a
+change of it alone sends the frame again with the same `since`.
+
+**Turning game mode off (T91, feature `pc_game_mode`):** while `gameMode` is
+true the UI shows "Oyun modunu kapat". It sends
+`{"type":"pc_game_mode_off","id":"g1"}`; the Core checks the permission row
+(docs/11 T91), asks the PC and answers
+`{"type":"pc_game_mode_result","id":"g1","ok":true|false,"message":"…"}`.
+`message` is Turkish and shown as is, also for a refusal (row off, PC not
+connected, PC app too old, docker error). The answer can take up to 2 minutes;
+the band itself follows the next `pc` frame.
 
 Clients treat an unknown `state` as `off` and ignore unknown fields; clients
 that do not know the frame ignore it (protocol stays 1). Without the feature

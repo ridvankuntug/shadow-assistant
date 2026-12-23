@@ -283,7 +283,8 @@ All at the moment the Core declares the channel gone:
 - `tray`: a verified tray is attached to the pipe (3.1) **in the active console
   session**.
 - `pc`: the tray's `pc_state` (docs/11 D1) passed through; `null` while
-  `tray` is `false`.
+  `tray` is `false`. Optional `gameModeControl: true` (T91): this tray and this
+  service can run `pc_game_mode_on` / `pc_game_mode_off`; absent from older ones.
 
 ### 1.7 Commands and replies
 
@@ -307,7 +308,8 @@ action:
   T77); `interrupted` and `timeout` are produced by the Core only.
 - **Timeouts (Core side):** 10 s for every `pc_request` (docs/11), then
   `timeout`, no retry. The service's own wait for the tray is 9 s, so its
-  `failed` arrives before the Core gives up.
+  `failed` arrives before the Core gives up. `pc_game_mode_on` / `_off` (T91)
+  wait for docker: tray 100 s, service 110 s, Core 120 s.
 - **Duplicates:** the service and the tray remember a `requestId` for 10 min; a
   repeat returns the first answer and runs nothing. With no queue the Core never
   resends; this is defence in depth.
@@ -565,7 +567,7 @@ keeps the model from offering what cannot run (T13.2).
 | service -> tray | `pipe_welcome` | 3.1. |
 | service -> tray | `link` `{pi:"connected"\|"connecting"\|"rejected", target:"pi"\|"dev", warnings?:[…]}` | Agent channel state. Sent at attach and on change. |
 | service -> tray | `core_status` | The Core's last 1.8 frame, plus `stale:true` while the channel is down (counts are shown as not current, not reset to 0). |
-| tray -> service | `tray_state` `{pc:{locked, fullscreen, gameMode}}` | `pc_state` source; the service puts it in `agent_state`. |
+| tray -> service | `tray_state` `{pc:{locked, fullscreen, gameMode, gameModeControl?}}` | `pc_state` source; the service puts it in `agent_state`. |
 | service -> tray | `pc_request` | Desktop command (1.7), unchanged. |
 | tray -> service | `pc_response` | Reply, unchanged. |
 | tray -> service | `dev_switch` `{on}` | Development switch (2.3). |

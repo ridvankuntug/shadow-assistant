@@ -128,6 +128,7 @@ the name back as the user said it ("yatak odası").
 | `pc-volume-set` | "sesi / ses düzeyini (yüzde) <sayi> yap · ayarla" | `shadow-pc` `pc_volume` `set` (`percent` from `<sayi>`) |
 | `pc-volume-down` / `pc-volume-up` | "sesi (biraz) kıs · azalt · düşür", "sesi (biraz) aç · artır · yükselt" | `shadow-pc` `pc_volume` `down` / `up` (asks every time, ±10) |
 | `pc-mute` / `pc-unmute` | "sesi kapat", "(bilgisayarı) sessize al" / "sesi geri · tekrar aç", "sessizden çıkar" | `shadow-pc` `pc_volume` `mute` / `unmute` |
+| `pc-game-mode-on` / `pc-game-mode-off` | "oyun modunu aç · başlat", "oyun moduna geç" / "oyun modunu kapat", "oyun modundan çık" and close forms (T91) | `shadow-pc` `pc_game_mode_on` / `pc_game_mode_off` |
 | `pc-sleep` / `pc-shutdown` / `pc-restart` | "bilgisayarı uyut · uyku moduna al", "bilgisayarı kapat · kapatır mısın", "bilgisayarı yeniden başlat · resetle" | `shadow-pc` `pc_sleep` / `pc_shutdown` / `pc_restart` (ask every time) |
 | `pc-wake` | "bilgisayarı / PC'yi aç · açar mısın" | `shadow-wake` `pc_wake` ("Bilgisayar zaten açık." while it is on) |
 | `pc-open` | "<hedef> aç · başlat · çalıştır", "bilgisayarda <hedef> aç" (only a target with a row) | `shadow-pc` `pc_open_app` / `pc_open_site` / `pc_play_game` |
@@ -320,7 +321,7 @@ calls for home commands.
 The PC rules come before `device-on` / `device-off`, so "bilgisayarı kapat" is
 the PC (with a confirmation), never a Home Assistant plug named "Bilgisayar".
 They name `service: shadow-pc` and one of `pc_lock`, `pc_sleep`, `pc_shutdown`,
-`pc_restart`, `pc_open`, `pc_media`, `pc_volume`; they take no `reply`, `domains`, `keywords` or
+`pc_restart`, `pc_open`, `pc_media`, `pc_volume`, `pc_game_mode_on`, `pc_game_mode_off`; they take no `reply`, `domains`, `keywords` or
 `permission` (startup error): the PC tool gives its own answer and its level is
 fixed in code. `pc_open` patterns need `<hedef>`; `<hedef>` is allowed nowhere
 else, `<ad>` not in PC rules. `pc_media` / `pc_volume` rules (T77) need a fixed

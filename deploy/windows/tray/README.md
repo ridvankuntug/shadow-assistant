@@ -105,7 +105,9 @@ Menu (right click):
   succeeded; on failure a balloon says so (details in `core.log`) and nothing
   changes. While game mode is on, both being down is expected: their lines
   read "whisper-svc: oyun modu" and "tts-svc: oyun modu" and they never turn the icon yellow. The change
-  is reported to the service at once (`tray_state.pc.gameMode`).
+  is reported to the service at once (`tray_state.pc.gameMode`). The Core can
+  ask for the same switch (`pc_game_mode_on` / `pc_game_mode_off`, docs/11 T91);
+  the tray says so with `tray_state.pc.gameModeControl: true`.
   The setting is kept in `%LOCALAPPDATA%\ShadowAssistant\tray-state.json`
   (`{"gameMode": true}`; missing or unreadable = off, logged). A tray started
   with game mode on shows a balloon, the pause mark and the menu check, and

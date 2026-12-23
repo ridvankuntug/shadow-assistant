@@ -212,6 +212,7 @@ must not be able to lower a level). The **row** is the permission-list key
 | `pc_watch` | `query` (≤ 200; "‹dizi› ‹sezon› ‹bölüm›" text), `service` (`prime_video`\|`hbo_max`\|`anizium`) | write | `media_search · search:prime-video` / `search:hbo-max` / `search:anizium` | v1 = search page; episode links only after verification (D6). T35: `query` instead of `title` + `season?` / `episode?` (season and episode go in the text, like the other search tools); the service / tray schema still accepts `season?` / `episode?`, unused. T35.1: with no service named, the model uses only the open services (row on and template on), given read-only in the user message of each model turn (`<dizi_film>` block, D3 "Who may switch"). |
 | `pc_volume` | `op` (`set`\|`up`\|`down`\|`mute`\|`unmute`), `percent?` (0–100, `set` only) | write; `up`/`down` **confirm** (T77) | `volume · system:volume` | Core Audio on the default output; `up`/`down` = ±10. T77: relative asks (T38 rule). **As built (T77.2).** |
 | `pc_media` | `op` (`pause`\|`play`\|`next`\|`previous`) (T77; the original `play_pause` / `stop` were dropped) | write | `media · system:media` | SMTC, no media keys ([T77](#t77-pc-media-and-volume-pc_media-pc_volume--design)). **As built (T77.2).** |
+| `pc_game_mode_on` / `pc_game_mode_off` | – | write | `game_mode_on · system:game_mode_on` / `game_mode_off · system:game_mode_off` | T91: the tray's game mode (docker stop / up of whisper-svc and tts-svc). Two rows, **on by default** (D3 "Rows that start on"). "On" answers first and stops the services after the reply was spoken ([T91](#t91-game-mode-from-shadow-as-built-2026-12-23)). |
 | `pc_lock` | – | write | `lock · system:lock` | `LockWorkStation`. Already locked: "zaten kilitli", nothing run. |
 | `pc_sleep` | – | **confirm** (Q1) | `sleep · system:sleep` | Confirm text "Bilgisayar uyku moduna alınsın mı?" (T34; v0.2: the Core runs on the Pi, so Shadow stays up and the former "Shadow da kapanacak" warning is gone). |
 | `pc_shutdown` | – | **confirm** | `shutdown · system:shutdown` | "Bilgisayar kapatılsın mı? Açık programlar kapanır; kaydedilmemiş işler kaybolabilir." (the service closes the user's apps without asking them, docs/13 §1.7). |
@@ -290,6 +291,13 @@ written through:
   backup) and a Core restart.
 - At most 300 rows; at the limit no new row is added (the request is still
   refused, a log line says why).
+- **Rows that start on (T91, user decision):** the game mode rows exist from the
+  start and are on, also in an installation that already has a
+  `permissions.json`. Which of them were already added is kept beside it, in
+  `pc/permissions-defaults.json` (`{version, rows, removed}`), so an older Core
+  still reads `permissions.json` as it is. A row the user switched off (or
+  removed) never comes back on by itself. If that file cannot be read, the rows
+  start **off**.
 - Backup: the nightly backup already covers `<SHADOW_DATA_DIR>`. A restore can
   bring back a switch the user had turned off since; the restore section of
   docs/05 gets one line: "after a restore, check the İzinler page".
@@ -748,7 +756,7 @@ rule in Development enables a phrasing, **never a permission row**. Design (T37)
 | Locked | `pc_volume` (Core Audio does not need the desktop), `pc_lock` (no-op), `pc_sleep` / `pc_shutdown` / `pc_restart` (with confirm), closing apps, reads; **opening apps, sites, searches (T31.1, user decision 2026-12-11) and games (T33, user decision 2026-12-12): tried anyway** on the signed-in user's desktop, the lock stays; `done` → "‹açtım› / ‹başlattım›. Bilgisayar kilitli; kilidi açınca görürsün." (**verify**, see "Not verified") | None since T77.2: `pc_media` (SMTC, not keys) runs while locked too (**verify**, T77.3); a failure while locked answers `locked` ("Bilgisayar kilitli; komut çalıştırılmadı."). The earlier key-based refusal is gone. |
 | Fullscreen (D3D full screen or "busy") | volume, media, lock, power, reads | Window-opening actions **ask first** (Q3): "Oyun tam ekranda; açarsam öne gelir. Açayım mı?" through the normal confirmation. |
 | No session (no `pc-svc` connected) | Nothing on the PC: "Bilgisayarda oturum açık değil"; home devices and chat work, **typed only** (no Docker, so no whisper-svc) | Every PC action; no row added |
-| Game mode (whisper-svc and tts-svc stopped) | Everything, by **typing** on the phone or PC | Voice from any client (no speech-to-text; existing behaviour). Core speech too (T59, user decision 2026-12-23): replies are text only, the phone reads them with Android's own voice. |
+| Game mode (whisper-svc and tts-svc stopped) | Everything, by **typing** on the phone or PC, and the "Oyun modunu kapat" button (T91) | Voice from any client (no speech-to-text; existing behaviour). Core speech too (T59, user decision 2026-12-23): replies are text only, the phone reads them with Android's own voice. |
 
 - Shadow never unlocks the PC and never touches the secure desktop.
 - **Opening while locked (T31.1, user decision 2026-12-11: "Kalsın, hatta kilitli
@@ -1305,6 +1313,45 @@ the relative volume `confirm`.
   (`pc-volume-down`, `pc-volume-up`) since a rule has one fixed `op`. The nine
   rules sit after `pc-restart`, before `pc-wake` / `pc-open` / `device-on`.
 
+## T91 Game mode from Shadow (as built, 2026-12-23)
+
+User decisions: two permission rows (on, off), on by default, no question; the
+spoken answer comes before the services stop; no model needed for the usual
+phrases; a visible button turns game mode off.
+
+- **Path:** Core -> service -> pipe -> tray `GameModeController` (the menu's
+  own switch, one docker command at a time). Wire actions `pc_game_mode_on` /
+  `pc_game_mode_off`, no target, no params. `done` data: `already` (nothing to
+  change), `servicesNotStarted` (docker missing, so only the setting was
+  cleared), `notSaved` (the setting file was not written). `failed` data:
+  `reason` `docker_missing` | `docker_failed` | `busy` | `timeout`, `exitCode?`.
+- **Waits, nested:** tray 100 s for docker, service 110 s, Core 120 s. The
+  frames and the other commands keep their 9 s / 10 s.
+- **Capability:** the new tray sends `gameModeControl: true` in
+  `tray_state.pc`; a new service passes it on in `agent_state.pc`; an older
+  service drops it. So the Core sees it only when both are new, and answers
+  "Bilgisayardaki Shadow uygulaması güncellenmeli" otherwise, sending nothing.
+- **Order of "on":** (1) the tool answers at once "Oyun modunu açıyorum…",
+  with the note that it cannot be turned off by voice, only by typing or the
+  button; (2) the Core waits until the turn has ended and its speech audio was
+  produced and sent (`ToolCallOrigin.replied`); at most 30 s, so a TTS error or
+  a lost client does not hold it; a turn without speech does not wait; a voice
+  turn of an older client that sends its own `speak` gets 1.5 s to do so;
+  (3) the row is checked again and the request goes to the PC. A turn cancelled
+  before its answer sends nothing. The Core does not know when the client has
+  finished **playing**; the audio already delivered plays on without tts-svc.
+- **A failure after the answer** (docker, PC gone, timeout) is raised as a
+  notification (source `pc`, title "Oyun modu"); the next success resolves it.
+- **"Off"** is asked at once. The tool answers with the result when it comes
+  within a short wait (`OFF_ANSWER_WAIT_MS`), else "kapatıyorum", and a later
+  failure is raised as above; the button always waits for the real outcome.
+  "Off" while "on" still waits for its speech withdraws the "on".
+- **Button:** `pc.gameMode` + `pc_game_mode_off` (docs/02 *PC state*), shown
+  also when game mode was turned on from the tray. It passes the same row; with
+  the row off the answer says where to turn it on.
+- **Tier 0:** `pc-game-mode-on` / `pc-game-mode-off` (docs/04).
+- Live check open (T91.4).
+
 ## Progress log
 
 - 2026-11-13: design written (software-architect, after a Codex review of the
@@ -1603,3 +1650,5 @@ the relative volume `confirm`.
 - 2026-12-23: T77.5 built (user decision): "müziği / müzik aç, başlat, çalıştır"
   is `pc-media-play` (router.yaml only), no longer HA `device-on`; no media
   session → the short `no_media` answer, nothing opened. Live check with T77.3.
+- 2026-12-23: T91 built (see "T91 Game mode from Shadow"): tray, service, Core and
+  UI. Needs the new tray and service; with older ones the Core says so.
