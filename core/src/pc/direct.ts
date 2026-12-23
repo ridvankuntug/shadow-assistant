@@ -21,7 +21,8 @@
  *   (`expectRowId`, checked in the flow before the row and the gate). Claimed by an app row's
  *   **alias** (T86.3), the turn then goes to the model instead: an alias is only a name that once
  *   resolved to the row (kept from refusals, never typed by the user), and the matching may have
- *   changed since ("chrome" on the "Chrome Uzaktan Masaüstü" row). The stored alias stays.
+ *   changed since ("chrome" on the "Chrome Uzaktan Masaüstü" row). The same when the name fits no app
+ *   at all, or only a denied one. The stored alias stays.
  * - the gate refused: the router.yaml `direct.messages` texts, as for a Home Assistant
  *   rule (`declined`, `read_only`; a cancel says nothing).
  * - the gate allowed but no user text came back (the PC left the channel, the turn
@@ -49,7 +50,7 @@ import type { PermissionDecision } from "../model-provider.js";
 import type { PcStateName } from "../pc-state.js";
 import { PC_OPEN_RULE_TOOL, type DirectPlan, type PcOpenTarget } from "../router-config.js";
 import { cleanTurkish, fold } from "../turkish.js";
-import { spokenAppForms } from "./apps.js";
+import { APPS_USER_TEXT, spokenAppForms } from "./apps.js";
 import { siteArgForRow } from "./sites.js";
 import { PC_STATE_TEXT, pcToolVisible } from "./tool-availability.js";
 import { PC_USER_TEXT } from "./tools.js";
@@ -89,6 +90,9 @@ export function pcPlanCall(plan: DirectPlan): { tool: string; args: Record<strin
   return { tool: plan.tool, args: plan.pcArgs ? { ...plan.pcArgs } : {} };
 }
 
+/** Answers that say an alias does not lead to its row's app any more (header); a refusal, a missing list or a locked PC is final. */
+const ALIAS_MOVED: ReadonlySet<string> = new Set([PC_USER_TEXT.targetChanged, APPS_USER_TEXT.notFound, APPS_USER_TEXT.denied]);
+
 /** Runs one PC tier-0 plan (header). Never throws (the gateway's call does not). */
 export async function runPcDirectPlan(plan: DirectPlan, deps: PcDirectDeps): Promise<DirectOutcome> {
   const m = plan.messages;
@@ -104,8 +108,8 @@ export async function runPcDirectPlan(plan: DirectPlan, deps: PcDirectDeps): Pro
   const r = await deps.call(call.tool, call.args, call.expectRowId);
   if (r.aborted) return { kind: "cancelled" };
   const user = userTextOf(r.result);
-  // Nothing ran and no row changed: the name is another app's by now (header).
-  if (plan.pcTarget?.byAlias && !r.gate && user?.text === PC_USER_TEXT.targetChanged) return { kind: "fallback", reason: "pc_alias_moved" };
+  // Nothing ran and no row changed: the name is another app's, or none's, by now (header).
+  if (plan.pcTarget?.byAlias && !r.gate && user && ALIAS_MOVED.has(user.text)) return { kind: "fallback", reason: "pc_alias_moved" };
   if (user) return { kind: "reply", text: user.text, status: user.status };
   if (!r.gate) return { kind: "fallback", reason: "pc_not_run" };
   if (r.gate.behavior === "deny") {
@@ -140,10 +144,13 @@ export interface PcRowTarget {
 const key = (s: string) => fold(cleanTurkish(s));
 const compact = (k: string) => k.replace(/ /g, "");
 
-/** The row's tool call, for the row actions tier 0 can open; an app row matched by an alias is called with it (`byAlias`). */
-function rowCall(row: PcRowTarget, alias?: string): PcOpenTarget | undefined {
-  if (alias !== undefined && row.action === "open_app" && row.kind === "app") {
-    return { tool: "pc_open_app", args: { app: alias }, rowId: row.rowId, label: row.label, byAlias: true };
+/**
+ * The row's tool call, for the row actions tier 0 can open; an app row matched by an alias is called with
+ * the name as `spoken` (`byAlias`): the folded alias has lost letters the matcher needs ("kitaplığı" → "Kitaplık").
+ */
+function rowCall(row: PcRowTarget, spoken?: string): PcOpenTarget | undefined {
+  if (spoken !== undefined && row.action === "open_app" && row.kind === "app") {
+    return { tool: "pc_open_app", args: { app: spoken }, rowId: row.rowId, label: row.label, byAlias: true };
   }
   if (row.action === "open_app" && row.kind === "app") return { tool: "pc_open_app", args: { app: row.label }, rowId: row.rowId, label: row.label };
   if (row.action === "open_site" && row.kind === "site") {
@@ -177,7 +184,7 @@ export function claimPcTarget(spoken: string, rows: readonly PcRowTarget[]): PcO
     const games = all.filter((r) => r.target.tool === "pc_play_game");
     const hits = games.length > 0 ? games : all;
     const hit = hits[0];
-    if (hit && hits.length === 1) return hit.label.has(k) || hit.label.has(compact(k)) ? hit.target : rowCall(hit.row, k);
+    if (hit && hits.length === 1) return hit.label.has(k) || hit.label.has(compact(k)) ? hit.target : rowCall(hit.row, spoken);
     if (hits.length > 1) return undefined;
   }
   return undefined;

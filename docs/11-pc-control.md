@@ -483,8 +483,8 @@ validate args (zod)
   açıldı."; so a wrong pick is heard.
 - **An alias is only a memory of a match** (T86.3). Row aliases are recorded by the
   Core when a request is refused; the user never types them. When tier 0 claims an app
-  row by an alias, the alias is resolved again by the rules above; when it is not
-  that row's app any more, nothing runs and the model takes the turn. A wrong alias in
+  row by an alias, the name as spoken is resolved again by the rules above; when it is
+  not that row's app any more, or no allowed app's, nothing runs and the model takes the turn. A wrong alias in
   `permissions.json` is therefore harmless and is not rewritten.
 - Game launchers and games (below) are matched first for `pc_play_game` and
   also for `pc_open_app` ("World of Warcraft'ı aç" → game row), so the same

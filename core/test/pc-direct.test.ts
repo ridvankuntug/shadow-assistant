@@ -558,6 +558,35 @@ test("T86.3: a wrong alias on a row never opens that row's app: the name is reso
   assert.equal(right.agent.calls, 0);
 });
 
+test("T86.3: an alias claim resolves the name as spoken: 'kitaplığı aç' opens Kitaplık by its alias 'kitapligi'", async () => {
+  const lib = { id: "Lib.App", name: "Kitaplık", kind: "win32", exe: "lib.exe" } as const;
+  const h = await harness({ apps: { list: async () => ({ ok: true, apps: [lib] }) } });
+  h.modelCalls(["pc_open_app", { app: "kitaplığı" }]);
+  assert.equal(await h.say("kitaplığı aç"), "model");
+  assert.deepEqual(h.store.targets().map((t) => t.aliases), [["kitapligi"]], "the refusal keeps the folded name");
+  // The row off: the refusal stays tier 0's own answer.
+  assert.equal(await h.say("kitaplığı aç"), PC_USER_TEXT.appNotAllowed("Kitaplık"));
+  await h.allowRow("Kitaplık");
+  assert.equal(await h.say("kitaplığı aç"), "Kitaplık bilgisayarda açıldı.");
+  assert.equal(h.agent.calls, 1, "only the first turn");
+  assert.deepEqual(h.channel.sent, [{ op: "run", action: "pc_open_app", target: "Lib.App" }]);
+});
+
+test("T86.3: an alias that fits no app, or only a denied one, goes to the model; a list that cannot be read is final", async () => {
+  const row: PcTargetRef = { action: "open_app", kind: "app", id: "Valve.Steam", label: "Steam", alias: "buhar" };
+  const steam = { id: "Valve.Steam", name: "Steam", kind: "win32", exe: "steam.exe" } as const;
+  const shell = { id: "Shell", name: "Buhar", kind: "win32", exe: "cmd.exe" } as const;
+  for (const apps of [[steam], [steam, shell]]) {
+    const h = await harness({ on: [row], apps: { list: async () => ({ ok: true, apps }) } });
+    assert.equal(await h.say("buharı aç"), "model");
+    assert.equal(h.agent.calls, 1);
+    assert.deepEqual(h.channel.sent, []);
+  }
+  const failed = await harness({ on: [row], apps: { list: async () => ({ ok: false, reason: "failed" }) } });
+  assert.equal(await failed.say("buharı aç"), APPS_USER_TEXT.listFailed);
+  assert.equal(failed.agent.calls, 0);
+});
+
 test("review fix: a deny-listed or private-address resolution carries its user text (terminal at tier 0)", async () => {
   const { resolveSite } = await import("../src/pc/sites.js");
   const priv = await resolveSite("intra.example.org", { lookup: async () => ["10.0.0.5"] });
