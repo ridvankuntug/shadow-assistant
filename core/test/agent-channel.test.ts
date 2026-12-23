@@ -79,7 +79,7 @@ test("source rule: the address itself or its IPv4-mapped form; nothing else", ()
 });
 
 test("frames: unknown types are ignored; invalid reports and modes are errors", () => {
-  assert.deepEqual(parseAgentFrame('{"type":"http_response"}'), { ok: true, frame: { type: "ignored" } });
+  assert.deepEqual(parseAgentFrame('{"type":"teleport"}'), { ok: true, frame: { type: "ignored" } });
   assert.equal(parseAgentFrame("not json").ok, false);
   assert.equal(parseAgentFrame('{"type":"agent_state","session":"maybe","tray":true}').ok, false);
   assert.equal(parseAgentFrame('{"type":"pong","n":"1"}').ok, false);

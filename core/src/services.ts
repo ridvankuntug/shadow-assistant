@@ -6,6 +6,7 @@
  */
 import { readFileSync } from "node:fs";
 import { parse as parseYaml } from "yaml";
+import { AGENT_HTTP_SERVICES, AGENT_URL_PREFIX } from "./agent-fetch.js";
 
 export type PermissionLevel = "read" | "write" | "confirm";
 export const PERMISSION_LEVELS: readonly PermissionLevel[] = ["read", "write", "confirm"];
@@ -252,7 +253,9 @@ export function parseServices(text: string, env: NodeJS.ProcessEnv = process.env
         if (r.missing.length === 0) {
           try {
             const u = new URL(def.url);
-            if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("scheme");
+            // docs/13 §5.2: the PC's speech services through the agent channel; only these two, each only as itself.
+            const viaAgent = kind === "http" && AGENT_HTTP_SERVICES.includes(name) && def.url === `${AGENT_URL_PREFIX}${name}`;
+            if (!viaAgent && u.protocol !== "http:" && u.protocol !== "https:") throw new Error("scheme");
           } catch {
             problems.push(`${at}: url is not a valid http(s) URL after interpolation`);
           }

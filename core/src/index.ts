@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { getSessionInfo, query } from "@anthropic-ai/claude-agent-sdk";
 import { SdkAgentRunner, subprocessEnv } from "./agent.js";
 import { AgentChannel, loadAgentConfig } from "./agent-channel.js";
+import { AGENT_URL_PREFIX, agentAwareFetch } from "./agent-fetch.js";
 import { AssistantContent } from "./assistant-content.js";
 import { loadDeviceTokens } from "./auth.js";
 import { loadCredentials } from "./credentials.js";
@@ -644,15 +645,24 @@ export async function main(): Promise<void> {
   logger.info(`[shadow-core] quiet hours for urgent speech: ${cfg.quietHours ? formatQuietHours(cfg.quietHours) : "off"}`);
   // "Tekrar gösterme" records next to the inbox (docs/09, T7.w.11.7): source + key only.
   const notificationSuppressions = new SuppressionStore({ dir: join(layout.stateDir, NOTIFICATIONS_DIR), log: (m) => logger.warn(m) });
+  // docs/13 §5.2 (T15.2): `agent://` base URLs go through the agent channel (built further down), http(s) ones as always.
+  const speechFetch = agentAwareFetch(() => pcChannel.current, { timeoutMs: (name) => cfg.services.services.find((s) => s.name === name)?.timeoutMs });
+  const ttsViaAgent = cfg.tts?.url?.startsWith(AGENT_URL_PREFIX) === true;
+  for (const s of cfg.services.services) {
+    if (s.enabled && s.url?.startsWith(AGENT_URL_PREFIX) && !agentConfig.config) {
+      logger.warn(`[shadow-core] ${s.name} is set to ${s.url}, but /agent is off (CORE_AGENT_TOKEN, CORE_AGENT_SOURCE); it stays unavailable`);
+    }
+  }
   // Before the notification center: urgent speech asks it whether tts-svc is up (T80.1).
-  const tts = new PiperTtsClient(cfg.tts?.enabled ? cfg.tts.url : undefined, cfg.tts?.timeoutMs);
+  const tts = new PiperTtsClient(cfg.tts?.enabled ? cfg.tts.url : undefined, cfg.tts?.timeoutMs, speechFetch);
   const notificationCenter = new NotificationCenter({
     store: notificationStore,
     logger,
     quietHours: cfg.quietHours,
     // T80.1: a web page (no native voice) is asked to speak an urgent item only while tts-svc answers
     // (its voice list: cached 30 s, at most 5 s); else the item waits for a socket that can say it.
-    coreSpeechReady: () => tts.voices().then(() => true, () => false),
+    // Through the agent the cached list does not count once the PC is gone.
+    coreSpeechReady: async () => (!ttsViaAgent || pcChannel.current?.httpAvailable() === true) && tts.voices().then(() => true, () => false),
     suppressions: notificationSuppressions,
     urgencyFeedback: haUrgencyFeedback(haUrgency),
     // CORE_REHEARSAL (T11.5): no urgent speech next to the live Core (second guard; producers below are not started).
@@ -684,7 +694,7 @@ export async function main(): Promise<void> {
     logger,
   });
   const tierServices = cfg.router?.tierServices;
-  const stt = new WhisperClient(cfg.whisper?.enabled ? cfg.whisper.url : undefined, cfg.whisper?.timeoutMs);
+  const stt = new WhisperClient(cfg.whisper?.enabled ? cfg.whisper.url : undefined, cfg.whisper?.timeoutMs, undefined, speechFetch);
   const lexicon = loadPronunciationsFile(cfg.pronunciationsFile);
   for (const w of lexicon.warnings) logger.warn(`[shadow-core] pronunciations.yaml: ${w}`);
   const pronunciations = lexicon.lexicon;
@@ -694,6 +704,7 @@ export async function main(): Promise<void> {
       vaultDir: cfg.vaultDir,
       ...(memory ? { memoryDir, memoryReadOnly: layout.readOnlyShared } : {}),
       authGates,
+      fetchFn: speechFetch,
       // Without the agent channel the PC state never leaves `off`: no gate, the services are checked as before.
       ...(agentConfig.config ? { pcState } : {}),
     }), {

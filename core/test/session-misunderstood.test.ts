@@ -476,3 +476,25 @@ test("dev tab on the development Core: a mirrored voice note's cause action answ
   const voice = item((await tab.view()).items, "voice")!;
   assert.equal(((await tab.act("phone", voice.itemId, "cause_stt")) as { code: string }).code, "not_allowed");
 });
+
+test("privacy (docs/13 §5.3): neither the conversation log nor the dev-notes store audio, whatever becomes of the utterance", async () => {
+  const heard = [async () => ({ text: "salonun ışığını aç" }), async () => ({ text: "yanlış anladın" }), () => Promise.reject(new Error("whisper-svc: service unreachable"))];
+  const h = harness({ stt: { transcribe: () => (heard.shift() as (typeof heard)[number])() } });
+  const spoken = Buffer.from("KAYIT-ICERIGI-0123456789".repeat(8));
+  const say = (id: string) => h.send({ type: "audio", id, mime: "audio/webm", data: spoken.toString("base64") });
+  await say("v1");
+  await say("v2");
+  await say("v3");
+  assert.ok(h.frames.some((f) => f.type === "error" && f.id === "v3" && f.code === "stt_unavailable"));
+  assert.equal((await h.misunderstood()).length, 1);
+  await h.session.close("test_end");
+  const root = join(base, `d${counter}`);
+  const files = readdirSync(root, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name));
+  const text = files.map((f) => readFileSync(f, "latin1"));
+  assert.ok(files.some((f) => f.includes("conversations")) && files.some((f) => f.includes("dev-notes")), "both stores were written");
+  assert.ok(files.filter((f) => readFileSync(f, "utf8").includes("salonun ışığını aç")).length >= 2, "both hold the transcript");
+  // Any part of the recording, raw or in base64 (whose three alignments all repeat in it).
+  for (const part of ["KAYIT-ICERIGI", spoken.toString("base64").slice(0, 24), spoken.toString("hex").slice(0, 24)]) {
+    assert.ok(!text.some((t) => t.includes(part)), part);
+  }
+});

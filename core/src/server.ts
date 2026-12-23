@@ -572,7 +572,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
       refuseUpgrade(socket, "503 Service Unavailable");
       return;
     }
-    server.handleUpgrade(req, socket, head, (ws) => agent.accept(ws));
+    server.handleUpgrade(req, socket, head, (ws) => agent.accept(ws, () => req.socket.bytesRead));
   };
 
   const http = createPlain();

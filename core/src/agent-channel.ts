@@ -43,6 +43,14 @@
  * or with `error` and a `mirror_*` code. Answers are async and matched by
  * `requestId` only, so they may arrive out of order.
  *
+ * Speech forwarder (docs/13 §5.2, T15.2): `http()` sends one `http_request` and
+ * resolves with its `http_response`, or with an error code. Only to an agent
+ * whose hello has the `voice` capability (an older service has no forwarder:
+ * `unavailable` at once), and not while the PC state is `dev`. One body is
+ * written to the socket at a time, so commands and pings wait behind at most
+ * one of them, and the pong deadline allows for the time a body needs. Bodies
+ * (audio, texts) are never logged.
+ *
  * The token is never logged, never echoed and never kept in clear text.
  */
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
@@ -96,6 +104,42 @@ const MAX_VERSION_CHARS = 64;
 const MAX_MIRROR_ROOT_CHARS = 32;
 /** docs/13 §1.7 (docs/11): the Core waits this long for every `pc_request`, then `timeout`, no retry. */
 export const AGENT_REQUEST_TIMEOUT_MS = 10_000;
+/** docs/13 §5.2: largest request and response body of the speech forwarder (the `audio` limit). */
+export const MAX_AGENT_HTTP_BODY_BYTES = 25 * 1024 * 1024;
+/** Longest `timeoutMs` the service accepts (SpeechForwarder.MaxTimeout). */
+export const MAX_AGENT_HTTP_TIMEOUT_MS = 120_000;
+/** The Core waits this much longer than `timeoutMs`, so the service's own `timeout` arrives first. */
+export const AGENT_HTTP_GRACE_MS = 5_000;
+/**
+ * Slowest link a large frame is given time for (bytes per ms, 1 MiB/s): a ping or pong queued
+ * behind a frame of N bytes may be N / this late before the channel counts as gone. The service
+ * uses the same rate (AgentLink.BulkBytesPerSecond).
+ */
+export const AGENT_BULK_BYTES_PER_MS = (1024 * 1024) / 1000;
+export const AGENT_HTTP_ERRORS = ["unreachable", "timeout", "not_allowed", "too_large", "busy"] as const;
+/**
+ * The service's codes plus the ones only the Core produces: `unavailable` (no agent, `dev`, or an
+ * agent without the forwarder: nothing was sent), `interrupted` (the connection ended),
+ * `aborted` (the caller's signal) and `bad_response` (an answer that is not usable).
+ */
+export type AgentHttpError = (typeof AGENT_HTTP_ERRORS)[number] | "unavailable" | "interrupted" | "aborted" | "bad_response";
+const MAX_CONTENT_TYPE_CHARS = 128;
+
+/** One local HTTP request for the PC (docs/13 §5.2); the service's allow-list decides whether it runs. */
+export interface AgentHttpRequest {
+  service: string;
+  method: string;
+  /** Path with query. */
+  path: string;
+  contentType?: string;
+  body?: Uint8Array;
+  timeoutMs: number;
+}
+
+export type AgentHttpResult =
+  | { ok: true; status: number; contentType?: string; body: Buffer }
+  | { ok: false; error: AgentHttpError };
+
 export const PC_REQUEST_OPS = ["run", "apps", "games"] as const;
 export type PcRequestOp = (typeof PC_REQUEST_OPS)[number];
 /** Codes the PC side may answer with (docs/11 plus docs/13 §1.7). */
@@ -184,6 +228,7 @@ export type AgentFrame =
   | { type: "agent_bye"; reason: string }
   | { type: "agent_mode"; requestId: string; mode: string }
   | { type: "pc_response"; response: PcResponse }
+  | { type: "http_response"; requestId: string; result: AgentHttpResult }
   | { type: "mirror_list_request"; requestId: string; root: string }
   | { type: "mirror_get"; requestId: string; root: string; path: string; offset: number }
   | { type: "ignored" };
@@ -195,6 +240,8 @@ export type AgentServerFrame =
   | { type: "ping"; n: number }
   | { type: "agent_mode_ack"; requestId: string }
   | { type: "pc_request"; requestId: string; op: PcRequestOp; action?: string; target?: string; params?: Record<string, unknown> }
+  | { type: "http_request"; requestId: string; service: string; method: string; path: string; contentType?: string; body?: string; timeoutMs: number }
+  | { type: "http_cancel"; requestId: string }
   | CoreStatusFrame
   | { type: "mirror_list"; requestId: string; root: string; files: MirrorFileEntry[] }
   | ({ type: "mirror_chunk"; requestId: string } & MirrorChunk)
@@ -217,6 +264,26 @@ export function parseStateReport(v: unknown): AgentStateReport | null {
   if (v.session !== "none" && v.session !== "active") return null;
   if (typeof v.tray !== "boolean") return null;
   return { session: v.session, tray: v.tray, pc: v.tray ? parseDesktop(v.pc) : null };
+}
+
+/** The result in an `http_response`, or why it is not usable (never quotes the frame). */
+function parseHttpResult(v: Record<string, unknown>): AgentHttpResult | string {
+  if (v.error !== undefined) {
+    // A code this Core does not know (a newer service) is still a failed request.
+    return typeof v.error === "string"
+      ? { ok: false, error: AGENT_HTTP_ERRORS.find((e) => e === v.error) ?? "unreachable" }
+      : "error must be a string";
+  }
+  // 200-599 is what a fetch Response can carry; an interim 1xx is never a final answer.
+  if (!Number.isInteger(v.status) || (v.status as number) < 200 || (v.status as number) > 599) return "invalid status";
+  if (v.contentType !== undefined && (typeof v.contentType !== "string" || v.contentType.length > MAX_CONTENT_TYPE_CHARS || !/^[\x20-\x7e]*$/.test(v.contentType))) {
+    return "invalid contentType";
+  }
+  const data = v.body ?? "";
+  if (typeof data !== "string" || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) return "body is not base64";
+  const body = Buffer.from(data, "base64");
+  if (body.length > MAX_AGENT_HTTP_BODY_BYTES) return "body is too large";
+  return { ok: true, status: v.status as number, ...(v.contentType ? { contentType: v.contentType as string } : {}), body };
 }
 
 /** Parses one text frame of the agent. Unknown types are `ignored` (docs/13 §1.9). */
@@ -266,6 +333,14 @@ export function parseAgentFrame(raw: string): AgentParseResult {
       const response: PcResponse = { requestId, ok: v.ok, code: v.code as PcResponseCode, ...(v.data !== undefined && v.data !== null ? { data: v.data } : {}) };
       return { ok: true, frame: { type: "pc_response", response } };
     }
+    case "http_response": {
+      if (typeof v.requestId !== "string" || v.requestId === "" || v.requestId.length > MAX_REQUEST_ID_CHARS) {
+        return { ok: false, message: "http_response: invalid requestId" };
+      }
+      const result = parseHttpResult(v);
+      if (typeof result === "string") return { ok: false, message: `http_response: ${result}`, requestId: v.requestId };
+      return { ok: true, frame: { type: "http_response", requestId: v.requestId, result } };
+    }
     case "mirror_list_request":
     case "mirror_get": {
       const type = v.type;
@@ -311,7 +386,7 @@ export interface AgentChannelOptions {
   pongTimeoutMs?: number;
 }
 
-/** What is known of the authenticated agent (for later consumers: T13.2, T15). */
+/** What is known of the authenticated agent. */
 export interface AgentInfo {
   version?: string;
   capabilities: AgentCapability[];
@@ -324,6 +399,16 @@ interface Connection {
   info: AgentInfo;
   /** Open `pc_request`s of this connection by requestId; only this connection's answers match them. */
   pending: Map<string, (response: PcResponse) => void>;
+  /** Open `http_request`s of this connection by requestId. */
+  http: Map<string, (result: AgentHttpResult) => void>;
+  /** `http_request` frames not yet given to the socket, oldest first (`pumpHttp`). */
+  httpQueue: { requestId: string; text: string }[];
+  /** One `http_request` is being written to the socket. */
+  httpSending: boolean;
+  /** Epoch ms until which a pong may be late behind an `http_request` body on its way out. */
+  uploadUntil: number;
+  /** Epoch ms until which the answer of a request given up here may still be arriving. */
+  lateAnswerUntil: number;
   /**
    * `agent_welcome` has been sent: `core_status` may follow. Set after the welcome, so a change
    * announced during the handshake (the hello's report changes the PC state, and with it the health
@@ -336,6 +421,8 @@ interface Connection {
 
 /** Ends every open request of `conn` with `interrupted` (docs/13 §1.5): the command may have run. */
 function interruptPending(conn: Connection): void {
+  conn.httpQueue = [];
+  for (const settle of [...conn.http.values()]) settle({ ok: false, error: "interrupted" });
   const open = [...conn.pending];
   conn.pending.clear();
   for (const [requestId, settle] of open) settle({ requestId, ok: false, code: "interrupted" });
@@ -379,8 +466,11 @@ export class AgentChannel {
     return this.pendingCount < MAX_PENDING_AGENTS;
   }
 
-  /** Takes one upgraded socket (source and Origin already checked). */
-  accept(ws: WebSocket): void {
+  /**
+   * Takes one upgraded socket (source and Origin already checked). `bytesRead`: total bytes
+   * received on it, to tell a large answer still arriving from a dead peer.
+   */
+  accept(ws: WebSocket, bytesRead: () => number = () => 0): void {
     this.pendingCount += 1;
     let pending = true;
     /** The socket stops counting as pending: authenticated, rejected or closed. */
@@ -423,15 +513,23 @@ export class AgentChannel {
       logger.info(`[shadow-core] agent disconnected (${why})`);
       this.opts.state.disconnected();
     };
-    const armDeadline = () => {
+    const armDeadline = (ms = this.pongTimeoutMs) => {
       clearTimeout(deadline);
+      const seen = bytesRead();
       deadline = setTimeout(() => {
+        if (conn !== null) {
+          // docs/13 §5.2: pings and pongs cannot pass a speech body. One going out gets the time its
+          // size needs; one coming in keeps the channel while its bytes keep arriving.
+          const now = Date.now();
+          if (conn.uploadUntil > now) return armDeadline(conn.uploadUntil - now + this.pongTimeoutMs);
+          if ((conn.http.size > 0 || conn.lateAnswerUntil > now) && bytesRead() !== seen) return armDeadline();
+        }
         logger.warn(`[shadow-core] agent: no pong for ${Math.round(this.pongTimeoutMs / 1000)} s`);
         drop("pong timeout");
         done = true;
         stopTimers();
         ws.terminate();
-      }, this.pongTimeoutMs);
+      }, ms);
     };
 
     const helloTimer = setTimeout(() => {
@@ -479,6 +577,11 @@ export class AgentChannel {
           ws,
           info: { ...(hello.version ? { version: hello.version } : {}), capabilities: hello.capabilities, connectedAt: Date.now() },
           pending: new Map(),
+          http: new Map(),
+          httpQueue: [],
+          httpSending: false,
+          uploadUntil: 0,
+          lateAnswerUntil: 0,
           welcomed: false,
         };
         const previous = this.active;
@@ -501,6 +604,8 @@ export class AgentChannel {
         // docs/13 §1.8: the tray's status right after the welcome.
         conn.welcomed = true;
         if (this.opts.status) this.sendStatus(conn, this.currentStatus());
+        // The hello's report may already have started a health check of the speech services.
+        this.pumpHttp(conn);
         pingTimer = setInterval(() => {
           sent += 1;
           send({ type: "ping", n: sent });
@@ -515,6 +620,8 @@ export class AgentChannel {
       }
       const parsed = parseAgentFrame(rawToString(data));
       if (!parsed.ok) {
+        // An unusable http_response ends its request now, not at its timeout.
+        if (parsed.requestId) conn.http.get(parsed.requestId)?.({ ok: false, error: "bad_response" });
         send({ type: "error", ...(parsed.requestId ? { requestId: parsed.requestId } : {}), code: "bad_request", message: parsed.message });
         return;
       }
@@ -553,6 +660,15 @@ export class AgentChannel {
           }
           conn.pending.delete(frame.response.requestId);
           settle(frame.response);
+          return;
+        }
+        case "http_response": {
+          const settle = conn.http.get(frame.requestId);
+          // Cancelled or timed out meanwhile: nothing waits for it.
+          if (settle === undefined) return;
+          settle(frame.result);
+          // As good as a pong, and the pong itself may have waited behind this frame.
+          armDeadline();
           return;
         }
         case "mirror_list_request":
@@ -635,6 +751,78 @@ export class AgentChannel {
         conn.pending.delete(requestId);
         settle({ requestId, ok: false, code: "interrupted" });
       });
+    });
+  }
+
+  /** Whether `http()` can reach the PC's speech forwarder now (docs/13 §2.2: never in `off` / `dev`). */
+  httpAvailable(): boolean {
+    const conn = this.active;
+    return conn !== null && conn.ws.readyState === conn.ws.OPEN && conn.info.capabilities.includes("voice") && this.opts.state.state !== "dev";
+  }
+
+  /**
+   * Sends one `http_request` (docs/13 §5.2) and resolves with its `http_response`. Never rejects:
+   * see AgentHttpError. An aborted `signal` or the Core's own timeout sends `http_cancel`, which
+   * ends the local request on the PC. Nothing is retried, and nothing outlives the connection.
+   */
+  http(req: AgentHttpRequest, signal?: AbortSignal): Promise<AgentHttpResult> {
+    const conn = this.active;
+    if (signal?.aborted) return Promise.resolve({ ok: false, error: "aborted" });
+    if (conn === null || !this.httpAvailable()) return Promise.resolve({ ok: false, error: "unavailable" });
+    if ((req.body?.length ?? 0) > MAX_AGENT_HTTP_BODY_BYTES) return Promise.resolve({ ok: false, error: "too_large" });
+    const requestId = `h-${randomUUID()}`;
+    const timeoutMs = Math.max(1, Math.min(Math.round(req.timeoutMs), MAX_AGENT_HTTP_TIMEOUT_MS));
+    const frame: AgentServerFrame = {
+      type: "http_request",
+      requestId,
+      service: req.service,
+      method: req.method,
+      path: req.path,
+      ...(req.contentType !== undefined ? { contentType: req.contentType } : {}),
+      ...(req.body !== undefined ? { body: Buffer.from(req.body.buffer, req.body.byteOffset, req.body.byteLength).toString("base64") } : {}),
+      timeoutMs,
+    };
+    return new Promise<AgentHttpResult>((resolve) => {
+      const giveUp = (error: "aborted" | "timeout") => {
+        const queued = conn.httpQueue.findIndex((q) => q.requestId === requestId);
+        if (queued >= 0) conn.httpQueue.splice(queued, 1);
+        else {
+          conn.lateAnswerUntil = Date.now() + MAX_AGENT_FRAME_BYTES / AGENT_BULK_BYTES_PER_MS;
+          const cancel: AgentServerFrame = { type: "http_cancel", requestId };
+          if (conn.ws.readyState === conn.ws.OPEN) conn.ws.send(JSON.stringify(cancel));
+        }
+        settle({ ok: false, error });
+      };
+      const onAbort = () => giveUp("aborted");
+      const timer = setTimeout(() => giveUp("timeout"), timeoutMs + AGENT_HTTP_GRACE_MS);
+      const settle = (result: AgentHttpResult) => {
+        if (!conn.http.delete(requestId)) return;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        resolve(result);
+      };
+      conn.http.set(requestId, settle);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      conn.httpQueue.push({ requestId, text: JSON.stringify(frame) });
+      this.pumpHttp(conn);
+    });
+  }
+
+  /**
+   * Gives the next waiting `http_request` to the socket once the one before has left it, so any
+   * other frame waits behind at most one body. Nothing goes out before `agent_welcome`.
+   */
+  private pumpHttp(conn: Connection): void {
+    if (!conn.welcomed || conn.httpSending || conn.ws.readyState !== conn.ws.OPEN) return;
+    const next = conn.httpQueue.shift();
+    if (next === undefined) return;
+    conn.httpSending = true;
+    // Written out is not yet received (kernel buffers), so the allowance runs its full time.
+    conn.uploadUntil = Math.max(conn.uploadUntil, Date.now()) + next.text.length / AGENT_BULK_BYTES_PER_MS;
+    conn.ws.send(next.text, (err) => {
+      conn.httpSending = false;
+      if (err) conn.http.get(next.requestId)?.({ ok: false, error: "interrupted" });
+      else this.pumpHttp(conn);
     });
   }
 
