@@ -1197,14 +1197,14 @@ and put one card into the inbox (source `job`). Every job is off by default.
 | `last` | The last run; absent while it never ran. `day`: local day of the run. `note`: fixed words and numbers, no device name. |
 | `last.outcome` | `started` (running), `done` (card), `clear` (nothing to say, no card), `failed`, `timeout`, `interrupted` (the Core stopped during the run), `cancelled` (switched off during the run), `suppressed` (the card is hidden by "Tekrar gösterme"), `skipped` (usage limit, model jobs only). Clients show an unknown value without a text. |
 
-- `jobs_list` is open to every authenticated device. `job_set` sets both values
+- `jobs_list` is open to every authenticated device. `job_set` sets `enabled` and `time`
   (explicit, a repeat changes nothing); each change is logged with the device.
   Both are answered with a fresh `jobs` frame to the requesting socket only.
 - `job_set.office` `{time, days}` is optional and replaces the office days as a whole. **Absent =
   they stay as they are**, so a client that does not know them changes only the switch and
   `time`, the time of the other days. For a job without `office` in its item, or malformed → `bad_request`.
 - Switching off stops a run in progress and removes the job's card. Switching on,
-  or a new time, counts from now: a time already past starts the next day.
+  or a new time for today, counts from now: a time already past starts the next day.
 - Errors (with `id`): device not in `CORE_DEV_DEVICES` → `not_allowed`, checked
   first; unknown `jobId` → `unknown_item`; malformed frame (`time` not `HH:MM`) →
   `bad_request`; the file cannot be read or written → `internal` (nothing changed).

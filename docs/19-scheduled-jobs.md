@@ -103,7 +103,7 @@ special code.
   one; the day key prevents a second run. A changed host zone needs a Core restart.
 - **Switched on or time changed:** `since` = now. Switching on at 23:20 a job of 23:00
   does not start it at once. A new time on a day that already ran waits for the next day.
-  A change that leaves today's time alone leaves `since` alone (D16).
+  A change of other weekdays leaves `since` alone (D16).
 - Jobs run one after another. Not started in role dev or with `CORE_REHEARSAL` (they
   would double the cards of the live Core); the feature is then not listed either.
 
@@ -277,15 +277,18 @@ one-off changes ("only this Thursday"), a calendar, two times for the evening ch
 - **Changed on the same day:** after the run, nothing more that day. Before it, today moves to its
   new time. Is that already past (today marked at 08:00 with 07:45), there is no summary today:
   the rule of D4 for a new time. Unmarked again before 09:00, today is at 09:00 again.
-- `since` moves only with the switch or when today's time changes. Otherwise marking Thursday on a
+- `since` moves only with the switch, when today's time changes, or when the change decides whether
+  yesterday's occurrence is due (just after midnight). Otherwise marking Thursday on a
   Tuesday, in the seconds between 07:45 and the next look at the clock, would lose Tuesday's summary.
+  Not covered, as before T84.1: today's time changed in the seconds after midnight while a time of
+  23:59 still waits for that look loses yesterday's run.
 - **Older client, this Core:** it shows and saves `time` only. `job_set` without `office` keeps the
   marks and the office time; the switch works for both. It does not show that office days exist.
 - **This UI, older Core:** no `office` in the item, so the row looks as before and `office` is
   not sent. The UI also sends `office` only when it was changed, so a switch pressed on one device
   does not take back marks just set on another.
 - **Rollback to an older Core:** it loads the file (no quarantine), ignores `office` and runs at
-  `time` every day. Its next write (a run, or a change on the page) **drops `office`**: after
+  `time` every day. Its next write (a run, a change on the page, or a start that finds a run cut off) **drops `office`**: after
   upgrading again the days have to be marked again. Until such a write they are still there.
   Checked with the store of the commit before T84.1. A file of its own would survive this, but a
   change of both times would then be two writes; seven checkmarks are not worth that.
@@ -299,8 +302,8 @@ speech and nothing here changes them:
 - The card is stored and sent to every connected client at 07:45, as at any other time.
 - It is not spoken, but not because of the hour: only urgent items are spoken (`NotificationCenter`
   in `core/src/session.ts`), and a job's card is `normal` (`JobRunner.raise`).
-- Phone: a system notification on the channel "Bildirimler", without sound or vibration
-  (`Notifier.kt`), at any hour. The app has no background connection (`MainActivity.onPause` pauses
+- Phone, app in front: only the inbox badge. Otherwise a system notification on the channel
+  "Bildirimler", without sound or vibration (`Notifier.kt`), at any hour. The app has no background connection (`MainActivity.onPause` pauses
   the WebView, no push), so with the app closed or in the background it usually appears when the
   app is next opened (`catchUp` in `ui/src/assistant/controller.ts`), not at 07:45.
 - Browser: only the inbox badge.

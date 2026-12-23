@@ -209,8 +209,8 @@ const isDate = (v: unknown): v is string => typeof v === "string" && Number.isFi
 const isSameDays = (a: readonly number[], b: readonly number[]): boolean => a.length === b.length && a.every((d) => b.includes(d));
 
 /**
- * Whether a change touches the occurrence of today, or makes yesterday's due (its 60 minutes may cross
- * midnight): then `since` moves, so a time already past does not start at once. A change of other
+ * Whether a change touches the occurrence of today, or whether yesterday's is due now (its 60 minutes
+ * may cross midnight): then `since` moves, so a time already past does not start at once. A change of other
  * weekdays leaves `since`, so today's run that is just due is not lost.
  */
 function movesToday(old: JobState, next: JobState, now: Date): boolean {

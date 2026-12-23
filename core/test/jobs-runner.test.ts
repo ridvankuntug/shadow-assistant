@@ -559,6 +559,17 @@ test("days changed before the run: today moves to its new time; one already past
   assert.equal(await runAt(back, at(8, 1), at(9, 0)), 1);
 });
 
+test("switched on, or moved to a time just past, within the 60 minutes: today does not start at once", async () => {
+  const off = await harness([morning()], { dir: dirWith(savedMorning({ enabled: false })), now: at(9, 20) });
+  await off.on("morning-summary", "09:00");
+  assert.equal(await runAt(off, at(9, 20), at(9, 59)), 0);
+  assert.equal(await runAt(off, at(9, 0, 1)), 1);
+
+  const moved = await harness([morning()], { dir: dirWith(savedMorning({ office: { time: "07:45", days: [2] } })), now: new Date(2026, 11, 22, 7, 46, 10) });
+  await setOffice(moved, [2], { office: "07:46" });
+  assert.equal(await runAt(moved, at(7, 47), at(9, 0)), 0);
+});
+
 test("a change of other weekdays just after today's time does not lose today's run", async () => {
   const h = await harness([morning()], { now: at(6, 0) });
   await setOffice(h, [2]);
