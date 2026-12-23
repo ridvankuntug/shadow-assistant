@@ -204,7 +204,7 @@ class FakeRegistry implements SessionRegistry {
 }
 
 let counter = 0;
-function harness(o: { misunderstood?: boolean; heard?: string[]; readOnly?: boolean; services?: ReturnType<typeof servicesYaml>; live?: FakeLive; yaml?: string } = {}) {
+function harness(o: { misunderstood?: boolean; devRole?: boolean; heard?: Array<string | (() => Promise<string>)>; readOnly?: boolean; services?: ReturnType<typeof servicesYaml>; live?: FakeLive; yaml?: string } = {}) {
   const dir = join(base, `d${++counter}`);
   const config = parseRouterConfig(o.yaml ?? ROUTER_YAML);
   const services = o.services ?? servicesYaml();
@@ -238,13 +238,13 @@ function harness(o: { misunderstood?: boolean; heard?: string[]; readOnly?: bool
       ...(o.live ? { registry: new FakeRegistry(o.live) } : {}),
       policy: new PermissionPolicy(services, { readOnly: o.readOnly }),
       router,
-      stt: { transcribe: async () => ({ text: o.heard?.shift() ?? "" }) },
+      stt: { transcribe: async () => { const t = o.heard?.shift() ?? ""; return { text: typeof t === "string" ? t : await t() }; } },
       tts: { synthesize: async () => ({ mime: "audio/wav", data: Buffer.from("RIFF") }), voices: async () => ({ default: "v", voices: ["v"] }) },
       log: new ConversationLog(dir),
       logger: { info: () => {}, warn: () => {} },
       confirmTimeoutMs: 5_000,
       direct: ha,
-      ...(o.misunderstood ? { misunderstood: { keepsMisunderstood: true, recordMisunderstood: async () => "created" as const } } : {}),
+      ...(o.misunderstood ? { misunderstood: { keepsMisunderstood: o.devRole !== true, recordMisunderstood: async () => "created" as const } } : {}),
       learning: { store: spy, policy, minObservations: config.learning.minObservations },
     },
     { sessionId: `s${counter}`, device: "browser" },
@@ -699,4 +699,85 @@ test("T75: the rule's own fallback is `failed` in the store; the model turn that
   await drain(h);
   assert.deepEqual(h.results, []);
   assert.deepEqual((await h.store.list())[0]?.results, { worked: 0, mixed: 0, failed: 1, unknown: 0 });
+});
+
+const audio = (h: ReturnType<typeof harness>, id: string) =>
+  h.session.handle({ type: "audio", id, mime: "audio/webm", data: Buffer.from("x").toString("base64") });
+/** A transcription that ends `ms` later on the clock; call `restore` when the turn is over. */
+function slowStt(ms: number, result: () => string) {
+  const real = Date.now;
+  return {
+    heard: async () => {
+      Date.now = () => real() + ms;
+      return result();
+    },
+    restore: () => void (Date.now = real),
+  };
+}
+
+test("T75 review: an unrecognized voice answer to a card does not judge the rule used before that turn", async () => {
+  const { h } = await withActiveRule({ heard: [""] });
+  await h.say(RUN);
+  h.agent.queue.push({ uses: [{ tool: "intent__HassTurnOff", args: { name: "Mutfak Lamba", domain: ["light"] } }] });
+  const turn = h.say("orayı kapat");
+  const req = (await h.waitFor((f) => f.type === "confirm_request")) as Extract<ServerFrame, { type: "confirm_request" }>;
+  await audio(h, "a1");
+  assert.deepEqual(kinds(h), []);
+  await h.session.handle({ type: "confirm_response", requestId: req.requestId, approved: true });
+  await turn;
+  assert.deepEqual(kinds(h), ["mixed"]);
+});
+
+test("T75 review: the window counts from the arrival of the audio, not from the end of the transcription", async () => {
+  const objection = slowStt(90_000, () => "hayır mutfağı kapat");
+  const a = (await withActiveRule({ heard: [objection.heard] })).h;
+  const failing = slowStt(90_000, () => {
+    throw new Error("stt down");
+  });
+  const b = (await withActiveRule({ heard: [failing.heard] })).h;
+  for (const [h, s, expected] of [[a, objection, "mixed"], [b, failing, "unknown"]] as const) {
+    await h.say(RUN);
+    try {
+      await audio(h, "a1");
+    } finally {
+      s.restore();
+    }
+    assert.deepEqual(kinds(h), [expected]);
+  }
+  // Closed late, while an utterance from inside the window is still being transcribed.
+  const c = (await withActiveRule({ heard: [() => new Promise<string>(() => {})] })).h;
+  await c.say(RUN);
+  void audio(c, "a1");
+  await later(120_000, () => drain(c));
+  assert.deepEqual(kinds(c), ["unknown"]);
+});
+
+test("T75 review: a tier-0 command that failed says nothing about the rule before it", async () => {
+  const { h } = await withActiveRule();
+  await h.say(RUN);
+  h.ha.callTool = async () => {
+    throw new Error("connect failed");
+  };
+  await h.say("mutfak ışığını aç");
+  assert.deepEqual(kinds(h), ["unknown"]);
+});
+
+test("T75 review: a socket that died inside the window and was noticed later leaves the run unknown", async () => {
+  const dead = (await withActiveRule()).h;
+  await dead.say(RUN);
+  const lastHeard = Date.now();
+  await later(120_000, () => dead.session.drop(lastHeard));
+  assert.deepEqual(kinds(dead), ["unknown"]);
+  const alive = (await withActiveRule()).h;
+  await alive.say(RUN);
+  await later(120_000, () => alive.session.drop());
+  assert.deepEqual(kinds(alive), ["worked"]);
+});
+
+test("T75 review: the correction phrase is `failed` also on a Core that keeps no misunderstood notes", async () => {
+  const { h } = await withActiveRule({ misunderstood: true, devRole: true });
+  await h.say(RUN);
+  await h.say("yanlış anladın");
+  await h.say("salon ışığını aç");
+  assert.deepEqual(kinds(h), ["failed"]);
 });

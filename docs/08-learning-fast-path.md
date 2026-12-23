@@ -354,19 +354,22 @@ also did what the user meant is counted per rule, without a model call
 the rule's own fallback. Declined, cancelled, read-only and unreachable-service
 runs are not uses (they stay neutral, as for suspension).
 
-**The result of a use**, first match wins. "Window" = 60 s after the answer; "next
-turn" = the next utterance in the same session.
+**The result of a use**, first match wins. "Window" = 60 s after the answer, compared
+with the arrival of the next utterance (for voice: of the audio, not the end of its
+transcription); "next turn" = the next utterance in the same session.
 
 | Result | When |
 |---|---|
 | `failed` (olmadı) | the rule's own fallback (name not found or ambiguous, target refused, tool error); or the correction phrase ("yanlış anladın", T28.3) marked this turn. The phrase counts as long as the turn is the last completed one, also after the window |
 | `mixed` (karışık) | the call succeeded, but inside the window the next turn has the same words, acts on the same device (tier 0 or model), or starts with an objection ("hayır", "yanlış", "öyle değil", "onu / o / bunu değil"). Indirect: the user may simply have changed their mind |
-| `worked` (işe yaradı) | the call succeeded and the window passed with the client connected and none of the above; or the next turn inside the window was another command answered without a model on another device |
-| `unknown` (bilinmiyor) | everything else: the session closed or lost its connection inside the window; the next utterance inside it was not recognized, was cancelled or failed; a model turn that did not touch the device (it may be a remark: "neden açılmadı?"); a home call without a device name; an own fallback because the live context could not be read |
+| `worked` (işe yaradı) | the call succeeded and the window passed with the client connected and none of the above; or the next turn inside the window was another command carried out without a model on another device |
+| `unknown` (bilinmiyor) | everything else: the session closed or lost its connection inside the window; the next utterance inside it was not recognized, was cancelled or failed (also a tier-0 command that ended in an error text); a model turn that did not touch the device (it may be a remark: "neden açılmadı?"); a home call without a device name; an own fallback because the live context could not be read |
 
 `worked` means "no objection seen", not proof. A use is judged when the next turn
 ends or the session closes, so the last use may be missing from the list for a
-while, and a Core crash loses it. Limits: a repeat on another client or after the
+while, and a Core crash loses it. A socket that ends without a close frame counts as
+lost at its last frame or pong, since a dead one is noticed up to 2 minutes later
+(docs/02 §Connection liveness). Limits: a repeat on another client or after the
 session closed is not seen; two intended uses of one device in a row (40 %, then
 60 %) count as `mixed`.
 

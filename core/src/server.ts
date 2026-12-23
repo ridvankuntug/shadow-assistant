@@ -614,14 +614,17 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
     const checkpoint = (seq: number) => {
       if (ws.readyState === ws.OPEN) ws.ping(String(seq));
     };
+    /** T75: the last frame or pong of the peer: a silently dead socket is noticed up to 2 minutes later. */
+    let lastHeard = Date.now();
     ws.on("pong", (data: Buffer) => {
+      lastHeard = Date.now();
       const payload = data.toString("latin1");
       // The liveness and probe pings have no payload.
       if (session && /^\d{1,15}$/.test(payload)) session.delivered(Number(payload));
     });
 
     /** Gives the session up, once: from then on this connection cannot reach it, whoever holds it next. */
-    const release = () => {
+    const release = (aliveAt = lastHeard) => {
       done = true;
       stopLiveness();
       authed.delete(send);
@@ -630,7 +633,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
       const s = session;
       session = null;
       if (!s) return;
-      void s.drop().finally(() => {
+      void s.drop(aliveAt).finally(() => {
         sessions.delete(s);
         detached.delete(s);
       });
@@ -739,6 +742,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
     };
 
     const onMessage = (data: RawData, isBinary: boolean): void => {
+      lastHeard = Date.now();
       if (done) return;
       if (early) {
         early.push({ data, isBinary });
@@ -871,7 +875,8 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
         void l.close().finally(() => sessions.delete(l));
       }
       if (deviceName !== undefined) opts.logger.info(`[shadow-core] device '${deviceName}' disconnected (${how})`);
-      release();
+      // Without a close frame (1006) the peer may have been gone since its last sign of life.
+      release(code === 1006 ? lastHeard : Date.now());
     });
     ws.on("error", (err) => {
       // A bad incoming frame (ws codes WS_ERR_*, e.g. over maxPayload): ws itself closes with

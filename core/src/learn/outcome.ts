@@ -48,17 +48,21 @@ export interface RuleRun {
   /** Epoch ms of the answer. */
   endedAt: number;
   target: CallTarget | undefined;
-  /** The connection was lost inside the window: silence says nothing. */
-  unwatched: boolean;
+  /**
+   * Epoch ms up to which "no reaction" is known: the connection was lost then, or an
+   * utterance not (yet) understood came in. Absent = nothing of the kind happened.
+   */
+  quietUntil?: number;
 }
 
 /** What the turn after a run did. */
 export interface NextTurn {
   text: string;
-  startedAt: number;
+  /** Arrival of the utterance (for voice: of the audio), epoch ms. */
+  heardAt: number;
   /** Ended with an answer (not cancelled, no error). */
   completed: boolean;
-  /** Answered without a model: a command the Core knows, not a remark about the last one. */
+  /** Carried out without a model: a command the Core knows, not a remark about the last one. */
   direct: boolean;
   /** Its non-read home calls, denied ones included (the user asked for them). */
   targets: readonly CallTarget[];
@@ -75,13 +79,13 @@ export function resultOfFailure(reason: string | undefined): RuleResult {
 
 /** Result when nothing (readable) followed the run until `now`. */
 export function judgeSilence(run: RuleRun, now: number): RuleResult {
-  return !run.unwatched && now - run.endedAt >= OUTCOME_WINDOW_MS ? "worked" : "unknown";
+  return Math.min(now, run.quietUntil ?? now) - run.endedAt >= OUTCOME_WINDOW_MS ? "worked" : "unknown";
 }
 
 /** Result from the turn that followed the run (the correction phrase is no turn; the session handles it). */
 export function judgeNextTurn(run: RuleRun, next: NextTurn): RuleResult {
   // Later than the window it is a new wish, not a reaction.
-  if (next.startedAt - run.endedAt >= OUTCOME_WINDOW_MS) return judgeSilence(run, next.startedAt);
+  if (next.heardAt - run.endedAt >= OUTCOME_WINDOW_MS) return judgeSilence(run, next.heardAt);
   const words = normalizeTurkish(next.text);
   if (words === normalizeTurkish(run.text)) return "mixed";
   if (OBJECTIONS.some((o) => words === o || words.startsWith(`${o} `))) return "mixed";

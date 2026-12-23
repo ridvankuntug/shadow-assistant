@@ -42,7 +42,7 @@ import { wakeMessage, type WakeResult } from "./wake.js";
 import { isSwitchRetryOf, RETRY_DOMAIN } from "./switch-retry.js";
 import { runDirectPlan, type DenyReason, type DirectOutcome, type GatedCall, type TargetProvenanceHint } from "./direct.js";
 import { checkTurn, extractPattern, type LearnPolicy, type ObservedCall } from "./learn/extract.js";
-import { emptyResults, hitRate, judgeNextTurn, judgeSilence, LOW_HIT_RATE, OUTCOME_WINDOW_MS, type CallTarget, type RuleResult, type RuleRun } from "./learn/outcome.js";
+import { emptyResults, hitRate, judgeNextTurn, judgeSilence, LOW_HIT_RATE, type CallTarget, type RuleResult, type RuleRun } from "./learn/outcome.js";
 import type { LearnedRuleRecord, LearnedRuleStore } from "./learn/store.js";
 import { fingerprintOf, verifyTarget, type ConfirmedName, type ConfirmedNameStore, type NameTarget } from "./confirmed-names.js";
 import { nameKeys, parseLiveContext, type LiveEntity } from "./live-context.js";
@@ -441,6 +441,8 @@ interface ActiveTurn {
   observed?: TurnObservation;
   /** T75: targets of the turn's non-read home calls (first MAX_HOME_TARGETS), denied ones included. */
   homeTargets: CallTarget[];
+  /** T75: tier 0 carried the command out (not only an error text). */
+  directDone?: boolean;
   /** T75: the learned rule that answered this turn. */
   learnedDone?: string;
   /** Model tool calls that reached the Core gate in this turn (all attempts; `wandering`). */
@@ -721,11 +723,12 @@ export class Session {
   /**
    * The socket is gone. Nothing pending: the session closes. Otherwise it is detached: the turn goes on
    * without output, for at most DETACHED_TURN_MAX_MS. Settles when the session has ended, also after resumes.
+   * `aliveAt`: when the peer was last known to be there (a socket that died silently is noticed late, T79.5).
    */
-  drop(): Promise<void> {
+  drop(aliveAt = Date.now()): Promise<void> {
     if (this.closing || this.detachedAt !== undefined) return this.ended;
+    this.endQuiet(aliveAt);
     if (!this.pending) return this.close("socket_closed");
-    if (this.learnedRun && Date.now() - this.learnedRun.endedAt < OUTCOME_WINDOW_MS) this.learnedRun.unwatched = true;
     this.detachedAt = Date.now();
     this.epoch++;
     this.announced.clear();
@@ -1352,6 +1355,7 @@ export class Session {
   }
 
   private async runAudio(id: string, mime: string, data: string): Promise<void> {
+    const heardAt = Date.now();
     // Mid-turn audio is only meaningful as a confirm answer, or as a barge-in into a resumed turn.
     const midTurn = this.turn !== null && this.broker.size === 0;
     if (midTurn && !this.turn?.resumed) {
@@ -1375,6 +1379,7 @@ export class Session {
     const target = this.broker.oldest()?.requestId;
     // Likewise a correction phrase flags the turn that was the last completed one when the audio came (T28.3).
     const pinned = this.lastCompleted;
+    this.endQuiet(heardAt);
     const abort = new AbortController();
     this.transcribing.get(id)?.abort();
     this.transcribing.set(id, abort);
@@ -1429,7 +1434,7 @@ export class Session {
       await this.handleMisunderstood(id, text, "voice", pinned);
       return;
     }
-    await this.startTurn(id, text, "voice");
+    await this.startTurn(id, text, "voice", heardAt);
   }
 
   /** An utterance that ends without a turn. One spoken to a card (`toCard`) is no request of its own: nothing to hand over. */
@@ -1463,9 +1468,15 @@ export class Session {
 
   /** T28.3: the utterance after turn `pinned` was lost, so nothing may flag that turn any more (nor judge its rule, T75). */
   private forgetCompleted(pinned: CompletedTurn | undefined): void {
-    if (this.lastCompleted !== pinned) return;
+    if (pinned === undefined || this.lastCompleted !== pinned) return;
     this.lastCompleted = undefined;
     this.judgeRun((run) => judgeSilence(run, Date.now()));
+  }
+
+  /** T75: from `at` on, silence after the open learned-rule run is no sign that it was right. */
+  private endQuiet(at: number): void {
+    const run = this.learnedRun;
+    if (run) run.quietUntil = Math.min(at, run.quietUntil ?? at);
   }
 
   /** T75: takes the open learned-rule run, if any, and counts its result (off the turn path). */
@@ -1494,10 +1505,11 @@ export class Session {
     void this.slog.append({ kind: "user", id, text, source });
     this.pushUtterance({ text });
     let reply: string = MISUNDERSTOOD_REPLIES.none;
+    const flags = pinned !== undefined && pinned === this.lastCompleted;
+    if (flags) this.judgeRun(() => "failed"); // also where no note is kept
     if (!store.keepsMisunderstood) {
       reply = MISUNDERSTOOD_REPLIES.devCore;
-    } else if (pinned !== undefined && pinned === this.lastCompleted) {
-      this.judgeRun(() => "failed");
+    } else if (flags) {
       let result: Awaited<ReturnType<typeof store.recordMisunderstood>> = "invalid";
       try {
         result = await store.recordMisunderstood({
@@ -1536,13 +1548,14 @@ export class Session {
     if (stateFrames && this.turn === null) this.emitIdle();
   }
 
-  private startTurn(id: string, text: string, source: "text" | "voice"): Promise<void> {
+  /** `heardAt`: arrival of the utterance; for voice that of the audio, before it was transcribed (T75). */
+  private startTurn(id: string, text: string, source: "text" | "voice", heardAt = Date.now()): Promise<void> {
     // Second guard for paths that awaited (e.g. transcription) after handle()'s check.
     if (this.closing) return Promise.resolve();
     // The device with the latest turn speaks the next urgent notification.
     this.deps.notifications?.turnStarted(this.info.device, this.info.sessionId);
     this.announced.delete(id); // the turn sends its own states
-    const done = this.runTurn(id, text, source);
+    const done = this.runTurn(id, text, source, heardAt);
     this.turnDone = done;
     return done;
   }
@@ -1570,7 +1583,7 @@ export class Session {
     }
   }
 
-  private async runTurn(id: string, text: string, source: "text" | "voice"): Promise<void> {
+  private async runTurn(id: string, text: string, source: "text" | "voice", heardAt: number): Promise<void> {
     const utterance: UserUtterance = { text };
     this.pushUtterance(utterance);
     const turn: ActiveTurn = {
@@ -1630,7 +1643,7 @@ export class Session {
       const completed = turn.completed !== undefined && !turn.abort.signal.aborted && !turn.cancelled;
       // T75: this turn is the reaction to the learned rule used before it.
       this.judgeRun((run) =>
-        judgeNextTurn(run, { text, startedAt: turn.startedAt, completed, direct: turn.completed?.tier === 0, targets: turn.homeTargets }),
+        judgeNextTurn(run, { text, heardAt, completed, direct: turn.directDone === true, targets: turn.homeTargets }),
       );
       if (turn.completed && completed) {
         this.lastCompleted = {
@@ -1648,7 +1661,7 @@ export class Session {
             text,
             endedAt: Date.now(),
             target: turn.homeTargets.at(-1),
-            unwatched: this.detachedAt !== undefined,
+            ...(this.detachedAt !== undefined ? { quietUntil: this.detachedAt } : {}),
           };
         }
       }
@@ -1883,6 +1896,7 @@ export class Session {
     void this.slog.append({ kind: "assistant", id, text: outcome.text });
     // A tier-0 answer is a completed turn, also a short error text ("bulamadım"): it may be what was misunderstood.
     turn.completed = completedRoute(0, decision);
+    turn.directDone = outcome.status === "done";
     // The model never saw this exchange; tell it.
     this.addDirectNote(`Kullanıcı: ${text}\nShadow: ${outcome.text}`);
     this.recordUsage(usage(outcome.status === "done" ? "done" : outcome.status));

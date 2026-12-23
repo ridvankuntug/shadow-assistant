@@ -18,22 +18,21 @@ const run = (over: Partial<RuleRun> = {}): RuleRun => ({
   text: "salon lambası açılsın",
   endedAt: 1_000,
   target: { name: "salon lamba" },
-  unwatched: false,
   ...over,
 });
 const next = (over: Partial<NextTurn> = {}): NextTurn => ({
   text: "mutfak lambasını aç",
-  startedAt: 5_000,
+  heardAt: 5_000,
   completed: true,
   direct: true,
   targets: [{ name: "mutfak lamba" }],
   ...over,
 });
 
-test("silence: worked only after the whole window, and only while it was watched", () => {
+test("silence: worked only after the whole window, and only while nothing hid a reaction", () => {
   assert.equal(judgeSilence(run(), 1_000 + OUTCOME_WINDOW_MS - 1), "unknown");
   assert.equal(judgeSilence(run(), 1_000 + OUTCOME_WINDOW_MS), "worked");
-  assert.equal(judgeSilence(run({ unwatched: true }), 1_000 + 10 * OUTCOME_WINDOW_MS), "unknown");
+  assert.equal(judgeSilence(run({ quietUntil: 20_000 }), 1_000 + 10 * OUTCOME_WINDOW_MS), "unknown");
 });
 
 test("the next turn inside the window", () => {
@@ -54,9 +53,9 @@ test("the next turn inside the window", () => {
 });
 
 test("after the window the next turn is a new wish, also with the same words", () => {
-  const late = { startedAt: 1_000 + OUTCOME_WINDOW_MS, text: "salon lambası açılsın" };
+  const late = { heardAt: 1_000 + OUTCOME_WINDOW_MS, text: "salon lambası açılsın" };
   assert.equal(judgeNextTurn(run(), next(late)), "worked");
-  assert.equal(judgeNextTurn(run({ unwatched: true }), next(late)), "unknown");
+  assert.equal(judgeNextTurn(run({ quietUntil: 20_000 }), next(late)), "unknown");
 });
 
 test("same name in two areas is another device; a missing area is not a difference", () => {
