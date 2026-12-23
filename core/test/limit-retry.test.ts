@@ -56,7 +56,7 @@ const settle = async () => {
   for (let i = 0; i < 25; i++) await new Promise((r) => setImmediate(r));
 };
 
-function queue(t: TestContext, run: (req: LimitRetryRequest, signal: AbortSignal) => Promise<string | undefined> = async () => "Yanıt.") {
+function queue(t: TestContext, run: (req: LimitRetryRequest, signal: AbortSignal) => Promise<boolean> = async () => true) {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: T0 });
   const raised: RaiseInput[] = [];
   const runs: string[] = [];
@@ -83,7 +83,7 @@ function queue(t: TestContext, run: (req: LimitRetryRequest, signal: AbortSignal
 
 // ---------------------------------------------------------------- the queue
 
-test("runs once, only after the reset time, and the answer goes to the inbox", async (t) => {
+test("runs once, only after the reset time, and the inbox item only points to the history", async (t) => {
   const h = queue(t);
   assert.equal(h.q.wait({ device: "phone", text: "yarın hava nasıl", retryAt: T0 + 2 * HOUR }), true);
   await h.tick(2 * HOUR);
@@ -91,7 +91,7 @@ test("runs once, only after the reset time, and the answer goes to the inbox", a
   await h.tick(LIMIT_RETRY_SLACK_MS);
   assert.deepEqual(h.runs, ["yarın hava nasıl"]);
   assert.deepEqual(h.raised, [
-    { source: "turn", urgency: "normal", title: LIMIT_RETRY_NOTICE.answerTitle, body: "Sorun: “yarın hava nasıl”\nYanıt." },
+    { source: "turn", urgency: "normal", title: "Yanıt hazır, geçmişe bak" },
   ]);
   assert.equal(h.q.waiting("phone"), false);
   await h.tick(24 * HOUR);
@@ -106,7 +106,7 @@ test("a failed run is reported and not tried again", async (t) => {
   await h.tick(HOUR + LIMIT_RETRY_SLACK_MS);
   await h.tick(24 * HOUR);
   assert.equal(h.runs.length, 1);
-  assert.deepEqual(h.raised.map((r) => [r.title, r.body]), [[LIMIT_RETRY_NOTICE.failedTitle, `Sorun: “a”\n${LIMIT_RETRY_NOTICE.failed}`]]);
+  assert.deepEqual(h.raised.map((r) => [r.title, r.body]), [[LIMIT_RETRY_NOTICE.failedTitle, LIMIT_RETRY_NOTICE.failed]]);
 });
 
 test("no wait without a usable reset time, beyond the longest wait, or when the queue is full", (t) => {
@@ -127,7 +127,7 @@ test("the same request asked again waits once", async (t) => {
 });
 
 test("asked again with a later reset time: the later one counts, also while the first is running", async (t) => {
-  const h = queue(t, (req) => (req.retryAt === T0 + 2 * HOUR ? new Promise(() => {}) : Promise.resolve("ok")));
+  const h = queue(t, (req) => (req.retryAt === T0 + 2 * HOUR ? new Promise(() => {}) : Promise.resolve(true)));
   h.q.wait({ device: "d", text: "x", retryAt: T0 + HOUR });
   h.q.wait({ device: "d", text: "x", retryAt: T0 + 2 * HOUR });
   await h.tick(HOUR + LIMIT_RETRY_SLACK_MS);
@@ -143,7 +143,7 @@ test("cancel: only the device's own requests, silently; also one that runs", asy
   const signals: AbortSignal[] = [];
   const h = queue(t, (_req, signal) => {
     signals.push(signal);
-    return new Promise((resolve) => signal.addEventListener("abort", () => resolve("late text")));
+    return new Promise((resolve) => signal.addEventListener("abort", () => resolve(true)));
   });
   h.q.wait({ device: "phone", text: "a", retryAt: T0 + HOUR });
   h.q.wait({ device: "pc", text: "b", retryAt: T0 + HOUR });
@@ -158,7 +158,7 @@ test("cancel: only the device's own requests, silently; also one that runs", asy
 
 test("runs go one after another; one that hangs is stopped and reported", async (t) => {
   const h = queue(t, (req, signal) =>
-    req.text === "hangs" ? new Promise((resolve) => signal.addEventListener("abort", () => resolve(undefined))) : Promise.resolve("ok"),
+    req.text === "hangs" ? new Promise((resolve) => signal.addEventListener("abort", () => resolve(false))) : Promise.resolve(true),
   );
   h.q.wait({ device: "d", text: "hangs", retryAt: T0 + HOUR });
   h.q.wait({ device: "d", text: "next", retryAt: T0 + HOUR });
@@ -179,14 +179,14 @@ test("a timer that fires much too late (the machine slept) runs nothing", async 
 });
 
 test("shutdown: waiting and running requests are each reported once, nothing runs or waits afterwards", async (t) => {
-  const h = queue(t, (_req, signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve("x"))));
+  const h = queue(t, (_req, signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve(true))));
   h.q.wait({ device: "d", text: "runs", retryAt: T0 + HOUR });
   h.q.wait({ device: "d", text: "waits", retryAt: T0 + 2 * HOUR });
   await h.tick(HOUR + LIMIT_RETRY_SLACK_MS);
   await h.q.close();
   await h.tick(5 * HOUR);
   assert.deepEqual(h.runs, ["runs"]);
-  assert.deepEqual(h.raised.map((r) => r.body), ["runs", "waits"].map((x) => `Sorun: “${x}”\n${LIMIT_RETRY_NOTICE.shutdown}`));
+  assert.deepEqual(h.raised.map((r) => r.body), [LIMIT_RETRY_NOTICE.shutdown, LIMIT_RETRY_NOTICE.shutdown]);
   assert.equal(h.q.wait({ device: "d", text: "y", retryAt: T0 + 9 * HOUR }), false);
 });
 
@@ -339,7 +339,7 @@ test("a turn that lost its socket also waits; the notice goes to the inbox and t
   await h.say("selam");
   await ended;
   assert.equal(h.taken.length, 1);
-  assert.deepEqual(raised.map((r) => r.body), [limitWaitText(retryAt)]);
+  assert.deepEqual(raised, [{ source: "turn", urgency: "normal", title: "Yanıt hazır, geçmişe bak" }]);
 });
 
 test("the cancel phrase works without a model, by text and by voice; with nothing waiting it is an ordinary turn", async (t) => {
@@ -390,7 +390,7 @@ function later(script: Script, extra: { router?: SessionDeps["router"]; direct?:
     const file = readdirSync(dir, { recursive: true, encoding: "utf8" }).find((f) => f.endsWith(".jsonl")) as string;
     return (JSON.parse(readFileSync(join(dir, file), "utf8").split("\n")[0] as string) as { device: string }).device;
   };
-  return { run, calls, abort, device };
+  return { run, calls, abort, device, history: () => new ConversationLog(dir).history(10) };
 }
 
 test("the later run can only read: write and confirm tools are denied without a card", async () => {
@@ -399,7 +399,9 @@ test("the later run can only read: write and confirm tools are denied without a 
     for (const name of ["homeassistant__GetLiveContext", "intent__HassTurnOn", "lock__open", "unknown_tool"]) seen[name] = (await use(req, name)).behavior;
     cb.onDelta("Bunu yapmadım, yeniden iste.");
   });
-  assert.equal(await h.run(), "Bunu yapmadım, yeniden iste.");
+  assert.equal(await h.run(), true);
+  const history = await h.history();
+  assert.deepEqual(history.map((i) => [i.role, i.text]), [["user", "ışığı aç"], ["assistant", "Bunu yapmadım, yeniden iste."]], "where the inbox item points");
   assert.deepEqual(seen, { homeassistant__GetLiveContext: "allow", intent__HassTurnOn: "deny", lock__open: "deny", unknown_tool: "deny" });
   assert.equal(h.calls[0]?.resume, undefined, "a conversation of its own");
   assert.deepEqual(h.calls[0]?.mcpServerNames, ["home-assistant"], "no PC or wake tools");
@@ -435,14 +437,14 @@ test("an error or a stop gives no answer", async () => {
     cb.onDelta("yarım");
     return { error: "usage limit" };
   });
-  assert.equal(await failed.run(), undefined);
+  assert.equal(await failed.run(), false);
   const limited = later(async (_req, cb) => cb.onDelta("You've hit your limit · resets 5pm"));
-  assert.equal(await limited.run(), undefined, "the provider's limit message is no answer");
+  assert.equal(await limited.run(), false, "the provider's limit message is no answer");
   const stopped = later(async (req) => {
     stopped.abort.abort();
     assert.equal(req.signal.aborted, true);
   });
-  assert.equal(await stopped.run(), undefined);
-  assert.equal(await stopped.run(), undefined);
+  assert.equal(await stopped.run(), false);
+  assert.equal(await stopped.run(), false);
   assert.equal(stopped.calls.length, 1, "nothing starts once stopped");
 });

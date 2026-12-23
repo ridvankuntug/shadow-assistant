@@ -107,7 +107,7 @@ import { clipForTts, describeVoice, SpeechServiceError, type SttClient, type Tts
 import { SpeechStream } from "./speech-stream.js";
 import { buildTurnEnvelope, ESCALATION_CONTINUE, wrapDirectNotes } from "./turn-envelope.js";
 import { cleanTurkish, fold } from "./turkish.js";
-import { LIMIT_WAIT_CANCELLED, limitWaitText, parseLimitWaitCancel, type LimitRetryQueue } from "./limit-retry.js";
+import { ANSWER_READY_TITLE, LIMIT_WAIT_CANCELLED, limitWaitText, parseLimitWaitCancel, type LimitRetryQueue } from "./limit-retry.js";
 import { parseMisunderstood } from "./misunderstood.js";
 import { isNamedCall, isQuestionTurn, nameMatchNeedsSnapshot, namedTarget, PROVENANCE_WINDOW, targetProvenance } from "./write-gate.js";
 
@@ -212,17 +212,19 @@ export const RECONNECT_GRACE_MS = 15_000;
 const MAX_ACCEPTED_IDS = 200;
 /** Turns whose final frames wait for a pong; only a peer that never answers a ping gets near it. */
 const MAX_UNDELIVERED = 5;
-/** Characters of the answer in the inbox item of a turn that lost its socket. */
-export const HANDOVER_BODY_CHARS = 500;
 
-/** The inbox item of a turn that lost its socket (T79.3); the title never holds the question or the answer. */
+/**
+ * The inbox item of a turn that lost its socket (T79.3). The whole home sees the inbox, so the item holds
+ * neither the question nor the answer (T82.1): the answer is in the conversation history.
+ */
 export const HANDOVER_NOTICE = {
   source: "turn",
-  answerTitle: "Bağlantı kopunca yarım kalan isteğin yanıtı",
-  cut: "… (devamı sohbet geçmişinde)",
-  noText: "İstek bitti, yanıt metni yok.",
+  answerTitle: ANSWER_READY_TITLE,
+  noTextTitle: "İstek bitti, yanıt metni yok",
   failedTitle: "İsteğin tamamlanamadı",
   failedBody: "Bağlantı koptu ve istek bitirilemedi.",
+  /** The answer could not be written to the history either, so there is nothing to look up. */
+  lostBody: "Yanıt sohbet geçmişine kaydedilemedi.",
   wrote: " Başlamış bir işlem yapılmış olabilir; yeniden istemeden önce kontrol et.",
 } as const;
 
@@ -620,6 +622,8 @@ export class Session {
   private markEnded!: () => void;
   /** Tier-0 exchanges not yet shown to the model. */
   private readonly directNotes: DirectNote[] = [];
+  /** Ids whose answer could not be written to the conversation log. */
+  private readonly unlogged = new Set<string>();
   /** The last PROVENANCE_WINDOW user utterances of this session, oldest first (the write gate's window). */
   private readonly utterances: UserUtterance[] = [];
   /** "Evet, hep bu" offers of the pending confirm cards, by request id (only these may be accepted). */
@@ -889,15 +893,39 @@ export class Session {
    * detached: with a socket its client sees the close itself.
    */
   private raiseUndelivered(wakeTells: boolean): Promise<unknown> {
-    const items = this.undelivered.map((u) => handoverNotice(u.failed ? undefined : u.answer, u.turn?.wrote === true));
+    const held = this.undelivered;
     this.undelivered = [];
+    const items: Array<RaiseInput | Promise<RaiseInput>> = held.map((u) => {
+      const wrote = u.turn?.wrote === true;
+      if (u.failed) return handoverNotice("failed", wrote);
+      if (u.answer.trim() === "") return handoverNotice("empty", wrote);
+      // Asynchronous only after a failed write: at shutdown the item must be raised at once.
+      if (!this.unlogged.has(u.id)) return handoverNotice("answer", wrote);
+      return this.ensureLogged(u.id, u.answer).then((ok) => handoverNotice(ok ? "answer" : "lost", wrote));
+    });
     if (this.detachedAt !== undefined && this.working() && !wakeTells) {
-      items.push(handoverNotice(undefined, this.turn?.wrote === true));
+      items.push(handoverNotice("failed", this.turn?.wrote === true));
       // Shutdown: the cut pc_wake calls must not add their own item in the process's last seconds.
       const wakes = [...(this.turn?.wakeCalls ?? [])];
       if (wakes.length > 0) this.deps.wakeReported?.(wakes);
     }
-    return Promise.all(items.map((item) => this.raiseNotice(item)));
+    return Promise.all(items.map(async (item) => this.raiseNotice(item instanceof Promise ? await item : item)));
+  }
+
+  /** Writes an answer to the conversation log (the history) and remembers a failed write (`ensureLogged`). */
+  private logAnswer(id: string, text: string, cancelled = false): void {
+    void this.slog.append({ kind: "assistant", id, text, ...(cancelled ? { cancelled: true } : {}) }).then((ok) => {
+      if (!ok) this.unlogged.add(id);
+    });
+  }
+
+  /** T82.1: whether the answer of `id` is in the history, written once more if that failed. An inbox item points there. */
+  async ensureLogged(id: string, text: string): Promise<boolean> {
+    await this.slog.flush();
+    if (!this.unlogged.has(id)) return true;
+    if (!(await this.slog.append({ kind: "assistant", id, text }))) return false;
+    this.unlogged.delete(id);
+    return true;
   }
 
   /** Never rejects; no text of the item is logged. */
@@ -1597,7 +1625,7 @@ export class Session {
     this.emit({ type: "assistant_delta", id, text });
     speech?.push(text);
     this.sendFinal({ type: "assistant_done", id, text });
-    void this.slog.append({ kind: "assistant", id, text });
+    this.logAnswer(id, text);
     if (speech) void speech.end();
     if (stateFrames && this.turn === null) this.emitIdle();
   }
@@ -1947,7 +1975,7 @@ export class Session {
     turn.text = "";
     this.live(turn, outcome.text);
     this.sendFinal({ type: "assistant_done", id, text: outcome.text }, turn);
-    void this.slog.append({ kind: "assistant", id, text: outcome.text });
+    this.logAnswer(id, outcome.text);
     // A tier-0 answer is a completed turn, also a short error text ("bulamadım"): it may be what was misunderstood.
     turn.completed = completedRoute(0, decision);
     turn.directDone = outcome.status === "done";
@@ -2366,7 +2394,7 @@ export class Session {
     }
     const doneAt = Date.now();
     if (finalText || cancelled) {
-      void this.slog.append({ kind: "assistant", id, text: finalText, ...(cancelled ? { cancelled: true } : {}) });
+      this.logAnswer(id, finalText, cancelled);
     }
     this.recordModelUsage(turn, callTier, model, result, cancelled ? "cancelled" : result.error ? "error" : "done");
     this.writeTiming(turn, callTier, routeMs, doneAt, Promise.resolve({ sdkDurationMs: result.durationMs, warm: false, queryAgeMs: 0 }));
@@ -2521,7 +2549,7 @@ export class Session {
         const said = limitWaitText(out.retryAt);
         this.live(turn, finalText ? `\n\n${said}` : said);
         this.sendFinal({ type: "assistant_done", id, text: turn.text }, turn);
-        void this.slog.append({ kind: "assistant", id, text: turn.text });
+        this.logAnswer(id, turn.text);
       } else {
         this.sendFinal({
           type: "error",
@@ -2544,7 +2572,7 @@ export class Session {
     }
     const doneAt = Date.now();
     if (out.status !== "usage_limit" && (finalText || cancelled)) {
-      void this.slog.append({ kind: "assistant", id, text: finalText, ...(cancelled ? { cancelled: true } : {}) });
+      this.logAnswer(id, finalText, cancelled);
     }
     const settled = call.settled;
     this.recordAtSettle(turn, callTier, model, settled, cancelled ? "cancelled" : escalationFailed ? "error" : undefined);
@@ -3173,16 +3201,13 @@ export class Session {
   }
 }
 
-/** The inbox item of a request whose socket was lost: its answer, or (`answer` undefined) that it failed. */
-function handoverNotice(answer: string | undefined, wrote: boolean): RaiseInput {
+/** The inbox item of a request whose socket was lost; no text of the question or the answer (T82.1). `lost`: the answer is not in the history. */
+function handoverNotice(what: "answer" | "empty" | "failed" | "lost", wrote: boolean): RaiseInput {
   const base = { source: HANDOVER_NOTICE.source, urgency: "normal" } as const;
-  if (answer === undefined) {
-    return { ...base, title: HANDOVER_NOTICE.failedTitle, body: HANDOVER_NOTICE.failedBody + (wrote ? HANDOVER_NOTICE.wrote : "") };
-  }
-  const text = answer.trim();
-  // Never half of a surrogate pair at the cut.
-  const body = text.length > HANDOVER_BODY_CHARS ? text.slice(0, HANDOVER_BODY_CHARS).replace(/[\uD800-\uDBFF]$/u, "") + HANDOVER_NOTICE.cut : text;
-  return { ...base, title: HANDOVER_NOTICE.answerTitle, body: body || HANDOVER_NOTICE.noText };
+  if (what === "answer") return { ...base, title: HANDOVER_NOTICE.answerTitle };
+  if (what === "empty") return { ...base, title: HANDOVER_NOTICE.noTextTitle };
+  const body = what === "lost" ? HANDOVER_NOTICE.lostBody : HANDOVER_NOTICE.failedBody;
+  return { ...base, title: HANDOVER_NOTICE.failedTitle, body: body + (wrote ? HANDOVER_NOTICE.wrote : "") };
 }
 
 /** Folded comparison form of a name or area (as tier 0 and the write gate compare them). */

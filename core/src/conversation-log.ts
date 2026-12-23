@@ -187,10 +187,10 @@ export class SessionLog {
     private readonly warn: (msg: string) => void,
   ) {}
 
-  /** Appends one entry. Writes are serialized; failures are warned, never thrown. */
-  append(entry: LogEntry): Promise<void> {
+  /** Appends one entry; false = it is not on disk. Writes are serialized; failures are warned, never thrown. */
+  append(entry: LogEntry): Promise<boolean> {
     const line = `${JSON.stringify({ ts: this.now().getTime(), sessionId: this.sessionId, ...entry })}\n`;
-    this.queue = this.queue
+    const written = this.queue
       .then(async () => {
         await this.log.ensureDir();
         assertDataWrite(this.file);
@@ -199,9 +199,14 @@ export class SessionLog {
           this.dirMade = true;
         }
         await appendFile(this.file, line, "utf8");
+        return true;
       })
-      .catch((err: Error) => this.warn(`[shadow-core] conversation log write failed: ${err.message}`));
-    return this.queue;
+      .catch((err: Error) => {
+        this.warn(`[shadow-core] conversation log write failed: ${err.message}`);
+        return false;
+      });
+    this.queue = written.then(() => {});
+    return written;
   }
 
   /** Resolves when all queued writes finished. */

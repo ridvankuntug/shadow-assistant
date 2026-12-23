@@ -21,8 +21,8 @@ export type DelayedRunDeps = ReadOnlyTurnDeps & { services: readonly ServiceDef[
 /** Not a possible DEVICE_TOKEN_<NAME> name, so no device's records are mixed with it. */
 export const delayedDevice = (device: string): string => `${device}#delayed`;
 
-/** The answer, or undefined when the run failed or was stopped. */
-export async function runDelayedRequest(deps: DelayedRunDeps, req: LimitRetryRequest, signal: AbortSignal): Promise<string | undefined> {
+/** Whether the run gave an answer that is now in the conversation history; its text goes nowhere else (T82.1). */
+export async function runDelayedRequest(deps: DelayedRunDeps, req: LimitRetryRequest, signal: AbortSignal): Promise<boolean> {
   const { services, ...shared } = deps;
   const r = await runReadOnlyTurn(
     shared,
@@ -35,5 +35,5 @@ export async function runDelayedRequest(deps: DelayedRunDeps, req: LimitRetryReq
     },
     signal,
   );
-  return r.kind === "answer" ? r.text : undefined;
+  return r.kind === "answer" && r.logged;
 }

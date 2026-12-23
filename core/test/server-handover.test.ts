@@ -285,7 +285,7 @@ test("of two detached sessions the one with the newest turn is resumed", async (
   assert.equal(c.id(), b.id());
   h.turns[0]!.answer("Eski.");
   await until(() => h.raised.length > 0);
-  assert.deepEqual(h.raised.map((r) => r.body), ["Eski."]);
+  assert.deepEqual(h.raised.map((r) => [r.title, r.body]), [[HANDOVER_NOTICE.answerTitle, undefined]]);
 });
 
 test("many drops and reconnects in a row: one session, one turn, one answer", async (t) => {
@@ -317,7 +317,7 @@ test("no reconnect: the answer goes to the inbox once and the session is gone", 
   assert.notEqual(b.id(), a.id());
   assert.equal(b.of("assistant_done").length, 0);
   await pause(100);
-  assert.deepEqual(h.raised.map((r) => r.body), ["Cevap."]);
+  assert.deepEqual(h.raised.map((r) => [r.title, r.body]), [[HANDOVER_NOTICE.answerTitle, undefined]]);
 });
 
 test("shutdown: a held answer and a running turn are raised before close() resolves; a hello in the probe is refused", async (t) => {
@@ -352,7 +352,7 @@ test("handOver() alone (the close step never ran): the answers are raised before
   h.turns[0]!.answer("Cevap.");
   await until(() => !h.sessions[0]!.busy);
   h.server.handOver();
-  assert.deepEqual(h.raised.map((r) => r.body), ["Cevap."]);
+  assert.deepEqual(h.raised.map((r) => [r.title, r.body]), [[HANDOVER_NOTICE.answerTitle, undefined]]);
   await h.shutdown();
   assert.equal(h.raised.length, 1);
 });

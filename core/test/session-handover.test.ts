@@ -16,7 +16,7 @@ import { wakeServiceDef, wakeTool } from "../src/pc/wake-tool.js";
 import { PermissionPolicy } from "../src/permissions.js";
 import type { ClientFrame, ServerFrame } from "../src/protocol.js";
 import { parseServices } from "../src/services.js";
-import { DETACHED_TURN_MAX_MS, HANDOVER_BODY_CHARS, HANDOVER_NOTICE, RECONNECT_GRACE_MS, Session, type SessionDeps } from "../src/session.js";
+import { DETACHED_TURN_MAX_MS, HANDOVER_NOTICE, RECONNECT_GRACE_MS, Session, type SessionDeps } from "../src/session.js";
 
 const base = mkdtempSync(join(tmpdir(), "shadow-handover-test-"));
 after(() => rmSync(base, { recursive: true, force: true }));
@@ -150,7 +150,7 @@ function harness(t: TestContext, script: Script, extra: Partial<SessionDeps> = {
       readdirSync(dir, { recursive: true, encoding: "utf8" })
         .filter((f) => f.endsWith(".jsonl"))
         .flatMap((f) => readFileSync(join(dir, f), "utf8").trim().split("\n"))
-        .map((l) => JSON.parse(l) as { kind: string; by?: string; decision?: string }),
+        .map((l) => JSON.parse(l) as { kind: string; by?: string; decision?: string; text?: string }),
   };
 }
 
@@ -166,7 +166,9 @@ async function isDone(p: Promise<unknown>, ms = 5_000): Promise<boolean> {
 const useTool = (req: TurnRequest, name: string, input: Record<string, unknown> = {}) =>
   req.canUseTool(name, input, { signal: req.signal, toolUseID: `tu-${name}` } as Parameters<TurnRequest["canUseTool"]>[2]) as Promise<{ behavior: string }>;
 
-const answerItem = (body: string) => ({ source: "turn", urgency: "normal", title: HANDOVER_NOTICE.answerTitle, body });
+const item = (title: string) => ({ source: "turn", urgency: "normal", title });
+/** The whole item, compared with deepEqual: no body, no `spoken`, so no text of the answer (T82.1). */
+const answerItem = () => item("Yanıt hazır, geçmişe bak");
 const failedItem = (wrote = false) => ({
   source: "turn",
   urgency: "normal",
@@ -231,7 +233,7 @@ test("no resume: one inbox item with the answer, not before 15 s after the detac
   assert.deepEqual(h.raised, []);
   assert.equal(h.session.detached, true);
   await h.tick(1);
-  assert.deepEqual(h.raised, [answerItem("Hava güneşli.")]);
+  assert.deepEqual(h.raised, [answerItem()]);
   assert.equal(h.session.detached, false);
   assert.ok(await isDone(ended));
   await h.tick(DETACHED_TURN_MAX_MS);
@@ -251,7 +253,7 @@ test("a turn that ends after the 15 s goes to the inbox at once", async (t) => {
   assert.deepEqual(h.raised, []);
   go.resolve();
   await settle();
-  assert.deepEqual(h.raised, [answerItem("Bitti.")]);
+  assert.deepEqual(h.raised, [answerItem()]);
 });
 
 test("120 s without a socket: the turn is aborted, one failure item; a tool that ignores the abort delays nothing", async (t) => {
@@ -315,22 +317,49 @@ test("a failed turn while detached: the error is handed over, or one failure ite
   }
 });
 
-test("the item's body: at most 500 characters of the answer, or a fixed text for an empty one", async (t) => {
-  for (const [answer, body] of [
-    ["a".repeat(HANDOVER_BODY_CHARS), "a".repeat(HANDOVER_BODY_CHARS)],
-    ["a".repeat(HANDOVER_BODY_CHARS + 1), "a".repeat(HANDOVER_BODY_CHARS) + HANDOVER_NOTICE.cut],
-    ["a".repeat(HANDOVER_BODY_CHARS - 1) + "😀", "a".repeat(HANDOVER_BODY_CHARS - 1) + HANDOVER_NOTICE.cut],
-    ["", HANDOVER_NOTICE.noText],
-  ] as const) {
+test("no item holds text of the question or the answer; the answer is in the history", async (t) => {
+  for (const [what, script, want] of [
+    ["answer", async (_r, cb) => cb.onDelta("Gizli cevap."), answerItem()],
+    ["empty", async () => {}, item(HANDOVER_NOTICE.noTextTitle)],
+    ["partial", async (_r, cb) => (cb.onDelta("Gizli yarım"), { error: "boom" }), failedItem()],
+  ] as Array<[string, Script, RaiseInput]>) {
     t.mock.timers.reset();
-    const h = harness(t, async (_r, cb) => {
-      if (answer) cb.onDelta(answer);
-    });
+    const h = harness(t, script);
+    h.text("t1", "gizli soru");
+    const ended = h.session.drop();
+    await settle();
+    await h.tick(RECONNECT_GRACE_MS);
+    assert.deepEqual(h.raised, [want], what);
+    assert.doesNotMatch(JSON.stringify(h.raised), /gizli/i);
+    assert.ok(await isDone(ended));
+    if (what === "answer") assert.ok(h.log().some((e) => e.kind === "assistant" && e.text === "Gizli cevap."));
+  }
+});
+
+test("an answer the log could not take is written again; the item never points to a missing answer", async (t) => {
+  for (const failures of [1, 2]) {
+    t.mock.timers.reset();
+    const log = new ConversationLog(join(base, `unlogged${failures}`), undefined, () => {});
+    const open = log.session.bind(log);
+    const saved: string[] = [];
+    log.session = (id) => {
+      const slog = open(id);
+      let left = failures;
+      slog.append = async (e) => {
+        if (e.kind !== "assistant") return true;
+        if (left-- > 0) return false;
+        saved.push(e.text);
+        return true;
+      };
+      return slog;
+    };
+    const h = harness(t, async (_r, cb) => cb.onDelta("Cevap."), { log });
     h.text("t1");
     void h.session.drop();
     await settle();
     await h.tick(RECONNECT_GRACE_MS);
-    assert.deepEqual(h.raised, [answerItem(body)]);
+    assert.deepEqual(saved, failures === 1 ? ["Cevap."] : []);
+    assert.deepEqual(h.raised, [failures === 1 ? answerItem() : { ...item(HANDOVER_NOTICE.failedTitle), body: HANDOVER_NOTICE.lostBody }]);
   }
 });
 
@@ -355,7 +384,7 @@ test("an answer without a pong is sent again on resume, a confirmed one is not",
     assert.equal(h.session.pending, true, "the new socket has to confirm it too");
     void h.session.drop();
     await h.tick(RECONNECT_GRACE_MS);
-    assert.deepEqual(h.raised, [answerItem("Cevap.")]);
+    assert.deepEqual(h.raised, [answerItem()]);
   }
 });
 
@@ -376,7 +405,7 @@ test("the socket dies while the turn is winding down: the held answer is not mis
   assert.deepEqual(b.shape(), ["assistant_done:Cevap.", "state:idle"]);
   void h.session.drop();
   await h.session.close("server_shutdown");
-  assert.deepEqual(h.raised, [answerItem("Cevap.")], "one item, no failure next to it");
+  assert.deepEqual(h.raised, [answerItem()], "one item, no failure next to it");
 });
 
 // ---------------------------------------------------------------- confirmations
@@ -418,7 +447,7 @@ test("a card nobody answers: denied by its own timeout, the tool does not run", 
   await h.tick(60_000);
   assert.ok(await isDone(ended));
   assert.equal(ran, 0);
-  assert.deepEqual(h.raised, [answerItem("Onay gelmedi.")]);
+  assert.deepEqual(h.raised, [answerItem()]);
   assert.ok(h.log().some((l) => l.kind === "permission" && l.decision === "deny" && l.by === "timeout"));
 });
 
@@ -705,7 +734,7 @@ test("a barge-in that is cancelled or loses its socket while it waits", async (t
     await settle();
     assert.equal(h.calls.length, how === "cancel" ? 1 : 2);
     await h.tick(RECONNECT_GRACE_MS);
-    assert.deepEqual(h.raised, how === "cancel" ? [] : [answerItem("İkinci.")]);
+    assert.deepEqual(h.raised, how === "cancel" ? [] : [answerItem()]);
   }
 });
 
@@ -761,7 +790,7 @@ test("pc_wake: a drop during the wait gives only the turn's answer", async (t) =
   h.up();
   await settle();
   await h.tick(DETACHED_TURN_MAX_MS * 2);
-  assert.deepEqual(h.raised, [answerItem("Bilgisayar açıldı.")]);
+  assert.deepEqual(h.raised, [answerItem()]);
 });
 
 test("pc_wake: Durdur during the wait, before or after a handover, gives exactly the tool's one item", async (t) => {
@@ -937,7 +966,7 @@ test("shutdown: a held answer and a running turn each raise one item before clos
     void h.session.drop();
     await settle();
     await h.session.close("server_shutdown");
-    assert.deepEqual(h.raised, [held ? answerItem("Cevap.") : failedItem()]);
+    assert.deepEqual(h.raised, [held ? answerItem() : failedItem()]);
     assert.throws(() => h.resume(), /not detached/);
   }
 });
@@ -969,7 +998,7 @@ test("shutdown with a socket: an unconfirmed answer is raised, a running turn is
     h.text("t1");
     await settle();
     await h.session.close("server_shutdown");
-    assert.deepEqual(h.raised, answered ? [answerItem("Cevap.")] : []);
+    assert.deepEqual(h.raised, answered ? [answerItem()] : []);
   }
 });
 
@@ -1023,5 +1052,5 @@ test("a tier-0 call running at the drop ends the same way", async (t) => {
   void h.session.drop();
   call.resolve();
   await h.tick(RECONNECT_GRACE_MS);
-  assert.deepEqual(h.raised, [answerItem("Ev yanıt vermiyor.")]);
+  assert.deepEqual(h.raised, [answerItem()]);
 });

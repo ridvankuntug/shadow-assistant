@@ -52,7 +52,7 @@ service the Core depends on going down, and Home Assistant's own alerts.
 ### Common rules
 
 These are for producers of recurring conditions. The session's `turn` items
-(T79.3) are not one: keyless, raised once each, for the answer or failure of a
+(T79.3) are not one: keyless, raised once each, without text of the question or answer (T82.1), for the answer or failure of a
 turn that lost its connection ([`02-core-protocol.md`](02-core-protocol.md#turn-handover)).
 
 The scheduled jobs (source `job`, [`19-scheduled-jobs.md`](19-scheduled-jobs.md)) are

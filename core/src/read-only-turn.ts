@@ -38,7 +38,8 @@ export interface ReadOnlyTurn {
   services: readonly ServiceDef[];
 }
 
-export type ReadOnlyTurnResult = { kind: "answer"; text: string } | { kind: "usage_limit" } | { kind: "failed" };
+/** `logged`: the answer is in the conversation history. */
+export type ReadOnlyTurnResult = { kind: "answer"; text: string; logged: boolean } | { kind: "usage_limit" } | { kind: "failed" };
 
 /** Never answers after `signal` aborted (`failed` then). */
 export async function runReadOnlyTurn(deps: ReadOnlyTurnDeps, turn: ReadOnlyTurn, signal: AbortSignal): Promise<ReadOnlyTurnResult> {
@@ -48,6 +49,8 @@ export async function runReadOnlyTurn(deps: ReadOnlyTurnDeps, turn: ReadOnlyTurn
   const forTier = (t: ModelTier) => shared.tierServices?.[t]?.filter((n) => loaded.includes(n)) ?? loaded;
   let answer: string | undefined;
   let error: string | undefined;
+  /** Unique, as the ids of client messages are: the history lists the turns of all sessions together. */
+  const id = randomUUID();
   const session = new Session(
     {
       ...shared,
@@ -64,12 +67,13 @@ export async function runReadOnlyTurn(deps: ReadOnlyTurnDeps, turn: ReadOnlyTurn
   const stop = () => void session.close("read_only_turn_stopped");
   signal.addEventListener("abort", stop, { once: true });
   try {
-    await session.handle({ type: "user_text", id: "delayed", text: turn.text });
+    await session.handle({ type: "user_text", id, text: turn.text });
   } finally {
     signal.removeEventListener("abort", stop);
     await session.close("read_only_turn_done");
   }
   if (signal.aborted) return { kind: "failed" };
   if (error === "usage_limit" || (answer !== undefined && isLimitText(answer))) return { kind: "usage_limit" };
-  return error !== undefined || answer === undefined ? { kind: "failed" } : { kind: "answer", text: answer };
+  if (error !== undefined || answer === undefined) return { kind: "failed" };
+  return { kind: "answer", text: answer, logged: answer.trim() !== "" && (await session.ensureLogged(id, answer)) };
 }

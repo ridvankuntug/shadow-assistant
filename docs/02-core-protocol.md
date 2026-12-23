@@ -240,17 +240,21 @@ two items.
 
 | | Answer | Failure (error, 120 s limit, shutdown) |
 |---|---|---|
-| `title` | `Bağlantı kopunca yarım kalan isteğin yanıtı` | `İsteğin tamamlanamadı` |
-| `body` | the answer, at most 500 characters; if cut, `… (devamı sohbet geçmişinde)` | `Bağlantı koptu ve istek bitirilemedi.` and, if the gate allowed a write or confirm call in the turn, ` Başlamış bir işlem yapılmış olabilir; yeniden istemeden önce kontrol et.` |
+| `title` | `Yanıt hazır, geçmişe bak` | `İsteğin tamamlanamadı` |
+| `body` | none | `Bağlantı koptu ve istek bitirilemedi.` and, if the gate allowed a write or confirm call in the turn, ` Başlamış bir işlem yapılmış olabilir; yeniden istemeden önce kontrol et.` |
 
 `source: "turn"`, `urgency: "normal"` (never spoken), no key: every item is its
 own event, and "Tekrar gösterme" must not leave a record behind. An empty answer
-has the body `İstek bitti, yanıt metni yok.`
+has the title `İstek bitti, yanıt metni yok`. No item has `spoken`.
 
-**Privacy.** The inbox is shared by the home: the item, with the answer text, is
-broadcast to every authenticated device and may show as a system notification.
-The answer is never sent as a turn to another device's session. The title holds
-neither the question nor the answer; no log line holds either.
+**Privacy (T82.1).** The inbox is shared by the home: an item is broadcast to every
+authenticated device and may show as a system notification. So the item, also as
+stored on disk, holds neither the question nor the answer; no log line holds either.
+The answer is in the conversation history, which a user opens on purpose. If its log
+line could not be written, it is written once more before the item is raised; if that
+fails too, the item is a failure (`Yanıt sohbet geçmişine kaydedilemedi.`). At shutdown
+a write that is still running counts as done. The answer is never sent as a turn to
+another device's session. Items raised before T82.1 keep their text until deleted.
 
 ### `pc_wake` (T78.1)
 

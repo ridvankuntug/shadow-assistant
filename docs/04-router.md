@@ -591,11 +591,13 @@ may take 120 s:
   not make the device `busy` and does not mix with what the user talks about by then.
   So it does not see the earlier conversation; the model is told, and says so when the
   request depends on it.
-- The question and the answer go to the inbox (source `turn`, `normal`, not spoken),
-  which the whole home sees. The run is in the conversation log and history like a turn,
-  but under `<device>#delayed`, so memory extraction and the compaction summary do not
+- The inbox, which the whole home sees, gets one item (source `turn`, `normal`, not
+  spoken): `Yanıt hazır, geçmişe bak`, without the question or the answer (T82.1). The
+  run is in the conversation log and history like a turn; if the answer could not be
+  written there, the run counts as failed. It is logged under `<device>#delayed`, so memory extraction and the compaction summary do not
   take the old request for the newest one.
-- A second limit, an error or the time limit ends it with a "yanıtlanamadı" item. It
+- A second limit, an error or the time limit ends it with a "yanıtlanamadı" item (a fixed
+  text, no part of the question or of a partial answer). It
   never waits a second time.
 
 **Cancel.** "Bekleyen isteği iptal et" (also "bekleyeni / beklemeyi iptal et"), by

@@ -4,7 +4,7 @@
  *
  * The turn itself ends at once, so nothing holds a turn, a session, a socket or the
  * device while it waits. The later run is `run` (limit-retry-run.ts): a session of its
- * own that can only read. Its answer goes to the inbox.
+ * own that can only read. Its answer is in the conversation history; the inbox item only says so.
  *
  * In memory only: a planned shutdown reports what still waits; a crash loses it.
  * Nothing probes or works around the limit: one run, after the reset time the provider gave.
@@ -24,14 +24,14 @@ export const LIMIT_RETRY_RUN_MS = 120_000;
 /** Waiting requests, all devices together; a further one ends as a normal `usage_limit` error. */
 export const LIMIT_WAIT_MAX_ITEMS = 5;
 
-const QUESTION_CHARS = 200;
-const ANSWER_CHARS = 1_500;
+/** Title of an inbox item for an answer: the whole home sees the inbox, so it only points to the history (T82.1). */
+export const ANSWER_READY_TITLE = "Yanıt hazır, geçmişe bak";
 
+/** The inbox items; they hold neither the question nor the answer. */
 export const LIMIT_RETRY_NOTICE = {
   source: "turn",
-  answerTitle: "Limit yüzünden bekleyen isteğinin yanıtı",
+  answerTitle: ANSWER_READY_TITLE,
   failedTitle: "Bekleyen isteğin yanıtlanamadı",
-  cut: "… (devamı sohbet geçmişinde)",
   failed: "Limit sıfırlandıktan sonra bir kez denedim, olmadı. İstersen yeniden sor.",
   late: "Zamanı geldiğinde çekirdek çalışmıyordu, artık denemeyeceğim. İstersen yeniden sor.",
   shutdown: "Çekirdek yeniden başladığı için bekleme bitti. İstersen yeniden sor.",
@@ -44,7 +44,7 @@ export function limitWaitText(retryAt: number): string {
   const d = new Date(retryAt);
   const hhmm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   return (
-    `Kullanım limiti doldu. Bu isteğini saat ${hhmm} gibi bir kez daha deneyeceğim, yanıtı bildirimlere gelecek. ` +
+    `Kullanım limiti doldu. Bu isteğini saat ${hhmm} gibi bir kez daha deneyeceğim; bitince bildirim gelecek, yanıtı sohbet geçmişinde bulursun. ` +
     "O zaman yalnız bilgi verebilirim; evde ya da bilgisayarda bir işlem istediysen yeniden söylemen gerekir. " +
     "Vazgeçersen “bekleyen isteği iptal et” de."
   );
@@ -74,8 +74,8 @@ export interface LimitRetryRequest {
 }
 
 export interface LimitRetryOptions {
-  /** One read-only run; the answer, or undefined when there is none. Must end soon after `signal` aborts. */
-  run: (req: LimitRetryRequest, signal: AbortSignal) => Promise<string | undefined>;
+  /** One read-only run; whether its answer is in the conversation history. Must end soon after `signal` aborts. */
+  run: (req: LimitRetryRequest, signal: AbortSignal) => Promise<boolean>;
   raise: (input: RaiseInput) => Promise<{ ok: boolean }>;
   log?: (msg: string) => void;
 }
@@ -133,7 +133,7 @@ export class LimitRetryQueue {
     this.closed = true;
     const left = [...this.items];
     for (const item of left) this.remove(item);
-    await Promise.all(left.map((item) => this.notice(item.req, undefined, LIMIT_RETRY_NOTICE.shutdown)));
+    await Promise.all(left.map(() => this.notice(false, LIMIT_RETRY_NOTICE.shutdown)));
   }
 
   private remove(item: Waiting): void {
@@ -145,41 +145,33 @@ export class LimitRetryQueue {
   private async start(item: Waiting): Promise<void> {
     if (!this.items.has(item)) return;
     item.running = true;
-    let answer: string | undefined;
+    let answered = false;
     let why: string = LIMIT_RETRY_NOTICE.failed;
     if (Date.now() > item.req.retryAt + LIMIT_RETRY_SLACK_MS + LIMIT_RETRY_LATE_MS) {
       why = LIMIT_RETRY_NOTICE.late;
     } else {
-      answer = await timedRun(
+      answered = (await timedRun(
         (signal) => this.o.run(item.req, signal),
         LIMIT_RETRY_RUN_MS,
         item.abort,
         (name) => this.o.log?.(`[shadow-core] delayed request failed: ${name}`),
-      );
+      )) === true;
     }
     if (!this.items.delete(item)) return; // cancelled or reported meanwhile
-    await this.notice(item.req, answer?.trim() || undefined, why);
+    await this.notice(answered, why);
   }
 
-  /** Never rejects; no text of the request or the answer is logged. */
-  private async notice(req: LimitRetryRequest, answer: string | undefined, why: string): Promise<void> {
-    const question = `Sorun: “${clip(req.text.trim(), QUESTION_CHARS, "…")}”`;
-    const body = answer === undefined ? why : clip(answer, ANSWER_CHARS, LIMIT_RETRY_NOTICE.cut);
+  /** Never rejects. The item holds no text of the request or the answer, nor does the log. */
+  private async notice(answered: boolean, why: string): Promise<void> {
     try {
       const r = await this.o.raise({
         source: LIMIT_RETRY_NOTICE.source,
         urgency: "normal",
-        title: answer === undefined ? LIMIT_RETRY_NOTICE.failedTitle : LIMIT_RETRY_NOTICE.answerTitle,
-        body: `${question}\n${body}`,
+        ...(answered ? { title: LIMIT_RETRY_NOTICE.answerTitle } : { title: LIMIT_RETRY_NOTICE.failedTitle, body: why }),
       });
       if (!r.ok) this.o.log?.("[shadow-core] delayed request notice not stored");
     } catch (err) {
       this.o.log?.(`[shadow-core] delayed request notice failed: ${(err as Error)?.name ?? "error"}`);
     }
   }
-}
-
-/** Never half of a surrogate pair at the cut. */
-function clip(text: string, max: number, tail: string): string {
-  return text.length > max ? text.slice(0, max).replace(/[\uD800-\uDBFF]$/u, "") + tail : text;
 }

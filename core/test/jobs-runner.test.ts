@@ -523,7 +523,7 @@ test("a model job can use its own tools only, also of the ones that are read els
   });
   // What index.ts would hand over by mistake must not reach the turn.
   const leaky = { ...deps, memory: { relevant: () => assert.fail("memory read") }, limitRetry: {} } as unknown as ModelJobDeps;
-  assert.deepEqual(await runModelJob(leaky, modelDef, new AbortController().signal), { kind: "answer", text: "Ev sakin." });
+  assert.deepEqual(await runModelJob(leaky, modelDef, new AbortController().signal), { kind: "answer", text: "Ev sakin.", logged: true });
   assert.deepEqual(Object.entries(seen).filter(([, b]) => b === "allow").map(([n]) => n), ["home-assistant__homeassistant__GetLiveContext"]);
   assert.equal(Object.keys(seen).length, 6);
   assert.deepEqual([calls[0]?.mcpServerNames, calls[0]?.prompt, calls[0]?.resume], [["home-assistant"], `${MODEL_JOB_NOTE}\nEvi özetle.`, undefined]);
