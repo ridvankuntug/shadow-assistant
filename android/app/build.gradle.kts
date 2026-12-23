@@ -179,6 +179,9 @@ android {
     // host, see nscFor).
     buildTypes {
         debug {
+            // Its own app next to the installed release (own data, name "Shadow Debug" in
+            // src/debug/res); it never updates itself from the releases (UpdateRules.checkUpdatable).
+            applicationIdSuffix = ".debug"
             buildConfigField("String", "CORE_CLEARTEXT_HOST", "\"$shadowCoreHost\"")
         }
         release {

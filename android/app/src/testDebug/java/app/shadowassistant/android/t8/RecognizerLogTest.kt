@@ -98,9 +98,10 @@ class RecognizerLogTest {
     // --- recognizer list ----------------------------------------------------------
 
     @Test
-    fun ownRefusingServiceIsNeverOffered() {
+    fun shadowsRefusingServicesAreNeverOffered() {
         val installed = listOf(
             "own.app" to "own.app/.Stub",
+            "own.app.debug" to "own.app.debug/.Stub",
             "z.vendor" to "z.vendor/.B",
             "com.google.android.tts" to "com.google.android.tts/.S",
             "a.vendor" to "a.vendor/.A",
@@ -108,9 +109,9 @@ class RecognizerLogTest {
         )
         assertEquals(
             listOf("com.google.android.googlequicksearchbox/.S", "com.google.android.tts/.S", "a.vendor/.A", "z.vendor/.B"),
-            RecognizerChoice.order(installed, "own.app"),
+            RecognizerChoice.order(installed, setOf("own.app", "own.app.debug")),
         )
-        assertEquals(emptyList<String>(), RecognizerChoice.order(listOf("own.app" to "own.app/.Stub"), "own.app"))
+        assertEquals(emptyList<String>(), RecognizerChoice.order(listOf("own.app" to "own.app/.Stub"), setOf("own.app")))
     }
 
     // --- file ---------------------------------------------------------------------

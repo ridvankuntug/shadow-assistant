@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The debug build is a separate app (applicationIdSuffix): tell it apart from the release app. -->
+<resources>
+    <string name="app_name">Shadow Debug</string>
+</resources>

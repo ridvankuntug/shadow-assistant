@@ -168,6 +168,14 @@ class UpdaterTest {
         expectFailure(Failure.NOT_NEWER) { UpdateRules.checkArchive(ours, 12, ours, manifest, 20) }
     }
 
+    @Test
+    fun onlyTheReleaseAppIsUpdated() {
+        UpdateRules.checkUpdatable("app.shadowassistant.android")
+        expectFailure(Failure.WRONG_PACKAGE) { UpdateRules.checkUpdatable("app.shadowassistant.android.debug") }
+        // Unit tests run for the debug variant only: its own package is not the release app.
+        expectFailure(Failure.WRONG_PACKAGE) { UpdateRules.checkUpdatable(BuildConfig.APPLICATION_ID) }
+    }
+
     // --- URLs and redirects --------------------------------------------------------------
 
     @Test

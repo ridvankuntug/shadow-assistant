@@ -26,7 +26,7 @@ role (opens from the assist gesture / power key).
 | Language / build | Kotlin (AGP built-in Kotlin), Gradle wrapper, Kotlin DSL |
 | AGP / Gradle / Kotlin | 9.5.0 / 9.8.2 / 2.2.10 (AGP's bundled Kotlin) |
 | compileSdk / targetSdk / minSdk | 37 / 37 / 29 (Android 10) |
-| Package | `app.shadowassistant.android` |
+| Package | `app.shadowassistant.android`; debug builds `app.shadowassistant.android.debug` ("Shadow Debug") |
 
 ## Layout
 
@@ -88,9 +88,13 @@ There is no Play Store release; the APK is installed by hand.
 - Or, once a release build is installed, from inside the app: see
   [Releases and in-app update](#releases-and-in-app-update).
 
-A debug APK and a release APK are signed with different keys: switching
-between them requires uninstalling first (which deletes the stored token and
-settings). Pick one; for daily use the signed release APK from CI.
+A debug APK is a separate app, **"Shadow Debug"**
+(`app.shadowassistant.android.debug`): it installs next to the release app and
+has its own token, settings and permissions. It has no in-app update (the
+releases are for the release app only); install a newer debug APK by hand. For
+daily use take the signed release APK from CI. Debug builds made before this
+split used the release package name; for those see
+[Debug build on the phone?](#debug-build-on-the-phone-one-time).
 
 ## Core setup (once)
 
@@ -361,7 +365,7 @@ must never be committed.
 Design: [`docs/10-android-updates.md`](../docs/10-android-updates.md).
 
 **Publishing (automatic, docs/10 D7):** every push to `main` whose app
-sources (`android/`, `ui/`, `VERSION`; not `*.md` or test sources) changed since the
+sources (`android/`, `ui/`, `VERSION`; not `*.md`, test or debug-only sources) changed since the
 latest release publishes a release. The **Android** workflow builds and tests
 as usual, fails if any signing secret is missing, builds the signed APK
 (`versionCode` = run number, `versionName` = `X.Y.<run>`), and a separate
@@ -404,6 +408,9 @@ key, higher `versionCode`). Android itself also refuses a different key or a
 lower version, without touching data.
 
 ### Debug build on the phone? (one-time)
+
+Only for a debug build from before debug builds got their own package name
+("Shadow Debug" is a separate app and needs none of this).
 
 The update only works if the installed app is signed with the release key.
 To find out without `adb`: open the newest CI `shadow-release-apk` (or a

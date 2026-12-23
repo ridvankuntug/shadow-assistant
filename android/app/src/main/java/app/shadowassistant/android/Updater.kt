@@ -48,6 +48,9 @@ object UpdateRules {
         "release-assets.githubusercontent.com",
     )
 
+    /** The package of every published APK. The debug build has another one and is never updated from here. */
+    const val RELEASE_PACKAGE = "app.shadowassistant.android"
+
     const val MANIFEST_ASSET = "update.json"
     const val MAX_REDIRECTS = 5
     const val MAX_APK_BYTES = 60L * 1024 * 1024
@@ -195,6 +198,11 @@ object UpdateRules {
         return installedCurrent.size == 1 && apkCurrent.size == 1 && installedCurrent.single() in apkHistory
     }
 
+    /** Only the release app has releases: any other package (the debug build) stops before the network. */
+    fun checkUpdatable(ourPackage: String) {
+        if (ourPackage != RELEASE_PACKAGE) fail(Failure.WRONG_PACKAGE, "not the release app: no in-app update")
+    }
+
     /** Package and version checks of the downloaded archive (signer is checked separately). */
     fun checkArchive(packageName: String?, versionCode: Long, ourPackage: String, manifest: Manifest, installedVersionCode: Long) {
         if (packageName != ourPackage) fail(Failure.WRONG_PACKAGE, "apk is for another package")
@@ -224,6 +232,7 @@ class Updater(context: Context) {
 
     /** Latest release vs installed versionCode. Throws [UpdateRules.UpdateException]. */
     fun check(): Check {
+        UpdateRules.checkUpdatable(app.packageName)
         val release = UpdateRules.parseRelease(fetchJson(UpdateRules.LATEST_URL, api = true))
         val manifest = UpdateRules.parseManifest(fetchJson(release.manifestUrl, api = false), release)
         val installedName = installedVersionName()

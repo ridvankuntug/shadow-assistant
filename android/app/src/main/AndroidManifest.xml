@@ -92,7 +92,7 @@
             android:excludeFromRecents="true"
             android:exported="false"
             android:noHistory="true"
-            android:taskAffinity="app.shadowassistant.android.update"
+            android:taskAffinity="${applicationId}.update"
             android:theme="@android:style/Theme.NoDisplay" />
 
         <!-- Default digital assistant role (T6.3). -->

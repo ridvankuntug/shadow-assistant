@@ -29,6 +29,7 @@ import androidx.core.content.edit
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import app.shadowassistant.android.R
+import app.shadowassistant.android.UpdateRules
 import java.io.File
 import java.io.IOException
 import java.time.Instant
@@ -146,7 +147,7 @@ class RecognizerTestActivity : Activity() {
     private fun choices(): List<Choice> {
         val installed = packageManager.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0)
             .map { it.serviceInfo.packageName to ComponentName(it.serviceInfo.packageName, it.serviceInfo.name).flattenToShortString() }
-        val services = RecognizerChoice.order(installed, packageName).map { Choice(it, it) }
+        val services = RecognizerChoice.order(installed, setOf(packageName, UpdateRules.RELEASE_PACKAGE)).map { Choice(it, it) }
         val onDevice = Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
         return if (onDevice) services + Choice(null, getString(R.string.t8_on_device)) else services
     }
@@ -201,7 +202,9 @@ class RecognizerTestActivity : Activity() {
         recognizer = null
         current = null
         lastText = row.texts.firstOrNull().orEmpty()
-        statusView.text = status
+        // The row's own value (measured at the start), so the screen and the file always agree.
+        val online = getString(if (row.setup.online) R.string.t8_online else R.string.t8_offline)
+        statusView.text = getString(R.string.t8_with_connection, status, online)
         try {
             log.append(row)
         } catch (_: IOException) {

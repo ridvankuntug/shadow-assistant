@@ -408,9 +408,10 @@ goes to the chosen recognition service's provider, e.g. Google, as with any app 
 uses it.)
 
 1. **Install** a debug build ([`android/README.md`](../android/README.md), "Build" and
-   "Install"). It is signed with another key than the release app, so the release app
-   must be uninstalled first; that deletes its token and settings, and the token has
-   to be entered again (and once more when going back).
+   "Install"). It is a separate app, "Shadow Debug", with its own package name: the
+   release app stays installed and keeps its token and settings. The test screen needs
+   no token and no connection to the Core; do not make "Shadow Debug" the default
+   assistant.
 2. **Fill in the placeholders outside the app.** Copy the table of T8.1 to a file in
    `<measure-dir>` (not in the repo), write the real names and reference sentences
    there and read the commands from it. The screen shows only the command number
@@ -418,32 +419,32 @@ uses it.)
 3. Open the second launcher icon, **"Shadow T8 testi"**; allow the microphone at
    the first "Dinle", then tap "Dinle" again.
 4. **Tanıyıcı**: keep one choice for the whole measurement. The list leaves out Shadow's
-   own service (it refuses every request) and puts Google's services first; "Cihaz
+   own services (release and debug; they refuse every request) and puts Google's services first; "Cihaz
    üstü (sistem)" is the on-device recognizer and appears only if the phone has one.
    If the first choice only gives errors, try the next; once one works, tap "Kayıtları
    sil" and **Başa dön**, so the trial rows do not count.
 5. Per utterance: check "Komut N · Tur P", tap **Dinle**, speak after "Konuşun" appears.
    The screen shows the text, the other candidates and the latency, or the error
-   code. **Sonraki** goes to the next command (after #30 to pass 2). The screen remembers
+   code, and below it "İnternet var" or "İnternet yok" (the row's `online` value). **Sonraki** goes to the next command (after #30 to pass 2). The screen remembers
    the position, the recognizer and the offline box when the app is closed, so check the
    line "Komut N · Tur P", the recognizer and the box before going on; **Başa dön** goes
    to command 1, pass 1 and changes only the position.
    Speaking a command again adds another row. Suggested: **the first row that is not
    `cancelled`** counts, also when it is `empty` or `error`.
-6. For the action part: **Metni kopyala** (puts the text on the phone's clipboard), then paste the text into Shadow and send it
+6. For the action part: **Metni kopyala** (puts the text on the phone's clipboard), then paste the text into Shadow (the release app) and send it
    as a text turn, exactly as recognized. This can also be done afterwards from the
    exported file.
 7. **Offline record**: airplane mode on, Wi-Fi off, VPN (e.g. Tailscale) off; tick
    "Çevrimdışı tanımayı tercih et" (or choose "Cihaz üstü (sistem)"), tap **Başa dön** and
-   speak #1-#10. The screen does not show the connection: check in the exported file that
-   the first offline row says `online` = `no`. These rows have the same `command` and
+   speak #1-#10. Check that the first result says "İnternet yok" (`online` = `no` in the
+   file). These rows have the same `command` and
    `pass` as the online pass 1; tell them apart by `prefer_offline`, `online` and
    `recognizer`, and apply the first-row rule to each run separately.
 8. **Get the results**: "Kayıtları dosyaya aktar" opens the system file dialog; choose a
    folder on the phone (e.g. Downloads) and copy `t8-android.tsv` over USB to
    `<measure-dir>/t8/`. It can hold real names: not into the repo or the vault.
 9. When T8.4 is decided, tap "Kayıtları sil" and delete the exported file too.
-   Uninstalling the app also deletes the stored rows, so export first.
+   Uninstalling "Shadow Debug" also deletes the stored rows, so export first.
 
 Columns of the file (tab-separated, one row per utterance): `at` (UTC) | `command` |
 `pass` | `recognizer` (`on-device` or the service) | `prefer_offline` | `online` (the

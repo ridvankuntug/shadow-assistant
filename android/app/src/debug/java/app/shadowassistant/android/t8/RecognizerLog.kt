@@ -118,12 +118,13 @@ object RecognizerChoice {
     private val preferred = listOf("com.google.android.googlequicksearchbox", "com.google.android.tts")
 
     /**
-     * Leaves out [ownPackage]: Shadow's service refuses every request, and it is the
+     * Leaves out [shadowPackages] (this debug app and the release app next to it):
+     * Shadow's service refuses every request, and it is the
      * system default while Shadow is the default assistant (android/README.md), so the
      * system default is never used blindly. Google's services come first.
      */
-    fun order(installed: List<Pair<String, String>>, ownPackage: String): List<String> = installed
-        .filter { (pkg, _) -> pkg != ownPackage }
+    fun order(installed: List<Pair<String, String>>, shadowPackages: Set<String>): List<String> = installed
+        .filter { (pkg, _) -> pkg !in shadowPackages }
         .sortedWith(
             compareBy(
                 { (pkg, _) -> preferred.indexOf(pkg).let { if (it < 0) preferred.size else it } },

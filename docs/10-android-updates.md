@@ -152,13 +152,13 @@ component names of `MainActivity` and the `assist/` services (assist role).
 - **Trigger:** every push to `main` that runs `android.yml` (paths `android/**`,
   `ui/**`, `VERSION`, the workflow) and whose **app sources changed since the latest
   release** publishes a release. "App sources": `git diff <latest release tag>
-  HEAD -- android ui VERSION` minus `*.md`, `android/app/src/test/**` and
+  HEAD -- android ui VERSION` minus `*.md`, `android/app/src/{test,debug,testDebug}/**` and
   `ui/src/**/*.test.ts` (`ui/dist` is copied into the APK by `copyUiBundle`;
   `ui/` imports nothing outside itself). Diffing against the last release, not
   the previous push, means a skipped/replaced run never loses a change. No
   release yet → release; latest release unreadable or its tag missing → release
   with a warning (harmless: same code, higher versionCode). Workflow-only,
-  docs-only or test-only changes build and test but do not release. PRs, forks
+  docs-only, test-only or debug-only changes build and test but do not release. PRs, forks
   (`github.repository` check) and manual runs (`workflow_dispatch`) never release.
 - **versionCode** = `github.run_number` of `android.yml`, unchanged (D1). It is
   monotonic (one counter for PRs, main and re-runs; a re-run keeps its number)

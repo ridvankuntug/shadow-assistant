@@ -25,6 +25,9 @@
     <string name="t8_none">yok</string>
     <string name="t8_error">Hata: %1$s</string>
     <string name="t8_cancelled">İptal edildi (kaydedildi)</string>
+    <string name="t8_with_connection">%1$s\n%2$s</string>
+    <string name="t8_online">İnternet var</string>
+    <string name="t8_offline">İnternet yok</string>
     <string name="t8_no_mic">Mikrofon izni yok. Uygulama ayarlarından izin verin.</string>
     <string name="t8_no_recognizer">Bu telefonda kullanılabilir konuşma tanıyıcı bulunamadı.</string>
     <string name="t8_start_failed">Tanıyıcı başlatılamadı; kayıt eklenmedi.</string>

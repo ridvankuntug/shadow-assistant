@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Replaces the release shortcut "Güncellemeleri denetle": it targets the release package, and the
+     debug build is never updated from the releases (UpdateRules.checkUpdatable). -->
+<shortcuts />
