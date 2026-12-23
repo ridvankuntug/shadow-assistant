@@ -179,6 +179,52 @@ def test_text_over_the_time_budget_is_given_up_early(tmp_path: Path) -> None:
     assert len(model.calls) == 1
 
 
+def test_waiting_counts_towards_the_time_budget(tmp_path: Path) -> None:
+    model_on_disk(tmp_path)
+    clock = [0.0]
+    model = FakeModel()
+    engine = SupertonicEngine(Settings(voice_dir=tmp_path), lambda *_: model, now=lambda: clock[0])
+    engine.load_voice(F2)
+    model.calls.clear()
+    text = "A" * 299 + "."  # one piece, up to ~8.4 s at 8 steps
+    engine.synthesize(text, F2, waited_s=11)
+    assert len(model.calls) == 1
+    with pytest.raises(SynthesisTooSlow):  # waited for the model load
+        engine.synthesize(text, F2, waited_s=12)
+
+    class BusyLock:  # the previous request ends just before the wait limit
+        def acquire(self, timeout: float) -> bool:
+            assert timeout == pytest.approx(20 - 8.4)
+            clock[0] += 11.7
+            return True
+
+        def release(self) -> None:
+            released.append(1)
+
+    released: list[int] = []
+    engine._lock = BusyLock()  # type: ignore[assignment]
+    with pytest.raises(SynthesisTooSlow):
+        engine.synthesize(text, F2)
+    assert len(model.calls) == 1 and released == [1]
+
+
+def test_slow_model_load_over_http_speaks_with_piper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import tts_svc.supertonic_engine as engine_module
+
+    monkeypatch.setattr(engine_module, "TIME_BUDGET_S", 0.3)
+    model_on_disk(tmp_path)
+
+    def slow(_dir: Path, _threads: int) -> FakeModel:
+        time.sleep(0.4)
+        return FakeModel()
+
+    c, _, _ = make(tmp_path, factory=slow)
+    with c:
+        wait_ready(c)
+        assert c.post("/synthesize", json={"text": "Selam.", "voice": F2}).headers["x-voice"] == DEFAULT_VOICE
+        assert c.post("/synthesize", json={"text": "Selam.", "voice": F2}).headers["x-voice"] == F2
+
+
 def test_piper_speed_uses_length_scale_and_normal_is_unchanged(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     import tts_svc.engine as engine_module
 
@@ -398,6 +444,15 @@ def test_download_gives_up_keeps_the_part_and_a_later_call_continues(tmp_path: P
     server = Server((99999, None, True))
     fetch(monkeypatch, tmp_path / "f", server)
     assert server.ranges == ["bytes=500-"] and (tmp_path / "f").read_bytes() == DATA
+
+
+def test_only_one_download_per_directory(tmp_path: Path) -> None:
+    with dl.exclusive(tmp_path / "lock"):
+        with pytest.raises(dl.DownloadError, match="another process"):
+            with dl.exclusive(tmp_path / "lock"):
+                pass
+    with dl.exclusive(tmp_path / "lock"):  # released
+        pass
 
 
 def test_missing_file_is_not_retried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

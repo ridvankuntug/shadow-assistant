@@ -40,7 +40,8 @@ speech (e.g. only punctuation) returns a valid, zero-length WAV. Responses carry
 
 **Fallback.** A Supertonic voice never answers 503 or 500 because of its own
 engine: while its model is missing, downloading, loading or failing, when a
-synthesis fails, and when a long text would take more than ~20 s, the text is
+synthesis fails, and when the reply would take more than ~20 s (long text, or
+waiting for the model or for earlier requests), the text is
 spoken with the default Piper voice (`tr_TR-dfki-medium` if `TTS_VOICE` is a
 Supertonic voice). The reason is logged, never the text.
 

@@ -35,6 +35,8 @@ class Engine(Protocol):
     def synthesize(self, text: str, voice: str, *, speed: float = 1.0, steps: int = DEFAULT_STEPS) -> bytes:
         """Return a complete WAV file (RIFF header + PCM) for ``text``.
 
+        For a Supertonic voice the HTTP layer also passes ``waited_s`` (see SupertonicEngine).
+
         ``speed`` is relative to the voice's normal pace; ``steps`` (quality)
         only matters to Supertonic voices. Both are within the config limits.
         """
@@ -164,5 +166,9 @@ class TtsEngine:
     def load_voice(self, voice_id: str) -> None:
         self._engine(voice_id).load_voice(voice_id)
 
-    def synthesize(self, text: str, voice: str, *, speed: float = 1.0, steps: int = DEFAULT_STEPS) -> bytes:
-        return self._engine(voice).synthesize(text, voice, speed=speed, steps=steps)
+    def synthesize(
+        self, text: str, voice: str, *, speed: float = 1.0, steps: int = DEFAULT_STEPS, waited_s: float = 0.0
+    ) -> bytes:
+        if is_supertonic(voice):
+            return self._supertonic.synthesize(text, voice, speed=speed, steps=steps, waited_s=waited_s)
+        return self._piper.synthesize(text, voice, speed=speed, steps=steps)

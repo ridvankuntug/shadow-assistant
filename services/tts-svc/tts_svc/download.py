@@ -22,8 +22,9 @@ from typing import IO, Any
 
 try:
     import fcntl
-except ImportError:  # Windows: no lock; replacing a file another process holds open fails there anyway
+except ImportError:  # Windows
     fcntl = None  # type: ignore[assignment]
+    import msvcrt
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -43,15 +44,17 @@ class DownloadError(OSError):
 def exclusive(lock_path: Path) -> Iterator[None]:
     """One downloading process per directory (service and CLI may share a volume).
 
-    The kernel releases the lock when its process ends, so a killed download
+    The system releases the lock when its process ends, so a killed download
     never leaves it behind.
     """
     with open(lock_path, "ab") as fh:
-        if fcntl is not None:
-            try:
+        try:
+            if fcntl is not None:
                 fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError as exc:
-                raise DownloadError(f"another process is downloading into {lock_path.parent}") from exc
+            else:
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            raise DownloadError(f"another process is downloading into {lock_path.parent}") from exc
         yield
 
 

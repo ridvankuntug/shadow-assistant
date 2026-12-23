@@ -28,8 +28,12 @@ PAUSE_S = 0.3
 TARGET_PEAK = 0.95
 SILENCE_PEAK = 0.01  # quieter than this is not speech: left as it is
 # A request that would take longer than this is given up, so that Piper (~20x real
-# time) can still speak the text within the Core's 30 s timeout.
+# time) can still speak the text within the Core's 30 s timeout. Waiting for the
+# model load and for earlier requests counts too.
 TIME_BUDGET_S = 20.0
+# Rendering cannot be stopped, so a piece only starts when it should fit. Before the
+# first piece there is no measurement yet: ~1.5x the time measured on the target PC.
+FIRST_PIECE_S_PER_CHAR_STEP = 0.0035
 
 
 class SynthesisTooSlow(Exception):
@@ -131,11 +135,14 @@ class SupertonicEngine:
         _LOGGER.info("Loaded Supertonic 3 in %.1f s", time.perf_counter() - started)
         self._model = model  # published only when it works
 
-    def synthesize(self, text: str, voice: str, *, speed: float = 1.0, steps: int = DEFAULT_STEPS) -> bytes:
+    def synthesize(
+        self, text: str, voice: str, *, speed: float = 1.0, steps: int = DEFAULT_STEPS, waited_s: float = 0.0
+    ) -> bytes:
+        """``waited_s``: how long the request has already waited; it counts towards ``TIME_BUDGET_S``."""
         model = self._model
         if model is None:
             raise RuntimeError("Supertonic is not loaded")
-        started = self._now()
+        deadline = self._now() + TIME_BUDGET_S - waited_s
         for char in model.unsupported(text):
             text = text.replace(char, " ")
         if not any(c.isalnum() for c in text):  # nothing to say: zero-length WAV, like Piper
@@ -143,16 +150,19 @@ class SupertonicEngine:
         pieces = [p for p in split_text(text) if any(c.isalnum() for c in p)]
         pause = bytes(2 * int(PAUSE_S * SUPERTONIC_SAMPLE_RATE))
         chunks: list[bytes] = []
-        if not self._lock.acquire(timeout=TIME_BUDGET_S):
+        latest_start = deadline - len(pieces[0]) * steps * FIRST_PIECE_S_PER_CHAR_STEP
+        if not self._lock.acquire(timeout=max(0.0, latest_start - self._now())):
             raise SynthesisTooSlow("waited too long for the previous request")
         try:
             render_started = self._now()
+            if render_started > latest_start:
+                raise SynthesisTooSlow("waited too long for the model or the previous request")
             done = 0
             for i, piece in enumerate(pieces):
                 if done:
                     now = self._now()
                     rest = sum(len(p) for p in pieces[i:])
-                    if now - started + (now - render_started) / done * rest > TIME_BUDGET_S:
+                    if now + (now - render_started) / done * rest > deadline:
                         raise SynthesisTooSlow(f"{done + rest} characters at {steps} steps")
                     chunks.append(pause)
                 chunks.append(model.render(piece, SUPERTONIC_VOICES[voice], speed=BASE_SPEED * speed, steps=steps))

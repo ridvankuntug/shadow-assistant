@@ -236,6 +236,7 @@ def create_app(settings: Settings, engine_loader: EngineLoader = TtsEngine.load)
         engine = state.engine
         if state.status != "ok" or engine is None:
             return _not_ready()
+        received = time.monotonic()
         voice = req.voice or engine.default_voice
         if voice not in engine.voices:
             unavailable = _ensure_loaded(engine, voice)
@@ -250,7 +251,8 @@ def create_app(settings: Settings, engine_loader: EngineLoader = TtsEngine.load)
         wav: Optional[bytes] = None
         if is_supertonic(voice):
             try:
-                wav = engine.synthesize(req.text, voice, speed=speed, steps=steps)
+                waited_s = time.monotonic() - received  # for the model load
+                wav = engine.synthesize(req.text, voice, speed=speed, steps=steps, waited_s=waited_s)
             except Exception as exc:
                 # Not the message: the package puts characters of the text into it.
                 _LOGGER.error(
