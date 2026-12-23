@@ -90,6 +90,7 @@ public sealed class PcRequestExecutorTests
 
     [Theory]
     [InlineData("pc_open_app", "app-id", null)]
+    [InlineData("pc_focus_app", "app-id", null)]
     [InlineData("pc_close_app", "app-id", null)]
     [InlineData("pc_force_close_app", "app-id", null)]
     [InlineData("pc_play_game", "steam:1", null)]
@@ -121,7 +122,7 @@ public sealed class PcRequestExecutorTests
         // Op not in the enum (the parser refuses it too; the executor does not rely on that).
         new PipePcRequest("r-1", "shell"),
         // Targets.
-        Run("pc_lock", "x"), Run("pc_open_app"), Run("pc_open_app", "   "), Run("pc_open_app", new string('a', 257)),
+        Run("pc_lock", "x"), Run("pc_open_app"), Run("pc_open_app", "   "), Run("pc_open_app", new string('a', 257)), Run("pc_focus_app"),
         Run("pc_volume", "x", """{"op":"up"}"""),
         // Params.
         Run("pc_lock", null, """{"delay":5}"""), Run("pc_open_app", "a", """{"force":true}"""),

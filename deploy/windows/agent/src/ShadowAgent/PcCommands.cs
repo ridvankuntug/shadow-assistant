@@ -114,6 +114,7 @@ public static partial class PcCommandRules
         ["pc_restart"] = new(PcActionKind.Power, TargetRule.None, NoParams),
         ["pc_lock"] = new(PcActionKind.Lock, TargetRule.None, NoParams),
         ["pc_open_app"] = Desktop(TargetRule.Required),
+        ["pc_focus_app"] = Desktop(TargetRule.Required),
         ["pc_close_app"] = Desktop(TargetRule.Required),
         ["pc_force_close_app"] = Desktop(TargetRule.Required),
         ["pc_open_site"] = Desktop(TargetRule.Required),

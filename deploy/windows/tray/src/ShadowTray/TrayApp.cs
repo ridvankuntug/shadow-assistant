@@ -165,7 +165,10 @@ public sealed class TrayApp : ApplicationContext
             media: new PcMediaControl(new SmtcMediaTransport(), () => _pcState.Current.Locked),
             volume: new PcVolumeControl(new CoreAudioEndpoints(), () => _pcState.Current.Locked),
             // Game mode from the Core (T91): the same docker lock and balloon as the menu item.
-            gameMode: new PcGameModeControl(SetGameModeFromCoreAsync));
+            gameMode: new PcGameModeControl(SetGameModeFromCoreAsync),
+            // Opened windows and "öne getir" (T92): checked, never assumed.
+            front: new WindowFront(new Win32DesktopWindows(), Win32DesktopWindows.DefaultBrowserExe, () => _pcState.Current.Locked,
+                () => _pcState.Current.Fullscreen, _log.Info));
         _dispatcher = new PcRequestDispatcher(_pipe, executor, _log.Info);
         _reporter = new TrayStateReporter(_pipe, _pcState, _log.Info);
         _mirror = MirrorCoordinator.Connect(_pipe, new MirrorWriter(mirrorTarget, _log.Info), _log.Info);

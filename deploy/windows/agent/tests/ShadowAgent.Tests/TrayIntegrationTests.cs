@@ -336,6 +336,21 @@ public sealed class TrayIntegrationTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Focus_and_the_window_data_pass_through_the_service()
+    {
+        var s = await StartAsync();
+        var tray = await AttachAsync();
+        await tray.NextAsync<PipeLink>();
+        s.PushText("""{"type":"pc_request","requestId":"r-1","op":"run","action":"pc_focus_app","target":"steam"}""");
+        var asked = await tray.NextAsync<PipePcRequest>();
+        Assert.Equal(("pc_focus_app", "steam"), (asked.Action, asked.Target));
+        using var data = JsonDocument.Parse("""{"window":"behind"}""");
+        await tray.SendAsync(new PipePcResponse("r-1", false, "failed", data.RootElement.Clone()));
+        await WaitFrameAsync(s, "pc_response",
+            e => e.GetRawText() == """{"type":"pc_response","requestId":"r-1","ok":false,"code":"failed","data":{"window":"behind"}}""", "window data");
+    }
+
+    [Fact]
     public async Task A_game_mode_command_waits_longer_than_9_s_for_docker()
     {
         var s = await StartAsync();

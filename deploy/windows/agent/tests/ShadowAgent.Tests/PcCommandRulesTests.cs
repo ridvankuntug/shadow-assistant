@@ -119,6 +119,7 @@ public sealed class PcCommandRulesTests
         { """{"op":"run","action":"pc_restart","params":null}""", PcActionKind.Power },
         { """{"op":"run","action":"pc_lock"}""", PcActionKind.Lock },
         { """{"op":"run","action":"pc_open_app","target":"Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"}""", PcActionKind.Desktop },
+        { """{"op":"run","action":"pc_focus_app","target":"steam"}""", PcActionKind.Desktop },
         { """{"op":"run","action":"pc_close_app","target":"steam"}""", PcActionKind.Desktop },
         { """{"op":"run","action":"pc_force_close_app","target":"steam"}""", PcActionKind.Desktop },
         { """{"op":"run","action":"pc_open_site","target":"example.org"}""", PcActionKind.Desktop },

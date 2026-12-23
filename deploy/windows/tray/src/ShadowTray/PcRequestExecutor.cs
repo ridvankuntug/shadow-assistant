@@ -68,6 +68,9 @@ public enum PcRequestKind
     /// <summary><c>pc_open_app</c>: <c>shell:AppsFolder\&lt;id&gt;</c> through the shell (T31).</summary>
     OpenApp,
 
+    /// <summary><c>pc_focus_app</c>: the running app's window to the front (T92, <see cref="WindowFront"/>).</summary>
+    FocusApp,
+
     /// <summary><c>pc_close_app</c>: <c>WM_CLOSE</c> to the app's windows (T31).</summary>
     CloseApp,
 
@@ -140,6 +143,7 @@ public static partial class PcRequestRules
     {
         ["pc_lock"] = new(PcRequestKind.Lock, TargetRule.None, NoParams),
         ["pc_open_app"] = new(PcRequestKind.OpenApp, TargetRule.Required, NoParams),
+        ["pc_focus_app"] = new(PcRequestKind.FocusApp, TargetRule.Required, NoParams),
         ["pc_close_app"] = new(PcRequestKind.CloseApp, TargetRule.Required, NoParams),
         ["pc_force_close_app"] = new(PcRequestKind.ForceCloseApp, TargetRule.Required, NoParams),
         ["pc_open_site"] = new(PcRequestKind.OpenSite, TargetRule.Required, NoParams),
@@ -298,6 +302,12 @@ public static partial class PcRequestRules
 /// <c>failed</c> with <c>{reason, exitCode?}</c>. Without the control: <c>unsupported</c>. They run while locked.
 /// </para>
 /// <para>
+/// Windows to the front (T92, <see cref="WindowFront"/>): the <c>done</c> of an app, site or search carries
+/// <c>{window: "front"|"behind"|"unknown"}</c>, as checked; no data while locked or when it could not be checked (an
+/// older Core ignores it). <c>pc_focus_app</c> is <c>done</c> only with the window in front; else <c>not_found</c> (not
+/// running), <c>failed</c> with <c>{window: "behind"}</c>, <c>failed</c> alone (runs without a window) or <c>locked</c>.
+/// </para>
+/// <para>
 /// <c>pc_lock</c> when the session is already locked: <c>ok:true</c>, <c>already_locked</c>,
 /// nothing run (docs/11 D2 "Already locked: zaten kilitli, nothing run").
 /// </para>
@@ -325,6 +335,12 @@ public sealed class PcRequestExecutor
     /// </summary>
     public static readonly TimeSpan AppRunBudget = TimeSpan.FromSeconds(7);
 
+    /// <summary>
+    /// How long after the start of a run the opened window is still looked for (T92); the steps that bring it forward take
+    /// at most about 2 s more, which stays under the service's 9 s. Later windows: <see cref="WindowFront.LateWatch"/>.
+    /// </summary>
+    public static readonly TimeSpan WindowBudget = TimeSpan.FromSeconds(5.5);
+
     private readonly IWorkstationLock _lock;
     private readonly IUrlOpener? _urls;
     private readonly IAppCatalog? _apps;
@@ -342,6 +358,7 @@ public sealed class PcRequestExecutor
     private readonly PcMediaControl? _media;
     private readonly PcVolumeControl? _volume;
     private readonly PcGameModeControl? _gameMode;
+    private readonly WindowFront? _front;
     private readonly Func<bool> _isLocked;
     private readonly bool _openWhileLocked;
     private readonly Action<string> _log;
@@ -363,11 +380,13 @@ public sealed class PcRequestExecutor
     /// <param name="media">SMTC (T77); null = <c>pc_media</c> answers <c>unsupported</c>.</param>
     /// <param name="volume">Core Audio (T77); null = <c>pc_volume</c> answers <c>unsupported</c>.</param>
     /// <param name="gameMode">Game mode (T91); null = its actions answer <c>unsupported</c>.</param>
+    /// <param name="front">Brings windows forward (T92); null = opens carry no window data, <c>pc_focus_app</c> answers <c>unsupported</c>.</param>
     public PcRequestExecutor(IWorkstationLock workstationLock, Func<bool> isLocked, Action<string> log, TimeProvider? time = null, IUrlOpener? urls = null,
         IReadOnlyDictionary<string, SearchTemplate>? searchTemplates = null, IAppCatalog? apps = null, IUrlOpener? appLauncher = null,
         IAppProcessControl? processes = null, bool? openWhileLocked = null, IGameCatalog? games = null, IGameLauncher? gameLauncher = null,
-        PcMediaControl? media = null, PcVolumeControl? volume = null, PcGameModeControl? gameMode = null)
+        PcMediaControl? media = null, PcVolumeControl? volume = null, PcGameModeControl? gameMode = null, WindowFront? front = null)
     {
+        _front = front;
         _gameMode = gameMode;
         _media = media;
         _volume = volume;
@@ -481,6 +500,7 @@ public sealed class PcRequestExecutor
             case PcRequestKind.AppsList:
                 return ListApps(r);
             case PcRequestKind.OpenApp:
+            case PcRequestKind.FocusApp:
             case PcRequestKind.CloseApp:
             case PcRequestKind.ForceCloseApp:
                 return RunApp(r, kind);
@@ -539,11 +559,9 @@ public sealed class PcRequestExecutor
                     return Answer(r.RequestId, false, PcResponseCodes.Rejected);
             }
         }
-        if (_urls.Open(url!))
-        {
-            _log($"pc_request {r.RequestId} {what}: done");
-            return Answer(r.RequestId, true, PcResponseCodes.Done);
-        }
+        var started = _time.GetTimestamp();
+        var before = _front?.Look();
+        if (_urls.Open(url!)) return Opened(r, before, _front?.Page(), started);
         // Not opened while the session is locked (with the policy off the opener refuses a session locked meanwhile).
         if (_isLocked())
         {
@@ -593,19 +611,30 @@ public sealed class PcRequestExecutor
     }
 
     /// <summary>
-    /// <c>pc_open_app</c> / <c>pc_close_app</c> / <c>pc_force_close_app</c> (T31, docs/11 D1 "re-validates every run"):
+    /// <c>pc_open_app</c> / <c>pc_focus_app</c> / <c>pc_close_app</c> / <c>pc_force_close_app</c> (T31, T92, docs/11 D1 "re-validates every run"):
     /// the id must be in the current inventory (so never a denied entry, a script or a web link); opening is tried
     /// while the session is locked too (D8, T31.1; refused with <see cref="PcLockPolicy"/> off); closing needs a Win32 entry with a known exe, never explorer.
     /// </summary>
     private PipePcResponse RunApp(PipePcRequest r, PcRequestKind kind)
     {
         var what = r.Action!;
-        if (_apps is null || (kind == PcRequestKind.OpenApp ? _appLauncher is null : _processes is null))
+        if (_apps is null || (kind switch
+            {
+                PcRequestKind.OpenApp => _appLauncher is null,
+                PcRequestKind.FocusApp => _front is null,
+                _ => _processes is null,
+            }))
         {
             _log($"pc_request {r.RequestId} {what}: not available in this tray (unsupported)");
             return Answer(r.RequestId, false, PcResponseCodes.Unsupported);
         }
         if (kind == PcRequestKind.OpenApp && !_openWhileLocked && _isLocked())
+        {
+            _log($"pc_request {r.RequestId} {what}: refused, the session is locked");
+            return Answer(r.RequestId, false, PcResponseCodes.Locked);
+        }
+        // Nothing can be in front of a locked screen (docs/11 T92): refused, whatever the policy for opening.
+        if (kind == PcRequestKind.FocusApp && _isLocked())
         {
             _log($"pc_request {r.RequestId} {what}: refused, the session is locked");
             return Answer(r.RequestId, false, PcResponseCodes.Locked);
@@ -622,13 +651,12 @@ public sealed class PcRequestExecutor
         }
         // Last check right before anything happens on the PC.
         if (OutOfTime(r, what, started)) return Answer(r.RequestId, false, PcResponseCodes.Failed);
+        if (kind == PcRequestKind.FocusApp) return Focus(r, WindowTarget.ForApp(app, Inventory(force: false)));
         if (kind == PcRequestKind.OpenApp)
         {
+            var before = _front?.Look();
             if (_appLauncher!.Open(@"shell:AppsFolder\" + app.Id))
-            {
-                _log($"pc_request {r.RequestId} {what}: done");
-                return Answer(r.RequestId, true, PcResponseCodes.Done);
-            }
+                return Opened(r, before, WindowTarget.ForApp(app, Inventory(force: false)), started);
             if (_isLocked())
             {
                 _log($"pc_request {r.RequestId} {what}: not opened, the session is locked");
@@ -651,6 +679,34 @@ public sealed class PcRequestExecutor
             _ => Answer(r.RequestId, false, PcResponseCodes.Failed),
         };
     }
+
+    /// <summary>The <c>done</c> of an open, with where its window is (T92).</summary>
+    private PipePcResponse Opened(PipePcRequest r, WindowFront.Before? before, WindowTarget? target, long started)
+    {
+        var left = WindowBudget - _time.GetElapsedTime(started);
+        var place = _front?.AfterOpen(before, target, left > TimeSpan.Zero ? left : TimeSpan.Zero);
+        _log($"pc_request {r.RequestId} {r.Action}: done{(place is null ? "" : $" (window: {place})")}");
+        return place is null ? Answer(r.RequestId, true, PcResponseCodes.Done) : new PipePcResponse(r.RequestId, true, PcResponseCodes.Done, WindowData(place.Value));
+    }
+
+    /// <summary><c>pc_focus_app</c> (T92): <c>done</c> only when the window is in front.</summary>
+    private PipePcResponse Focus(PipePcRequest r, WindowTarget target)
+    {
+        var place = _front!.BringForward(target);
+        _log($"pc_request {r.RequestId} {r.Action}: {place}");
+        return place switch
+        {
+            WindowPlace.Front => new PipePcResponse(r.RequestId, true, PcResponseCodes.Done, WindowData(place)),
+            WindowPlace.Behind => new PipePcResponse(r.RequestId, false, PcResponseCodes.Failed, WindowData(place)),
+            WindowPlace.NotRunning => Answer(r.RequestId, false, PcResponseCodes.NotFound),
+            _ => Answer(r.RequestId, false, PcResponseCodes.Failed),
+        };
+    }
+
+    private static JsonElement WindowData(WindowPlace place) => JsonSerializer.SerializeToElement(new Dictionary<string, string>
+    {
+        ["window"] = place switch { WindowPlace.Front => "front", WindowPlace.Behind => "behind", _ => "unknown" },
+    });
 
     /// <summary><c>op:"games"</c> (T33): a fresh list of the installed games.</summary>
     private PipePcResponse ListGames(PipePcRequest r)
