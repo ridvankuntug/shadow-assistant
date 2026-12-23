@@ -1,6 +1,6 @@
 /** The suggestions card (T76.1, docs/19 D13): over a real store, center and Development tab. */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -178,6 +178,12 @@ test("rehearsal: the producer is not started, so no view makes a card; a start u
   startNotificationProducers(false, [h.producer], quiet);
   await h.producer.idle();
   assert.equal(await h.text(), body(1));
+});
+
+test("role dev builds no producer (the wiring in index.ts)", () => {
+  const index = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
+  assert.match(index, /const decisions =\s+cfg\.role === "dev"\s+\? undefined\s+: new DecisionProducer\(/);
+  assert.equal(index.match(/new DecisionProducer\(/g)?.length, 1);
 });
 
 test("the Development tab hands its items over after each view; a throwing listener does not break it", async () => {

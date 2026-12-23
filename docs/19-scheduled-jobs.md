@@ -286,6 +286,8 @@ called after each `view()`. The producer counts rules with status `candidate` or
 - After a restart a deleted card may come once more (common rule of docs/09). The ids are
   in memory only, so the first look compares with the number in the card that is there: a
   higher one is news, the same one is not.
+- While `ha-urgency.json` cannot be read, its suggestions count as none: the card, and a
+  "Tekrar gösterme" of it, may end early and the card come back later.
 - `normal`, never spoken. Not in role dev or rehearsal.
 
 This narrows "Development items are not notifications" (docs/08) for the items that
