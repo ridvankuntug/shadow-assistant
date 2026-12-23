@@ -131,6 +131,17 @@ export interface ConversationRequestFrame {
   id: string;
 }
 
+/**
+ * T88.6 (feature `conversation_new`): "Yeni sohbet". The device's next message starts a new conversation and
+ * `conversation_request` gives nothing from before it any more; what still runs or is spoken on this socket is
+ * stopped as by "Durdur", an open card is declined. The history keeps everything. Answered by an empty
+ * `conversation`, or by `error internal` when the boundary could not be stored. The same id again changes nothing.
+ */
+export interface ConversationNewFrame {
+  type: "conversation_new";
+  id: string;
+}
+
 /** T88 (feature `conversation`): one turn of this device by its message id. Answered by `turn`. */
 export interface TurnRequestFrame {
   type: "turn_request";
@@ -327,6 +338,7 @@ export type ClientFrame =
   | CancelFrame
   | HistoryRequestFrame
   | ConversationRequestFrame
+  | ConversationNewFrame
   | TurnRequestFrame
   | PingFrame
   | SpeechPrefsFrame
@@ -467,7 +479,9 @@ export type ProtocolFeature =
   /** T72.3: scheduled jobs (`jobs_list` / `job_set` -> `jobs`; docs/19); not listed in role dev and rehearsal, where none runs. */
   | "jobs"
   /** T88: the device's own last conversation and single turns (`conversation_request` -> `conversation`, `turn_request` -> `turn`). */
-  | "conversation";
+  | "conversation"
+  /** T88.6: `conversation_new` starts a new conversation of the device (an older Core answers it `bad_request`). */
+  | "conversation_new";
 
 export interface HistoryItem {
   id: string;
@@ -482,11 +496,11 @@ export interface ConversationItem extends HistoryItem {
   state?: "cancelled" | "unanswered";
 }
 
-/** Reply to `conversation_request`, to the requesting socket only. */
+/** Reply to `conversation_request` and `conversation_new`, to the requesting socket only. */
 export interface ConversationFrame {
   type: "conversation";
   id: string;
-  /** Oldest first; empty when the last conversation is older than the continuity window (CORE_CONTINUITY_MIN). */
+  /** Oldest first; empty when the last conversation is older than the continuity window (CORE_CONTINUITY_MIN) or a new one was started. */
   items: ConversationItem[];
   /** How many of the first items the model no longer remembers. */
   forgotten: number;
@@ -1187,6 +1201,9 @@ export function parseClientFrame(raw: string): ParseResult {
     case "conversation_request":
       if (!isId(data.id)) return bad("conversation_request.id must be a non-empty string");
       return { ok: true, frame: { type: "conversation_request", id: data.id } };
+    case "conversation_new":
+      if (!isId(data.id)) return bad("conversation_new.id must be a non-empty string");
+      return { ok: true, frame: { type: "conversation_new", id: data.id } };
     case "turn_request":
       if (!isId(data.id)) return bad("turn_request.id must be a non-empty string");
       if (!isId(data.turnId)) return bad("turn_request.turnId must be a non-empty string");

@@ -158,13 +158,14 @@ interface DeviceState {
 
 /**
  * The device's newest conversation from the Core's own logs (today and
- * yesterday), redacted like the extractor's input, as `Kullanıcı:` /
+ * yesterday; since the user last started a new one, T88.6), redacted like the extractor's input, as `Kullanıcı:` /
  * `Shadow:` lines, cut to the newest `maxChars`.
  */
 export async function conversationForSummary(dataDir: string, device: string, now: number, maxChars = SUMMARY_INPUT_MAX_CHARS): Promise<string> {
-  const { turns } = await readDeviceTurns(dataDir, device, now - SUMMARY_LOOKBACK_MS, new Date(now));
+  const { turns, newFrom } = await readDeviceTurns(dataDir, device, now - SUMMARY_LOOKBACK_MS, new Date(now));
   const blocks: string[] = [];
   for (const t of turns) {
+    if (t.first < newFrom) continue;
     const r = redactTurn({ user: t.user, ...(t.assistant !== undefined ? { assistant: t.assistant } : {}), tools: t.tools });
     const lines: string[] = [];
     if (r.user.trim()) lines.push(`Kullanıcı: ${r.user.trim()}`);
@@ -269,6 +270,16 @@ export class DeviceMaintenance {
       s.compactPending = true;
       if (!this.o.registry.isTurnBusy(device)) this.armCompact(device, s);
     }
+  }
+
+  /** T88.6: the user started a new conversation: a compaction due or being prepared was for the old one. */
+  newConversation(device: string): void {
+    const s = this.state(device);
+    s.compactPending = false;
+    s.floor = undefined;
+    s.retryTurns = 0;
+    clearTimeout(s.compactTimer);
+    s.compactTimer = undefined;
   }
 
   /** Extraction for every known device, `delayMs` after Core start (passes run one after another). */
@@ -387,6 +398,8 @@ export class DeviceMaintenance {
     return reg.hold(device, async (): Promise<CompactResult> => {
       // A turn started while extraction or the summary ran: its content is not in the summary.
       if (s.turnSeq !== seq) return { status: "skipped", reason: "turn_started" };
+      // A new conversation was started meanwhile (`newConversation`).
+      if (!s.compactPending) return { status: "skipped", reason: "not_pending" };
       const live = this.idleSession(device);
       if (live === "busy") return { status: "skipped", reason: "busy" };
       if (!live) {

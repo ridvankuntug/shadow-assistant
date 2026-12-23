@@ -312,6 +312,102 @@ test("dropConversation: the next session and the legacy fallback start anew, als
   assert.equal(port.stored.get("browser")?.sessionId, "sess-B");
 });
 
+/** A device "browser" whose stored conversation "old" is still inside the window. */
+function withOld(o: { autoReady?: boolean } = {}) {
+  const port = new MemPort();
+  port.stored.set("browser", { provider: "fake", sessionId: "old", lastTurnAt: Date.now() });
+  port.stored.set("phone", { provider: "fake", sessionId: "other", lastTurnAt: Date.now() });
+  const provider = new FakeProvider();
+  provider.autoReady = o.autoReady ?? true;
+  return { port, provider, reg: new DeviceRegistry({ provider, model: "haiku", continuity: port }) };
+}
+
+test("newConversation (T88.6): an idle device starts anew at once, also after a restart; other devices keep theirs", async () => {
+  const { port, provider, reg } = withOld();
+  const s = (await reg.acquire("browser")) as FakeSession;
+  assert.equal(s.opts.resume, "old");
+  await reg.newConversation("browser");
+  assert.equal(s.closeCalls, 1);
+  assert.deepEqual([...port.stored.keys()], ["phone"]);
+  assert.equal(await reg.contextFrom("browser"), Infinity);
+  assert.equal(((await reg.acquire("browser")) as FakeSession).opts.resume, undefined);
+  assert.equal(((await reg.acquire("phone")) as FakeSession).opts.resume, "other");
+  // Before anything ran in this process: the stored pointer is not picked up.
+  const fresh = withOld();
+  await fresh.reg.newConversation("browser");
+  assert.equal(((await fresh.reg.acquire("browser")) as FakeSession).opts.resume, undefined);
+  assert.equal(provider.sessions.length, 3);
+});
+
+test("newConversation during a turn: it ends in the old conversation, the next one does not get it", async () => {
+  const { port, reg } = withOld();
+  assert.equal(reg.beginTurn("browser"), true);
+  const s = (await reg.acquire("browser")) as FakeSession;
+  await reg.newConversation("browser");
+  assert.equal(s.closeCalls, 0, "another socket's turn is not cut");
+  await reg.turnEnded("browser"); // records "old" once more
+  reg.endTurn("browser");
+  assert.equal(s.closeCalls, 1);
+  await tick();
+  assert.equal(port.stored.has("browser"), false);
+  await reg.turnEnded("browser"); // usage that settles late
+  assert.equal(port.stored.has("browser"), false);
+  assert.equal(await reg.fallbackResume("browser"), undefined);
+  assert.equal(((await reg.acquire("browser")) as FakeSession).opts.resume, undefined);
+});
+
+test("newConversation while a session starts or the stored pointer is read: the waiting turn gets a new conversation", async () => {
+  const { provider, reg } = withOld({ autoReady: false });
+  reg.prewarm("browser");
+  await tick();
+  assert.equal(provider.sessions[0]?.opts.resume, "old");
+  await reg.newConversation("browser");
+  assert.equal(reg.beginTurn("browser"), true);
+  const turn = reg.acquire("browser");
+  provider.autoReady = true;
+  provider.sessions[0]?.becomeReady();
+  const got = (await turn) as FakeSession;
+  assert.equal(got.opts.resume, undefined);
+  assert.equal(got.isClosed, false);
+  assert.equal(provider.sessions[0]?.closeCalls, 1);
+
+  const reading = withOld();
+  let answer!: () => void;
+  const gate = new Promise<void>((r) => (answer = r));
+  const lookup = reading.port.lookup.bind(reading.port);
+  reading.port.lookup = async (d) => {
+    const p = await lookup(d);
+    await gate;
+    return p;
+  };
+  const from = reading.reg.contextFrom("browser");
+  await reading.reg.newConversation("browser");
+  answer();
+  assert.equal(await from, Infinity);
+  assert.equal(((await reading.reg.acquire("browser")) as FakeSession).opts.resume, undefined);
+});
+
+test("newConversation during a compaction, or before its summary was delivered: the summary does not reach the new conversation", async () => {
+  const { port, provider, reg } = withOld();
+  await reg.acquire("browser");
+  await reg.hold("browser", async () => {
+    await reg.newConversation("browser");
+    assert.equal(await reg.reseed("browser", "eski özet"), true);
+  });
+  await tick();
+  assert.equal(port.stored.has("browser"), false);
+  const s = (await reg.acquire("browser")) as FakeSession;
+  assert.deepEqual([s.opts.resume, s.notes], [undefined, []]);
+
+  provider.sessions.length = 0;
+  const open = provider.openSession.bind(provider);
+  provider.openSession = (o) => Object.assign(open(o), { refuseNotes: true });
+  await reg.reseed("browser", "eski özet");
+  assert.equal(reg.peekSeedNote("browser"), "eski özet");
+  await reg.newConversation("browser");
+  assert.equal(reg.peekSeedNote("browser"), undefined);
+});
+
 test("contextFrom (T88.1): how far back the next turn's conversation goes; starts no session", async () => {
   let now = 1_000_000;
   const port = new MemPort();

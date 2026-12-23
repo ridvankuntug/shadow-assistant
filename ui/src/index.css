@@ -681,6 +681,11 @@ input {
   grid-column: 1;
   justify-self: start;
 }
+.btn-new-conversation {
+  grid-column: 3;
+  grid-row: 1;
+  justify-self: end;
+}
 .talk {
   grid-column: 2;
   width: 76px;

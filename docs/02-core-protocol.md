@@ -391,7 +391,8 @@ connection becomes the whole answer. Both read the conversation records
   device's delayed runs (usage limit), because their inbox item names them.
 - **How far back:** `CORE_CONTINUITY_MIN` (default 30 min), the same window after
   which the model starts a new conversation. The last message must be younger than
-  that, and the conversation goes back to the first pause longer than that. At most
+  that, and the conversation goes back to the first pause longer than that, or to
+  where the user started a new one (*New conversation*). At most
   50 messages, from files written in the last 24 h. `turn_request` looks through the
   last 14 day folders, as the history does.
 - **`state`:** `cancelled` on an answer that was stopped, `unanswered` on a request
@@ -412,6 +413,32 @@ connection becomes the whole answer. Both read the conversation records
 - **Known gap:** a tier-0 exchange reaches the model as a note of the next model turn
   of the same session. If the session ends before that, the restored message is shown
   as remembered, but the model does not know it.
+
+### New conversation
+
+T88.6 (feature `conversation_new`), the "Yeni sohbet" button. No voice or text command.
+
+- **Client:** shows it while connected and while the chat shows a message. It stops
+  what runs or is spoken as "Durdur" does (`cancel` with `stop`), drops a recording,
+  sends `conversation_new` and empties the chat at once. Late frames of the turns left
+  behind are ignored; the next message waits for `state idle` if a turn was running.
+- **Core:** stops what still runs on this socket (a turn, also one waiting for its
+  card, which is declined; an utterance being transcribed; speech), then the device's
+  next turn starts a new model conversation. Buffered tier-0 notes, the summary of a
+  compaction, the write gate's utterance window, "izin verdim" and "yanlış anladın" do
+  not reach back over it either. Memory (docs/06) is not touched.
+- **Boundary:** a `conversation_new` line in the conversation records, so a reload, a
+  reconnect and a Core restart within `CORE_CONTINUITY_MIN` keep it. A turn belongs to
+  the conversation it began in. The continuity pointer is removed too. The history
+  keeps and shows everything.
+- **Scope:** this device only. If another socket of the same device runs a turn, that
+  one ends in the old conversation and the new one starts after it; the other page
+  keeps showing its chat until it is loaded again.
+- **Not stopped:** a request that waits for the usage limit; its answer goes to the inbox.
+- **Lost reply:** the client sends the same id again after the next `welcome`, unless a
+  later message was answered meanwhile. The same id again changes nothing in the same
+  session. `error internal`: the boundary could not be written; the model starts anew,
+  but a reload may show the old messages.
 
 ## Protocol versioning
 
@@ -514,6 +541,7 @@ variants of one message type (variants are counted together; today only
 | `{"type":"cancel","id":"t1","stop"?:true}` | Barge-in: stop turn `t1`. `stop` (T91.5): the user pressed "Durdur" for it, so what the turn was still going to do after its answer is taken back too (today: turning game mode on, docs/11 *T91*). Clients leave it out of every other cancel (before a new message, at push-to-talk); an older Core ignores it, an older client never sends it, and both then behave as before. |
 | `{"type":"history_request","limit":20}` | Recent conversation items (default 20, max 100). |
 | `{"type":"conversation_request","id":"k1"}` | This device's own last conversation (feature `conversation`). See *Conversation restore*. |
+| `{"type":"conversation_new","id":"k3"}` | "Yeni sohbet": start a new conversation of this device (feature `conversation_new`); answered by an empty `conversation` or `error internal`. See *New conversation*. |
 | `{"type":"turn_request","id":"k2","turnId":"t1"}` | One turn of this device by its message id (feature `conversation`). See *Conversation restore*. |
 | `{"type":"ping"}` | Keep-alive; answered with `pong`. |
 | `{"type":"speech_prefs","enabled":true,"mode":"audio"\|"text","voice"?:"tr_TR-dfki-medium","speed"?:1.2,"steps"?:8}` | Opt in to streamed speech for this socket's turns (feature `speech_stream`). See *Streamed speech*. |
@@ -596,6 +624,7 @@ The protocol number stays 1.
 | `names` | Confirmed device names (T4.4b, docs/14 Decisions 6-8): `names_list` / `names_delete` are answered with `names`. Without it clients hide the "Cihaz adları" panel. (`confirm_request.remember` needs no feature: it is optional and old clients ignore it.) |
 | `jobs` | Scheduled jobs (T72.3, docs/19): `jobs_list` / `job_set` are answered with `jobs`. Without it clients hide "Zamanlanmış işler". Not listed in role dev and rehearsal, where no job runs. |
 | `conversation` | The device's own conversation can be read back (T88): `conversation_request` / `turn_request` are answered with `conversation` / `turn`. Without it a reloaded page starts empty and a cut message stays as it is. See *Conversation restore*. |
+| `conversation_new` | The device can start a new conversation (T88.6): `conversation_new` is answered with an empty `conversation`. Without it clients show no "Yeni sohbet" (an older Core answers the frame with `bad_request`). See *New conversation*. |
 | `rehearsal` | The Core runs in rehearsal mode (T11.5, CORE_REHEARSAL on): its notification producers are not started (except the Claude login check, T20) and urgent notifications are not spoken; the inbox still works. Clients show a "prova" band while it is listed. Old clients ignore it. |
 | `dev_core` | The Core is the development Core (T21.1, docs/13 §7.7, `SHADOW_ROLE=dev`): its log lines and its own notification titles carry `[dev] ` and urgent notifications are not spoken. Clients show a "dev" band while it is listed. It also sends `dev_link` (T21.4, see *Development Core link*). Not the same as `dev` (the Development tab). Old clients ignore it. |
 | `dev_role` | This Core takes the development Core's write link (`hello.role:"dev"`, T21.3, docs/13 §7.7): listed only in role prod while `CORE_DEV_ROLE_DEVICES` and `CORE_AGENT_SOURCE` are set and valid. See *Development Core link*. Normal clients ignore it. |
@@ -1679,7 +1708,8 @@ Each session writes JSONL to
 `<SHADOW_DATA_DIR>/conversations/YYYY-MM-DD/<sessionId>.jsonl`
 (default data dir: `<SHADOW_VAULT_DIR>/.shadow-assistant`). Entry kinds:
 `session_start`, `user`, `route`, `assistant`, `tool_call`, `tool_result`,
-`permission`, `usage`, `error`, `session_end`. `route` records the tier, model
+`permission`, `usage`, `error`, `conversation_new` (the user started a new
+conversation; no `id`), `session_end`. `route` records the tier, model
 and router rule of a turn (plus a tier-0 fallback reason or an escalation);
 `usage` carries `tier`, cache read/write tokens and an `outcome` besides the
 token counts. Readers must ignore unknown kinds and fields.

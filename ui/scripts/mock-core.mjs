@@ -716,6 +716,9 @@ function handleFrame(ctx, msg) {
       return handleVoices(ctx, msg);
     case "cancel":
       return handleCancel(ctx, msg);
+    case "conversation_new":
+      if (ctx.turn) handleCancel(ctx, { id: ctx.turn.id });
+      return send(ws, { type: "conversation", id: msg.id, items: [], forgotten: 0 });
     case "memory_list":
     case "memory_delete":
       return handleMemory(ctx, msg);
@@ -784,7 +787,7 @@ function onMessage(ctx, raw) {
     ctx.authed = true;
     clearTimeout(ctx.authTimer);
     const welcome = { type: "welcome", protocol: 1, sessionId: randomUUID(), device: "browser" };
-    const features = [...(SPEECH_STREAM ? ["speech_stream", "speech_tuning", "usage_limit"] : []), ...(MEMORY ? ["memory"] : []), ...(DEV ? ["dev"] : []), ...(NOTIFICATIONS ? ["notifications"] : []), ...(NAMES ? ["names"] : []), ...(JOBS ? ["jobs"] : []), ...(PC ? ["pc_status", "pc_game_mode"] : [])];
+    const features = ["conversation_new", ...(SPEECH_STREAM ? ["speech_stream", "speech_tuning", "usage_limit"] : []), ...(MEMORY ? ["memory"] : []), ...(DEV ? ["dev"] : []), ...(NOTIFICATIONS ? ["notifications"] : []), ...(NAMES ? ["names"] : []), ...(JOBS ? ["jobs"] : []), ...(PC ? ["pc_status", "pc_game_mode"] : [])];
     if (features.length > 0) welcome.features = features;
     send(ctx.ws, welcome);
     send(ctx.ws, { type: "state", state: "idle" });

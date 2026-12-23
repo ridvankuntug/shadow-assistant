@@ -25,6 +25,7 @@ import { isAnswered, turnsToAsk } from "./restore.ts";
 import {
   bargeInTarget,
   canPreviewVoice,
+  canStartConversation,
   confirmPending,
   currentConfirm,
   devAvailable,
@@ -253,6 +254,8 @@ export class AssistantController {
   private pageStart: PageStart | undefined;
   /** This page has its conversation back, or the user started a new one: never asked for again (T88.1). */
   private restored = false;
+  /** The `conversation_new` the Core has not answered yet: sent again after a reconnect (T88.6). */
+  private newConversationId: string | null = null;
   /** The İzinler page is open: a list that arrives with new rows is answered with `pc_permissions_seen`. */
   private pcPermissionsOpen = false;
   private notificationsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -977,9 +980,24 @@ export class AssistantController {
     this.dispatch({ type: "dismiss_notice" });
   }
 
-  clearConversation(): void {
+  /**
+   * "Yeni sohbet" (T88.6): the chat empties and the Core starts a new conversation; the history keeps the old one.
+   * What is running or being spoken is stopped as by "Durdur"; a recording is dropped and an open card declined.
+   */
+  newConversation(): boolean {
+    if (!canStartConversation(this.state)) return false;
+    this.cancelTalk();
+    this.bargeIn(true);
+    const id = this.newId();
+    if (!this.send({ type: "conversation_new", id })) return false;
+    this.newConversationId = id;
     this.restored = true;
-    this.dispatch({ type: "reset_conversation" });
+    // A turn waiting for its card is no barge-in target: the Core stops it with the conversation.
+    if (this.state.serverState !== "idle" && !this.cancelling) this.awaitCancelled();
+    this.queuedTurn = null;
+    this.stopLocalAudio();
+    this.dispatch({ type: "conversation_left" });
+    return true;
   }
 
   /**
@@ -1019,6 +1037,17 @@ export class AssistantController {
     }, TURN_TIMEOUT_MS);
     this.turnTimers.set(id, { turnId, timer });
     return id;
+  }
+
+  /**
+   * After a welcome: a "Yeni sohbet" the Core may never have got is sent again (the same id: one it did carry out
+   * changes nothing on the same Core session). Not once something was answered since: then it had arrived.
+   */
+  private resendNewConversation(): void {
+    const id = this.newConversationId;
+    if (id === null) return;
+    const answered = this.state.messages.some((m) => m.role === "assistant");
+    if (answered || !hasFeature(this.state, "conversation_new") || !this.client?.send({ type: "conversation_new", id })) this.newConversationId = null;
   }
 
   /** After a welcome (T88): the conversation of a page that shows none, and the ends of turns the last connection cut off. */
@@ -1221,6 +1250,7 @@ export class AssistantController {
         this.syncSpeechPrefs();
         this.pageStart = undefined;
         this.requestHistory();
+        this.resendNewConversation();
         this.restore();
         // The badge count: the Core sends `dev_count` only when it changes.
         this.requestDev();
@@ -1231,6 +1261,7 @@ export class AssistantController {
         break;
       case "conversation":
         this.restored = true;
+        if (msg.id === this.newConversationId) this.newConversationId = null;
         break;
       case "turn": {
         const open = this.turnTimers.get(msg.id);
@@ -1305,6 +1336,7 @@ export class AssistantController {
         this.onSpeechChunk(msg);
         break;
       case "error":
+        if (msg.id === this.newConversationId) this.newConversationId = null;
         if (msg.id !== undefined && msg.id === this.state.memory.requestId) {
           this.clearMemoryTimer();
           break;

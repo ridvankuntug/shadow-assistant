@@ -379,3 +379,86 @@ test("turn_request: a turn that crashed or was refused as busy is not running; o
   for (const h of [crash, failed, busy]) await h.s.close("end");
   await registry.close();
 });
+
+// ---------------------------------------------------------------- "Yeni sohbet" (T88.6)
+
+const boundary: LogEntry = { kind: "conversation_new" };
+const renew = async (h: ReturnType<typeof session>, id = "n1") => {
+  await h.s.handle({ type: "conversation_new", id });
+  return h.frames.filter((f) => f.type === "conversation" && f.id === id);
+};
+
+test("log: nothing from before the boundary, whichever session wrote it; the history and single turns keep everything", async () => {
+  const s = store();
+  await s.write("a", "phone", [[9, user("t1")], [8, answer("t1")], [6, user("stopped")], [4, answer("stopped", "yarım", true)]]);
+  await s.write("b", "phone", [[5, boundary]]);
+  await s.write("c", "phone", [[3, user("t2")], [2, answer("t2")]]);
+  await s.write("d", "browser", [[7, user("x1")], [6, answer("x1")]]);
+  assert.deepEqual(brief(await s.log.conversation("phone", WINDOW)), ["t2:user", "t2:assistant"]);
+  assert.deepEqual(brief(await s.log.conversation("browser", WINDOW)), ["x1:user", "x1:assistant"]);
+  assert.equal((await s.log.history(20)).length, 8);
+  assert.equal((await s.log.turn(["phone"], "t1"))?.items.length, 2);
+  // Another process (a restarted Core) reads the same.
+  assert.deepEqual(brief(await new ConversationLog(s.dir).conversation("phone", WINDOW)), ["t2:user", "t2:assistant"]);
+});
+
+test("conversation_new: the model starts anew and a reload, a new session or a restarted Core shows only what came after", async () => {
+  const s = store();
+  await s.write("a", "phone", [[5, user("t1")], [4, answer("t1")]]);
+  const log = new ConversationLog(s.dir);
+  const { registry, resumed } = realRegistry();
+  const h = session(log, "phone", { registry });
+  await say(h, "t2");
+  assert.deepEqual(await renew(h), [{ type: "conversation", id: "n1", items: [], forgotten: 0 }]);
+  assert.deepEqual((await h.conversation()).items, []);
+  await delay(3);
+  await say(h, "t3");
+  assert.deepEqual(resumed, [undefined, undefined]);
+  // The same request once more (its reply was lost) does not cut the new conversation.
+  assert.equal((await renew(h)).length, 2);
+  const now = await h.conversation();
+  assert.deepEqual([brief(now.items), now.forgotten], [["t3:user", "t3:assistant"], 0]);
+  await h.s.close("end");
+  await registry.close();
+  const later = session(new ConversationLog(s.dir), "phone");
+  assert.deepEqual(brief((await later.conversation()).items), ["t3:user", "t3:assistant"]);
+  await later.s.close("end");
+});
+
+test("conversation_new stops the running turn, which ends in the old conversation; without a registry too", async () => {
+  const resumes: Array<string | undefined> = [];
+  const h = session(new ConversationLog(store().dir), "phone", {
+    agent: {
+      runTurn: async (req, cb) => {
+        resumes.push(req.resume);
+        cb.onDelta("Uzun ");
+        if (resumes.length === 2) await new Promise((r) => req.signal.addEventListener("abort", r, { once: true }));
+        return { text: "Uzun ", sessionId: `sdk${resumes.length}`, inputTokens: 1, outputTokens: 1, durationMs: 1 };
+      },
+    },
+  });
+  await say(h, "t1");
+  const running = say(h, "t2");
+  await delay(20);
+  await renew(h);
+  await running;
+  assert.equal(h.frames.filter((f) => f.type === "state").at(-1)?.type === "state" && h.frames.findLast((f) => f.type === "state")?.state, "idle");
+  await delay(3);
+  await say(h, "t3");
+  assert.deepEqual(resumes, [undefined, "sdk1", undefined]);
+  assert.deepEqual(brief((await h.conversation()).items), ["t3:user", "t3:assistant"]);
+  await h.s.close("end");
+});
+
+test("conversation_new that cannot be stored is an error, and can be tried again", async () => {
+  const s = store();
+  const h = session(s.log, "phone");
+  const slog = (h.s as unknown as { slog: { append: (e: LogEntry) => Promise<boolean> } }).slog;
+  const append = slog.append.bind(slog);
+  slog.append = async (e) => (e.kind === "conversation_new" ? false : append(e));
+  assert.deepEqual(await renew(h), []);
+  assert.deepEqual(errorsOf(h, "n1").map((f) => f.type === "error" && f.code), ["internal"]);
+  slog.append = append;
+  assert.equal((await renew(h)).length, 1);
+  await h.s.close("end");
+});

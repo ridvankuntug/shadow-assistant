@@ -368,7 +368,7 @@ export type Action =
   | { type: "confirm_sent"; requestId: string }
   | { type: "notice"; notice: Notice }
   | { type: "dismiss_notice" }
-  | { type: "reset_conversation" }
+  | { type: "conversation_left" }
   | { type: "restore_requested"; id: string }
   | { type: "turn_lost"; turnId: string }
   | { type: "answer_requested"; turnId: string; id: string | null }
@@ -560,6 +560,11 @@ export function isCancelled(s: AssistantState, turnId: string): boolean {
 /** The connected Core advertised `feature` in its `welcome`. */
 export function hasFeature(s: AssistantState, feature: CoreFeature): boolean {
   return s.features.includes(feature);
+}
+
+/** "Yeni sohbet" is offered (T88.6): there is something to clear, and the Core can start a new conversation. */
+export function canStartConversation(s: AssistantState): boolean {
+  return s.connection.status === "connected" && hasFeature(s, "conversation_new") && s.messages.length > 0;
 }
 
 /** The memory panel may be offered: connected to a Core with the `memory` feature. */
@@ -1040,9 +1045,30 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
     case "dismiss_notice":
       return { ...s, notice: null };
 
-    case "reset_conversation":
-      // An answer still on its way must not bring the old conversation back.
-      return { ...s, messages: [], cancelled: [], restoreId: null };
+    case "conversation_left": {
+      // Nothing of it may come back: not a restore still on its way, not a late frame of a turn (`cancelled`).
+      const left = [
+        ...s.messages.filter((m) => m.pending).map((m) => m.turnId),
+        ...s.confirms.map((c) => c.turnId),
+        ...[s.activeTurn?.id, s.queuedTurn, s.voiceAnswer, s.playing, s.awaitingSpeech].filter((id) => typeof id === "string"),
+      ];
+      return {
+        ...s,
+        messages: [],
+        restoreId: null,
+        // No card is open any more; its turn still winds down on the Core.
+        serverState: s.serverState === "awaiting_confirm" ? "thinking" : s.serverState,
+        activeTurn: null,
+        queuedTurn: null,
+        voiceAnswer: null,
+        playing: null,
+        awaitingSpeech: null,
+        confirms: [],
+        lastResolved: null,
+        notice: null,
+        cancelled: [...new Set([...s.cancelled, ...left])].slice(-MAX_CANCELLED),
+      };
+    }
 
     case "restore_requested":
       return { ...s, restoreId: a.id };
@@ -1297,6 +1323,8 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
     }
 
     case "transcript":
+      // Spoken into a conversation the user has left (T88.6).
+      if (isCancelled(s, msg.id) && !s.messages.some((m) => m.turnId === msg.id)) return s;
       return {
         ...s,
         // A transcript alone does not promote a voice answer: the Core may

@@ -483,6 +483,34 @@ test("'Durdur' while the model still writes the answer: withdrawn and said so af
   }
 });
 
+test("'Yeni sohbet' while the answer is spoken withdraws the 'aç' like 'Durdur'; the model hears nothing of the old conversation (T88.6)", async () => {
+  const prompts: string[] = [];
+  const s = await setup({
+    agent: () => ({
+      async runTurn(req) {
+        prompts.push(req.prompt);
+        return { text: "Tamam.", inputTokens: 1, outputTokens: 1, durationMs: 1 };
+      },
+    }),
+  });
+  await s.speech();
+  await s.say("t0", "oyun modunu kapat");
+  s.tts.hold = deferred<void>();
+  await s.say("t1", "oyun modunu aç");
+  const sent = s.pc.sent.length;
+  await s.session.handle({ type: "conversation_new", id: "n1" });
+  await settle();
+  assert.equal(s.pc.sent.length, sent);
+  assert.deepEqual(told(s), [GAME_MODE_TEXT.withdrawn]);
+  s.tts.hold = undefined;
+  await s.say("t2", "bana kısa bir fıkra anlatır mısın");
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0] ?? "", /fıkra/);
+  // Only what the new chat shows too.
+  assert.match(prompts[0] ?? "", /vazgeçtim; açılmadı/);
+  assert.doesNotMatch(prompts[0] ?? "", /Oyun modunu açıyorum|Oyun modunu kapattım/);
+});
+
 test("a lost connection or a closed page is no 'Durdur': the 'aç' goes on as before (T91.5)", async () => {
   const s = await opening();
   s.tts.hold?.resolve();

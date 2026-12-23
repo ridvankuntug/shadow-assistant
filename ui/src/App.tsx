@@ -11,6 +11,7 @@ import {
 } from "react";
 import {
   canPreviewVoice,
+  canStartConversation,
   canStop,
   currentConfirm,
   derivePhase,
@@ -795,6 +796,7 @@ export default function App({ adapter, controller }: Props) {
           onTalkStart={() => void controller.startTalk()}
           onTalkStop={() => void controller.stopTalk()}
           onStop={() => controller.stop()}
+          onNewConversation={canStartConversation(state) ? () => controller.newConversation() : undefined}
         />
       </section>
 

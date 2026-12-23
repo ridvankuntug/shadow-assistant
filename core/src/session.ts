@@ -284,13 +284,13 @@ export type SessionRegistry = Pick<
   "acquire" | "live" | "prewarm" | "beginTurn" | "endTurn" | "fallbackResume" | "turnEnded" | "capabilities"
 > &
   // Memory and compaction (docs/06); optional so a registry without them still works.
-  Partial<Pick<DeviceRegistry, "contextFrom" | "dropConversation" | "sentEntries" | "peekSeedNote" | "seedDelivered" | "isHeld" | "beginActivity" | "waitHold">>;
+  Partial<Pick<DeviceRegistry, "contextFrom" | "dropConversation" | "newConversation" | "sentEntries" | "peekSeedNote" | "seedDelivered" | "isHeld" | "beginActivity" | "waitHold">>;
 
 /** What a session needs from the memory store (docs/06); absent = CORE_MEMORY=off. */
 export type SessionMemory = Pick<MemoryStore, "entries" | "snapshot" | "forget">;
 
 /** Turn notifications for extraction triggers and compaction (memory/lifecycle.ts). */
-export type SessionMaintenance = Pick<DeviceMaintenance, "turnStarted" | "turnEnded" | "modelTurnEnded">;
+export type SessionMaintenance = Pick<DeviceMaintenance, "turnStarted" | "turnEnded" | "modelTurnEnded"> & Partial<Pick<DeviceMaintenance, "newConversation">>;
 
 export interface SessionDeps {
   /** Legacy runner: a fresh query per turn (CORE_AGENT_PERSISTENT=off, and the fallback when a device session cannot start). */
@@ -465,6 +465,8 @@ interface ActiveTurn {
   abort: AbortController;
   /** T91.5: aborted by the user's "Durdur" (`cancel.stop`), also after the visible end while `replied` waits. */
   stop: AbortController;
+  /** T88.6: the user started a new conversation while it ran: it leaves nothing behind for the next turn. */
+  left?: boolean;
   text: string;
   /** Turn start (frame received; for voice: transcript ready), epoch ms. */
   startedAt: number;
@@ -693,6 +695,10 @@ export class Session {
   private markEnded!: () => void;
   /** Tier-0 exchanges not yet shown to the model. */
   private readonly directNotes: DirectNote[] = [];
+  /** T88.6: notes with a lower `seq` belong to a conversation the user has left. */
+  private notesFrom = 0;
+  /** T88.6: the last `conversation_new` carried out (a client that got no reply sends it again). */
+  private newConversationId: string | undefined;
   /** Ids whose answer could not be written to the conversation log. */
   private readonly unlogged = new Set<string>();
   /** The last PROVENANCE_WINDOW user utterances of this session, oldest first (the write gate's window). */
@@ -1187,6 +1193,9 @@ export class Session {
       case "conversation_request":
         await this.handleConversation(frame.id);
         return;
+      case "conversation_new":
+        await this.handleConversationNew(frame.id);
+        return;
       case "turn_request":
         await this.handleTurn(frame.id, frame.turnId);
         return;
@@ -1251,6 +1260,47 @@ export class Session {
     const from = this.deps.registry?.contextFrom ? await this.deps.registry.contextFrom(device) : this.startedAt;
     const known = items.findIndex((i) => i.ts >= from);
     this.emit({ type: "conversation", id, items, forgotten: known < 0 ? items.length : known });
+  }
+
+  /**
+   * `conversation_new` (T88.6). Up to the first await in one step: whatever the client sends next is already
+   * part of the new conversation. A turn that runs is stopped and ends in the old one (registry `newConversation`).
+   * A request waiting for the usage limit stays: its answer goes to the inbox.
+   */
+  private async handleConversationNew(id: string): Promise<void> {
+    if (this.newConversationId !== id) {
+      this.newConversationId = id;
+      for (const a of this.transcribing.values()) a.abort();
+      for (const t of this.awaited.values()) t.stop.abort();
+      if (this.turn) {
+        this.turn.left = true;
+        this.turn.stop.abort();
+        this.broker.cancelAll(this.turn.id);
+        this.turn.abort.abort();
+      }
+      for (const s of [...this.speaking.values()]) s.cancel();
+      // Nothing said so far reaches the next turn, the model's or a rule's, or the client again.
+      this.undelivered = [];
+      this.directNotes.length = 0;
+      this.notesFrom = this.noteSeq;
+      this.utterances.length = 0;
+      this.lastCompleted = undefined;
+      this.pcRetry = undefined;
+      this.sdkSessionId = undefined;
+      this.sentHere.clear();
+      const { registry, maintenance } = this.deps;
+      const { device } = this.info;
+      const stored = this.slog.append({ kind: "conversation_new" });
+      maintenance?.newConversation?.(device);
+      await registry?.newConversation?.(device);
+      if (!(await stored)) {
+        this.newConversationId = undefined;
+        this.error("internal", "the new conversation could not be stored", id);
+        return;
+      }
+      registry?.prewarm(device);
+    }
+    this.emit({ type: "conversation", id, items: [], forgotten: 0 });
   }
 
   /** `turn_request`: one turn of this device, or its later run after a usage limit (the inbox item names that one). */
@@ -1962,7 +2012,8 @@ export class Session {
       this.noteUnknownName(turn, completed);
       // T87: what "izin verdim" right after this turn runs again (`afterRetry` for a retry that was not refused).
       const refused = refusalToRetry(turn.pcRefused ?? []);
-      if (refused) this.pcRetry = { call: refused, at: Date.now() };
+      if (turn.left) this.pcRetry = undefined;
+      else if (refused) this.pcRetry = { call: refused, at: Date.now() };
       else if (retry && !turn.pcRefused) this.pcRetry = afterRetry(retry, turn.toolNames, Date.now());
       // T75: this turn is the reaction to the learned rule used before the user spoke. One used since then
       // (typed during the transcription) got no reaction that can be told: it is not counted.
@@ -2619,7 +2670,7 @@ export class Session {
    * The oldest notes are dropped beyond MAX_DIRECT_NOTES.
    */
   private bufferDirectNotes(notes: readonly DirectNote[]): void {
-    this.directNotes.push(...notes);
+    this.directNotes.push(...notes.filter((n) => n.seq >= this.notesFrom));
     this.directNotes.sort((a, b) => a.seq - b.seq);
     if (this.directNotes.length > MAX_DIRECT_NOTES) this.directNotes.splice(0, this.directNotes.length - MAX_DIRECT_NOTES);
   }
@@ -2641,7 +2692,7 @@ export class Session {
       if (result.error && !turn.abort.signal.aborted) {
         this.sdkSessionId = undefined;
         this.sentHere.clear(); // the new conversation gets the memory again
-      } else if (result.sessionId) this.sdkSessionId = result.sessionId;
+      } else if (result.sessionId && !turn.left) this.sdkSessionId = result.sessionId;
       this.deps.maintenance?.modelTurnEnded(device);
       return;
     }
@@ -2997,7 +3048,7 @@ export class Session {
         // §Trigger). `inputTokens` sums every call of the turn; it is only the upper bound used
         // when the provider reports no per-call size.
         this.deps.maintenance?.modelTurnEnded(device, {
-          contextTokens: o.contextTokens ?? o.inputTokens,
+          ...(turn.left ? {} : { contextTokens: o.contextTokens ?? o.inputTokens }),
           ...(o.status === "usage_limit" ? { usageLimited: true, ...(o.retryAt !== undefined ? { retryAt: o.retryAt } : {}) } : {}),
         });
       }),

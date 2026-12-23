@@ -61,6 +61,7 @@ const clientToCore: Record<string, ClientFrame> = {
   "history_request: default limit": { type: "history_request" },
   "history_request: with limit": { type: "history_request", limit: 20 },
   conversation_request: { type: "conversation_request", id: "k1" },
+  conversation_new: { type: "conversation_new", id: "k3" },
   turn_request: { type: "turn_request", id: "k2", turnId: "t1" },
   ping: { type: "ping" },
   "speech_prefs: audio with voice": { type: "speech_prefs", enabled: true, mode: "audio", voice: "example-voice" },
@@ -178,6 +179,7 @@ const coreToClient: Record<string, ServerFrame> = {
       "jobs",
       "speech_tuning",
       "conversation",
+      "conversation_new",
     ],
     version: "1.2.3",
     warnings: ["version_base"],
@@ -222,6 +224,7 @@ const coreToClient: Record<string, ServerFrame> = {
     ],
     forgotten: 2,
   },
+  "conversation: a new one was started": { type: "conversation", id: "k3", items: [], forgotten: 0 },
   "conversation: nothing recent": { type: "conversation", id: "k1", items: [], forgotten: 0 },
   turn: {
     type: "turn",

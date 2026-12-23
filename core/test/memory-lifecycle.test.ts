@@ -280,6 +280,28 @@ test("a turn that starts while the summary is made cancels the reseed (it is tri
   s.m.close();
 });
 
+test("a new conversation (T88.6) drops a compaction that is due, and one whose summary is being made", async () => {
+  const due = setup();
+  due.m.modelTurnEnded("browser", { contextTokens: 70_000 });
+  due.m.newConversation("browser");
+  await wait(40);
+  assert.deepEqual([due.prov.calls.length, due.registry.reseeds], [0, []]);
+  due.m.close();
+
+  const extractor = new FakeExtractor();
+  const s = setup({ extractor });
+  extractor.hook = async () => s.m.newConversation("browser");
+  s.m.modelTurnEnded("browser", { contextTokens: 70_000 });
+  assert.deepEqual(await s.m.compact("browser"), { status: "skipped", reason: "not_pending" });
+  assert.deepEqual(s.registry.reseeds, []);
+  // The next conversation is compacted like any other.
+  extractor.hook = undefined;
+  s.m.modelTurnEnded("browser", { contextTokens: 70_000 });
+  await wait(60);
+  assert.equal(s.registry.reseeds.length, 1);
+  s.m.close();
+});
+
 test("the idle timer firing during a run is armed again when that run ends (turn_started)", async () => {
   const extractor = new FakeExtractor();
   const s = setup({ extractor });
@@ -419,4 +441,14 @@ test("conversationForSummary: the device's turns from the Core log, redacted, ne
   assert.doesNotMatch(text, /hunter2|telefon/);
   const cut = await conversationForSummary(dataDir, "browser", Date.now(), 40);
   assert.doesNotMatch(cut, /eski soru/, "oldest turns dropped first");
+
+  // Only the conversation the user is in (T88.6); a turn stopped by the button ends after the boundary.
+  await s.append({ kind: "user", id: "t3", text: "yarıda kalan", source: "text" });
+  await wait(3);
+  await s.append({ kind: "conversation_new" });
+  await s.append({ kind: "assistant", id: "t3", text: "yarım", cancelled: true });
+  assert.equal(await conversationForSummary(dataDir, "browser", Date.now()), "");
+  await s.append({ kind: "user", id: "t4", text: "yeni soru", source: "text" });
+  await s.append({ kind: "assistant", id: "t4", text: "yeni cevap" });
+  assert.equal(await conversationForSummary(dataDir, "browser", Date.now()), "Kullanıcı: yeni soru\nShadow: yeni cevap");
 });

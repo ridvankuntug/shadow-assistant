@@ -81,6 +81,8 @@ export type LogEntry =
       /** The turn waited this long for a context compaction of its device (docs/06). */
       waitedForCompactMs?: number;
     }
+  /** T88.6: the user started a new conversation: no turn of the device that began before belongs to it. */
+  | { kind: "conversation_new" }
   | { kind: "error"; id?: string; code: string; message: string };
 
 export type StoredEntry = LogEntry & { ts: number; sessionId: string };
@@ -99,6 +101,17 @@ export interface StoredTurn {
   items: ConversationItem[];
   /** No answer yet and its session is open in this process. */
   running: boolean;
+}
+
+interface StoredSession {
+  entries: StoredEntry[];
+  /** It still runs in this process. */
+  live: boolean;
+}
+
+/** When the user last started a new conversation (T88.6), epoch ms; 0 = nowhere in `entries`. */
+export function newestStart(entries: readonly StoredEntry[]): number {
+  return entries.reduce((at, e) => (e.kind === "conversation_new" ? Math.max(at, e.ts) : at), 0);
 }
 
 /** Local calendar date `YYYY-MM-DD`. */
@@ -154,12 +167,19 @@ export class ConversationLog {
 
   /**
    * T88.1: the device's last conversation, oldest first: its messages back to the first pause longer
-   * than `windowMs`; empty when the last one is older than that. Only sessions whose `session_start`
-   * names exactly this device (so no scheduled job or delayed run), never the mirror (`readDirs`).
+   * than `windowMs`, or to where the user started a new one (T88.6); empty when the last one is older than
+   * that. Only sessions whose `session_start` names exactly this device (so no scheduled job or delayed run),
+   * never the mirror (`readDirs`).
    */
   async conversation(device: string, windowMs: number): Promise<ConversationItem[]> {
     const now = this.now().getTime();
-    const items = (await this.turnsOf((d) => d === device, now - CONVERSATION_LOOKBACK_MS)).flatMap((t) => t.items);
+    const sessions = await this.sessionsOf((d) => d === device, now - CONVERSATION_LOOKBACK_MS);
+    const start = newestStart(sessions.flatMap((s) => s.entries));
+    const items = sessions
+      .flatMap((s) => turnsIn(s.entries, s.live))
+      // By the turn's first line: a turn stopped by "Yeni sohbet" writes its answer after the boundary.
+      .filter((t) => (t.items[0]?.ts ?? 0) >= start)
+      .flatMap((t) => t.items);
     items.sort((a, b) => a.ts - b.ts);
     let from = items.length;
     let next = now;
@@ -169,16 +189,16 @@ export class ConversationLog {
 
   /** T88.4, T88.5: the turn `id` of one of `devices` (session names), or undefined. */
   async turn(devices: readonly string[], id: string): Promise<StoredTurn | undefined> {
-    return (await this.turnsOf((d) => devices.includes(d), 0, id)).at(-1);
+    return (await this.sessionsOf((d) => devices.includes(d), 0, id)).flatMap((s) => turnsIn(s.entries, s.live, id)).at(-1);
   }
 
-  /** The turns in this data dir's sessions of the matching devices, from files written since `since`. */
-  private async turnsOf(matches: (device: string) => boolean, since: number, id?: string): Promise<StoredTurn[]> {
+  /** This data dir's sessions of the matching devices, from files written since `since` (`id`: only those that name it). */
+  private async sessionsOf(matches: (device: string) => boolean, since: number, id?: string): Promise<StoredSession[]> {
     // The other sessions of the device may have lines still on their way to the disk.
     await Promise.all([...this.open.values()].map((s) => s.flush()));
     const root = join(this.dataDir, "conversations");
     const days = (await readdir(root).catch(() => [] as string[])).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().slice(-MAX_DAYS);
-    const out: StoredTurn[] = [];
+    const out: StoredSession[] = [];
     for (const day of days) {
       for (const f of await readdir(join(root, day)).catch(() => [] as string[])) {
         if (!f.endsWith(".jsonl")) continue;
@@ -191,7 +211,7 @@ export class ConversationLog {
         const start = entries.find((e) => e.kind === "session_start");
         if (start?.kind !== "session_start" || !matches(start.device)) continue;
         const live = this.open.has(start.sessionId) && !entries.some((e) => e.kind === "session_end");
-        out.push(...turnsIn(entries, live, id));
+        out.push({ entries, live });
       }
     }
     return out;

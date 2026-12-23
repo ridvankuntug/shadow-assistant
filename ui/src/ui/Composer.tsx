@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent, type KeyboardEvent, type PointerEvent } from "react";
 import type { CaptureState, Phase } from "../assistant/state.ts";
 import { sttBlocked, type SttStatus } from "./serviceHealth.ts";
-import { sttNote } from "./strings.ts";
+import { NEW_CONVERSATION_LABEL, sttNote } from "./strings.ts";
 
 /** A press shorter than this latches recording on (tap to start, tap to send). */
 const TAP_MS = 300;
@@ -18,6 +18,8 @@ type Props = {
   onTalkStart: () => void;
   onTalkStop: () => void;
   onStop: () => void;
+  /** "Yeni sohbet" (T88.6); absent = not offered (see canStartConversation in assistant/state.ts). */
+  onNewConversation?: () => void;
 };
 
 /**
@@ -25,7 +27,7 @@ type Props = {
  * to start and tap again to send. Starting to talk while Shadow is speaking or
  * thinking interrupts it (barge-in, handled by the controller).
  */
-export function Composer({ phase, capture, connected, canStop, stt, onSendText, onTalkStart, onTalkStop, onStop }: Props) {
+export function Composer({ phase, capture, connected, canStop, stt, onSendText, onTalkStart, onTalkStop, onStop, onNewConversation }: Props) {
   const [text, setText] = useState("");
   const [latched, setLatched] = useState(false);
   const pressedAt = useRef(0);
@@ -141,6 +143,11 @@ export function Composer({ phase, capture, connected, canStop, stt, onSendText, 
             <path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-2.1A7 7 0 0 0 19 12h-2Z" />
           </svg>
         </button>
+        {onNewConversation && (
+          <button type="button" className="btn btn-ghost btn-new-conversation" onClick={onNewConversation}>
+            {NEW_CONVERSATION_LABEL}
+          </button>
+        )}
         <span className="talk-label" aria-hidden="true">
           {talkLabel}
         </span>

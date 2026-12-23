@@ -26,7 +26,7 @@
  */
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { dayStamp, type StoredEntry } from "../conversation-log.js";
+import { dayStamp, newestStart, type StoredEntry } from "../conversation-log.js";
 
 /** Day folders older than this are not scanned (bounds the work; the extractor reads 24 h back at most for new devices). */
 export const SCAN_MAX_DAYS = 14;
@@ -40,6 +40,8 @@ export interface LogTurn {
   sessionId: string;
   /** Newest content entry of the turn. */
   ts: number;
+  /** Its first entry of any kind. */
+  first: number;
   /** "" when the turn has no user entry. */
   user: string;
   assistant?: string;
@@ -54,6 +56,8 @@ export interface DeviceTurns {
   turns: LogTurn[];
   /** Cursor after a successful pass (see the module comment); `afterTs` when nothing new. */
   lastTs: number;
+  /** When the user last started a new conversation (T88.6), epoch ms; 0 = not in the files read. */
+  newFrom: number;
 }
 
 interface TurnAcc extends LogTurn {
@@ -68,11 +72,13 @@ interface TurnAcc extends LogTurn {
 export async function readDeviceTurns(dataDir: string, device: string, afterTs: number, now: Date): Promise<DeviceTurns> {
   const turns = new Map<string, TurnAcc>();
   let lastTs = afterTs;
+  let newFrom = 0;
   for (const file of await candidateFiles(join(dataDir, "conversations"), afterTs, now)) {
     const text = await orEnoent(readFile(file, "utf8"), "");
     const entries = parseLines(text);
     const start = entries.find((e) => e.kind === "session_start");
     if (!start || start.kind !== "session_start" || start.device !== device) continue;
+    newFrom = Math.max(newFrom, newestStart(entries));
     for (const e of entries) {
       if (e.ts > afterTs && e.ts > lastTs) lastTs = e.ts;
       if (!("id" in e) || typeof e.id !== "string") continue;
@@ -108,17 +114,17 @@ export async function readDeviceTurns(dataDir: string, device: string, afterTs: 
     }
   }
   const out: LogTurn[] = [];
-  for (const { routes, first, newest, done, ...t } of turns.values()) {
+  for (const { routes, newest, done, ...t } of turns.values()) {
     const complete = done || now.getTime() - newest >= TURN_STALE_MS;
     if (!complete) {
       // Only an unfinished turn with entries past the cursor can hold it back.
-      if (newest > afterTs) lastTs = Math.min(lastTs, Math.max(afterTs, first - 1));
+      if (newest > afterTs) lastTs = Math.min(lastTs, Math.max(afterTs, t.first - 1));
       continue;
     }
     if (t.ts > afterTs) out.push({ ...t, model: routes.length === 0 || routes.some((r) => r !== 0) });
   }
   // Turns past a cursor held back by an incomplete turn are left for the next pass (no double processing).
-  return { turns: out.filter((t) => t.ts <= lastTs).sort((a, b) => a.ts - b.ts), lastTs };
+  return { turns: out.filter((t) => t.ts <= lastTs).sort((a, b) => a.ts - b.ts), lastTs, newFrom };
 }
 
 /** `.jsonl` files in the last `SCAN_MAX_DAYS` day folders modified at or after the cursor. */

@@ -153,6 +153,10 @@
       "type": "conversation_request",
       "id": "k1"
     },
+    "conversation_new": {
+      "type": "conversation_new",
+      "id": "k3"
+    },
     "turn_request": {
       "type": "turn_request",
       "id": "k2",
@@ -412,7 +416,8 @@
         "dev_misunderstood",
         "jobs",
         "speech_tuning",
-        "conversation"
+        "conversation",
+        "conversation_new"
       ],
       "version": "1.2.3",
       "warnings": [
@@ -583,6 +588,12 @@
         }
       ],
       "forgotten": 2
+    },
+    "conversation: a new one was started": {
+      "type": "conversation",
+      "id": "k3",
+      "items": [],
+      "forgotten": 0
     },
     "conversation: nothing recent": {
       "type": "conversation",

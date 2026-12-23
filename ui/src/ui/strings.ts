@@ -909,6 +909,9 @@ export function pcWakeText(shown: {
 
 /** T88.5: a message whose answer was cut off by a lost connection and is not in the Core's records. */
 export const UNFINISHED_TEXT = "Yarım kaldı";
+/** T88.6: empties the chat and starts a new conversation; the history keeps the old one. */
+export const NEW_CONVERSATION_LABEL = "Yeni sohbet";
+
 /** T88.1: under restored messages the model does not have any more. */
 export const FORGOTTEN_TEXT = "Shadow buradan öncesini hatırlamıyor.";
 

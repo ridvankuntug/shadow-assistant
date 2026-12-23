@@ -987,6 +987,7 @@ export async function main(): Promise<void> {
       "pc_permissions_delete",
       "names",
       "conversation",
+      "conversation_new",
       ...(jobs ? (["jobs"] as ProtocolFeature[]) : []),
       ...rehearsalFeatures(cfg.rehearsal),
       // Role dev (T21.1): clients show the "GELİŞTİRME" band.

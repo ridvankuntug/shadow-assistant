@@ -121,6 +121,10 @@ interface Entry {
   gen?: number;
   /** Maintenance in progress (compaction): `acquire()` waits for it. */
   hold?: Promise<void>;
+  /** The user asked for a new conversation while the device was busy (`newConversation`): it starts when that is over. */
+  renew?: boolean;
+  /** Counts the conversations dropped: what was begun under an older number belongs to one of them. */
+  dropped: number;
   /** Seed of a reseeded conversation that could not be stored as a note: goes in front of the next prompt. */
   seed?: string;
 }
@@ -156,7 +160,7 @@ export class DeviceRegistry {
   private entry(device: string): Entry {
     let e = this.entries.get(device);
     if (!e) {
-      e = { guard: this.o.restartGuard?.(), sent: new SentEntries(), active: 0 };
+      e = { guard: this.o.restartGuard?.(), sent: new SentEntries(), active: 0, dropped: 0 };
       this.entries.set(device, e);
     }
     return e;
@@ -183,9 +187,12 @@ export class DeviceRegistry {
       // A start in progress (e.g. prewarm) already set `e.session` but is not
       // ready yet: wait for it, so a failed start yields the legacy fallback.
       if (e.starting) {
+        const { dropped } = e;
         const started = await e.starting;
         // A failed start is not retried here (the turn uses the legacy runner).
         if (!started || this.closed) return started;
+        // It resumed a conversation the user has left meanwhile (`newConversation`).
+        if (e.dropped !== dropped) continue;
         // Another waiter already replaces it (see below): wait for that start.
         // (The cast re-reads the field: TypeScript keeps the narrowing across the await.)
         if ((e.starting as Entry["starting"] | undefined) !== undefined) continue;
@@ -199,6 +206,7 @@ export class DeviceRegistry {
       if (running) this.retire(device, e);
       e.starting = this.start(device, e).finally(() => {
         e.starting = undefined;
+        this.renewIfFree(device, e, true);
       });
     }
   }
@@ -233,6 +241,7 @@ export class DeviceRegistry {
     if (!e) return;
     e.turnBusy = false;
     e.turnFrom = undefined;
+    this.renewIfFree(device, e);
   }
 
   /** Conversation id a legacy fallback turn should resume (persistent mode). */
@@ -292,16 +301,41 @@ export class DeviceRegistry {
    */
   dropConversation(device: string): Promise<void> {
     const e = this.entry(device);
+    e.turnFrom = undefined; // the running turn's request is dropped with it
+    return this.drop(device, e, "its last request has no answer");
+  }
+
+  /**
+   * T88.6, "Yeni sohbet": the device's next turn starts a new conversation, also after a Core restart. Needs no
+   * lock: a turn that runs (also another socket's), a session that starts and a compaction finish with the old
+   * conversation first, and no later turn gets it.
+   */
+  newConversation(device: string): Promise<void> {
+    const e = this.entry(device);
+    if (!e.turnBusy && !e.starting && !e.hold) return this.drop(device, e, "the user started a new one");
+    e.renew = true;
+    return this.o.continuity?.forget(device).catch(() => {}) ?? Promise.resolve();
+  }
+
+  /** Carries out a `newConversation` that had to wait. `waiting`: a turn that holds the lock has not reached the session yet. */
+  private renewIfFree(device: string, e: Entry, waiting = false): void {
+    if (!e.renew || e.starting || e.hold || (e.turnBusy && !waiting)) return;
+    void this.drop(device, e, "the user started a new one");
+  }
+
+  private drop(device: string, e: Entry, why: string): Promise<void> {
     const s = e.session;
+    e.renew = false;
+    e.dropped++;
     e.session = undefined;
     e.lastSessionId = undefined;
     e.lastTurnAt = undefined;
     e.looked = true; // the stored pointer names the dropped conversation
     e.contextFrom = this.now();
-    e.turnFrom = undefined; // the running turn's request is dropped with it
+    e.seed = undefined; // a summary of it
     e.sent.clear(); // also for legacy turns, which start no session
     s?.close();
-    this.log("info", `[shadow-core] conversation of ${device} dropped (its last request has no answer); the next turn starts a new one`);
+    this.log("info", `[shadow-core] conversation of ${device} dropped (${why}); the next turn starts a new one`);
     return this.o.continuity?.forget(device).catch(() => {}) ?? Promise.resolve();
   }
 
@@ -376,6 +410,7 @@ export class DeviceRegistry {
       return await fn();
     } finally {
       e.hold = undefined;
+      this.renewIfFree(device, e, true);
       release();
     }
   }
@@ -526,6 +561,7 @@ export class DeviceRegistry {
   }
 
   private async lookup(port: ContinuityPort, device: string, e: Entry): Promise<void> {
+    const { dropped } = e;
     let p: ContinuityPointer | undefined;
     try {
       p = await port.lookup(device);
@@ -533,7 +569,7 @@ export class DeviceRegistry {
       this.log("warn", `[shadow-core] continuity lookup failed for ${device}: ${(err as Error)?.message ?? String(err)}`);
       return;
     }
-    if (!p) return;
+    if (!p || e.dropped !== dropped) return;
     if (p.provider !== this.o.provider.id) {
       this.log("info", `[shadow-core] continuity: device ${device} was on provider ${p.provider}; starting a new conversation`);
       return;

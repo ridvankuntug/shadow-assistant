@@ -352,7 +352,7 @@ test("log source: a read error other than ENOENT fails the pass and keeps the cu
   assert.equal(s.provider.requests.length, 0);
   assert.equal((await s.store.readState())?.devices.browser?.cursorTs, T0 - 60 * MIN);
   // A missing conversations folder is just empty.
-  assert.deepEqual(await readDeviceTurns(join(s.dir, "nope"), "browser", 0, new Date(T0)), { turns: [], lastTs: 0 });
+  assert.deepEqual(await readDeviceTurns(join(s.dir, "nope"), "browser", 0, new Date(T0)), { turns: [], lastTs: 0, newFrom: 0 });
 });
 
 test("a missing state.json sets resetAt, which still applies after a restart", async () => {

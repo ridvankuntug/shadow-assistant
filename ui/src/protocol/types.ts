@@ -57,6 +57,11 @@ export type CancelMessage = { type: "cancel"; id: string; stop?: true };
 export type HistoryRequestMessage = { type: "history_request"; limit?: number };
 /** T88 (feature `conversation`): this device's own last conversation, for a page that shows none. */
 export type ConversationRequestMessage = { type: "conversation_request"; id: string };
+/**
+ * "Yeni sohbet" (T88.6, feature `conversation_new`): the device's next message starts a new conversation. The
+ * Core stops what still runs here and answers with an empty `conversation` (or `error internal`).
+ */
+export type ConversationNewMessage = { type: "conversation_new"; id: string };
 /** T88 (feature `conversation`): one turn of this device by its message id. */
 export type TurnRequestMessage = { type: "turn_request"; id: string; turnId: string };
 export type PingMessage = { type: "ping" };
@@ -145,6 +150,7 @@ export type ClientMessage =
   | CancelMessage
   | HistoryRequestMessage
   | ConversationRequestMessage
+  | ConversationNewMessage
   | TurnRequestMessage
   | PingMessage
   | SpeechPrefsMessage
@@ -200,7 +206,9 @@ export type CoreFeature =
   /** T72.3: scheduled jobs: the settings page shows "Zamanlanmış işler" only with it. */
   | "jobs"
   /** T88: the Core gives this device's last conversation and single turns back (`conversation_request`, `turn_request`). */
-  | "conversation";
+  | "conversation"
+  /** T88.6: the Core takes `conversation_new`: "Yeni sohbet" is shown only with it. */
+  | "conversation_new";
 export type WelcomeMessage = {
   type: "welcome";
   protocol: number;
@@ -258,7 +266,7 @@ export type ConversationItem = {
   /** `cancelled`: an answer that was stopped. `unanswered`: a request that ended without one. */
   state?: "cancelled" | "unanswered";
 };
-/** Answer to `conversation_request`, oldest first; the model does not remember the first `forgotten` items. */
+/** Answer to `conversation_request` (and, empty, to `conversation_new`), oldest first; the model does not remember the first `forgotten` items. */
 export type ConversationMessage = { type: "conversation"; id: string; items: ConversationItem[]; forgotten: number };
 /** Answer to `turn_request`: the request and its whole answer, if there are any. `running`: the answer is still to come. */
 export type TurnMessage = { type: "turn"; id: string; turnId: string; items: ConversationItem[]; running?: true };

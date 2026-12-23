@@ -4,9 +4,9 @@ import type { CoreClientOptions } from "../protocol/client.ts";
 import type { ClientMessage, ConversationItem, NotificationInfo, ServerMessage } from "../protocol/types.ts";
 import type { PlatformAdapter } from "../platform/types.ts";
 import { AssistantController, TURN_TIMEOUT_MS } from "./controller.ts";
-import type { ChatMessage } from "./state.ts";
+import { canStartConversation, type ChatMessage } from "./state.ts";
 
-const FEATURES = ["conversation", "notifications"];
+const FEATURES = ["conversation", "conversation_new", "notifications"];
 const TS = 1_800_000_000_000;
 const u = (id: string, text = `soru ${id}`, state?: ConversationItem["state"]): ConversationItem => ({ id, role: "user", text, ts: TS, ...(state ? { state } : {}) });
 const a = (id: string, text = `cevap ${id}`, state?: ConversationItem["state"]): ConversationItem => ({ id, role: "assistant", text, ts: TS, ...(state ? { state } : {}) });
@@ -155,12 +155,125 @@ describe("a reloaded page (T88.1)", () => {
   it("a new conversation stays empty: no answer on its way and no later connection brings the old one back", () => {
     const t = setup();
     t.connect();
-    t.controller.clearConversation();
+    t.controller.sendText("merhaba");
+    expect(t.controller.newConversation()).toBe(true);
     t.conversation([u("t1"), a("t1")]);
     expect(t.messages()).toEqual([]);
     t.drop();
     t.connect();
     expect(t.asked("conversation_request")).toEqual([]);
+  });
+});
+
+describe('"Yeni sohbet" (T88.6)', () => {
+  const answered = () => {
+    const t = setup();
+    t.connect();
+    t.conversation([u("t1"), a("t1")]);
+    t.sent.length = 0;
+    return t;
+  };
+  const types = (t: ReturnType<typeof setup>) => t.sent.map((m) => m.type);
+  const offered = (t: ReturnType<typeof setup>) => canStartConversation(t.controller.getState());
+
+  it("is offered only with something to clear, a connection and a Core that knows it", () => {
+    const t = setup();
+    t.connect();
+    expect(offered(t)).toBe(false);
+    expect(t.controller.newConversation()).toBe(false);
+    t.conversation([u("t1"), a("t1")]);
+    expect(offered(t)).toBe(true);
+    t.drop();
+    expect(offered(t)).toBe(false);
+    t.connect(["conversation"]);
+    expect(offered(t)).toBe(false);
+    t.sent.length = 0;
+    expect(t.controller.newConversation()).toBe(false);
+    expect(t.sent).toEqual([]);
+    expect(t.messages()).toHaveLength(2);
+  });
+
+  it("empties the chat and tells the Core; the next message goes out at once", () => {
+    const t = answered();
+    t.controller.newConversation();
+    expect(t.messages()).toEqual([]);
+    expect(offered(t)).toBe(false);
+    expect(types(t)).toEqual(["conversation_new"]);
+    t.controller.sendText("yeni");
+    expect(types(t)).toEqual(["conversation_new", "user_text"]);
+    t.receive({ type: "conversation", id: t.asked("conversation_new")[0].id, items: [], forgotten: 0 });
+    expect(brief(t.messages())).toEqual([expect.stringMatching(/:user=yeni$/)]);
+  });
+
+  it("stops a running turn like Durdur; nothing late of it comes back, and the next message waits for its end", () => {
+    const t = answered();
+    t.controller.sendText("uzun soru");
+    const { id } = t.asked("user_text")[0];
+    t.receive({ type: "state", state: "thinking" });
+    t.receive({ type: "assistant_delta", id, text: "Uzun" });
+    t.controller.newConversation();
+    expect(t.sent.slice(1)).toEqual([{ type: "cancel", id, stop: true }, { type: "conversation_new", id: expect.any(String) }]);
+    t.controller.sendText("yeni");
+    expect(t.asked("user_text")).toHaveLength(1);
+    t.receive({ type: "transcript", id, text: "uzun soru" });
+    t.receive({ type: "assistant_delta", id, text: " cevap" });
+    t.receive({ type: "assistant_done", id, text: "Uzun cevap" });
+    expect(brief(t.messages())).toEqual([expect.stringMatching(/:user=yeni$/)]);
+    t.receive({ type: "state", state: "idle" });
+    expect(t.asked("user_text")).toHaveLength(2);
+  });
+
+  it("an open card goes with its turn, which the Core stops", () => {
+    const t = answered();
+    t.controller.sendText("kapıyı aç");
+    const { id } = t.asked("user_text")[0];
+    t.receive({ type: "state", state: "awaiting_confirm" });
+    const card = { type: "confirm_request", requestId: "c1", id, tool: "x", summary: "Açılsın mı?", expiresAt: TS } as const;
+    t.receive(card);
+    t.controller.newConversation();
+    expect(types(t)).toEqual(["user_text", "conversation_new"]);
+    t.receive({ ...card, requestId: "c2" });
+    t.receive({ type: "confirm_resolved", requestId: "c1", approved: false, by: "button" });
+    t.receive({ type: "assistant_done", id, text: "" });
+    const s = t.controller.getState();
+    expect([s.messages, s.confirms, s.lastResolved, s.activeTurn]).toEqual([[], [], null, null]);
+    t.controller.sendText("yeni");
+    expect(t.asked("user_text")).toHaveLength(1);
+    t.receive({ type: "state", state: "idle" });
+    expect(t.asked("user_text")).toHaveLength(2);
+  });
+
+  it("not answered before the connection went: sent again with the same id, until it is answered or a later message was", () => {
+    const t = answered();
+    t.controller.newConversation();
+    const { id } = t.asked("conversation_new")[0];
+    t.controller.sendText("yeni");
+    t.drop();
+    t.connect();
+    expect(t.asked("conversation_new")).toEqual([{ type: "conversation_new", id }]);
+    expect(t.asked("conversation_request")).toEqual([]);
+    t.receive({ type: "conversation", id, items: [], forgotten: 0 });
+    t.drop();
+    t.connect();
+    expect(t.asked("conversation_new")).toEqual([]);
+
+    const later = answered();
+    later.controller.newConversation();
+    later.controller.sendText("yeni");
+    later.receive({ type: "assistant_done", id: later.asked("user_text")[0].id, text: "cevap" });
+    later.drop();
+    later.connect();
+    expect(later.asked("conversation_new")).toEqual([]);
+  });
+
+  it("a failure of the Core is shown and not sent again", () => {
+    const t = answered();
+    t.controller.newConversation();
+    t.receive({ type: "error", id: t.asked("conversation_new")[0].id, code: "internal", message: "x" });
+    expect(t.controller.getState().notice?.code).toBe("internal");
+    t.drop();
+    t.connect();
+    expect(t.asked("conversation_new")).toEqual([]);
   });
 });
 
