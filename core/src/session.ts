@@ -37,6 +37,7 @@ import type { JobSetCode } from "./jobs/store.js";
 import type { PcPermissionStore } from "./pc/permissions.js";
 import { PC_DIRECT_TEXT, runPcDirectPlan, type PcCallReport } from "./pc/direct.js";
 import { PC_GAME_MODE_OFF_TOOL } from "./pc/game-mode.js";
+import { parsePermissionGranted, PC_RETRY_RULE, PC_RETRY_TEXT, PC_RETRY_WINDOW_MS, refusalToRetry, type PcRetry } from "./pc/permission-retry.js";
 import { PC_SERVICE, pcToolVisible } from "./pc/tool-availability.js";
 import { WAKE_SERVICE, WAKE_TOOL } from "./pc/wake-tool.js";
 import { WEATHER_SERVICE, WEATHER_TOOL, runWeatherDirectPlan } from "./weather-tool.js";
@@ -63,6 +64,7 @@ import {
   type AttemptHandle,
   type AttemptOutcome,
   type GateCallOptions,
+  type PcRefusedCall,
   type PermissionCallback,
   type PermissionDecision,
   type ProviderSession,
@@ -102,7 +104,7 @@ import type {
 } from "./protocol.js";
 import type { SuppressionRecord, SuppressionStore } from "./notification-suppressions.js";
 import type { HaUrgencyStore, UrgencyFeedbackPort, UrgencySuggestion } from "./ha-urgency.js";
-import { BASE_DENY_NAME_WORDS, LEARNABLE_SERVICE, LIVE_CONTEXT_TOOL, staticDenyNameFilter, staticSwitchTarget, type DirectPlan } from "./router-config.js";
+import { BASE_DENY_NAME_WORDS, DEFAULT_DIRECT_MESSAGES, LEARNABLE_SERVICE, LIVE_CONTEXT_TOOL, PC_OPEN_RULE_TOOL, staticDenyNameFilter, staticSwitchTarget, type DirectPlan } from "./router-config.js";
 import { ESCALATION_MARKER, type ModelTier, type RouteDecision, type Router, type Tier, type UsageOutcome, type UsageRecord } from "./router.js";
 import type { PermissionLevel } from "./services.js";
 import { EMPTY_LEXICON, type Lexicon } from "./pronunciation.js";
@@ -487,6 +489,8 @@ interface ActiveTurn {
   toolCalls: number;
   /** Their distinct tool names (service-relative), bounded by MAX_TURN_TOOL_NAMES. */
   toolNames: Set<string>;
+  /** T87: PC calls of this turn (tier 0 or model) refused by the permission list. */
+  pcRefused?: PcRefusedCall[];
   /** Services whose tools the model called, refused calls included (T85, `noteUnknownName`). */
   services: Set<string>;
   /** T85: the name a tier-0 rule of `service` could not resolve; noted at the turn's end. */
@@ -706,6 +710,8 @@ export class Session {
    * failed turn leaves it cleared). Never replaced by a correction phrase.
    */
   private lastCompleted: CompletedTurn | undefined;
+  /** T87: the PC call "izin verdim" runs again (pc/permission-retry.ts), until the user's next words. */
+  private pcRetry: PcRetry | undefined;
   /** T75: the learned-rule run of `lastCompleted`, until it is judged (docs/08 §Outcome tracking). */
   private learnedRun: RuleRun | undefined;
   /**
@@ -1864,6 +1870,7 @@ export class Session {
     heard: { at: number; run: RuleRun | undefined },
   ): Promise<void> {
     const utterance: UserUtterance = { text };
+    const retry = this.takePcRetry(text, heard.at);
     this.pushUtterance(utterance);
     let markOver!: () => void;
     const turn: ActiveTurn = {
@@ -1896,6 +1903,12 @@ export class Session {
     try {
       const decision = await this.deps.router.route({ text, source, device: this.info.device });
       const routeMs = Date.now() - turn.startedAt;
+      if (retry) {
+        await this.waitHold(turn);
+        if (await this.runPcRetry(turn, text, decision, retry)) return;
+        await this.runModel(turn, text, decision, routeMs);
+        return;
+      }
       if (decision.tier === 0 && decision.direct) {
         // A compaction already running: wait for it, so this exchange's note goes
         // to the conversation that follows it (model turns wait in acquire).
@@ -1924,6 +1937,10 @@ export class Session {
       if (this.turn === turn) this.turn = null;
       const completed = turn.completed !== undefined && !turn.abort.signal.aborted && !turn.cancelled;
       this.noteUnknownName(turn, completed);
+      // T87: what "izin verdim" right after this turn runs again; after a retry that was not refused, nothing.
+      const refused = refusalToRetry(turn.pcRefused ?? []);
+      if (refused) this.pcRetry = { call: refused, at: Date.now() };
+      else if (retry && !turn.pcRefused) this.pcRetry = { at: Date.now() };
       // T75: this turn is the reaction to the learned rule used before the user spoke. One used since then
       // (typed during the transcription) got no reaction that can be told: it is not counted.
       this.judgeRun(heard.run, (run) =>
@@ -1961,8 +1978,33 @@ export class Session {
 
   /** Adds one user utterance to the write gate's window (the last PROVENANCE_WINDOW are kept). */
   private pushUtterance(u: UserUtterance): void {
+    this.pcRetry = undefined; // T87: whatever else the user says ends it
     this.utterances.push(u);
     if (this.utterances.length > PROVENANCE_WINDOW) this.utterances.splice(0, this.utterances.length - PROVENANCE_WINDOW);
+  }
+
+  /** T87: what `text` runs again: the last turn's refused PC call, if it says the permission was given, soon enough. */
+  private takePcRetry(text: string, heardAt: number): PcRetry | undefined {
+    const retry = this.pcRetry;
+    if (!retry || heardAt - retry.at > PC_RETRY_WINDOW_MS || !this.deps.pcDirect || !parsePermissionGranted(text)) return undefined;
+    return retry;
+  }
+
+  /** T87: runs the refused PC call once more as a tier-0 plan (same flow, row check and gate). False: the model takes the turn. */
+  private runPcRetry(turn: ActiveTurn, text: string, routed: RouteDecision, retry: PcRetry): Promise<boolean> {
+    const plan: DirectPlan = {
+      rule: PC_RETRY_RULE,
+      service: PC_SERVICE,
+      tool: PC_OPEN_RULE_TOOL,
+      ...(retry.call ? { pcRetry: retry.call } : {}),
+      areaAliases: [],
+      domains: [],
+      keywords: [],
+      reply: "",
+      maxItems: 1,
+      messages: DEFAULT_DIRECT_MESSAGES,
+    };
+    return this.runDirect(turn, text, { model: routed.model, tier: 0, rule: PC_RETRY_RULE, source: "static" }, plan);
   }
 
   /** Waits while maintenance holds the device (docs/06 §Trigger); a cancel stops the wait. */
@@ -2148,7 +2190,11 @@ export class Session {
       // T89: read from the Core's clock; nothing is called.
       outcome = { kind: "reply", text: clockAnswer(plan.clock, this.deps.clock?.() ?? new Date()), status: "done" };
     } else if (plan.service === PC_SERVICE || plan.service === WAKE_SERVICE) {
-      outcome = await this.runPcDirect(turn, plan, tools);
+      outcome = plan.rule === PC_RETRY_RULE && !plan.pcRetry
+        ? { kind: "reply", text: PC_RETRY_TEXT.already, status: "done" }
+        : await this.runPcDirect(turn, plan, tools);
+      // T87: the row of the retried call is still off.
+      if (plan.pcRetry && outcome.kind === "reply" && turn.pcRefused) outcome = { ...outcome, text: PC_RETRY_TEXT.stillOff(plan.pcRetry.label) };
     } else if (plan.service === WEATHER_SERVICE) {
       outcome = await this.runWeatherDirect(turn, plan, tools, decision.fallbackOnError === true);
     } else if (!client) {
@@ -3045,6 +3091,7 @@ export class Session {
       turnId: turn.id,
       ...(tier !== undefined ? { tier } : {}),
       replied: () => this.replied(turn),
+      pcRefused: (call) => void (turn.pcRefused ??= []).push(call),
     };
     const gate = async (toolName: string, input: Record<string, unknown>, opts: GateCallOptions): Promise<PermissionDecision> => {
       this.countToolCall(turn, toolName);

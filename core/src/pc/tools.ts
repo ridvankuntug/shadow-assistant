@@ -368,7 +368,8 @@ export const PC_TOOLS_TEXT = {
   /** `app`: the display name of the app the command resolved to (T86.2). */
   notAllowed: (rowAdded: boolean, app?: string) =>
     `The user's PC permission list does not allow this.${rowAdded ? " A switched-off row was added." : ""} ` +
-    `Tell the user '${app !== undefined ? `${externalText(EXTERNAL_SOURCES.pc, app)} için ` : ""}bu komut izinli değil'. Do not retry and do not try another tool for the same goal.`,
+    `Tell the user '${app !== undefined ? `${externalText(EXTERNAL_SOURCES.pc, app)} için ` : ""}bu komut izinli değil'. Do not retry now and do not try another tool for the same goal. ` +
+    `If the user later says they gave the permission, call this tool again: the list is checked every time.`,
   listUnavailable: `${PC_USER_TEXT.listUnavailable} ${NO_FALLBACK}`,
   noChannel: `${PC_USER_TEXT.noChannel} ${NO_FALLBACK}`,
   alreadyLocked: "Bilgisayar zaten kilitliydi; bir şey yapılmadı.",
@@ -556,7 +557,7 @@ export function pcTools(
       }
     };
     /** The permission row of `ref`: undefined when on, otherwise the refusal (recorded when `refusal`). */
-    const rowRefusal = async (ctx: LocalCallContext, ref: PcTargetRef, confirm: PcActionConfirm, refusal: boolean) => {
+    const rowRefusal = async (ctx: LocalCallContext, ref: PcTargetRef, confirm: PcActionConfirm, refusal: boolean): Promise<LocalToolResult | undefined> => {
       const row = o.permissions.lookup(ref);
       if (row.state === "on") return undefined;
       if (row.state === "unavailable" || row.state === "invalid") {
@@ -623,7 +624,12 @@ export function pcTools(
         const confirm: PcActionConfirm = fullscreen ? "fullscreen" : askLevel ? "level" : null;
         // c. The permission row: a refusal is terminal (decision 2).
         const refused = await rowRefusal(ctx, res.ref, null, true);
-        if (refused) return refused;
+        if (refused) {
+          // T87: only a row that is off ("denied"), never an unavailable list.
+          const row = refused.user?.status === "denied" ? o.permissions.lookup(res.ref) : undefined;
+          if (row && "rowId" in row) ctx.origin.pcRefused?.({ tool: spec.name, args, rowId: row.rowId, label: res.ref.label });
+          return refused;
+        }
         const prepared: PcPrepared = {
           ref: res.ref,
           confirm,

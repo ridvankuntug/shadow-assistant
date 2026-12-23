@@ -22,6 +22,7 @@ import { GAMES_USER_TEXT, type GameInventorySource } from "../src/pc/games.js";
 import { SITES_USER_TEXT } from "../src/pc/sites.js";
 import { claimPcTarget, PC_DIRECT_TEXT, pcPlanCall, runPcDirectPlan, type PcCallReport, type PcRowTarget } from "../src/pc/direct.js";
 import { PcPermissionStore, pcPermissionView, type PcTargetRef } from "../src/pc/permissions.js";
+import { parsePermissionGranted, PC_RETRY_TEXT, PC_RETRY_WINDOW_MS } from "../src/pc/permission-retry.js";
 import { PC_SERVICE, pcToolAvailability } from "../src/pc/tool-availability.js";
 import { pcService, PC_USER_TEXT, type PcCommandChannel } from "../src/pc/tools.js";
 import { WAKE_SERVICE, WAKE_TOOL, WAKE_USER_TEXT, wakeService, wakeToolAvailability } from "../src/pc/wake-tool.js";
@@ -321,8 +322,13 @@ class FakeChannel implements PcCommandChannel {
 
 class CountingModel implements AgentRunner {
   calls = 0;
-  async runTurn(_req: TurnRequest, cb: TurnCallbacks): Promise<TurnResult> {
+  /** What the next model turn does with its gate (e.g. a PC tool call through the gateway). */
+  act: ((req: TurnRequest) => Promise<unknown>) | undefined;
+  async runTurn(req: TurnRequest, cb: TurnCallbacks): Promise<TurnResult> {
     this.calls++;
+    const act = this.act;
+    this.act = undefined;
+    await act?.(req);
     cb.onDelta("model");
     return { text: "model", inputTokens: 1, outputTokens: 1, durationMs: 1, sessionId: `sdk-${this.calls}`, tools: [] };
   }
@@ -404,7 +410,18 @@ async function harness(
     const done = frames.find((f): f is Extract<ServerFrame, { type: "assistant_done" }> => f.type === "assistant_done" && f.id === id);
     return done?.text;
   };
-  return { store, channel, actions, agent, frames, say };
+  /** The next model turn calls these PC tools. */
+  const modelCalls = (...uses: Array<[tool: string, args: Record<string, unknown>]>) => {
+    agent.act = async (req) => {
+      for (const [tool, args] of uses) await gateway.call(PC_SERVICE, tool, args, req.canUseTool, { signal: new AbortController().signal });
+    };
+  };
+  const allowRow = async (label: string) => {
+    const row = await rowOf(store, label);
+    assert.ok(row, label);
+    assert.ok((await store.setEnabled(MANAGER, row.rowId, true)).ok);
+  };
+  return { store, channel, actions, agent, frames, say, session, modelCalls, allowRow };
 }
 
 const rowOf = async (store: PcPermissionStore, label: string) => (await store.list()).rows.find((r) => r.label === label);
@@ -548,6 +565,108 @@ test("review fix: a deny-listed or private-address resolution carries its user t
   assert.equal(!priv.ok && priv.user, SITES_USER_TEXT.privateAddress);
   const none = await resolveSite("nowhere.example.org", { lookup: async () => [] });
   assert.equal(!none.ok && none.user, SITES_USER_TEXT.notFound);
+});
+
+// ------------------------------------------------------------------ T87: "izin verdim"
+
+test("T87: parsePermissionGranted takes only words that say the permission was given", () => {
+  for (const t of ["izin verdim", "İzin verdim.", "izni verdim", "İzni açtım", "tamam, izin verdim", "izin verildi", "şimdi izin verdim tekrar dene", "iznini açtım, bir daha dener misin"]) {
+    assert.equal(parsePermissionGranted(t), true, t);
+  }
+  for (const t of ["izin vermedim", "izin ver", "izin verdim mi", "izin verdim?", "Chrome'a izin verdim", "izin verdim ışığı kapat", "izni kapattım", "evet", "tekrar dene", ""]) {
+    assert.equal(parsePermissionGranted(t), false, t);
+  }
+});
+
+test("T87: refused at tier 0, permission given, 'izin verdim' runs it once without a model; said again it does not run", async () => {
+  const h = await harness({ off: [STEAM] });
+  await h.say("Steam'i aç");
+  await h.allowRow("Steam");
+  assert.equal(await h.say("İzin verdim"), "Steam bilgisayarda açıldı.");
+  assert.equal(await h.say("izin verdim"), PC_RETRY_TEXT.already);
+  assert.equal(await h.say("izin verdim"), PC_RETRY_TEXT.already);
+  assert.deepEqual(h.channel.sent, [{ op: "run", action: "pc_open_app", target: "Valve.Steam" }]);
+  assert.equal(h.agent.calls, 0);
+  assert.deepEqual(h.actions.map((a) => [a.decision, a.tier]), [["not_allowed", 0], ["done", 0]]);
+});
+
+test("T87: a model's refused call is retried with its own arguments; a call without a row yet too", async () => {
+  const h = await harness();
+  h.modelCalls(["pc_close_app", { app: "steam" }]);
+  assert.equal(await h.say("şu Steam'den kurtar beni"), "model");
+  await h.allowRow("Steam");
+  assert.equal(await h.say("tamam izni açtım"), "Steam için kapat komutu gönderildi.");
+  assert.deepEqual(h.channel.sent, [{ op: "run", action: "pc_close_app", target: "Valve.Steam" }]);
+  assert.equal(h.agent.calls, 1, "only the refused turn");
+});
+
+test("T87: still off: said honestly, nothing sent, and it works once the row is on", async () => {
+  const h = await harness({ off: [STEAM] });
+  await h.say("Steam'i aç");
+  assert.equal(await h.say("izin verdim"), PC_RETRY_TEXT.stillOff("Steam"));
+  assert.deepEqual(h.channel.sent, []);
+  assert.equal((await rowOf(h.store, "Steam"))?.enabled, false);
+  await h.allowRow("Steam");
+  assert.equal(await h.say("izin verdim"), "Steam bilgisayarda açıldı.");
+  assert.equal(h.channel.sent.length, 1);
+});
+
+test("T87: a confirm action still asks; declined does not run, nor does saying it again", async () => {
+  for (const approve of [true, false]) {
+    const h = await harness({ off: [SHUTDOWN], approve });
+    await h.say("bilgisayarı kapat");
+    assert.equal(h.frames.some((f) => f.type === "confirm_request"), false);
+    await h.allowRow("Bilgisayarı kapat");
+    await h.say("izin verdim");
+    assert.equal(h.frames.filter((f) => f.type === "confirm_request").length, 1);
+    assert.equal(h.channel.sent.length, approve ? 1 : 0);
+    assert.equal(await h.say("izin verdim"), PC_RETRY_TEXT.already);
+    assert.equal(h.channel.sent.length, approve ? 1 : 0);
+  }
+});
+
+test("T87: without a refusal, after anything else said, after several refusals or too late, the words go to the model", async (t) => {
+  const none = await harness({ on: [STEAM] });
+  assert.equal(await none.say("izin verdim"), "model");
+  await none.say("Steam'i aç");
+  assert.equal(await none.say("izin verdim"), "model", "a command that ran leaves nothing");
+  assert.equal(none.channel.sent.length, 1);
+
+  for (const between of ["ekranı kilitle", "neden olmadı"]) {
+    const h = await harness({ off: [STEAM], on: [LOCK] });
+    await h.say("Steam'i aç");
+    await h.allowRow("Steam");
+    await h.say(between);
+    const sent = h.channel.sent.length;
+    assert.equal(await h.say("izin verdim"), "model", between);
+    assert.equal(h.channel.sent.length, sent);
+  }
+
+  const two = await harness();
+  two.modelCalls(["pc_open_app", { app: "steam" }], ["pc_lock", {}]);
+  await two.say("Steam açılsın sonra kilitlensin");
+  assert.equal(await two.say("izin verdim"), "model");
+  assert.deepEqual(two.channel.sent, []);
+
+  const late = await harness({ off: [STEAM] });
+  await late.say("Steam'i aç");
+  await late.allowRow("Steam");
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now + PC_RETRY_WINDOW_MS + 1000);
+  assert.equal(await late.say("izin verdim"), "model");
+  assert.deepEqual(late.channel.sent, []);
+});
+
+test("T87: the retry reaches only the refused row; another session has nothing to retry", async () => {
+  let apps: Array<{ id: string; name: string; kind: "win32"; exe: string }> = [{ id: "Valve.Steam", name: "Steam", kind: "win32", exe: "steam.exe" }];
+  const h = await harness({ off: [STEAM], apps: { list: async () => ({ ok: true, apps }) } });
+  await h.say("Steam'i aç");
+  await h.allowRow("Steam");
+  apps = [{ id: "Other", name: "Steam", kind: "win32", exe: "other.exe" }];
+  assert.equal(await h.say("izin verdim"), PC_USER_TEXT.targetChanged);
+  assert.deepEqual(h.channel.sent, []);
+  const other = await harness({ on: [STEAM] });
+  assert.equal(await other.say("izin verdim"), "model");
 });
 
 // ------------------------------------------------------------------ T36.1: waking end to end

@@ -81,6 +81,7 @@ export interface PcDirectDeps {
 
 /** The tool and arguments of a PC plan; undefined when a `pc_open` plan has no claimed target. */
 export function pcPlanCall(plan: DirectPlan): { tool: string; args: Record<string, unknown>; expectRowId?: string } | undefined {
+  if (plan.pcRetry) return { tool: plan.pcRetry.tool, args: { ...plan.pcRetry.args }, expectRowId: plan.pcRetry.rowId };
   if (plan.tool === PC_OPEN_RULE_TOOL) {
     return plan.pcTarget ? { tool: plan.pcTarget.tool, args: { ...plan.pcTarget.args }, expectRowId: plan.pcTarget.rowId } : undefined;
   }

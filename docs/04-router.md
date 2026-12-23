@@ -364,6 +364,7 @@ re-check after a confirmation, the action log. What the user hears:
 |---|---|
 | PC state cannot run the tool (off, no session, dev) | "Bilgisayar kapalı. Bu komut şu an çalışmıyor." (and the other state texts); nothing called, no row |
 | Row missing or off | "Bu komut izinli değil." (an app: "Steam için bu komut izinli değil."); the row added off or counted; no confirmation, no model |
+| "İzin verdim" right after that refusal | the refused call once more through the same flow, without a model (rule `pc-permission-retry`, docs/11 T87) |
 | Ran | the tool's Turkish answer ("Bilgisayar kilitlendi.", "Steam bilgisayarda açıldı.") |
 | PC answered an error code | its Turkish text ("Bilgisayar kilitli; komut çalıştırılmadı.") |
 | Declined / timed out / read-only | `direct.messages` `declined` / `read_only` |

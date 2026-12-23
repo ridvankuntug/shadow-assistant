@@ -30,6 +30,16 @@ export type PermissionDecision =
       reason?: string;
     };
 
+/** A PC call refused because its permission row is off or missing (T87): what running it again needs. */
+export interface PcRefusedCall {
+  tool: string;
+  args: Record<string, unknown>;
+  /** The refused row; a retry must resolve to it. */
+  rowId: string;
+  /** The row's name on the "İzinler" page. */
+  label: string;
+}
+
 /**
  * Who made a tool call (docs/11 D9 action log): the Core gate of a turn sets it;
  * the gateway hands it to local tools. Every field may be missing (a gate that
@@ -45,6 +55,8 @@ export interface ToolCallOrigin {
    * `cancelled` when the user cancelled the turn before that. For a tool that must act after its answer.
    */
   replied?: () => Promise<"delivered" | "cancelled">;
+  /** Told of a PC call the permission list refused (T87, pc/permission-retry.ts); synchronous, never throws. */
+  pcRefused?: (call: PcRefusedCall) => void;
   /** The caller waits for the real outcome however long it takes (a UI button, T91), not for a quick answer. */
   awaitOutcome?: true;
 }

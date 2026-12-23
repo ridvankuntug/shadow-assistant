@@ -420,8 +420,10 @@ validate args (zod)
 - A refusal is **terminal**: never a confirmation ("onaylarsan açarım" would
   bypass the switch by voice), never a fallback to another tier. The model gets:
   "The user's PC permission list does not allow this. A switched-off row was
-  added. Tell the user 'bu komut izinli değil'. Do not retry and do not try
-  another tool for the same goal." For an app command the text names the app that
+  added. Tell the user 'bu komut izinli değil'. Do not retry now and do not
+  try another tool for the same goal. If the user later says they gave the
+  permission, call this tool again: the list is checked every time." ([T87](#t87-izin-verdim-runs-the-refused-command-once-as-built-2026-12-23)
+  runs the usual case without the model.) For an app command the text names the app that
   was picked (T86.2): "Google Chrome için bu komut izinli değil."
 - `LocalTool` gains `prepare?(args, ctx)` returning either a final result or a
   plan `{input, summary?}`; the gateway passes `summary` to the gate. The gate's
@@ -1375,6 +1377,31 @@ phrases; a visible button turns game mode off.
   the row off the answer says where to turn it on.
 - **Tier 0:** `pc-game-mode-on` / `pc-game-mode-off` (docs/04).
 - Live check open (T91.4).
+
+## T87 "İzin verdim" runs the refused command once (as built, 2026-12-23)
+
+After "bu komut izinli değil" the user switches the row on and says "izin
+verdim". The model sometimes answered that without calling the tool again, so the
+Core does it (`pc/permission-retry.ts`, session.ts `takePcRetry`):
+
+- **What is kept.** The PC flow tells the turn's gate which call it refused because
+  the row is off or missing (`ToolCallOrigin.pcRefused`: tool, arguments, row id,
+  label), for tier 0 and for the model alike. The session keeps the one of its last
+  turn, in memory only, so it belongs to that device and conversation. A turn
+  with several different refused calls keeps none.
+- **What runs it.** The whole utterance says only that the permission was given
+  ("izin verdim", "izni açtım", "tamam, izin verdim tekrar dene"); not a
+  question, not with a target or another command in it. It must be the user's
+  **next** words and come within **5 minutes** (`PC_RETRY_WINDOW_MS`) of the refused
+  turn's end. Anything else said in between drops it.
+- **How.** As a tier-0 plan (rule `pc-permission-retry`) through the same flow and
+  gate: the row is looked up again, `confirm` actions ask again, and the call must
+  resolve to the refused row (`expectRowId`). Still off: "Steam izni hâlâ kapalı
+  görünüyor; komutu çalıştırmadım. …"; once it is on, saying it again works.
+- **Once.** After the retry (also a declined one) the same words get "O komutu az
+  önce yeniden denedim. Bir daha istersen komutu söyle." and run nothing.
+- **Otherwise the words go to the model** (nothing refused, too late, several
+  refusals, a named target); the refusal text above lets it call the tool again.
 
 ## Progress log
 

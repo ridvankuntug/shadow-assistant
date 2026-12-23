@@ -55,6 +55,7 @@ import { PC_GAME_MODE_OFF_TOOL, PC_GAME_MODE_ON_TOOL } from "./pc/game-mode.js";
 import { PC_MEDIA_OPS, PC_MEDIA_TOOL, PC_VOLUME_OPS, PC_VOLUME_TOOL } from "./pc/media.js";
 import { PC_SERVICE } from "./pc/tool-availability.js";
 import { WAKE_SERVICE, WAKE_TOOL } from "./pc/wake-tool.js";
+import type { PcRefusedCall } from "./model-provider.js";
 import type { PermissionLevel } from "./services.js";
 import { cleanTurkish, fold, type PreparedText } from "./turkish.js";
 import { WEATHER_WHENS, type WeatherWhen } from "./weather.js";
@@ -223,6 +224,9 @@ const messagesSchema = z
     read_only: nonEmpty.default("Şu an salt okuma modundayım, bunu yapamam."),
   })
   .strict();
+
+/** The texts without a router.yaml: for a plan the session builds itself (T87). */
+export const DEFAULT_DIRECT_MESSAGES = messagesSchema.parse({});
 
 const ruleSchema = z
   .object({
@@ -654,6 +658,8 @@ export interface DirectPlan {
   brightness?: number;
   /** `pc_open` rules (T36): the row target the router's PC claim found for `<hedef>`. */
   pcTarget?: PcOpenTarget;
+  /** T87: the refused PC call to run again (built by the session, never by a rule); it replaces the rule's own call. */
+  pcRetry?: PcRefusedCall;
   /** `pc_media` / `pc_volume` rules (T77): the tool's arguments, the rule's fixed `op` and, for `set`, `percent` from `<sayi>`. */
   pcArgs?: { op: string; percent?: number };
   /** router.yaml `direct.area_aliases`: other names tried when the spoken name is not found. */
