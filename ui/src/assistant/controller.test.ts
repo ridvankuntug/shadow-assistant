@@ -101,12 +101,13 @@ function fakeAdapter(tts: TtsCapability = { mode: "core" }) {
 
 function fakeClient() {
   const sent: ClientMessage[] = [];
+  const reconnects: boolean[] = [];
   let opts!: CoreClientOptions;
   let connected = false;
   const client: CoreClientLike = {
     start: () => {},
     stop: () => {},
-    reconnectNow: () => {},
+    reconnectNow: (restartOpening = false) => void reconnects.push(restartOpening),
     send: (msg) => {
       if (!connected) return false;
       sent.push(msg);
@@ -116,6 +117,7 @@ function fakeClient() {
   return {
     client,
     sent,
+    reconnects,
     create: (o: CoreClientOptions) => {
       opts = o;
       return client;
@@ -179,6 +181,13 @@ describe("AssistantController", () => {
     controller.connect("ws://localhost:8700/ws", "tok");
     c.connect();
     expect(c.sent).toEqual([{ type: "history_request", limit: 20 }]);
+  });
+
+  it("coming back to the foreground skips the wait; a reached Core also restarts a hanging attempt", () => {
+    const t = setup();
+    t.controller.resume();
+    t.controller.coreReached();
+    expect(t.reconnects).toEqual([false, true]);
   });
 
   it("sends typed text as user_text", () => {

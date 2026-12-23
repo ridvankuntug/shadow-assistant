@@ -26,6 +26,8 @@ export class CoreRetry {
   /** Set while the result waits for RETRY_MIN_MS. */
   #hold: ReturnType<typeof setTimeout> | undefined;
   #timeout: ReturnType<typeof setTimeout> | undefined;
+  /** What to do once the Core is reached after a press; at most once per press. */
+  #reached: (() => void) | undefined;
   readonly #listeners = new Set<() => void>();
 
   readonly view = (): CoreRetryView => this.#view;
@@ -35,9 +37,13 @@ export class CoreRetry {
     return () => this.#listeners.delete(listener);
   };
 
-  /** Starts a try with [ask]; nothing while one runs. */
-  start(ask: () => void): void {
+  /**
+   * Starts a try with [ask]; nothing while one runs. [reached] runs once, at the next `ok` (also one
+   * that comes after the timeout), without waiting for RETRY_MIN_MS.
+   */
+  start(ask: () => void, reached?: () => void): void {
     if (this.#view.retrying) return;
+    this.#reached = reached;
     this.#clearTimers();
     this.#startedAt = Date.now();
     this.#timeout = setTimeout(() => this.#end(CORE_RETRY_NO_ANSWER_TEXT), RETRY_TIMEOUT_MS);
@@ -47,6 +53,11 @@ export class CoreRetry {
 
   /** A status from the shell: shown at once, during a try not before RETRY_MIN_MS (the latest one wins). */
   status(status: ShellCoreStatus, show: (status: ShellCoreStatus) => void): void {
+    if (status.state === "ok") {
+      const reached = this.#reached;
+      this.#reached = undefined;
+      reached?.();
+    }
     if (!this.#view.retrying) {
       if (status.state === "ok") this.#set(IDLE);
       show(status);
@@ -64,6 +75,7 @@ export class CoreRetry {
 
   /** The screen was left ("Adresi değiştir", Back) or is gone: nothing is awaited any more. */
   reset(): void {
+    this.#reached = undefined;
     this.#end(null);
   }
 

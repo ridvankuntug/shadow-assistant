@@ -74,6 +74,32 @@ describe("CoreRetry (T83.1)", () => {
     expect(retry.view().note).toBeNull();
   });
 
+  it("reaching the Core runs `reached` at once, once per press; a failure or leaving the screen does not", () => {
+    const { retry, ask, send } = setup();
+    const reached = vi.fn();
+    send({ state: "ok" });
+    retry.start(ask, reached);
+    send(down);
+    vi.advanceTimersByTime(RETRY_MIN_MS);
+    expect(reached).not.toHaveBeenCalled();
+    retry.start(ask, reached);
+    send({ state: "ok" });
+    expect(reached).toHaveBeenCalledTimes(1); // not after RETRY_MIN_MS
+    send({ state: "ok" });
+    vi.advanceTimersByTime(RETRY_TIMEOUT_MS);
+    send({ state: "ok" });
+    expect(reached).toHaveBeenCalledTimes(1);
+    // A late answer still counts; a try the user left does not.
+    retry.start(ask, reached);
+    vi.advanceTimersByTime(RETRY_TIMEOUT_MS);
+    send({ state: "ok" });
+    expect(reached).toHaveBeenCalledTimes(2);
+    retry.start(ask, reached);
+    retry.reset();
+    send({ state: "ok" });
+    expect(reached).toHaveBeenCalledTimes(2);
+  });
+
   it("a shell that answers inside the call ends it too", () => {
     const { retry, shown, send } = setup();
     retry.start(() => send(down));

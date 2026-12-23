@@ -455,7 +455,7 @@ export default function App({ adapter, controller }: Props) {
   const coreView = shellCore && coreScreenView(shellCore);
   const onCoreAction = (id: CoreScreenAction) => {
     if (!coreCheck) return;
-    if (id === "retry") coreRetry.start(() => coreCheck.retry());
+    if (id === "retry") coreRetry.start(() => coreCheck.retry(), () => controller.coreReached());
     else if (id === "settings") coreCheck.openAppSettings();
     else {
       // Back to the page, at its connection settings (both Core addresses, T65.2).

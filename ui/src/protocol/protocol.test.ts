@@ -843,6 +843,40 @@ describe("CoreClient", () => {
     expect(t.sockets).toHaveLength(2);
   });
 
+  it("reconnectNow(true) (the Core was just reached): one new socket instead of a waiting or hanging attempt", () => {
+    const t = setup();
+    t.client.start();
+    for (let i = 0; i < 6; i++) {
+      t.last().serverClose(1006);
+      if (i < 5) t.timers.advance(BACKOFF_MAX_MS);
+    }
+    const waiting = t.sockets.length;
+    expect(t.statuses[t.statuses.length - 1].retryInMs).toBe(30_000);
+    t.client.reconnectNow(true);
+    expect(t.sockets).toHaveLength(waiting + 1);
+    // The old timer is gone: no second attempt beside it.
+    t.timers.advance(BACKOFF_MAX_MS);
+    expect(t.sockets).toHaveLength(waiting + 1);
+    // Still opening: dropped for a new one; its late events change nothing.
+    const hanging = t.last();
+    t.client.reconnectNow();
+    expect(t.last()).toBe(hanging);
+    t.client.reconnectNow(true);
+    expect(t.sockets).toHaveLength(waiting + 2);
+    expect(hanging.closed).not.toBeNull();
+    t.last().open();
+    // Open (hello sent) or connected: left alone.
+    t.client.reconnectNow(true);
+    t.last().receive({ type: "welcome", protocol: 1, sessionId: "s", device: "browser" });
+    t.client.reconnectNow(true);
+    expect(t.sockets).toHaveLength(waiting + 2);
+    expect(t.last().closed).toBeNull();
+    expect(t.status()).toBe("connected");
+    t.client.stop();
+    t.client.reconnectNow(true);
+    expect(t.sockets).toHaveLength(waiting + 2);
+  });
+
   it("closes a socket that never sends welcome", () => {
     const t = setup();
     t.client.start();

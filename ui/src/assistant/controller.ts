@@ -184,7 +184,7 @@ type SpeechQueue = {
 export interface CoreClientLike {
   start(): void;
   stop(): void;
-  reconnectNow(): void;
+  reconnectNow(restartOpening?: boolean): void;
   send(msg: Exclude<ClientMessage, { type: "hello" }>): boolean;
 }
 
@@ -420,6 +420,11 @@ export class AssistantController {
   /** Called when the app returns to the foreground. */
   resume(): void {
     this.client?.reconnectNow();
+  }
+
+  /** "Tekrar dene" reached the Core (the shell's check): connect now, not when the backoff ends. */
+  coreReached(): void {
+    this.client?.reconnectNow(true);
   }
 
   dispose(): void {

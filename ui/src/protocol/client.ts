@@ -134,9 +134,20 @@ export class CoreClient {
     this.setStatus("closed");
   }
 
-  /** Skips the remaining backoff delay (e.g. the app came back to the foreground). */
-  reconnectNow(): void {
-    if (this.stopped || this.status !== "reconnecting") return;
+  /**
+   * Skips the remaining backoff delay (e.g. the app came back to the foreground). With
+   * `restartOpening` (the Core was just reached, so an attempt begun before that may hang until the
+   * network gives up) an attempt whose socket is not open yet is dropped for a new one. Never two
+   * sockets; a socket that is open, and one that must not retry, are left alone.
+   */
+  reconnectNow(restartOpening = false): void {
+    if (this.stopped) return;
+    if (restartOpening && this.status === "connecting" && this.socket) {
+      const s = this.socket;
+      this.socket = null;
+      this.detach(s);
+      s.close(1000, "restart");
+    } else if (this.status !== "reconnecting") return;
     this.timers.clearTimeout(this.retryTimer);
     this.retryTimer = null;
     this.open();
