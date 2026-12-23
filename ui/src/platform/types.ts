@@ -286,6 +286,10 @@ export const STORAGE_KEYS = {
   voiceReplies: "shadow.voiceReplies",
   /** tts-svc voice id for Core speech (`speak`, `speech_prefs`); absent = the Core's default. */
   ttsVoice: "shadow.ttsVoice",
+  /** "Konuşma hızı" (0.7-1.5, relative to the voice's normal pace); absent = normal. */
+  ttsSpeed: "shadow.ttsSpeed",
+  /** "Kalite" of Supertonic voices (5-12 steps); absent = the default (8). */
+  ttsSteps: "shadow.ttsSteps",
   /**
    * Inbox items already shown as a system notification on this device, as
    * JSON `{ "<item id>": <raised> }`: each raise of an item is shown once

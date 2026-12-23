@@ -434,6 +434,10 @@ export const DEV_CAUSE_TITLE = {
 } as const;
 
 /** T28.3: how the flagged turn was entered. */
+/** Sliders under the voice picker (T59.2). */
+export const SPEECH_SPEED_LABEL = "Konuşma hızı";
+export const SPEECH_QUALITY_LABEL = "Kalite";
+export const SPEECH_QUALITY_HINT = "Yüksek değer daha iyi ses verir ama cevap daha geç başlar.";
 export const DEV_INPUT_LABEL = { voice: "Sesli", text: "Yazılı" } as const;
 
 /** T28.3: the recognized text of a flagged turn; the Core may have cut it (ends with "…"). */

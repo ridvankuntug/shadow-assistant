@@ -1,5 +1,20 @@
 import type { VoiceCatalog, VoicePreview } from "../assistant/state.ts";
-import { DEFAULT_VOICE_VALUE, catalogNote, defaultOptionLabel, pickerValue, previewNote, voiceOptionLabel } from "./voicePicker.ts";
+import type { SpeechTuning } from "../protocol/types.ts";
+import { SPEECH_QUALITY_HINT, SPEECH_QUALITY_LABEL, SPEECH_SPEED_LABEL } from "./strings.ts";
+import {
+  DEFAULT_VOICE_VALUE,
+  SPEED_RANGE,
+  STEPS_RANGE,
+  catalogNote,
+  defaultOptionLabel,
+  pickerValue,
+  previewNote,
+  speedText,
+  stepsText,
+  takesSteps,
+  tuningValue,
+  voiceOptionLabel,
+} from "./voicePicker.ts";
 
 type Props = {
   catalog: VoiceCatalog;
@@ -14,13 +29,17 @@ type Props = {
   onChange: (voice: string | null) => void;
   onPreview: (voice: string | null) => void;
   onRetry: () => void;
+  /** Speed and quality stored on this device; absent = no sliders (a Core without `speech_tuning`). */
+  tuning?: SpeechTuning;
+  onTuning: (tuning: SpeechTuning) => void;
 };
 
 /**
  * "Ses" setting (core TTS mode only): which tts-svc voice speaks the replies
- * on this device, with a "Dene" sample.
+ * on this device, with a "Dene" sample, and how: speed, and quality for the
+ * voices that take it. The sample uses the current values.
  */
-export function VoicePicker({ catalog, chosen, connected, canPreview, preview, awaitingSpeech, playing, onChange, onPreview, onRetry }: Props) {
+export function VoicePicker({ catalog, chosen, connected, canPreview, preview, awaitingSpeech, playing, onChange, onPreview, onRetry, tuning, onTuning }: Props) {
   const ready = connected && catalog.status === "ready";
   const value = pickerValue(catalog, chosen);
   const note = catalogNote(catalog, chosen, connected);
@@ -74,6 +93,39 @@ export function VoicePicker({ catalog, chosen, connected, canPreview, preview, a
         <p className="hint" role="status">
           {sample}
         </p>
+      )}
+      {tuning && (
+        <label className="slider">
+          <span className="field-label">{SPEECH_SPEED_LABEL}</span>
+          <output>{speedText(tuning)}</output>
+          <input
+            type="range"
+            min={SPEED_RANGE.min}
+            max={SPEED_RANGE.max}
+            step={SPEED_RANGE.step}
+            value={tuning.speed ?? SPEED_RANGE.normal}
+            aria-valuetext={speedText(tuning)}
+            onChange={(e) => onTuning({ ...tuning, speed: tuningValue(e.target.value, SPEED_RANGE) })}
+          />
+        </label>
+      )}
+      {tuning && takesSteps(catalog, chosen) && (
+        <>
+          <label className="slider">
+            <span className="field-label">{SPEECH_QUALITY_LABEL}</span>
+            <output>{stepsText(tuning)}</output>
+            <input
+              type="range"
+              min={STEPS_RANGE.min}
+              max={STEPS_RANGE.max}
+              step={STEPS_RANGE.step}
+              value={tuning.steps ?? STEPS_RANGE.normal}
+              aria-valuetext={stepsText(tuning)}
+              onChange={(e) => onTuning({ ...tuning, steps: tuningValue(e.target.value, STEPS_RANGE) })}
+            />
+          </label>
+          <p className="hint">{SPEECH_QUALITY_HINT}</p>
+        </>
       )}
     </div>
   );

@@ -115,6 +115,8 @@ type Utterance = { mime: string; data: string; durationMs: number };
 | `shadow.quality` | `high` / `medium` / `low` (absent = device default) |
 | `shadow.voiceReplies` | `1` / `0` (absent = on) |
 | `shadow.ttsVoice` | tts-svc voice id sent with Core `speak` and `speech_prefs` (absent = the Core's default). Used on web and Android alike (the Core is the single voice); the native fallback ignores it. |
+| `shadow.ttsSpeed` | "Konuşma hızı", 0.7-1.5, sent as `speed` with `speak` and `speech_prefs` when the Core has `speech_tuning` (absent = normal). The native fallback ignores it. |
+| `shadow.ttsSteps` | "Kalite" of Supertonic voices, 5-12, sent as `steps` in the same way (absent = 8). |
 
 ### How the app uses it
 

@@ -1073,6 +1073,18 @@ input {
 .select:disabled {
   opacity: 0.6;
 }
+.slider {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+}
+.slider input {
+  grid-column: 1 / -1;
+  width: 100%;
+  min-height: var(--touch);
+  margin: 0;
+  accent-color: var(--interface);
+}
 .link-btn {
   padding: 0;
   border: 0;

@@ -705,6 +705,32 @@ describe("streamed speech (speech_stream)", () => {
     ]);
   });
 
+  it("speech_tuning: speed and quality go with speech_prefs, speak and the sample; changes are sent once (T59.2)", () => {
+    const t = setup(undefined, ["speech_stream", "speech_tuning"]);
+    t.controller.setVoice("tr_TR-f2-supertonic");
+    t.controller.setSpeechTuning({ speed: 1.2, steps: 10 });
+    t.controller.setSpeechTuning({ speed: 1.2, steps: 10 }); // unchanged
+    t.controller.setSpeechTuning({ steps: 10 });
+    const prefs = { type: "speech_prefs", enabled: true, mode: "audio", voice: "tr_TR-f2-supertonic" };
+    expect(t.sent).toEqual([prefs, { ...prefs, speed: 1.2, steps: 10 }, { ...prefs, steps: 10 }]);
+    t.controller.previewVoice(null);
+    expect(t.sent[t.sent.length - 1]).toMatchObject({ type: "speak", steps: 10 });
+    expect(t.sent[t.sent.length - 1]).not.toHaveProperty("voice");
+  });
+
+  it("speech_tuning: a reply spoken with `speak` carries both; a Core without the feature gets neither (T59.2)", () => {
+    for (const [features, extra] of [[["speech_tuning"], { speed: 0.8, steps: 6 }], [["memory"], {}]] as const) {
+      const t = setup(undefined, [...features]);
+      t.controller.setSpeechTuning({ speed: 0.8, steps: 6 });
+      t.controller.sendText("selam");
+      t.receive({ type: "assistant_done", id: "t1", text: "Merhaba" });
+      expect(t.sent[t.sent.length - 1]).toEqual({ type: "speak", id: "t1", text: "Merhaba", ...extra });
+    }
+    const old = setup(undefined, STREAM);
+    old.controller.setSpeechTuning({ speed: 0.8, steps: 6 });
+    expect(old.sent).toEqual([]);
+  });
+
   it("an older Core: leaving for another app before assistant_done sends no speak for that turn", () => {
     const t = setup(undefined, ["memory"]);
     t.controller.sendText("selam");

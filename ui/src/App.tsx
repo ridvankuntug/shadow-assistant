@@ -38,7 +38,7 @@ import {
   versionBaseBand,
 } from "./assistant/state.ts";
 import type { AssistantController } from "./assistant/controller.ts";
-import type { CoreFeature } from "./protocol/types.ts";
+import type { CoreFeature, SpeechTuning } from "./protocol/types.ts";
 import { STORAGE_KEYS, type PlatformAdapter } from "./platform/types.ts";
 import { PHASE_COLOR } from "./scene/phaseStyle.ts";
 import { resolveQuality, type Quality } from "./scene/quality.ts";
@@ -69,6 +69,7 @@ import { CROWDED_FROM, measureTopbar, topbarIconCount, watchTopbar } from "./ui/
 import { VersionPanel } from "./ui/VersionPanel.tsx";
 import { clearTrayHash, trayTarget, watchTrayHash } from "./ui/trayHash.ts";
 import { VoicePicker } from "./ui/VoicePicker.tsx";
+import { SPEED_RANGE, STEPS_RANGE, tuningValue } from "./ui/voicePicker.ts";
 import { dismissOutage, nextOutage, NO_OUTAGE, outageMessageVisible } from "./ui/connectionAlert.ts";
 import { hideMessage, showMessage } from "./ui/kit/notify.tsx";
 import { Stage } from "./ui/Stage.tsx";
@@ -144,6 +145,10 @@ export default function App({ adapter, controller }: Props) {
   const [voiceReplies, setVoiceReplies] = useState(() => adapter.storage.get(STORAGE_KEYS.voiceReplies) !== "0");
   // The Core speaks on every host (single voice), so the voice choice applies everywhere.
   const [voice, setVoice] = useState<string | null>(() => adapter.storage.get(STORAGE_KEYS.ttsVoice) || null);
+  const [tuning, setTuning] = useState<SpeechTuning>(() => ({
+    speed: tuningValue(adapter.storage.get(STORAGE_KEYS.ttsSpeed), SPEED_RANGE),
+    steps: tuningValue(adapter.storage.get(STORAGE_KEYS.ttsSteps), STEPS_RANGE),
+  }));
   const [panel, setPanel] = useState<Panel>("none");
   const closePanel = useCallback(() => setPanel("none"), []);
   const backToSettings = useCallback(() => setPanel("settings"), []);
@@ -171,6 +176,10 @@ export default function App({ adapter, controller }: Props) {
   useEffect(() => {
     controller.setVoice(voice);
   }, [controller, voice]);
+
+  useEffect(() => {
+    controller.setSpeechTuning(tuning);
+  }, [controller, tuning]);
 
   // The settings panel needs the voice list: ask when it is open and none is
   // loaded (also after a reconnect, which resets the list).
@@ -338,6 +347,14 @@ export default function App({ adapter, controller }: Props) {
     if (v) adapter.storage.set(STORAGE_KEYS.ttsVoice, v);
     else adapter.storage.remove(STORAGE_KEYS.ttsVoice);
     setVoice(v);
+  };
+
+  const changeTuning = (t: SpeechTuning) => {
+    for (const [key, value] of [[STORAGE_KEYS.ttsSpeed, t.speed], [STORAGE_KEYS.ttsSteps, t.steps]] as const) {
+      if (value === undefined) adapter.storage.remove(key);
+      else adapter.storage.set(key, String(value));
+    }
+    setTuning(t);
   };
 
   const openSettings = () => {
@@ -725,6 +742,8 @@ export default function App({ adapter, controller }: Props) {
               onChange={changeVoice}
               onPreview={(v) => controller.previewVoice(v)}
               onRetry={() => controller.requestVoices()}
+              tuning={hasFeature(state, "speech_tuning") ? tuning : undefined}
+              onTuning={changeTuning}
             />
           }
           // Hidden without the Core feature `jobs`; shown (disabled) while reconnecting.

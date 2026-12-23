@@ -16,6 +16,7 @@ import type {
   ServerMessage,
   SpeechChunkMessage,
   SpeechPrefsMessage,
+  SpeechTuning,
 } from "../protocol/types.ts";
 import { STORAGE_KEYS, toPlatformError, type AudioClip, type PlatformAdapter } from "../platform/types.ts";
 import { announcementsOverflowText } from "../ui/strings.ts";
@@ -227,6 +228,8 @@ export class AssistantController {
   private settleTimer: ReturnType<typeof setTimeout> | null = null;
   /** tts-svc voice for `speak` (user setting); null = the Core's default. */
   private voice: string | null = null;
+  /** Speed and quality of that voice (user settings); absent fields = the default. */
+  private tuning: SpeechTuning = {};
   private voicesTimer: ReturnType<typeof setTimeout> | null = null;
   private memoryTimer: ReturnType<typeof setTimeout> | null = null;
   private devTimer: ReturnType<typeof setTimeout> | null = null;
@@ -583,6 +586,22 @@ export class AssistantController {
     this.syncSpeechPrefs();
   }
 
+  /** Speed and quality sent like the voice, only to a Core with `speech_tuning`. */
+  setSpeechTuning(tuning: SpeechTuning): void {
+    this.tuning = tuning;
+    this.syncSpeechPrefs();
+  }
+
+  /** The `voice`, `speed` and `steps` fields of a frame: only those that are set. */
+  private voiceFields(voice: string | null): { voice?: string } & SpeechTuning {
+    const { speed, steps } = hasFeature(this.state, "speech_tuning") ? this.tuning : {};
+    return {
+      ...(voice ? { voice } : {}),
+      ...(speed !== undefined ? { speed } : {}),
+      ...(steps !== undefined ? { steps } : {}),
+    };
+  }
+
   /**
    * Asks the Core for the tts-svc voice list. Does nothing while not
    * connected or while a request is already in flight.
@@ -602,6 +621,7 @@ export class AssistantController {
 
   /**
    * "Dene": speaks a short sample with `voice` (null = the Core's default)
+   * and the current speed and quality,
    * and plays it like a reply. Only while no turn is in flight
    * (canPreviewVoice); a reply being spoken is stopped first.
    */
@@ -610,10 +630,7 @@ export class AssistantController {
     this.adapter.playback.unlock();
     this.stopSpeaking();
     const id = this.newId();
-    const frame = voice
-      ? { type: "speak" as const, id, text: VOICE_SAMPLE_TEXT, voice }
-      : { type: "speak" as const, id, text: VOICE_SAMPLE_TEXT };
-    if (!this.send(frame)) return false;
+    if (!this.send({ type: "speak", id, text: VOICE_SAMPLE_TEXT, ...this.voiceFields(voice) })) return false;
     this.dispatch({ type: "voice_preview_requested", id });
     return true;
   }
@@ -1363,14 +1380,13 @@ export class AssistantController {
   /**
    * Sends `speech_prefs` when the Core has `speech_stream` and the wanted
    * prefs differ from the last ones sent. Always mode `audio` (the Core is the
-   * single voice) with the chosen voice; `text` mode is not used.
+   * single voice) with the chosen voice, speed and quality; `text` mode is not used.
    */
   private syncSpeechPrefs(): void {
     if (!this.connected || !hasFeature(this.state, "speech_stream")) return;
-    const prefs: SpeechPrefsMessage = { type: "speech_prefs", enabled: this.voiceReplies, mode: "audio" };
-    if (this.voice) prefs.voice = this.voice;
+    const prefs: SpeechPrefsMessage = { type: "speech_prefs", enabled: this.voiceReplies, mode: "audio", ...this.voiceFields(this.voice) };
     const last = this.sentPrefs;
-    if (last && last.enabled === prefs.enabled && last.mode === prefs.mode && last.voice === prefs.voice) return;
+    if (last && last.enabled === prefs.enabled && last.mode === prefs.mode && last.voice === prefs.voice && last.speed === prefs.speed && last.steps === prefs.steps) return;
     if (this.client?.send(prefs)) this.sentPrefs = prefs;
   }
 
@@ -1567,8 +1583,7 @@ export class AssistantController {
 
   private speakReply(id: string, text: string): void {
     const clipped = clipForSpeech(text);
-    const frame = this.voice ? { type: "speak" as const, id, text: clipped, voice: this.voice } : { type: "speak" as const, id, text: clipped };
-    if (this.client?.send(frame)) {
+    if (this.client?.send({ type: "speak", id, text: clipped, ...this.voiceFields(this.voice) })) {
       this.speakRequest = { id, text: clipped };
       this.dispatch({ type: "speech_requested", id });
     }

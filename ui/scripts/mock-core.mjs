@@ -655,6 +655,7 @@ function handleNotifications(ctx, msg) {
 const MOCK_VOICES = [
   { id: "tr_TR-dfki-medium", label: "DFKI (kadın)", quality: "medium" },
   { id: "tr_TR-fahrettin-medium", label: "Fahrettin (erkek)", quality: "medium" },
+  { id: "tr_TR-f2-supertonic", label: "Supertonic F2 (kadın)", engine: "supertonic" },
 ];
 
 function handleVoices(ctx, msg) {
@@ -669,7 +670,7 @@ function handleVoices(ctx, msg) {
 function handleSpeak(ctx, msg) {
   const text = typeof msg.text === "string" ? msg.text : "";
   if (!text.trim()) return sendError(ctx.ws, "bad_request", "Metin boş", msg.id);
-  console.log(`[mock-core] speak voice: ${typeof msg.voice === "string" ? msg.voice : "(default)"}`);
+  console.log(`[mock-core] speak voice: ${typeof msg.voice === "string" ? msg.voice : "(default)"} speed: ${msg.speed ?? "-"} steps: ${msg.steps ?? "-"}`);
   later(ctx, 300, () => {
     if (process.env.MOCK_TTS_FAIL === "1") {
       return sendError(ctx.ws, "tts_unavailable", "Sahte TTS hatası", msg.id);
@@ -733,7 +734,7 @@ function handleFrame(ctx, msg) {
         return sendError(ws, "bad_request", "speech_prefs geçersiz");
       }
       ctx.speechPrefs = { enabled: msg.enabled, mode: msg.mode };
-      console.log(`[mock-core] speech_prefs: ${msg.enabled ? msg.mode : "off"} voice: ${typeof msg.voice === "string" ? msg.voice : "(default)"}`);
+      console.log(`[mock-core] speech_prefs: ${msg.enabled ? msg.mode : "off"} voice: ${typeof msg.voice === "string" ? msg.voice : "(default)"} speed: ${msg.speed ?? "-"} steps: ${msg.steps ?? "-"}`);
       return;
     case "history_request": {
       const limit = Math.min(100, Math.max(1, Number(msg.limit) || 20));
@@ -769,7 +770,7 @@ function onMessage(ctx, raw) {
     ctx.authed = true;
     clearTimeout(ctx.authTimer);
     const welcome = { type: "welcome", protocol: 1, sessionId: randomUUID(), device: "browser" };
-    const features = [...(SPEECH_STREAM ? ["speech_stream", "usage_limit"] : []), ...(MEMORY ? ["memory"] : []), ...(DEV ? ["dev"] : []), ...(NOTIFICATIONS ? ["notifications"] : []), ...(NAMES ? ["names"] : []), ...(JOBS ? ["jobs"] : []), ...(PC ? ["pc_status"] : [])];
+    const features = [...(SPEECH_STREAM ? ["speech_stream", "speech_tuning", "usage_limit"] : []), ...(MEMORY ? ["memory"] : []), ...(DEV ? ["dev"] : []), ...(NOTIFICATIONS ? ["notifications"] : []), ...(NAMES ? ["names"] : []), ...(JOBS ? ["jobs"] : []), ...(PC ? ["pc_status"] : [])];
     if (features.length > 0) welcome.features = features;
     send(ctx.ws, welcome);
     send(ctx.ws, { type: "state", state: "idle" });
