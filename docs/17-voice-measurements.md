@@ -420,12 +420,14 @@ uses it.)
 4. **Tanıyıcı**: keep one choice for the whole measurement. The list leaves out Shadow's
    own service (it refuses every request) and puts Google's services first; "Cihaz
    üstü (sistem)" is the on-device recognizer and appears only if the phone has one.
-   If the first choice only gives errors, try the next.
+   If the first choice only gives errors, try the next; once one works, tap "Kayıtları
+   sil" and **Başa dön**, so the trial rows do not count.
 5. Per utterance: check "Komut N · Tur P", tap **Dinle**, speak after "Konuşun" appears.
    The screen shows the text, the other candidates and the latency, or the error
    code. **Sonraki** goes to the next command (after #30 to pass 2). The screen remembers
    the position, the recognizer and the offline box when the app is closed, so check the
-   line "Komut N · Tur P" before going on; **Başa dön** goes to command 1, pass 1.
+   line "Komut N · Tur P", the recognizer and the box before going on; **Başa dön** goes
+   to command 1, pass 1 and changes only the position.
    Speaking a command again adds another row. Suggested: **the first row that is not
    `cancelled`** counts, also when it is `empty` or `error`.
 6. For the action part: **Metni kopyala** (puts the text on the phone's clipboard), then paste the text into Shadow and send it
