@@ -387,6 +387,42 @@ test("newConversation while a session starts or the stored pointer is read: the 
   assert.equal(((await reading.reg.acquire("browser")) as FakeSession).opts.resume, undefined);
 });
 
+test("newConversation while a turn waits for a compaction or a start, or runs beside one: that turn keeps the old conversation", async () => {
+  // The compaction only finds out that a turn has started; the turn already runs.
+  const { reg } = withOld();
+  reg.beginTurn("browser");
+  const s = (await reg.acquire("browser")) as FakeSession;
+  await reg.newConversation("browser");
+  await reg.hold("browser", async () => {});
+  assert.equal(s.closeCalls, 0);
+  reg.endTurn("browser");
+  assert.equal(s.closeCalls, 1);
+
+  const w = withOld({ autoReady: false });
+  w.reg.beginTurn("browser");
+  const turn = w.reg.acquire("browser");
+  await tick();
+  await w.reg.newConversation("browser");
+  w.provider.sessions[0]?.becomeReady();
+  assert.equal(((await turn) as FakeSession).opts.resume, "old");
+  w.reg.endTurn("browser");
+  w.provider.autoReady = true;
+  assert.equal(((await w.reg.acquire("browser")) as FakeSession).opts.resume, undefined);
+
+  // The turn was stopped while the session still started: the start is let go too.
+  const c = withOld({ autoReady: false });
+  c.reg.beginTurn("browser");
+  const stopped = c.reg.acquire("browser");
+  await tick();
+  await c.reg.newConversation("browser");
+  c.reg.endTurn("browser");
+  c.provider.autoReady = true;
+  c.provider.sessions[0]?.becomeReady();
+  await stopped;
+  assert.equal(c.provider.sessions[0]?.closeCalls, 1);
+  assert.equal(((await c.reg.acquire("browser")) as FakeSession).opts.resume, undefined);
+});
+
 test("newConversation during a compaction, or before its summary was delivered: the summary does not reach the new conversation", async () => {
   const { port, provider, reg } = withOld();
   await reg.acquire("browser");

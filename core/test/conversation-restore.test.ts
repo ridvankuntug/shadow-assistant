@@ -218,7 +218,7 @@ test("turn_request: the whole answer, also of the delayed run; not another devic
 // ---------------------------------------------------------------- with the real registry
 
 /** A registry whose device "phone" last ran a model turn 35 min ago (past its 30 min window). */
-function realRegistry(o: { start?: "ok" | "fails"; outcome?: (req: AttemptRequest) => Partial<AttemptOutcome> } = {}) {
+function realRegistry(o: { start?: "ok" | "fails"; settle?: Promise<void>; outcome?: (req: AttemptRequest) => Partial<AttemptOutcome> } = {}) {
   const resumed: Array<string | undefined> = [];
   const provider: ModelProvider = {
     id: "fake",
@@ -241,7 +241,7 @@ function realRegistry(o: { start?: "ok" | "fails"; outcome?: (req: AttemptReques
           const done = Promise.resolve<AttemptOutcome>({
             text: "Cevap.", inputTokens: 1, outputTokens: 1, durationMs: 1, status: "ok", model: req.model, warm: true, queryAgeMs: 1, doneMs: 1, ...extra,
           });
-          return { done, settled: done, sent: Promise.resolve(true) };
+          return { done, settled: o.settle ? o.settle.then(() => done) : done, sent: Promise.resolve(true) };
         },
         appendNote: async () => true,
         setModel: async () => {},
@@ -448,6 +448,23 @@ test("conversation_new stops the running turn, which ends in the old conversatio
   assert.deepEqual(resumes, [undefined, "sdk1", undefined]);
   assert.deepEqual(brief((await h.conversation()).items), ["t3:user", "t3:assistant"]);
   await h.s.close("end");
+});
+
+test("conversation_new between an answer and its late usage: the old conversation's size is not reported for the new one", async () => {
+  for (const pressed of [true, false]) {
+    let settle!: () => void;
+    const { registry } = realRegistry({ settle: new Promise<void>((r) => (settle = r)), outcome: () => ({ contextTokens: 90_000 }) });
+    const sizes: Array<number | undefined> = [];
+    const maintenance = { turnStarted: () => {}, turnEnded: () => {}, modelTurnEnded: (_d: string, m?: { contextTokens?: number }) => void sizes.push(m?.contextTokens) };
+    const h = session(new ConversationLog(store().dir), "phone", { registry, maintenance });
+    await say(h, "t1");
+    if (pressed) await renew(h);
+    settle();
+    await delay(5);
+    assert.deepEqual(sizes, [pressed ? undefined : 90_000]);
+    await h.s.close("end");
+    await registry.close();
+  }
 });
 
 test("conversation_new that cannot be stored is an error, and can be tried again", async () => {

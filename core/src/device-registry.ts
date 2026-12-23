@@ -121,8 +121,10 @@ interface Entry {
   gen?: number;
   /** Maintenance in progress (compaction): `acquire()` waits for it. */
   hold?: Promise<void>;
-  /** The user asked for a new conversation while the device was busy (`newConversation`): it starts when that is over. */
+  /** `newConversation` during a session start or a compaction, without a turn: done when that is over; a turn that waits for it is new. */
   renew?: boolean;
+  /** `newConversation` during a turn: done when that turn is over. */
+  renewAfterTurn?: boolean;
   /** Counts the conversations dropped: what was begun under an older number belongs to one of them. */
   dropped: number;
   /** Seed of a reseeded conversation that could not be stored as a note: goes in front of the next prompt. */
@@ -206,7 +208,7 @@ export class DeviceRegistry {
       if (running) this.retire(device, e);
       e.starting = this.start(device, e).finally(() => {
         e.starting = undefined;
-        this.renewIfFree(device, e, true);
+        this.renewIfFree(device, e);
       });
     }
   }
@@ -241,6 +243,9 @@ export class DeviceRegistry {
     if (!e) return;
     e.turnBusy = false;
     e.turnFrom = undefined;
+    if (!e.renewAfterTurn) return;
+    e.renewAfterTurn = false;
+    e.renew = true;
     this.renewIfFree(device, e);
   }
 
@@ -312,14 +317,15 @@ export class DeviceRegistry {
    */
   newConversation(device: string): Promise<void> {
     const e = this.entry(device);
-    if (!e.turnBusy && !e.starting && !e.hold) return this.drop(device, e, "the user started a new one");
-    e.renew = true;
+    if (e.turnBusy) e.renewAfterTurn = true;
+    else if (e.starting || e.hold) e.renew = true;
+    else return this.drop(device, e, "the user started a new one");
     return this.o.continuity?.forget(device).catch(() => {}) ?? Promise.resolve();
   }
 
-  /** Carries out a `newConversation` that had to wait. `waiting`: a turn that holds the lock has not reached the session yet. */
-  private renewIfFree(device: string, e: Entry, waiting = false): void {
-    if (!e.renew || e.starting || e.hold || (e.turnBusy && !waiting)) return;
+  /** Carries out a `newConversation` that had to wait, once nothing of the old conversation is in progress. */
+  private renewIfFree(device: string, e: Entry): void {
+    if (!e.renew || e.starting || e.hold) return;
     void this.drop(device, e, "the user started a new one");
   }
 
@@ -410,7 +416,7 @@ export class DeviceRegistry {
       return await fn();
     } finally {
       e.hold = undefined;
-      this.renewIfFree(device, e, true);
+      this.renewIfFree(device, e);
       release();
     }
   }

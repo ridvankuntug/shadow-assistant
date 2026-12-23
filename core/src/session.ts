@@ -3043,12 +3043,14 @@ export class Session {
     );
     this.track(
       settled.then(async (o) => {
+        // The size of a conversation left meanwhile (T88.6) says nothing about the new one.
+        const left = turn.left === true || registry?.live(device) !== session;
         if (registry && !dropped) await registry.turnEnded(device);
         // Context size of the live conversation = input of the turn's last model call (docs/06
         // §Trigger). `inputTokens` sums every call of the turn; it is only the upper bound used
         // when the provider reports no per-call size.
         this.deps.maintenance?.modelTurnEnded(device, {
-          ...(turn.left ? {} : { contextTokens: o.contextTokens ?? o.inputTokens }),
+          ...(left ? {} : { contextTokens: o.contextTokens ?? o.inputTokens }),
           ...(o.status === "usage_limit" ? { usageLimited: true, ...(o.retryAt !== undefined ? { retryAt: o.retryAt } : {}) } : {}),
         });
       }),

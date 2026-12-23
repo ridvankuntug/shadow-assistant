@@ -1370,6 +1370,8 @@ phrases; a visible button turns game mode off.
   vazgeçtim; açılmadı." (shown and logged, not spoken). Once the request was
   sent it only stops the audio; the Core sends it when the answer's audio has
   been produced and sent, which is before the client has finished playing it.
+  The UI shows "Durdur" for a finished answer only from its first clip on, so
+  with a short answer the time in which it withdraws the "on" is short.
   "Durdur" on another answer, the end of the playback, a closed page and a lost
   connection withdraw nothing. An older client sends no `stop`: its "Durdur" is
   the ordinary cancel above.
