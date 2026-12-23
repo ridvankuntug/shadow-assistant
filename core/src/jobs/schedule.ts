@@ -39,12 +39,13 @@ export const inWindow = (o: Occurrence, now: Date): boolean => o.due <= now.getT
 
 /**
  * The occurrence to run now, if any: today's or yesterday's (the window may cross midnight), not
- * before `since` (when the job was switched on or its time changed) and not the day that already ran.
+ * before `since` (when the job was switched on or its time changed), and only a day after the last one
+ * that ran: a clock set back to an earlier day must not run it again.
  */
 export function dueOccurrence(job: { time: string; since: string; lastDay?: string }, now: Date): Occurrence | undefined {
   for (const offset of [0, -1]) {
     const o = occurrenceOn(job.time, now, offset);
-    if (o && inWindow(o, now) && o.due >= Date.parse(job.since) && o.day !== job.lastDay) return o;
+    if (o && inWindow(o, now) && o.due >= Date.parse(job.since) && (job.lastDay === undefined || o.day > job.lastDay)) return o;
   }
   return undefined;
 }
