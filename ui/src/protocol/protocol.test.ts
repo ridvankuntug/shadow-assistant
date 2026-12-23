@@ -306,6 +306,8 @@ describe("parseServerMessage voices", () => {
           "x",
           { id: "a", label: "duplicate" },
           { id: "d", label: "L".repeat(200) },
+          { id: "e", label: "E", engine: "supertonic" },
+          { id: "f", label: "F", engine: "other" },
         ],
       }),
     );
@@ -318,6 +320,8 @@ describe("parseServerMessage voices", () => {
         { id: "b", label: "b" },
         { id: "c", label: "c" },
         { id: "d", label: "L".repeat(80) },
+        { id: "e", label: "E", engine: "supertonic" },
+        { id: "f", label: "F" },
       ],
     });
   });

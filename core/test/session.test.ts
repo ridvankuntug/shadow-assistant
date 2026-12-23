@@ -589,20 +589,20 @@ test("close() while transcribing: the utterance never becomes a turn", async () 
   assert.equal(sessionLines(h).map((l) => l.kind).at(-1), "session_end");
 });
 
-test("speak passes the requested voice to the tts client", async () => {
-  const seen: Array<string | undefined> = [];
+test("speak passes the requested voice, speed and steps to the tts client", async () => {
+  const seen: unknown[] = [];
   const h = harness(async () => {}, {
     tts: {
-      synthesize: async (_text, _signal, voice) => {
-        seen.push(voice);
+      synthesize: async (_text, _signal, voice, tuning) => {
+        seen.push([voice, tuning?.speed, tuning?.steps]);
         return { mime: "audio/wav", data: Buffer.from("RIFF") };
       },
       voices: async () => ({ default: "tr_TR-dfki-medium", voices: ["tr_TR-dfki-medium"] }),
     },
   });
-  await h.send({ type: "speak", id: "t1", text: "merhaba", voice: "tr_TR-fettah-medium" });
+  await h.send({ type: "speak", id: "t1", text: "merhaba", voice: "tr_TR-fettah-medium", speed: 1.2, steps: 10 });
   await h.send({ type: "speak", id: "t2", text: "merhaba" });
-  assert.deepEqual(seen, ["tr_TR-fettah-medium", undefined]);
+  assert.deepEqual(seen, [["tr_TR-fettah-medium", 1.2, 10], [undefined, undefined, undefined]]);
   assert.equal(h.of("speech").length, 2);
 });
 

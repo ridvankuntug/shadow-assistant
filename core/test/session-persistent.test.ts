@@ -712,21 +712,21 @@ test("speech_prefs audio: chunks in seq order with final, lexicon applied to the
     router: { route: () => ({ model: MODELS[2], tier: 2 }) },
     lexicon,
     tts: {
-      synthesize: async (text: string, _s?: AbortSignal, voice?: string) => {
-        spoken.push(`${voice}|${text}`);
+      synthesize: async (text: string, _s?: AbortSignal, voice?: string, tuning?: { speed?: number; steps?: number }) => {
+        spoken.push(`${voice}/${tuning?.speed}/${tuning?.steps}|${text}`);
         return { mime: "audio/wav", data: Buffer.from(text) };
       },
       voices: async () => ({ default: "v", voices: ["v"] }),
     },
   });
-  await h.send({ type: "speech_prefs", enabled: true, mode: "audio", voice: "tr_TR-x" });
+  await h.send({ type: "speech_prefs", enabled: true, mode: "audio", voice: "tr_TR-x", speed: 1.1, steps: 6 });
   await h.say("anlat");
   await h.waitFor((f) => f.type === "speech_chunk" && f.final === true);
   const chunks = h.of("speech_chunk");
   assert.deepEqual(chunks.map((c) => c.seq), chunks.map((_c, i) => i));
   assert.equal(chunks.at(-1)?.final, true);
   assert.ok(chunks.every((c) => c.id === "t1"));
-  assert.ok(spoken.every((s) => s.startsWith("tr_TR-x|")));
+  assert.ok(spoken.every((s) => s.startsWith("tr_TR-x/1.1/6|")));
   assert.ok(spoken.join(" ").includes("Şadov"));
   assert.ok(!spoken.join(" ").includes("Shadow"));
   assert.match(h.of("assistant_done")[0]?.text ?? "", /Shadow/);

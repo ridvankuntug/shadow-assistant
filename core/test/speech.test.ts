@@ -129,6 +129,14 @@ test("tts synthesize: known voice is sent, unknown voice or unavailable list →
   assert.deepEqual(down.calls.bodies, [{ text: "d" }]);
 });
 
+test("tts synthesize: speed and steps go into the JSON body, also with the default voice (T59.2)", async () => {
+  const { calls, fetchFn } = fakeTts(() => Response.json(HEALTH));
+  const c = new PiperTtsClient("http://tts", 1000, fetchFn);
+  await c.synthesize("a", undefined, "tr_TR-fettah-medium", { speed: 1.2, steps: 10 });
+  await c.synthesize("b", undefined, undefined, { speed: 0.8 });
+  assert.deepEqual(calls.bodies, [{ text: "a", voice: "tr_TR-fettah-medium", speed: 1.2, steps: 10 }, { text: "b", speed: 0.8 }]);
+});
+
 test("tts synthesize: voice still loading / failed → tts_unavailable with a clear message", async () => {
   const loading = fakeTts(
     () => Response.json(HEALTH),
@@ -153,6 +161,11 @@ test("describeVoice: Turkish labels from Piper ids", () => {
     quality: "x_low",
   });
   assert.equal(describeVoice("en_US-lessac-high").label, "Lessac (en_US, yüksek kalite)");
+  assert.deepEqual(describeVoice("tr_TR-f2-supertonic"), {
+    id: "tr_TR-f2-supertonic",
+    label: "Supertonic F2 (kadın)",
+    engine: "supertonic",
+  });
   assert.deepEqual(describeVoice("custom"), { id: "custom", label: "custom" });
 });
 

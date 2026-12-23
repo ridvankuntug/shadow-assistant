@@ -65,6 +65,14 @@
       "text": "Merhaba",
       "voice": "example-voice"
     },
+    "speak: speed and quality": {
+      "type": "speak",
+      "id": "t1",
+      "text": "Merhaba",
+      "voice": "example-voice",
+      "speed": 1.2,
+      "steps": 10
+    },
     "voices": {
       "type": "voices",
       "id": "v1"
@@ -88,6 +96,14 @@
       "enabled": true,
       "mode": "audio",
       "voice": "example-voice"
+    },
+    "speech_prefs: speed and quality": {
+      "type": "speech_prefs",
+      "enabled": true,
+      "mode": "audio",
+      "voice": "example-voice",
+      "speed": 0.9,
+      "steps": 5
     },
     "speech_prefs: text, off": {
       "type": "speech_prefs",
@@ -319,7 +335,8 @@
         "pc_status",
         "pc_wake",
         "dev_misunderstood",
-        "jobs"
+        "jobs",
+        "speech_tuning"
       ],
       "version": "1.2.3",
       "warnings": [
@@ -1378,6 +1395,11 @@
         {
           "id": "example-other",
           "label": "Diğer örnek ses"
+        },
+        {
+          "id": "example-adjustable",
+          "label": "Ayarlanabilir örnek ses",
+          "engine": "supertonic"
         }
       ]
     },

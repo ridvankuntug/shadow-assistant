@@ -955,6 +955,7 @@ export async function main(): Promise<void> {
     pcPermissionsCount: pcPermissions,
     features: [
       "speech_stream",
+      "speech_tuning",
       "usage_limit",
       ...(memory ? (["memory"] as ProtocolFeature[]) : []),
       "dev",

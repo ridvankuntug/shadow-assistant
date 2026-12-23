@@ -5,6 +5,8 @@
  * whose `code` maps 1:1 to the WebSocket error code.
  */
 
+import type { SpeechTuning, VoiceInfo } from "./protocol.js";
+
 export class SpeechServiceError extends Error {
   constructor(
     readonly code: "stt_unavailable" | "tts_unavailable" | "bad_request",
@@ -67,9 +69,10 @@ export interface TtsVoiceCatalog {
 export interface TtsClient {
   /**
    * `voice` is a voice id from `voices()`; an unknown or absent id uses the
-   * default voice (never an error).
+   * default voice (never an error). `tuning` is passed on as it is; a tts-svc
+   * that does not know it ignores it.
    */
-  synthesize(text: string, signal?: AbortSignal, voice?: string): Promise<{ mime: string; data: Buffer }>;
+  synthesize(text: string, signal?: AbortSignal, voice?: string, tuning?: SpeechTuning): Promise<{ mime: string; data: Buffer }>;
   /** The voice list; fails with `tts_unavailable` when tts-svc is not ready. */
   voices(): Promise<TtsVoiceCatalog>;
 }
@@ -91,8 +94,13 @@ const QUALITY_TR: Record<string, string> = {
 /** Speaker names that are not plain given names. */
 const NAME_LABELS: Record<string, string> = { dfki: "DFKI" };
 
-/** Human-readable (Turkish) description of a Piper voice id such as `tr_TR-fahrettin-medium`. */
-export function describeVoice(voiceId: string): { id: string; label: string; quality?: string } {
+/**
+ * Human-readable (Turkish) description of a voice id: Piper's `tr_TR-fahrettin-medium`, or one of
+ * tts-svc's Supertonic voices, `tr_TR-f2-supertonic` (all female; no `quality`: it is adjustable).
+ */
+export function describeVoice(voiceId: string): VoiceInfo {
+  const supertonic = /^tr_TR-(f\d)-supertonic$/.exec(voiceId)?.[1];
+  if (supertonic) return { id: voiceId, label: `Supertonic ${supertonic.toUpperCase()} (kadın)`, engine: "supertonic" };
   const parts = voiceId.split("-");
   if (parts.length !== 3 || !VOICE_ID_RE.test(voiceId)) return { id: voiceId, label: voiceId };
   const [lang, name, quality] = parts as [string, string, string];
@@ -231,7 +239,7 @@ export class PiperTtsClient implements TtsClient {
     }
   }
 
-  async synthesize(text: string, signal?: AbortSignal, voice?: string): Promise<{ mime: string; data: Buffer }> {
+  async synthesize(text: string, signal?: AbortSignal, voice?: string, tuning: SpeechTuning = {}): Promise<{ mime: string; data: Buffer }> {
     if (!this.baseUrl) throw new SpeechServiceError("tts_unavailable", "tts-svc is not configured");
     const selected = await this.resolveVoice(voice);
     let res: Response;
@@ -239,7 +247,8 @@ export class PiperTtsClient implements TtsClient {
       res = await this.fetchFn(`${this.baseUrl}/synthesize`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(selected ? { text, voice: selected } : { text }),
+        // In the body, not in headers or the query: the agent channel forwards only Content-Type (docs/13 §5). Undefined fields are left out.
+        body: JSON.stringify({ text, voice: selected, speed: tuning.speed, steps: tuning.steps }),
         signal: withTimeout(this.timeoutMs, signal),
       });
     } catch (err) {

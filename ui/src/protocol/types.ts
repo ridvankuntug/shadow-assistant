@@ -35,8 +35,13 @@ export type ConfirmResponseMessage = {
    */
   remember?: true;
 };
+/**
+ * How a voice speaks (only to a Core with the `speech_tuning` feature); absent = the default.
+ * `speed`: 1 = the voice's normal pace. `steps`: quality of voices with `engine: "supertonic"`.
+ */
+export type SpeechTuning = { speed?: number; steps?: number };
 /** `voice`: a tts-svc voice id from `voices`; absent or unknown -> the Core's default voice. */
-export type SpeakMessage = { type: "speak"; id: string; text: string; voice?: string };
+export type SpeakMessage = { type: "speak"; id: string; text: string; voice?: string; speed?: number; steps?: number };
 /** Asks for the tts-svc voice list (answered by `voices` or `error tts_unavailable`). */
 export type VoicesRequestMessage = { type: "voices"; id: string };
 export type CancelMessage = { type: "cancel"; id: string };
@@ -48,7 +53,7 @@ export type SpeechMode = "audio" | "text";
  * Opt-in to `speech_chunk` frames (only to a Core with the `speech_stream`
  * feature). `voice` as in `speak`; only meaningful in `audio` mode.
  */
-export type SpeechPrefsMessage = { type: "speech_prefs"; enabled: boolean; mode: SpeechMode; voice?: string };
+export type SpeechPrefsMessage = { type: "speech_prefs"; enabled: boolean; mode: SpeechMode; voice?: string; speed?: number; steps?: number };
 /** Asks for the memory contents (Core feature `memory`). */
 export type MemoryListMessage = { type: "memory_list"; id: string };
 /** Deletes one memory entry; answered by a fresh `memory` frame. */
@@ -167,6 +172,8 @@ export type CoreFeature =
   | "pc_wake"
   /** T28.3: the Core records `misunderstood` notes and takes `cause_stt` / `cause_understanding` dev actions. */
   | "dev_misunderstood"
+  /** T59.2: `speak` and `speech_prefs` take `speed` and `steps`: the settings page shows both only with it. */
+  | "speech_tuning"
   /** T72.3: scheduled jobs: the settings page shows "Zamanlanmış işler" only with it. */
   | "jobs";
 export type WelcomeMessage = {
@@ -235,8 +242,8 @@ export type ServiceHealth = {
   detail?: string;
 };
 export type ServicesMessage = { type: "services"; items: ServiceHealth[] };
-/** One tts-svc voice. `quality` is free text (e.g. `medium`) and optional. */
-export type Voice = { id: string; label: string; quality?: string };
+/** One tts-svc voice. `quality` is free text (e.g. `medium`) and optional; `engine` marks voices that take `steps`. */
+export type Voice = { id: string; label: string; quality?: string; engine?: "supertonic" };
 export type VoicesMessage = { type: "voices"; id: string; default: string; voices: Voice[] };
 /**
  * One sentence of a turn's spoken answer (feature `speech_stream`). `seq`
@@ -537,6 +544,7 @@ function toVoice(v: unknown): Voice | null {
   const label = typeof v.label === "string" && v.label.trim() ? v.label.trim().slice(0, 80) : id;
   const voice: Voice = { id, label };
   if (typeof v.quality === "string" && v.quality) voice.quality = v.quality.slice(0, 32);
+  if (v.engine === "supertonic") voice.engine = v.engine;
   return voice;
 }
 

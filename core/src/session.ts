@@ -96,6 +96,7 @@ import type {
   NotificationInfo,
   ServerFrame,
   SpeechMode,
+  SpeechTuning,
 } from "./protocol.js";
 import type { SuppressionRecord, SuppressionStore } from "./notification-suppressions.js";
 import type { HaUrgencyStore, UrgencyFeedbackPort, UrgencySuggestion } from "./ha-urgency.js";
@@ -556,7 +557,10 @@ export const MISUNDERSTOOD_REPLIES = {
 interface SpeechPrefs {
   mode: SpeechMode;
   voice?: string;
+  tuning: SpeechTuning;
 }
+
+const tuningOf = ({ speed, steps }: SpeechTuning): SpeechTuning => ({ speed, steps });
 
 /** Messages the model gets for gate denials. */
 type GateDeny = DenyReason | "tier_service" | "repeated_error";
@@ -1042,14 +1046,14 @@ export class Session {
         this.broker.resolve(frame.requestId, frame.approved, "button");
         return;
       case "speak":
-        await this.handleSpeak(frame.id, frame.text, frame.voice);
+        await this.handleSpeak(frame.id, frame.text, frame.voice, tuningOf(frame));
         return;
       case "voices":
         await this.handleVoices(frame.id);
         return;
       case "speech_prefs": {
         const wasOn = this.speechPrefs !== undefined;
-        this.speechPrefs = frame.enabled ? { mode: frame.mode, ...(frame.voice ? { voice: frame.voice } : {}) } : undefined;
+        this.speechPrefs = frame.enabled ? { mode: frame.mode, ...(frame.voice ? { voice: frame.voice } : {}), tuning: tuningOf(frame) } : undefined;
         // Speech just turned on (first prefs after welcome, or on again): urgent items still pending speech are spoken here.
         if (!wasOn && this.speechPrefs && this.notificationListener) await this.deps.notifications?.speechOn(this.notificationListener);
         return;
@@ -1698,13 +1702,13 @@ export class Session {
     }
   }
 
-  private async handleSpeak(id: string, text: string, voice?: string): Promise<void> {
+  private async handleSpeak(id: string, text: string, voice: string | undefined, tuning: SpeechTuning): Promise<void> {
     try {
       // Spoken form only ("Shadow" → "Şadov"); the client keeps displaying its own text.
       // Clip after the lexicon (it can lengthen the text; the Core also accepts
       // longer speak texts than tts-svc), or tts-svc answers 413 and nothing is spoken.
       const spoken = clipForTts(this.deps.pronunciations?.apply(text) ?? text);
-      const { mime, data } = await this.deps.tts.synthesize(spoken, this.side.signal, voice);
+      const { mime, data } = await this.deps.tts.synthesize(spoken, this.side.signal, voice, tuning);
       this.emit({ type: "speech", id, mime, data: data.toString("base64") });
     } catch (err) {
       const code = err instanceof SpeechServiceError ? err.code : "tts_unavailable";
@@ -1847,6 +1851,7 @@ export class Session {
       turnId: id,
       mode: prefs.mode,
       voice: prefs.voice,
+      tuning: prefs.tuning,
       tts: this.deps.tts,
       lexicon: this.deps.pronunciations ?? EMPTY_LEXICON,
       send: (frame) => this.emit(frame),

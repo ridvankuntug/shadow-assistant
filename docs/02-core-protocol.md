@@ -465,12 +465,12 @@ variants of one message type (variants are counted together; today only
 | `{"type":"user_text","id":"t1","text":"…"}` | Start a turn with typed text. |
 | `{"type":"audio","id":"t2","mime":"audio/webm","data":"<base64>"}` | One complete utterance (push-to-talk). See *Voice input*. |
 | `{"type":"confirm_response","requestId":"c1","approved":true,"remember"?:true}` | Answer a confirmation with the on-screen button. `remember: true` = "Evet, hep bu" (only where the request offered `remember`; see *Confirmation flow*). |
-| `{"type":"speak","id":"t1","text":"…","voice"?:"tr_TR-dfki-medium"}` | Ask the Core to synthesize speech via tts-svc (web adapter). `voice` is optional; see *Voices*. The text is spoken through the *Pronunciation lexicon*. |
+| `{"type":"speak","id":"t1","text":"…","voice"?:"tr_TR-dfki-medium","speed"?:1.2,"steps"?:8}` | Ask the Core to synthesize speech via tts-svc (web adapter). `voice`, `speed` and `steps` are optional; see *Voices*. The text is spoken through the *Pronunciation lexicon*. |
 | `{"type":"voices","id":"v1"}` | List the selectable tts-svc voices; answered by `voices` or `error tts_unavailable` (with the same `id`). See *Voices*. |
 | `{"type":"cancel","id":"t1"}` | Barge-in: stop turn `t1`. |
 | `{"type":"history_request","limit":20}` | Recent conversation items (default 20, max 100). |
 | `{"type":"ping"}` | Keep-alive; answered with `pong`. |
-| `{"type":"speech_prefs","enabled":true,"mode":"audio"\|"text","voice"?:"tr_TR-dfki-medium"}` | Opt in to streamed speech for this socket's turns (feature `speech_stream`). See *Streamed speech*. |
+| `{"type":"speech_prefs","enabled":true,"mode":"audio"\|"text","voice"?:"tr_TR-dfki-medium","speed"?:1.2,"steps"?:8}` | Opt in to streamed speech for this socket's turns (feature `speech_stream`). See *Streamed speech*. |
 | `{"type":"memory_list","id":"m1"}` | Ask for the memory contents (feature `memory`). See *Memory*. |
 | `{"type":"memory_delete","id":"m2","entryId":"m-7f3a9c"}` | Delete one memory entry (feature `memory`). See *Memory*. |
 | `{"type":"dev_list","id":"d1"}` | Ask for the Development items (feature `dev`). See *Development*. |
@@ -491,7 +491,7 @@ variants of one message type (variants are counted together; today only
 
 | Frame | Meaning |
 |---|---|
-| `{"type":"welcome","protocol":1,"sessionId":"…","device":"browser","features"?:["speech_stream","usage_limit","memory","dev","dev_misunderstood","notifications","notifications_suppress","ha_urgency_feedback","pc_permissions","pc_permissions_delete","names","rehearsal","dev_core","dev_role","pc_status"],"version"?:"0.2.61","warnings"?:["version_base"]}` | Authenticated. `features`: see *Features* (`memory` only while memory is enabled, `rehearsal` only while CORE_REHEARSAL is on, `dev_core` only in role dev, `dev_role` only while the development Core link is on, `pc_status` only while the agent channel is configured). `version`, `warnings`: see *Protocol versioning* (T12.3). |
+| `{"type":"welcome","protocol":1,"sessionId":"…","device":"browser","features"?:["speech_stream","speech_tuning","usage_limit","memory","dev","dev_misunderstood","notifications","notifications_suppress","ha_urgency_feedback","pc_permissions","pc_permissions_delete","names","rehearsal","dev_core","dev_role","pc_status"],"version"?:"0.2.61","warnings"?:["version_base"]}` | Authenticated. `features`: see *Features* (`memory` only while memory is enabled, `rehearsal` only while CORE_REHEARSAL is on, `dev_core` only in role dev, `dev_role` only while the development Core link is on, `pc_status` only while the agent channel is configured). `version`, `warnings`: see *Protocol versioning* (T12.3). |
 | `{"type":"state","state":"idle"\|"thinking"\|"awaiting_confirm"}` | Server-side state. `listening` and `speaking` are client-local states. |
 | `{"type":"transcript","id":"t2","text":"…"}` | Result of speech-to-text for an `audio` frame. |
 | `{"type":"assistant_delta","id":"t1","text":"<chunk>"}` | Streaming answer chunk. |
@@ -514,7 +514,7 @@ variants of one message type (variants are counted together; today only
 | `{"type":"dev_link","connected":false}` | Only from the development Core (feature `dev_core`): whether its link to the Pi is up; after `welcome` + `state` (+ `services`, `pc`) and to every authenticated socket on change. `false`: the UI shows "[dev] Pi'ye ulaşılamıyor, yazmalar yerelde kaydediliyor". See *Development Core link*. |
 | `{"type":"jobs","id":"j1","canManage":true,"items":[…]}` | Reply to `jobs_list` / `job_set`. See *Scheduled jobs*. |
 | `{"type":"names","id":"n1","items":[…]}` | Reply to `names_list` / `names_delete`. See *Device names*. |
-| `{"type":"voices","id":"v1","default":"tr_TR-dfki-medium","voices":[{"id":"tr_TR-dfki-medium","label":"DFKI (orta kalite)","quality":"medium"}]}` | Reply to a `voices` request. Added in protocol 1 without a version bump. |
+| `{"type":"voices","id":"v1","default":"tr_TR-dfki-medium","voices":[{"id":"tr_TR-dfki-medium","label":"DFKI (orta kalite)","quality"?:"medium","engine"?:"supertonic"}]}` | Reply to a `voices` request. Added in protocol 1 without a version bump. |
 | `{"type":"history","items":[{"id":"…","role":"user"\|"assistant","text":"…","ts":<epoch ms>}]}` | Oldest first. |
 | `{"type":"error","id"?:"t1","code":"…","message":"…","retryAt"?:<epoch ms>}` | See *Errors*. `retryAt` only with `usage_limit`. |
 | `{"type":"services","items":[{"name":"whisper-svc","status":"ok"\|"loading"\|"down"\|"disabled","checkedAt":<epoch ms>,"detail"?:"timeout"}]}` | Service health; see *Service health*. Added in protocol 1 without a version bump. |
@@ -533,6 +533,7 @@ The protocol number stays 1.
 | Feature | Meaning |
 |---|---|
 | `speech_stream` | The Core understands `speech_prefs` and sends `speech_chunk` frames to clients that opted in. Without it a client speaks the answer itself after `assistant_done` (`speak`). |
+| `speech_tuning` | `speak` and `speech_prefs` take `speed` and `steps` (T59.2, see *Voices*). Without it clients hide "Konuşma hızı" and "Kalite" and send neither (an older Core ignores the fields). It does not say whether the tts-svc behind the Core knows them; an older one ignores them too. |
 | `memory` | Memory is enabled: `memory_list` / `memory_delete` are answered. Without it clients hide the memory settings. |
 | `usage_limit` | The Core reports a reached subscription usage limit as `error usage_limit` (+ `retryAt`). |
 | `dev` | The Development tab is available: `dev_list` / `dev_action` are answered and `dev_count` is sent. Without it clients hide the tab and its badge. |
@@ -592,6 +593,7 @@ to later chunks:
 | `enabled` | boolean, required | `false`: no chunks (voice replies are off). |
 | `mode` | `"audio"` \| `"text"`, required | `audio`: tts-svc clips (web). `text`: the lexicon-applied sentence text, for a client that speaks with on-device TTS (Android). |
 | `voice` | string, optional | As `speak.voice`: absent, `null`, empty, over-long or unknown ids use the default voice. A non-string `voice` is a `bad_request`. Used in `audio` mode. |
+| `speed`, `steps` | number, optional | As in `speak`, see *Voices*. Used in `audio` mode. |
 
 Before the first `speech_prefs` the Core sends no chunks.
 
@@ -1176,7 +1178,8 @@ Items never carry the match keys.
 {"type":"voices","id":"v1","default":"tr_TR-dfki-medium",
  "voices":[{"id":"tr_TR-dfki-medium","label":"DFKI (orta kalite)","quality":"medium"},
            {"id":"tr_TR-fahrettin-medium","label":"Fahrettin (orta kalite)","quality":"medium"},
-           {"id":"tr_TR-fettah-medium","label":"Fettah (orta kalite)","quality":"medium"}]}
+           {"id":"tr_TR-fettah-medium","label":"Fettah (orta kalite)","quality":"medium"},
+           {"id":"tr_TR-f2-supertonic","label":"Supertonic F2 (kadın)","engine":"supertonic"}]}
 ```
 
 - `default` is tts-svc's default voice (`TTS_VOICE`); it is always the first entry of `voices`.
@@ -1184,6 +1187,9 @@ Items never carry the match keys.
   (tts-svc `/health` `available`). `label` is a human-readable Turkish name built
   from the id; `quality` is Piper's quality (`x_low`, `low`, `medium`, `high`) and
   is absent for ids outside Piper's `<lang>-<name>-<quality>` scheme.
+- `engine: "supertonic"` marks the five female Supertonic 3 voices
+  (`tr_TR-f1-supertonic` … `tr_TR-f5-supertonic`, F2 listed first): they take
+  `steps` and have no `quality`.
 - The list comes from tts-svc's `GET /health` and is cached for 30 s. If tts-svc is
   not configured, unreachable or not ready, the reply is
   `{"type":"error","id":"v1","code":"tts_unavailable","message":"…"}`.
@@ -1192,6 +1198,25 @@ Items never carry the match keys.
 unknown ids (not in the current list) use the default voice — never an error. A
 non-string `voice` is a `bad_request`. The choice is per `speak` frame; the Core
 stores no per-client voice.
+
+`speed` and `steps` (feature `speech_tuning`, T59.2) say how the voice speaks. Both
+are optional in `speak` and `speech_prefs`, absent or `null` = the default, and
+apply also when the default voice speaks. The Core clamps a number outside the
+range (tts-svc does the same); anything else is a `bad_request`. The protocol
+number stays 1.
+
+| Field | Range | Default | Meaning |
+|---|---|---|---|
+| `speed` | 0.7-1.5 | 1 | Pace relative to the voice's normal one, for every voice. |
+| `steps` | 5-12, integer | 8 | Quality of `engine: "supertonic"` voices: higher = better but slower. Other voices ignore it. |
+
+The clips keep the voice's own sample rate (Piper 22.05 kHz, Supertonic 44.1 kHz);
+players take it from the WAV header.
+
+A Supertonic voice that is not ready (its ~400 MB model is still downloading or
+loading) or fails is replaced inside tts-svc by the default Piper voice, so the
+reply is still spoken and no `error` is sent; the failure is in the tts-svc log.
+The rest of this section is about Piper voices.
 
 The first `speak` with a voice that tts-svc has not loaded yet makes tts-svc
 download (~63 MB, SHA-256 verified) and load it. tts-svc waits up to

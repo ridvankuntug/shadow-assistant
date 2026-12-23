@@ -21,6 +21,12 @@ export const MAX_TEXT_CHARS = 4000;
 export const MAX_ID_CHARS = 128;
 /** Max length of a `speak.voice` id; longer values are ignored (default voice). */
 export const MAX_VOICE_ID_CHARS = 128;
+/**
+ * Limits of `speed` / `steps` in `speak` and `speech_prefs` (feature `speech_tuning`); a value
+ * outside is clamped. tts-svc clamps to the same ones (services/tts-svc/tts_svc/config.py).
+ */
+export const SPEECH_SPEED = { min: 0.7, max: 1.5 } as const;
+export const SPEECH_STEPS = { min: 5, max: 12 } as const;
 /** Max ids in one `names_delete` (the store holds at most 200 names). */
 export const MAX_NAMES_DELETE_IDS = 200;
 /**
@@ -70,7 +76,15 @@ export interface ConfirmResponseFrame {
   remember?: true;
 }
 
-export interface SpeakFrame {
+/** How a voice speaks (feature `speech_tuning`); absent fields = tts-svc's defaults. */
+export interface SpeechTuning {
+  /** Pace relative to the voice's normal one (1), clamped to SPEECH_SPEED. */
+  speed?: number;
+  /** Quality of voices with `engine: "supertonic"` (higher = better but slower), clamped to SPEECH_STEPS; other voices ignore it. */
+  steps?: number;
+}
+
+export interface SpeakFrame extends SpeechTuning {
   type: "speak";
   id: string;
   text: string;
@@ -106,7 +120,7 @@ export type SpeechMode = "audio" | "text";
  * again at any time; the latest one applies. Before the first one the Core
  * sends no `speech_chunk` frames.
  */
-export interface SpeechPrefsFrame {
+export interface SpeechPrefsFrame extends SpeechTuning {
   type: "speech_prefs";
   /** false: no chunks (voice replies switched off). */
   enabled: boolean;
@@ -403,6 +417,8 @@ export type ProtocolFeature =
    * `dev_action` values `cause_stt` / `cause_understanding`.
    */
   | "dev_misunderstood"
+  /** T59.2: `speak` and `speech_prefs` take `speed` and `steps` (an older Core ignores them). */
+  | "speech_tuning"
   /** T72.3: scheduled jobs (`jobs_list` / `job_set` -> `jobs`; docs/19); not listed in role dev and rehearsal, where none runs. */
   | "jobs";
 
@@ -439,6 +455,8 @@ export interface VoiceInfo {
   label: string;
   /** Piper quality (`x_low` | `low` | `medium` | `high`); absent for ids not in Piper's naming scheme. */
   quality?: string;
+  /** Only for voices that take `steps` (feature `speech_tuning`). */
+  engine?: "supertonic";
 }
 
 /**
@@ -885,6 +903,21 @@ function isText(v: unknown): v is string {
   return typeof v === "string" && v.trim().length > 0 && v.length <= MAX_TEXT_CHARS;
 }
 
+/**
+ * `speed` and `steps` of a frame: absent and null mean "default", finite numbers are clamped
+ * (`steps` also rounded). Null when one of them is something else.
+ */
+function parseTuning(data: Record<string, unknown>): SpeechTuning | null {
+  const out: SpeechTuning = {};
+  for (const [key, { min, max }] of [["speed", SPEECH_SPEED], ["steps", SPEECH_STEPS]] as const) {
+    const v = data[key];
+    if (v === undefined || v === null) continue;
+    if (typeof v !== "number" || !Number.isFinite(v)) return null;
+    out[key] = Math.min(max, Math.max(min, key === "steps" ? Math.round(v) : v));
+  }
+  return out;
+}
+
 function optStr(v: unknown, max = 64): boolean {
   return v === undefined || (typeof v === "string" && v.length <= max);
 }
@@ -956,10 +989,9 @@ export function parseClientFrame(raw: string): ParseResult {
       if (voice !== undefined && voice !== null && typeof voice !== "string") return bad("speak.voice must be a string");
       // Empty or over-long ids cannot name a voice: treated as absent (default voice), not as an error.
       const usable = typeof voice === "string" && voice.length > 0 && voice.length <= MAX_VOICE_ID_CHARS;
-      return {
-        ok: true,
-        frame: usable ? { type: "speak", id: data.id, text: data.text, voice } : { type: "speak", id: data.id, text: data.text },
-      };
+      const tuning = parseTuning(data);
+      if (!tuning) return bad("speak.speed and speak.steps must be numbers");
+      return { ok: true, frame: { type: "speak", id: data.id, text: data.text, ...(usable ? { voice } : {}), ...tuning } };
     }
     case "voices":
       if (!isId(data.id)) return bad("voices.id must be a non-empty string");
@@ -983,7 +1015,9 @@ export function parseClientFrame(raw: string): ParseResult {
       if (voice !== undefined && voice !== null && typeof voice !== "string") return bad("speech_prefs.voice must be a string");
       // Same rule as speak.voice: unusable ids mean the default voice.
       const usable = typeof voice === "string" && voice.length > 0 && voice.length <= MAX_VOICE_ID_CHARS;
-      const frame: SpeechPrefsFrame = { type: "speech_prefs", enabled: data.enabled, mode: data.mode };
+      const tuning = parseTuning(data);
+      if (!tuning) return bad("speech_prefs.speed and speech_prefs.steps must be numbers");
+      const frame: SpeechPrefsFrame = { type: "speech_prefs", enabled: data.enabled, mode: data.mode, ...tuning };
       if (usable) frame.voice = voice;
       return { ok: true, frame };
     }

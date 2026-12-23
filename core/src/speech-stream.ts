@@ -4,7 +4,7 @@
  * `speech_prefs`.
  *
  *   delta → SentenceSplitter → lexicon.apply → clipForTts →
- *     audio mode: tts.synthesize(text, signal, voice) → {mime, data(base64)}
+ *     audio mode: tts.synthesize(text, signal, voice, tuning) → {mime, data(base64)}
  *     text mode:  the text itself (Android native TTS)
  *
  * - Synthesis is sequential with one chunk of lookahead: at most two chunks
@@ -28,6 +28,7 @@
  * firstSpeechMs in the timing log) is task S10.
  */
 import type { Lexicon } from "./pronunciation.js";
+import type { SpeechTuning } from "./protocol.js";
 import { SentenceSplitter, type SentenceSplitterOptions } from "./sentence-splitter.js";
 import { clipForTts, SpeechServiceError, TTS_MAX_TEXT_CHARS, type TtsClient } from "./speech.js";
 
@@ -48,6 +49,8 @@ export interface SpeechStreamOptions {
   mode: SpeechMode;
   /** Voice id for tts-svc (audio mode); absent/unknown = default voice. */
   voice?: string;
+  /** Speed and quality for tts-svc (audio mode); absent = its defaults. */
+  tuning?: SpeechTuning;
   /** Required in audio mode. */
   tts?: TtsClient;
   /** Pronunciation lexicon (pronunciation.ts), applied in both modes. */
@@ -163,7 +166,7 @@ export class SpeechStream {
   private async synthesize(text: string): Promise<Outcome> {
     if (this.options.mode === "text") return { ok: true, frame: { text } };
     try {
-      const audio = await this.options.tts!.synthesize(text, this.abort.signal, this.options.voice);
+      const audio = await this.options.tts!.synthesize(text, this.abort.signal, this.options.voice, this.options.tuning);
       return { ok: true, frame: { mime: audio.mime, data: audio.data.toString("base64") } };
     } catch (error) {
       return { ok: false, error };

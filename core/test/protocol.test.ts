@@ -83,6 +83,25 @@ test("speak.voice is optional; voices request needs an id", () => {
   bad({ type: "voices", id: "" });
 });
 
+test("speak / speech_prefs: speed and steps are optional, clamped, and must be numbers (T59.2)", () => {
+  const frames = [
+    { type: "speak", id: "t1", text: "selam" },
+    { type: "speech_prefs", enabled: true, mode: "audio" },
+  ];
+  for (const frame of frames) {
+    assert.deepEqual(ok({ ...frame, speed: 1.2, steps: 10 }), { ...frame, speed: 1.2, steps: 10 });
+    assert.deepEqual(ok({ ...frame, speed: 0.1, steps: 1 }), { ...frame, speed: 0.7, steps: 5 });
+    assert.deepEqual(ok({ ...frame, speed: 99, steps: 11.6 }), { ...frame, speed: 1.5, steps: 12 });
+    assert.deepEqual(ok({ ...frame, speed: null, steps: null }), frame);
+    for (const wrong of ["1.2", true, {}, [1]]) {
+      bad({ ...frame, speed: wrong });
+      bad({ ...frame, steps: wrong });
+    }
+  }
+  // Infinity on the wire.
+  assert.equal(parseClientFrame('{"type":"speak","id":"t1","text":"selam","speed":1e999}').ok, false);
+});
+
 test("speech_prefs: enabled + mode required, voice follows speak.voice rules, unknown fields ignored", () => {
   assert.deepEqual(ok({ type: "speech_prefs", enabled: true, mode: "audio", voice: "tr_TR-dfki-medium", extra: 1 }), {
     type: "speech_prefs",
