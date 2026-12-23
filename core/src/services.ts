@@ -28,13 +28,14 @@ export type ServiceKind = "mcp" | "http" | "vault" | "memory" | "device" | "pc" 
 /**
  * Names services.yaml may not use: the PC tools' levels are fixed in code (docs/11 D2; the wake
  * tool's too, T65.1; the weather tool's too, T43.2, docs/16 D4; the web search tool's too, T43.3,
- * docs/16 D8), so a file entry must not be able to change them. Unlike `shadow-device`, this is a
+ * docs/16 D8), so a file entry must not be able to change them. `shadow-clock` (T89) is only a name in
+ * router.yaml rules, kept free so that a file entry cannot be mistaken for it. Unlike `shadow-device`, this is a
  * start error.
  */
-export const RESERVED_SERVICE_NAMES: readonly string[] = ["shadow-pc", "shadow-wake", "shadow-weather", "shadow-web"];
+export const RESERVED_SERVICE_NAMES: readonly string[] = ["shadow-pc", "shadow-wake", "shadow-weather", "shadow-web", "shadow-clock"];
 
 /** What a reserved name belongs to, for the start error. */
-const RESERVED_FOR: Readonly<Record<string, string>> = { "shadow-weather": "weather tool", "shadow-web": "web search tool" };
+const RESERVED_FOR: Readonly<Record<string, string>> = { "shadow-weather": "weather tool", "shadow-web": "web search tool", "shadow-clock": "clock rules" };
 export type McpTransport = "sse" | "http";
 
 export interface ToolRule {

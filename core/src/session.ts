@@ -105,6 +105,7 @@ import { BASE_DENY_NAME_WORDS, LEARNABLE_SERVICE, LIVE_CONTEXT_TOOL, staticDenyN
 import { ESCALATION_MARKER, type ModelTier, type RouteDecision, type Router, type Tier, type UsageOutcome, type UsageRecord } from "./router.js";
 import type { PermissionLevel } from "./services.js";
 import { EMPTY_LEXICON, type Lexicon } from "./pronunciation.js";
+import { CLOCK_SERVICE, clockAnswer, speakClockTimes } from "./clock.js";
 import { clipForTts, describeVoice, SpeechServiceError, type SttClient, type TtsClient } from "./speech.js";
 import { SpeechStream } from "./speech-stream.js";
 import { buildTurnEnvelope, ESCALATION_CONTINUE, wrapDirectNotes } from "./turn-envelope.js";
@@ -305,6 +306,8 @@ export interface SessionDeps {
   tierServices?: Partial<Record<ModelTier, readonly string[]>>;
   /** pronunciations.yaml: applied to `speak` text sent to tts-svc only; absent = none. */
   pronunciations?: Lexicon;
+  /** The clock behind the tier-0 `clock-*` rules (T89); absent = the system clock. For tests. */
+  clock?: () => Date;
   /** Memory store (CORE_MEMORY on): `<hafiza>` blocks and the `memory_list`/`memory_delete` frames. */
   memory?: SessionMemory;
   /**
@@ -1768,10 +1771,11 @@ export class Session {
 
   private async handleSpeak(id: string, text: string, voice: string | undefined, tuning: SpeechTuning): Promise<void> {
     try {
-      // Spoken form only ("Shadow" → "Şadov"); the client keeps displaying its own text.
+      // Spoken form only ("Shadow" → "Şadov", "14:46" → "on dört kırk altı"); the client keeps displaying its own text.
       // Clip after the lexicon (it can lengthen the text; the Core also accepts
       // longer speak texts than tts-svc), or tts-svc answers 413 and nothing is spoken.
-      const spoken = clipForTts(this.deps.pronunciations?.apply(text) ?? text);
+      const timed = speakClockTimes(text);
+      const spoken = clipForTts(this.deps.pronunciations?.apply(timed) ?? timed);
       const { mime, data } = await this.deps.tts.synthesize(spoken, this.side.signal, voice, tuning);
       this.emit({ type: "speech", id, mime, data: data.toString("base64") });
     } catch (err) {
@@ -2043,6 +2047,9 @@ export class Session {
     if (turn.abort.signal.aborted) {
       // Cancelled while it waited for a compaction: nothing is run.
       outcome = { kind: "cancelled" };
+    } else if (plan.service === CLOCK_SERVICE && plan.clock !== undefined) {
+      // T89: read from the Core's clock; nothing is called.
+      outcome = { kind: "reply", text: clockAnswer(plan.clock, this.deps.clock?.() ?? new Date()), status: "done" };
     } else if (plan.service === PC_SERVICE || plan.service === WAKE_SERVICE) {
       outcome = await this.runPcDirect(turn, plan, tools);
     } else if (plan.service === WEATHER_SERVICE) {

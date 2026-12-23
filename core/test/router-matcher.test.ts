@@ -444,7 +444,7 @@ describe("parseRouterConfig validation", () => {
   test("real router.yaml loads with the expected rules", () => {
     assert.deepEqual(
       cfg.rules.map((r) => r.rule.id),
-      ["light-on", "light-off", "light-level", "pc-lock", "pc-sleep", "pc-shutdown", "pc-restart", "pc-media-pause", "pc-media-play", "pc-media-next", "pc-media-previous", "pc-volume-set", "pc-volume-down", "pc-volume-up", "pc-mute", "pc-unmute", "pc-wake", "pc-game-mode-on", "pc-game-mode-off", "pc-open", "device-on", "device-off", "weather-now", "weather-today", "weather-tomorrow", "weather-rain-today", "weather-rain-tomorrow", "temperature-home", "temperature-place", "humidity-home", "humidity-place", "deep-analysis", "long-form"],
+      ["light-on", "light-off", "light-level", "pc-lock", "pc-sleep", "pc-shutdown", "pc-restart", "pc-media-pause", "pc-media-play", "pc-media-next", "pc-media-previous", "pc-volume-set", "pc-volume-down", "pc-volume-up", "pc-mute", "pc-unmute", "pc-wake", "pc-game-mode-on", "pc-game-mode-off", "pc-open", "device-on", "device-off", "clock-time", "clock-weekday", "clock-date", "weather-now", "weather-today", "weather-tomorrow", "weather-rain-today", "weather-rain-tomorrow", "temperature-home", "temperature-place", "humidity-home", "humidity-place", "deep-analysis", "long-form"],
     );
   });
 });

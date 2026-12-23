@@ -80,6 +80,14 @@ const BASES: readonly [word: string, value: number][] = [
   ["yüz", 100],
 ];
 
+/** 0..99 in words ("kırk altı"), for spoken text (clock.ts). */
+export function numberWords(n: number): string {
+  const word = (value: number) => BASES.find(([, v]) => v === value)?.[0] ?? String(value);
+  const unit = n % 10;
+  if (n < 10 || unit === 0) return word(n);
+  return `${word(n - unit)} ${word(unit)}`;
+}
+
 /** Bases that are also ordinary words; all their forms need a number context. */
 const AMBIGUOUS_BASES = new Set(["bir", "altı", "yedi", "yüz"]);
 /** Single inflected forms that are also other words (pronoun "o": ona, onu, onda, ondan). */

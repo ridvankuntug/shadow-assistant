@@ -6,7 +6,8 @@
 #
 # Tiers:
 #   0  no model: a pattern maps the request straight to a Home Assistant tool,
-#      or to a PC tool (service shadow-pc, docs/11 D7; see the PC rules below)
+#      or to a PC tool (service shadow-pc, docs/11 D7; see the PC rules below),
+#      or answers from the Core's clock (service shadow-clock)
 #   1  cheap model (CORE_MODEL_TIER1, default haiku); may escalate to tier 2
 #   2  default model (CORE_MODEL_TIER2, else CORE_MODEL, default sonnet)
 #   3  CORE_MODEL_TIER3 (default opus): only requests matched by a tier-3 rule
@@ -403,6 +404,46 @@ rules:
     tool: intent__HassTurnOff
     domains: [light, switch, fan]
     reply: "Tamam, {ad} kapatıldı."
+
+  # ---------------------------------------------------------------- tier 0: time and date
+  # Answered from the Core's own clock (Europe/Istanbul), nothing is called
+  # (T89, core/src/clock.ts); `ask` picks the answer. Only questions about now /
+  # today: "saat kaçta", another city, "yarın günlerden ne" go to the model.
+  - id: clock-time
+    tier: 0
+    patterns:
+      - "{şu an|şu anda|şuan|şuanda|} saat {kaç|kaç oldu|kaçtır}"
+      - "saat {şu an|şu anda|şuan|şuanda} {kaç|kaç oldu}"
+      - "saat kaç {şu an|şu anda|şuan|şuanda}"
+      - "{bana|} saati {söyle|söyler misin|söyleyebilir misin}"
+    service: shadow-clock
+    tool: clock
+    ask: time
+
+  - id: clock-weekday
+    tier: 0
+    patterns:
+      - "{bugün|} günlerden {ne|nedir|hangi gün}"
+      - "günlerden ne bugün"
+      - "bugün hangi {gün|gündeyiz}"
+      - "hangi gündeyiz"
+    service: shadow-clock
+    tool: clock
+    ask: weekday
+
+  - id: clock-date
+    tier: 0
+    patterns:
+      - "{bugün|} ayın {kaçı|kaçındayız}"
+      - "ayın kaçı bugün"
+      - "bugün {tarih|tarihi|tarihlerden} {ne|nedir|kaç}"
+      - "tarih {ne|kaç}"
+      - "tarih ne bugün"
+      - "bugünün tarihi {ne|nedir|kaç|}"
+      - "{bugün|} hangi tarihteyiz"
+    service: shadow-clock
+    tool: clock
+    ask: date
 
   # ---------------------------------------------------------------- tier 0: outdoor weather
   # The built-in `weather` tool (service shadow-weather, docs/16 D6): its own

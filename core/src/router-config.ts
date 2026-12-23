@@ -37,6 +37,10 @@
  * the same restrictions as PC rules (no `reply` etc.: the tool's text is the
  * answer) and no slot in the patterns.
  *
+ * Clock rules (T89): `service: shadow-clock`, `tool: clock` and `ask` (`time` |
+ * `weekday` | `date`), nothing else and no slot; answered by the session from
+ * the Core's clock (clock.ts), nothing is called.
+ *
  * Learned rules (T7.w.2, docs/08): the `learning` block and its code ceilings
  * (LEARNABLE_TOOLS / LEARNABLE_DOMAINS / NEVER_LEARNABLE_DOMAINS) live here
  * too, and a learned rule's token array is compiled with the same
@@ -45,6 +49,7 @@
 import { readFileSync } from "node:fs";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
+import { CLOCK_ASKS, CLOCK_SERVICE, CLOCK_TOOL, type ClockAsk } from "./clock.js";
 import type { LiveEntity } from "./live-context.js";
 import { PC_GAME_MODE_OFF_TOOL, PC_GAME_MODE_ON_TOOL } from "./pc/game-mode.js";
 import { PC_MEDIA_OPS, PC_MEDIA_TOOL, PC_VOLUME_OPS, PC_VOLUME_TOOL } from "./pc/media.js";
@@ -80,6 +85,8 @@ export const isPcRuleTool = (t: string | undefined): t is PcRuleTool => t !== un
 export type WakeRuleTool = typeof WAKE_TOOL;
 /** The tool of the `shadow-weather` rules (T43.2). */
 export type WeatherRuleTool = typeof WEATHER_TOOL;
+/** The tool of the `shadow-clock` rules (T89). */
+export type ClockRuleTool = typeof CLOCK_TOOL;
 /** The `‹hedef›` slot of a `pc_open` rule. */
 export const TARGET_SLOT = "<hedef>";
 
@@ -219,7 +226,9 @@ const ruleSchema = z
     patterns: z.array(nonEmpty).min(1),
     // tier 0 only
     service: nonEmpty.optional(),
-    tool: z.enum([...DIRECT_TOOLS, ...PC_RULE_TOOLS, WAKE_TOOL, WEATHER_TOOL]).optional(),
+    tool: z.enum([...DIRECT_TOOLS, ...PC_RULE_TOOLS, WAKE_TOOL, WEATHER_TOOL, CLOCK_TOOL]).optional(),
+    /** Clock rules only (T89): what is asked. */
+    ask: z.enum(CLOCK_ASKS).optional(),
     /** Weather rules only (T43.2): the `weather` tool's arguments. */
     when: z.enum(WEATHER_WHENS).optional(),
     rain: z.boolean().optional(),
@@ -423,7 +432,7 @@ export const routerFileSchema = z
       const at = (key: string) => ["rules", i, key];
       if (ids.has(r.id)) ctx.addIssue({ code: "custom", path: at("id"), message: `duplicate rule id '${r.id}'` });
       ids.add(r.id);
-      const directKeys = ["service", "tool", "domains", "keywords", "sensor", "default_name", "permission", "reply", "reply_many", "when", "rain", "op"] as const;
+      const directKeys = ["service", "tool", "domains", "keywords", "sensor", "default_name", "permission", "reply", "reply_many", "when", "rain", "op", "ask"] as const;
       if (r.tier !== 0) {
         for (const k of directKeys) {
           if (r[k] !== undefined) ctx.addIssue({ code: "custom", path: at(k), message: "only allowed on tier 0 rules" });
@@ -434,6 +443,22 @@ export const routerFileSchema = z
         });
         return;
       }
+      // Clock rules (T89): the Core's clock is the answer; no level, a pattern has no slot.
+      if (r.service === CLOCK_SERVICE || r.tool === CLOCK_TOOL) {
+        if (r.service !== CLOCK_SERVICE) ctx.addIssue({ code: "custom", path: at("service"), message: `${CLOCK_TOOL} needs service ${CLOCK_SERVICE}` });
+        if (r.tool !== CLOCK_TOOL) ctx.addIssue({ code: "custom", path: at("tool"), message: `service ${CLOCK_SERVICE} takes only ${CLOCK_TOOL}` });
+        if (r.ask === undefined) ctx.addIssue({ code: "custom", path: at("ask"), message: `required with ${CLOCK_TOOL} (one of ${CLOCK_ASKS.join(", ")})` });
+        for (const k of directKeys) {
+          if (k !== "service" && k !== "tool" && k !== "ask" && r[k] !== undefined) ctx.addIssue({ code: "custom", path: at(k), message: "not allowed on clock rules" });
+        }
+        r.patterns.forEach((p, j) => {
+          if (p.includes("<ad>") || p.includes("<sayi>") || p.includes(TARGET_SLOT)) {
+            ctx.addIssue({ code: "custom", path: ["rules", i, "patterns", j], message: "clock patterns take no <ad>, <sayi> or <hedef>" });
+          }
+        });
+        return;
+      }
+      if (r.ask !== undefined) ctx.addIssue({ code: "custom", path: at("ask"), message: `only allowed on clock rules (service ${CLOCK_SERVICE})` });
       // Weather rules (T43.2): the tool's text is the answer, its level code-fixed `read`; a pattern has no slot.
       const isWeather = r.service === WEATHER_SERVICE || r.tool === WEATHER_TOOL;
       if (isWeather) {
@@ -611,9 +636,11 @@ export interface DirectPlan {
   service: string;
   /**
    * A Home Assistant tool, a PC rule tool (`service: shadow-pc`, T36), `pc_wake` (`service: shadow-wake`, T36.1)
-   * or `weather` (`service: shadow-weather`, T43.2).
+   * `weather` (`service: shadow-weather`, T43.2) or `clock` (`service: shadow-clock`, T89).
    */
-  tool: DirectTool | PcRuleTool | WakeRuleTool | WeatherRuleTool;
+  tool: DirectTool | PcRuleTool | WakeRuleTool | WeatherRuleTool | ClockRuleTool;
+  /** Clock rules (T89): what is asked. */
+  clock?: ClockAsk;
   /** Weather rules (T43.2): the `weather` tool's arguments, defaults filled in. */
   weather?: { when: WeatherWhen; rain: boolean };
   /** Captured name (display form, Turkish letters kept), if the pattern had <ad>. */
@@ -764,11 +791,11 @@ export function loadRouterFile(path: string): CompiledRouterConfig {
   return parseRouterConfig(text);
 }
 
-/** Cross-checks tier-0 rules against the enabled services; returns warnings. */
+/** Cross-checks tier-0 rules against the enabled services (the clock is always there); returns warnings. */
 export function checkRouterServices(cfg: CompiledRouterConfig, enabledServices: readonly string[]): string[] {
   const warnings: string[] = [];
   for (const { rule } of cfg.rules) {
-    if (rule.tier === 0 && rule.service && !enabledServices.includes(rule.service)) {
+    if (rule.tier === 0 && rule.service && rule.service !== CLOCK_SERVICE && !enabledServices.includes(rule.service)) {
       warnings.push(`rule '${rule.id}': service '${rule.service}' is not enabled; the request falls back to the model`);
     }
   }
@@ -870,11 +897,12 @@ export function matchRules(cfg: CompiledRouterConfig, text: MatchText, opts: Cap
         plan: {
           rule: rule.id,
           service: rule.service as string,
-          tool: rule.tool as DirectTool | PcRuleTool | WakeRuleTool | WeatherRuleTool,
+          tool: rule.tool as DirectTool | PcRuleTool | WakeRuleTool | WeatherRuleTool | ClockRuleTool,
           ...cap,
           ...(pcTarget ? { pcTarget } : {}),
           ...(rule.op !== undefined ? { pcArgs: { op: rule.op, ...(isPcPercentRule(rule.tool, rule.op) && cap.brightness !== undefined ? { percent: cap.brightness } : {}) } } : {}),
           ...(rule.tool === WEATHER_TOOL ? { weather: { when: rule.when ?? "now", rain: rule.rain === true } } : {}),
+          ...(rule.ask !== undefined ? { clock: rule.ask } : {}),
           areaAliases: cfg.direct.areaAliases,
           domains: rule.domains ?? [],
           keywords: rule.keywords ?? [],

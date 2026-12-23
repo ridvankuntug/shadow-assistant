@@ -3,7 +3,7 @@
  * deltas into ordered `speech_chunk` frames for a client that opted in with
  * `speech_prefs`.
  *
- *   delta → SentenceSplitter → lexicon.apply → clipForTts →
+ *   delta → SentenceSplitter → speakClockTimes → lexicon.apply → clipForTts →
  *     audio mode: tts.synthesize(text, signal, voice, tuning) → {mime, data(base64)}
  *     text mode:  the text itself (Android native TTS)
  *
@@ -21,12 +21,13 @@
  * - `cancel()` or an aborted signal stops everything: running requests are
  *   aborted and no further frame is sent (no `final` either).
  *
- * The lexicon is applied only to what is spoken (07: displayed text is
+ * Clock times become words (clock.ts, T89) and the lexicon is applied only to what is spoken (07: displayed text is
  * unchanged); this module never logs chunk text.
  *
  * Wiring into Session (speech_prefs, feeding from the live text path,
  * firstSpeechMs in the timing log) is task S10.
  */
+import { speakClockTimes } from "./clock.js";
 import type { Lexicon } from "./pronunciation.js";
 import type { SpeechTuning } from "./protocol.js";
 import { SentenceSplitter, type SentenceSplitterOptions } from "./sentence-splitter.js";
@@ -153,7 +154,7 @@ export class SpeechStream {
   }
 
   private enqueue(chunk: string): void {
-    const spoken = clipForTts(this.options.lexicon.apply(chunk), this.options.maxTextChars ?? TTS_MAX_TEXT_CHARS);
+    const spoken = clipForTts(this.options.lexicon.apply(speakClockTimes(chunk)), this.options.maxTextChars ?? TTS_MAX_TEXT_CHARS);
     if (spoken.trim() === "") return;
     this.queue.push({ text: spoken });
   }
