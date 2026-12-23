@@ -81,6 +81,11 @@ export const COMPACT_IDLE_MS = 20_000;
 export const COMPACT_TIMEOUT_MS = 60_000;
 /** A failed compaction is retried after this many more model turns. */
 export const RETRY_AFTER_TURNS = 10;
+/**
+ * After a compaction the next one needs this much growth over the smallest context seen since, so a
+ * fixed part (system prompt, tools) near the threshold does not mean a compaction after every turn.
+ */
+export const COMPACT_MIN_GROWTH_TOKENS = 15_000;
 /** Extraction for devices with unprocessed turns, this long after Core start. */
 export const STARTUP_DELAY_MS = 2 * 60_000;
 /** Pause of passes after a usage limit without a known reset time. */
@@ -140,6 +145,8 @@ interface DeviceState {
   compactTimer?: NodeJS.Timeout;
   /** Context size reached the threshold; compaction waits for idle time. */
   compactPending: boolean;
+  /** Smallest context reported since the last compaction; `Infinity`: none reported yet; undefined: never compacted. */
+  floor?: number;
   /** Model turns to wait before a retry after a failed compaction. */
   retryTurns: number;
   /** Incremented at every turn start; a compaction aborts when it changed. */
@@ -216,18 +223,27 @@ export class DeviceMaintenance {
     s.idleTimer = s.compactTimer = undefined;
   }
 
+  /**
+   * One idle pass after `idleExtractMs`. One that came too soon after the previous pass (10 minutes) is
+   * tried again after the same time while the device stays idle: no later turn would start it (T82.5).
+   */
+  private armIdle(device: string, s: DeviceState): void {
+    clearTimeout(s.idleTimer);
+    const seq = s.turnSeq;
+    s.idleTimer = setTimeout(() => {
+      s.idleTimer = undefined;
+      void this.extract(device, "idle").then((r) => {
+        if (r?.status === "skipped" && r.reason === "too_soon" && !this.closed && s.turnSeq === seq && !s.idleTimer) this.armIdle(device, s);
+      });
+    }, this.o.idleExtractMs);
+    s.idleTimer.unref?.();
+  }
+
   /** A turn of the device reached its end (any tier): idle timers start again. */
   turnEnded(device: string): void {
     if (this.closed) return;
     const s = this.state(device);
-    if (this.o.extractor && this.o.idleExtractMs > 0) {
-      clearTimeout(s.idleTimer);
-      s.idleTimer = setTimeout(() => {
-        s.idleTimer = undefined;
-        void this.extract(device, "idle");
-      }, this.o.idleExtractMs);
-      s.idleTimer.unref?.();
-    }
+    if (this.o.extractor && this.o.idleExtractMs > 0) this.armIdle(device, s);
     if (s.compactPending) this.armCompact(device, s);
   }
 
@@ -243,11 +259,12 @@ export class DeviceMaintenance {
     if (ex && ex.noteModelTurn(device)) void this.extract(device, "turns");
     if (o.contextTokens === undefined || !this.o.registry || this.o.compactAtTokens <= 0) return;
     const s = this.state(device);
+    if (s.floor !== undefined) s.floor = Math.min(s.floor, o.contextTokens);
     if (s.retryTurns > 0) {
       s.retryTurns--;
       return;
     }
-    if (o.contextTokens >= this.o.compactAtTokens) {
+    if (o.contextTokens >= Math.max(this.o.compactAtTokens, s.floor === undefined ? 0 : s.floor + COMPACT_MIN_GROWTH_TOKENS)) {
       if (!s.compactPending) this.log("info", `[shadow-core] context of ${device} at ${o.contextTokens} tokens; compaction after idle time`);
       s.compactPending = true;
       if (!this.o.registry.isTurnBusy(device)) this.armCompact(device, s);
@@ -467,6 +484,7 @@ export class DeviceMaintenance {
 
   private done(device: string, s: DeviceState, via: "compact" | "summary"): void {
     s.compactPending = false;
+    s.floor = Infinity;
     s.retryTurns = 0;
     this.log("info", `[shadow-core] context of ${device} compacted (${via})`);
   }

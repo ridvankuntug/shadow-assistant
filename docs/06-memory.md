@@ -239,7 +239,8 @@ It is **skipped** when:
 - `CORE_MEMORY=off`;
 - the device has fewer than 2 new user turns since `cursorTs`, or all new turns were
   tier-0 commands;
-- the device's previous pass was less than 10 minutes ago;
+- the device's previous pass was less than 10 minutes ago (an idle pass is then tried
+  again after the same idle time while no new turn starts, T82.5);
 - `runsToday` ≥ `CORE_MEMORY_MAX_RUNS_DAY` (default 30);
 - `now < usageLimitUntil` (set when a turn or a pass hit the usage limit, 07);
 - another pass is running (one global queue: passes run one at a time).
@@ -642,7 +643,10 @@ Each item has a default so that implementation can go ahead.
    lessons and "not al"*).*
 5. **Forgetting does not purge the running conversation's history**. It takes
    full effect at the next conversation or compaction. Default: accept.
-6. **Compaction threshold 50k tokens.** Default: 50000.
+6. **Compaction threshold 50k tokens.** Default: 50000. After a compaction the next one
+   also needs 15k tokens of growth over the smallest context seen since
+   (`COMPACT_MIN_GROWTH_TOKENS`): the fixed part (about 32.5k) cannot be compacted away,
+   and if it came near the threshold every turn would compact.
 
 ## Implementation notes (M6, M7)
 

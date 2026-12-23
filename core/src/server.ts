@@ -587,6 +587,26 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
     let serverCause: string | undefined;
     /** Stops the liveness checks (T79.5); they run from `welcome` to the close event. */
     let stopLiveness = () => {};
+    /** From `welcome` on, for a client socket and for the development Core's write link. */
+    const startLiveness = () => {
+      stopLiveness = watchLiveness(
+        {
+          bytesRead: () => req.socket.bytesRead,
+          // Not while closing: `ws` ends a socket whose close handshake stays unanswered itself.
+          ping: () => {
+            if (ws.readyState === ws.OPEN) ws.ping();
+          },
+          onDead: () => {
+            if (ws.readyState !== ws.OPEN) return;
+            closedByServer = true;
+            serverCause = "no answer to pings";
+            // No close handshake with a silent peer; the close event below releases the session as usual.
+            ws.terminate();
+          },
+        },
+        opts.livenessIntervalMs,
+      );
+    };
     const reject = (code: number, frame: ServerFrame) => {
       send(frame);
       closedByServer = true;
@@ -722,23 +742,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
       }
       if (opts.devLink) send({ type: "dev_link", connected: opts.devLink.connected });
       authed.add(send);
-      stopLiveness = watchLiveness(
-        {
-          bytesRead: () => req.socket.bytesRead,
-          // Not while closing: `ws` ends a socket whose close handshake stays unanswered itself.
-          ping: () => {
-            if (ws.readyState === ws.OPEN) ws.ping();
-          },
-          onDead: () => {
-            if (ws.readyState !== ws.OPEN) return;
-            closedByServer = true;
-            serverCause = "no answer to pings";
-            // No close handshake with a silent peer; the close event below releases the session as usual.
-            ws.terminate();
-          },
-        },
-        opts.livenessIntervalMs,
-      );
+      startLiveness();
     };
 
     const onMessage = (data: RawData, isBinary: boolean): void => {
@@ -833,6 +837,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
             version,
             ...(versionBaseDiffers(version, hello.clientVersion) ? { warnings: ["version_base" as const] } : {}),
           });
+          startLiveness();
           return;
         }
         if (opts.devRole?.isDevDevice(device)) {

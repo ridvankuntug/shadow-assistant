@@ -178,6 +178,18 @@ test("a timer that fires much too late (the machine slept) runs nothing", async 
   assert.match(h.raised[0]?.body ?? "", new RegExp(LIMIT_RETRY_NOTICE.late.slice(0, 20)));
 });
 
+test("a clock set back: the run waits for the real reset time and is not spent early", async (t) => {
+  const h = queue(t);
+  h.q.wait({ device: "d", text: "x", retryAt: T0 + HOUR });
+  t.mock.timers.setTime(T0 - HOUR);
+  await h.tick(HOUR + LIMIT_RETRY_SLACK_MS);
+  assert.deepEqual(h.runs, []);
+  assert.equal(h.q.waiting("d"), true);
+  await h.tick(HOUR);
+  assert.deepEqual(h.runs, ["x"]);
+  assert.equal(h.raised.length, 1);
+});
+
 test("shutdown: waiting and running requests are each reported once, nothing runs or waits afterwards", async (t) => {
   const h = queue(t, (_req, signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve(true))));
   h.q.wait({ device: "d", text: "runs", retryAt: T0 + HOUR });

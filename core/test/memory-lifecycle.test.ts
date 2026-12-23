@@ -32,11 +32,12 @@ class FakeExtractor implements ExtractionPort {
   limits: number[] = [];
   turns = 0;
   every = 3;
+  answers: ExtractResult[] = [];
   hook: (() => Promise<void>) | undefined;
   async maybeRun(device: string, reason: ExtractReason): Promise<ExtractResult> {
     this.runs.push([device, reason]);
     await this.hook?.();
-    return { status: "skipped", reason: "too_few_turns" };
+    return this.answers.shift() ?? { status: "skipped", reason: "too_few_turns" };
   }
   noteModelTurn(): boolean {
     this.turns++;
@@ -140,6 +141,40 @@ test("extraction: every N model turns, after idle time, never after a new turn s
   m.modelTurnEnded("browser", { usageLimited: true, retryAt: 1234 });
   await wait(0);
   assert.deepEqual(extractor.limits, [1234]);
+  m.close();
+});
+
+test("an idle pass that came too soon is tried again while the device stays idle, not after a new turn", async () => {
+  const extractor = new FakeExtractor();
+  const m = new DeviceMaintenance({ extractor, provider: provider(), summaryModel: "h", compactAtTokens: 0, idleExtractMs: 10 });
+  const tooSoon = { status: "skipped", reason: "too_soon" } as const;
+  extractor.answers = [tooSoon, tooSoon];
+  m.turnEnded("phone");
+  await wait(120);
+  assert.equal(extractor.runs.length, 3, "until it is not too soon any more, then no further one");
+
+  extractor.runs = [];
+  extractor.answers = [tooSoon];
+  extractor.hook = async () => m.turnStarted("phone");
+  m.turnEnded("phone");
+  await wait(60);
+  assert.equal(extractor.runs.length, 1);
+  m.close();
+});
+
+test("a fixed context at the threshold does not compact after every turn; real growth does", async () => {
+  const { m, registry } = setup({ compactAtTokens: 50_000 });
+  const turn = async (contextTokens: number) => {
+    m.modelTurnEnded("browser", { contextTokens });
+    await wait(40);
+    return registry.reseeds.length;
+  };
+  assert.equal(await turn(52_000), 1);
+  assert.equal(await turn(51_000), 1, "what a compaction cannot remove");
+  assert.equal(await turn(60_000), 1);
+  assert.equal(await turn(66_000), 2, "15k over the smallest since");
+  assert.equal(await turn(33_000), 2);
+  assert.equal(await turn(50_000), 3, "a small fixed part: the configured threshold");
   m.close();
 });
 

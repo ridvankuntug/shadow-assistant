@@ -256,6 +256,7 @@ test("readDayActivity: counts the day's records across the day folder and the on
   writeFileSync(
     join(conv, "2026-12-08", "s2.jsonl"),
     line({ kind: "session_start", device: "browser", ts: at(2026, 12, 8, 9), sessionId: "s2" }) +
+      line({ kind: "session_start", device: "browser#delayed", ts: at(2026, 12, 8, 9), sessionId: "s3" }) + // no device of its own
       line({ kind: "user", id: "u3", text: "a", source: "text", ts: at(2026, 12, 8, 9, 1), sessionId: "s2" }) +
       line({ kind: "tool_call", id: "c1", tool: "t", level: "read", reason: "", input: {}, ts: at(2026, 12, 8, 9, 2), sessionId: "s2" }) +
       line({ kind: "error", code: "x", message: "m", ts: at(2026, 12, 8, 9, 3), sessionId: "s2" }) +

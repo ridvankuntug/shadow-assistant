@@ -551,8 +551,12 @@ sets a threshold per local day; near it, tier 3 is off until midnight.
   amount and restart the Core.
 - The user is told by one inbox item (source `usage`, key `tier3-off`, `normal`,
   not spoken) when tier 3 closes, once a day also across restarts
-  (`usage/tier3-off-told` holds the day). It is removed at the first request or usage
+  (`usage/tier3-off-told` holds the day, written only after the inbox was written, so a
+  crash in between tells the user again). It is removed at the first request or usage
   record of the next day, which is also when tier 3 is open again.
+- A clock set back to the day before changes nothing: the running day and its sum go
+  on. More than a day back, the clock was wrong before, and the sum of the current
+  day's file counts.
 - The sum is read from today's usage file at startup, so a restart does not reopen
   tier 3. Usage is known at the end of a call, so a running call can go past the
   threshold.
@@ -611,7 +615,9 @@ same `cancel` when the user simply speaks on.
 
 **Restart.** The queue is in memory only; no request text is stored for it. A planned
 shutdown raises one inbox item per waiting request; a crash loses them. A run whose
-timer fires more than 30 minutes late (the machine slept) is dropped with an item.
+timer fires more than 30 minutes late (the machine slept) is dropped with an item. If
+the clock was set back and the timer fires before the reset time, it is armed again
+for the rest.
 
 Nothing probes the limit or works around it. **T58** (a second provider): a request
 that the second provider can take must go there at once; only one that no provider takes

@@ -547,6 +547,29 @@ test("server: a role dev hello from the listed device and CORE_AGENT_SOURCE gets
   }
 });
 
+test("server: a write link whose peer answers no ping is dropped, one that answers stays (T82.5)", async () => {
+  const h = await harness(config(), { livenessIntervalMs: 40 });
+  try {
+    const open = async (autoPong: boolean) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${h.port}/ws`, { autoPong });
+      const closed = new Promise<number>((r) => ws.on("close", (code) => r(code)));
+      let pings = 0;
+      ws.on("ping", () => pings++);
+      ws.on("open", () => ws.send(hello(DEV_TOKEN, "dev")));
+      await new Promise((r) => ws.once("message", r)); // welcome
+      return { ws, closed, pings: () => pings };
+    };
+    const live = await open(true);
+    while (live.pings() < 4) await sleep(10);
+    assert.equal(live.ws.readyState, WebSocket.OPEN);
+    live.ws.terminate();
+    const dead = await open(false);
+    assert.equal(await dead.closed, 1006);
+  } finally {
+    await h.server.close();
+  }
+});
+
 test("server: role dev refused (4401) for an unlisted device, another source, the feature off or no devRole; unknown role 4400", async () => {
   const cases: Array<[DevRoleConfig | undefined, string, unknown, number]> = [
     [config(), OTHER_TOKEN, "dev", 4401],

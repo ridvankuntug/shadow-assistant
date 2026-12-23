@@ -27,6 +27,7 @@ function setup(o: { limitUsd?: number; file?: string } = {}) {
   const notices = {
     raise: async (input: RaiseInput) => ({ ok: calls.push(["raise", input]) > 0 }),
     resolve: async (source: string, key: string) => void calls.push(["resolve", `${source}:${key}`]),
+    flush: async () => {},
   };
   return { dataDir, make, notices, calls, raises: () => calls.filter((c) => c[0] === "raise"), setTime: (d: Date) => (at = d), now: () => at };
 }
@@ -96,6 +97,38 @@ test("the first record of a new day closes tier 3 again: the old item goes, a ne
   assert.match((s.raises()[1]?.[1] as RaiseInput).body ?? "", /^24\.12 /);
 });
 
+test("a clock set back over midnight keeps the sum and tells nobody twice; a clock that was days ahead starts from the file", () => {
+  const s = setup({ file: '{"costUsd":0.3}\n' });
+  s.setTime(new Date(2026, 11, 24, 0, 5, 0));
+  const b = s.make();
+  b.start(s.notices);
+  b.add({ costUsd: 0.9 });
+  s.setTime(new Date(2026, 11, 23, 23, 55, 0));
+  assert.equal(b.tier3Open(), false);
+  b.add({ costUsd: 0.1 });
+  s.setTime(new Date(2026, 11, 24, 0, 6, 0));
+  assert.equal(b.spentUsd, 1);
+  assert.equal(s.raises().length, 1);
+
+  s.setTime(new Date(2027, 5, 1));
+  assert.equal(b.spentUsd, 0);
+  s.setTime(new Date(2026, 11, 23, 22, 0, 0));
+  assert.equal(b.spentUsd, 0.3);
+});
+
+test("told only once the item is on disk: a crash before that tells the user again", async () => {
+  const s = setup({ file: '{"costUsd":0.9}\n' });
+  let written = () => {};
+  const disk = new Promise<void>((r) => (written = r));
+  s.make().start({ ...s.notices, flush: () => disk });
+  const file = join(s.dataDir, "usage", TOLD_FILE);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(existsSync(file), false);
+  s.make().start(s.notices); // the Core crashed and started again
+  assert.equal(s.raises().length, 2);
+  written();
+});
+
 test("a restart below the threshold removes an item left from an earlier day", () => {
   const s = setup();
   s.make().start(s.notices);
@@ -105,7 +138,7 @@ test("a restart below the threshold removes an item left from an earlier day", (
 test("a failing inbox changes nothing", async () => {
   const s = setup();
   const b = s.make();
-  b.start({ raise: () => Promise.reject(new Error("x")), resolve: () => Promise.reject(new Error("x")) });
+  b.start({ raise: () => Promise.reject(new Error("x")), resolve: () => Promise.reject(new Error("x")), flush: async () => {} });
   b.add({ costUsd: 2 });
   await new Promise((r) => setImmediate(r));
   assert.equal(b.tier3Open(), false);

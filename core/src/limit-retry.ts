@@ -50,6 +50,9 @@ export function limitWaitText(retryAt: number): string {
   );
 }
 
+/** Suffix of the log name of a later run (limit-retry-run.ts `delayedDevice`): no device of its own. */
+export const DELAYED_SUFFIX = "#delayed";
+
 const CANCEL_PHRASES = new Set(
   [
     "bekleyen isteği iptal et",
@@ -82,7 +85,7 @@ export interface LimitRetryOptions {
 
 interface Waiting {
   req: LimitRetryRequest;
-  timer: NodeJS.Timeout;
+  timer: NodeJS.Timeout | undefined;
   abort: AbortController;
   running: boolean;
 }
@@ -108,14 +111,25 @@ export class LimitRetryQueue {
       req,
       abort: new AbortController(),
       running: false,
-      timer: setTimeout(() => {
-        this.chain = this.chain.then(() => this.start(item));
-      }, retryAt + LIMIT_RETRY_SLACK_MS - now),
+      timer: undefined,
     };
-    item.timer.unref?.();
     this.items.add(item);
+    this.arm(item);
     this.o.log?.(`[shadow-core] a request of device '${device}' waits for the usage limit reset (${this.items.size} waiting)`);
     return true;
+  }
+
+  /**
+   * Starts the run at its time on the wall clock. A clock set back meanwhile fires the timer before the
+   * reset: it is armed again for the rest, the one run is not spent.
+   */
+  private arm(item: Waiting): void {
+    const left = item.req.retryAt + LIMIT_RETRY_SLACK_MS - Date.now();
+    item.timer = setTimeout(() => {
+      if (Date.now() < item.req.retryAt + LIMIT_RETRY_SLACK_MS) this.arm(item);
+      else this.chain = this.chain.then(() => this.start(item));
+    }, Math.min(left, LIMIT_WAIT_MAX_MS + LIMIT_RETRY_SLACK_MS));
+    item.timer.unref?.();
   }
 
   /** Whether the device has a waiting (or just running) request. */

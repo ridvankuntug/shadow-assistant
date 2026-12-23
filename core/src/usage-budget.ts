@@ -29,6 +29,8 @@ export const BUDGET_NOTICE = { source: "usage", key: "tier3-off", title: "G√ºnl√
 export interface BudgetNotices {
   raise(input: RaiseInput): Promise<{ ok: boolean }>;
   resolve(source: string, key: string): Promise<unknown>;
+  /** Writes what is still held back to disk. */
+  flush(): Promise<void>;
 }
 
 export interface DailyUsageBudgetOptions {
@@ -90,8 +92,15 @@ export class DailyUsageBudget {
   private roll(): void {
     const today = dayStamp(this.now());
     if (today === this.day) return;
+    if (today < this.day) {
+      // The clock was set back. Around midnight the day goes on, or its sum would be lost and the user told
+      // twice. More than a day back, the clock was wrong before: what the file of today holds counts.
+      const before = new Date(this.now());
+      before.setDate(before.getDate() + 1);
+      if (dayStamp(before) === this.day) return;
+    }
+    this.spent = today < this.day ? this.readDay(today) : 0;
     this.day = today;
-    this.spent = 0;
     // At once: the first record of the new day may close tier 3 again, which is a new item.
     this.tell();
   }
@@ -107,7 +116,12 @@ export class DailyUsageBudget {
       ? this.notices.resolve(BUDGET_NOTICE.source, BUDGET_NOTICE.key)
       : this.notices
           .raise({ source: BUDGET_NOTICE.source, key: BUDGET_NOTICE.key, urgency: "normal", title: BUDGET_NOTICE.title, body: this.body(), renotify: true })
-          .then((r) => (r.ok ? this.writeTold(day) : undefined));
+          .then(async (r) => {
+            if (!r.ok) return;
+            // The inbox writes a little later: a crash in between must not leave "told" without the item.
+            await this.notices?.flush();
+            await this.writeTold(day);
+          });
     done.catch((err: unknown) => this.o.log?.(`[shadow-core] daily usage notice failed: ${(err as Error)?.name ?? "error"}`));
   }
 

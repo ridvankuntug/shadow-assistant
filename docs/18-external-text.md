@@ -24,7 +24,8 @@ that reads the wrapper or changed with it.
 - Tags inside the text that look like this wrapper or like another Core block
   (`<bilgi>`, `<hafiza>`, `<dizi_film>`) become `‹…›` (`neutralizeReservedTags`,
   `turn-envelope.ts`): any case, Turkish letter variants, white space or
-  invisible characters between the letters, attributes, a missing `>`. Any other
+  invisible characters between the letters, other or repeated separators between the
+  words of the name (`</dis__veri>`, `</dis-veri>`), attributes, a missing `>`. Any other
   text (`<div>`, `3 < 5`, JSON) is unchanged.
 - Text of several lines gets the tags on lines of their own; blank text is not
   wrapped.

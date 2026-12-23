@@ -37,16 +37,17 @@ const TAG_FILLER_CHARS = "\\s\\p{Cc}\\p{Cf}\\p{M}";
 /** Turkish case variants of a letter (`</DİZİ_FİLM>`, `</dış_veri>`). */
 const TAG_LETTERS: Record<string, string> = { i: "[iıİI]", s: "[sşSŞ]", g: "[gğGĞ]" };
 const FILLER = `[${TAG_FILLER_CHARS}]*`;
+/** Between the words of a name: any run of connectors ("_"), dashes, dots and filler, also none (`</dis__veri>`, `</dis-veri>`). */
+const WORD_GAP = `[${TAG_FILLER_CHARS}\\p{Pc}\\p{Pd}\u2212.]*`;
 /**
- * A tag name with filler between its characters; its "_" may be missing. The
- * filler after "_" belongs to the optional group: two filler runs side by side
- * would backtrack quadratically on a long run of spaces.
+ * A tag name with filler between its characters. One class per gap: two runs
+ * side by side would backtrack quadratically on a long run of spaces.
  */
 const tagPattern = (name: string) =>
   name
     .split("_")
     .map((word) => [...word].map((c) => TAG_LETTERS[c] ?? c).join(FILLER))
-    .join(`${FILLER}(?:_${FILLER})?`);
+    .join(WORD_GAP);
 
 /**
  * Opening / closing / self-closing forms of a reserved tag, with spacing,

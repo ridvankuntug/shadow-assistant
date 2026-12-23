@@ -40,6 +40,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { dayStamp, type StoredEntry } from "./conversation-log.js";
 import { groupToolChanges, MAX_COMMAND_CHARS, type DevNote, type DevNotesFile, type NoteStatus, type TurnNote, type TurnNotesFile } from "./dev-notes.js";
+import { DELAYED_SUFFIX } from "./limit-retry.js";
 import type { MemorySnapshot } from "./memory/store.js";
 import { MEMORY_BUDGETS, TOPIC_TITLES, warningKey, type MemoryEntry, type MemoryLocation, type MemoryState } from "./memory/types.js";
 import type { NotificationItem } from "./notifications.js";
@@ -296,7 +297,7 @@ export function renderDevNotes(tools: DevNotesFile, turns: TurnNotesFile): strin
 
 /** One day's activity in the conversation records. */
 export interface DayActivity {
-  /** Sessions started that day, per device. */
+  /** Sessions started that day, per device; the later run of a request that waited for the usage limit is none. */
   sessions: Record<string, number>;
   userText: number;
   userVoice: number;
@@ -331,7 +332,7 @@ export async function readDayActivity(conversationsDir: string, day: string): Pr
         if (typeof e?.ts !== "number" || dayStamp(new Date(e.ts)) !== day) continue;
         switch (e.kind) {
           case "session_start":
-            if (typeof e.device === "string") a.sessions[e.device] = (a.sessions[e.device] ?? 0) + 1;
+            if (typeof e.device === "string" && !e.device.endsWith(DELAYED_SUFFIX)) a.sessions[e.device] = (a.sessions[e.device] ?? 0) + 1;
             break;
           case "user":
             if (e.source === "voice") a.userVoice++;

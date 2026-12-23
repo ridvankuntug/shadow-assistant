@@ -62,8 +62,8 @@ Two independent checks; neither needs anything new from a client (T79.5).
 
 - **Client side:** the UI sends the `ping` frame every 20 s and closes with 4000
   (`no pong`) when no `pong` comes within 10 s, then reconnects.
-- **Core side**, on every authenticated client socket (not the development Core's
-  write link, which pings from its own end): every **30 s** the Core looks whether
+- **Core side**, on every authenticated client socket and on the development Core's
+  write link (T82.5; the link also pings from its own end): every **30 s** the Core looks whether
   any byte arrived since the last check. Any traffic counts: a `ping` frame, a
   pong, part of a large `audio` frame still being uploaded. If nothing arrived it
   sends a WebSocket **ping control frame** (not a JSON frame). After **2**
