@@ -58,8 +58,13 @@ turn that lost its connection ([`02-core-protocol.md`](02-core-protocol.md#turn-
 The scheduled jobs (source `job`, [`19-scheduled-jobs.md`](19-scheduled-jobs.md)) are
 not one either: one keyed item per job, raised again with `renotify` by each day's run
 and resolved when there is nothing to say or the job is switched off. They adopt nothing
-at startup: the state is the job's own file. Source `decision` (learned rules and
-suggestions waiting for approval, docs/19 D13) is designed, not built yet.
+at startup: the state is the job's own file.
+
+Source `decision` (`core/src/decision-producer.ts`, docs/19 D13) is one keyed item,
+`suggestions`: how many learned rules and urgency suggestions wait for approval. It
+follows the Development tab's views, updates the number with `onlyIfExists`, resolves
+when none is left, and after a start compares with the number in the card that is there.
+Not in role dev or rehearsal.
 
 - One producer module per source (`source`: `backup`, `service`, `ha`), each a
   small class taking `NotificationCenter` (or a `raise`/`resolve` port), a clock

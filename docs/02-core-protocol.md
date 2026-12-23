@@ -889,7 +889,8 @@ One shared inbox for the home, kept by the Core in
 `<SHADOW_DATA_DIR>/notifications/notifications.json`. Items come from producers
 inside the Core (backup, service health, Home Assistant, Claude login; see
 [`docs/09`](09-notification-producers.md)); clients list them and mark them read / unread or
-delete them. Development items are not notifications.
+delete them. Development items are not notifications; one card says how many of them wait for
+approval (source `decision`, [docs/19 D13](19-scheduled-jobs.md#d13-the-suggestions-card)).
 
 ```json
 {"type":"notifications","id":"q1","unread":1,

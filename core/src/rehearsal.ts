@@ -14,7 +14,7 @@ import type { ProtocolFeature } from "./protocol.js";
 import type { Logger } from "./session.js";
 
 /** What CORE_REHEARSAL turns off; the startup line lists it. */
-export const REHEARSAL_DISABLED = "notification producers (backup, service, HA alerts) not started; urgent notifications not spoken";
+export const REHEARSAL_DISABLED = "notification producers (backup, service, HA alerts, suggestions card) not started; urgent notifications not spoken";
 /** What CORE_REHEARSAL keeps running; the startup line lists it too. */
 export const REHEARSAL_KEPT = "Claude login check still runs (this Core's own login, not reported by the live Core)";
 

@@ -22,6 +22,7 @@ import { ClaudeSdkProvider, isUsageLimitText, RestartBackoff } from "./device-ag
 import { DEVICE_SERVICE_NAME, DeviceStateStore, deviceStateService, isUsableDeviceName } from "./device-state.js";
 import { continuityPort, DeviceRegistry } from "./device-registry.js";
 import { BackupProducer, backupStatusPath } from "./backup-producer.js";
+import { DecisionProducer } from "./decision-producer.js";
 import { ClaudeLoginMonitor, credentialsFile, fileCheckOff } from "./claude-login.js";
 import { ServiceProducer } from "./service-producer.js";
 import { AuthGate } from "./auth-gate.js";
@@ -608,7 +609,28 @@ export async function main(): Promise<void> {
     log: (m) => logger.warn(m),
     onChange: () => devTab?.changed(),
   });
-  devTab = new DevelopmentTab({ rules: learnedRules, toolNotes, turnNotes, haUrgency, managers: cfg.devDevices, logger });
+  // The suggestions card (T76.1, docs/19 D13): follows the tab's views; started with the producers below, once
+  // the inbox it reaches through these closures exists. Not in role dev: the live Core has its own card.
+  const decisions =
+    cfg.role === "dev"
+      ? undefined
+      : new DecisionProducer({
+          notifications: {
+            raise: (input) => notificationCenter.raise(input),
+            resolve: (source, key) => notificationCenter.resolve(source, key),
+            list: () => notificationStore.list(),
+          },
+          logger,
+        });
+  devTab = new DevelopmentTab({
+    rules: learnedRules,
+    toolNotes,
+    turnNotes,
+    haUrgency,
+    managers: cfg.devDevices,
+    logger,
+    ...(decisions ? { onView: (items) => decisions.view(items) } : {}),
+  });
   await devTab.view(); // the first badge count, for /health `inbox`
   // The home's notification inbox (docs/08 T7.w.5); producers call notificationCenter.raise()/resolve() (docs/09).
   // T21.3: the development Core's `dev` items are capped, so they never fill the inbox for the Core's own producers.
@@ -1030,7 +1052,7 @@ export async function main(): Promise<void> {
   logger.info(`[shadow-core] assistant content: ${assistantContent ? `on, every ${assistantContent.intervalMs / 60_000} min` : "off (vault sync off)"}`);
   // CORE_REHEARSAL (T11.5): none started; one warn line says what is off. The Claude login check
   // (T20) starts in both modes: the Pi's own login is not something the live PC Core reports.
-  startNotificationProducers(cfg.rehearsal, [backupProducer, serviceProducer, haAlerts], logger, [claudeLogin]);
+  startNotificationProducers(cfg.rehearsal, [backupProducer, serviceProducer, haAlerts, decisions], logger, [claudeLogin]);
   logger.info(
     `[shadow-core] claude login check: on, every ${claudeLogin.intervalMs / 60_000} min (${loginFileOff ? `file check off: ${loginFileOff}; turn errors only` : "credentials file + turn errors"})`,
   );
@@ -1074,6 +1096,7 @@ export async function main(): Promise<void> {
           { name: "mcp gateway", run: () => gateway.close() },
           { name: "mcp client", run: () => mcpClient.close() },
           { name: "development tab", run: () => devTab?.close() },
+          { name: "suggestions card", run: () => decisions?.close() },
           // Role dev: no new link connection; results in flight get a short grace, the rest dropped (dev/dropped-writes.jsonl).
           { name: "dev link", run: () => devWrites?.close() },
           { name: "pc permissions", run: () => pcPermissions.close() },

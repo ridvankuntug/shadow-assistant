@@ -3265,6 +3265,8 @@ export interface DevelopmentSources {
   /** CORE_DEV_DEVICES: devices that may `add_rule` / `remove_rule`; empty = nobody (fail closed). */
   managers: readonly string[];
   logger: Logger;
+  /** Called with the items after each `view()` (the suggestions card, docs/19 D13). */
+  onView?: (items: readonly DevItem[]) => void;
   /** Delay that coalesces `changed()` calls into one recount. Default DEV_RECOUNT_MS. */
   recountMs?: number;
 }
@@ -3465,6 +3467,7 @@ export class DevelopmentTab {
     const run = this.chain.then(async () => {
       const v = await this.collect();
       this.publish(v.open);
+      safe(() => this.o.onView?.(v.items), undefined);
       return v;
     });
     this.chain = run.catch(() => {});

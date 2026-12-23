@@ -1,6 +1,6 @@
 # 19 - Scheduled jobs and one card per topic
 
-Status: T72.2 and T72.3 built (2026-12-23), every job off by default; T76 a (`spoken`) built, T76 b designed, not built; T72.4 (live check) open.
+Status: T72.2, T72.3 and T76 a, b built (2026-12-23), every job off by default; T72.4 / T76.3 (live check) open.
 Builds on the notification store and producers ([`08`](08-learning-fast-path.md#t7w5-notification-store),
 [`09`](09-notification-producers.md)), the usage-limit run of T73
 ([`04`](04-router.md#waiting-for-the-usage-limit)), the external text rule
@@ -283,7 +283,9 @@ called after each `view()`. The producer counts rules with status `candidate` or
   var." A count only: the suggestions quote what someone said.
 - A new item id → raise with `renotify`. Fewer items → text update with
   `onlyIfExists`, so a deleted card stays deleted. None left → `resolve`.
-- After a restart a deleted card may come once more (common rule of docs/09).
+- After a restart a deleted card may come once more (common rule of docs/09). The ids are
+  in memory only, so the first look compares with the number in the card that is there: a
+  higher one is news, the same one is not.
 - `normal`, never spoken. Not in role dev or rehearsal.
 
 This narrows "Development items are not notifications" (docs/08) for the items that
@@ -369,8 +371,8 @@ Boxes: `[ ]` not started, `[~]` started, `[x]` done. Order: T76 a, then T72.2, T
     `decision`, `claude-login`, `vault-sync`), `index.css`
   - [x] docs/05 (what `CORE_DEV_DEVICES` now also allows), docs/09 (sources `job`, `decision`),
     docs/18 (jobs do not reach a model)
-- [ ] **T76 b — Suggestions card.** `core/src/decision-producer.ts` (new),
-  `core/src/session.ts` (`onView`), `core/src/index.ts`, docs/08, docs/09
+- [x] **T76 b — Suggestions card.** `core/src/decision-producer.ts` (new),
+  `core/src/session.ts` (`onView`), `core/src/index.ts`, `core/src/rehearsal.ts`, docs/08, docs/09
 - [ ] **T72.4 / T76.3 — Live check** with the user: the two items of *Not verified*, one
   evening with a window open, one all closed, a Core restart after the run, 360 px on the phone
 

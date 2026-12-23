@@ -794,7 +794,10 @@ One Core store, `<SHADOW_DATA_DIR>/notifications/notifications.json` (version 1,
 the Core and list/update frames for clients. No producer is required by T7.w; the
 store is built and tested with a test producer. Later producers (backup, service
 health, HA events, T11-B) only call the API. Development items are not
-notifications (no push, no sound) and stay in their own stores.
+notifications (no push, no sound) and stay in their own stores. One exception
+(T76.1, [docs/19 D13](19-scheduled-jobs.md#d13-the-suggestions-card)): while rule
+candidates, suspended rules or urgency suggestions wait for the user, one card
+(`decision` / `suggestions`) says how many, without their text.
 
 ### Item
 
