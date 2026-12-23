@@ -166,11 +166,15 @@ One read of the live context, sorted by a pure function (`jobs/open-things.ts`):
 |---|---|---|
 | Light | `light`; `switch` with a light word (`router.yaml` `learning.keywords.light`) in its name (`CORE_ROUTER=off`: `light` only) | `on` |
 | Door / window | `binary_sensor` with `device_class` door, window, garage_door, opening | `on` |
-| | `cover` with `device_class` door, garage, gate, window (not curtains or blinds) | `open`, `opening` |
-| | `lock` | `unlocked`, `unlocking`, `open`, `opening`, `jammed` |
+| | `binary_sensor` with `device_class` lock | `on` (= unlocked) |
+| | `cover` with `device_class` door, garage, gate, window (not curtains or blinds) | `open`, `opening`, `closing` |
+| | `lock` | `unlocked`, `unlocking`, `open`, `opening`, `locking`, `jammed` |
 
-- A door, window or lock that is `unavailable` / `unknown` is listed as "Okunamadı",
-  never as closed. A light in that state is ignored (its wall switch is off).
+- Closed is only an arrived state: `closing`, `locking` and `jammed` are not (T82.2).
+- A light, door, window or lock that is `unavailable` / `unknown` is listed as
+  "Okunamadı", never as closed (T82.2). So "hepsi kapalı" is said only when every listed thing was
+  read. A smart bulb behind a wall switch that is off gives a line every evening, until
+  the switch stays on or the bulb is hidden from Assist.
 - **An unknown shape is never closed** (the real `GetLiveContext` output is not verified):
   a state this table does not know, or none (also of a light), is "Okunamadı". Without
   `device_class`: a `binary_sensor` with a door-like name is "Okunamadı", a `cover` with

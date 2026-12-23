@@ -2,7 +2,7 @@
  * What is open in the home (docs/19 D9): a pure sort of Home Assistant's live context into lights
  * and doors / windows / locks. Used by both jobs.
  *
- * Nothing is called closed on a guess. A state this file does not know, a door that is
+ * Nothing is called closed on a guess. A state this file does not know, a light or door that is
  * unavailable, a sensor without its kind (`device_class`), a cover without it that is not closed,
  * and an entry of the list that could not be read are `unread`. Whether the
  * installed Home Assistant sends raw states and `device_class` here is not verified (docs/19).
@@ -26,6 +26,8 @@ const MAX_NAMES = 6;
 const MAX_NAME_CHARS = 60;
 
 const DOOR_SENSOR_CLASSES = new Set(["door", "window", "garage_door", "opening"]);
+/** `device_class: lock` on a binary_sensor: `on` = unlocked. */
+const LOCK_SENSOR_CLASS = "lock";
 const DOOR_COVER_CLASSES = new Set(["door", "garage", "gate", "window"]);
 /** Word beginnings (folded) that make an entity without `device_class` a possible door. */
 const DOOR_WORDS = ["kapi", "pencere", "garaj", "door", "window", "gate", "garage"];
@@ -36,13 +38,12 @@ const SHADE_WORDS = ["perde", "jaluzi", "panjur", "tente", "curtain", "blind", "
 const STOR = /^stor(?:u|un|unu|una|unda|undan|a|da|dan|lar.*)?\d*$/;
 
 type State = "open" | "closed" | "unread";
-/** An empty state is not one of these: Home Assistant did not say "unavailable", the field is missing. */
-const UNAVAILABLE = new Set(["unavailable", "unknown"]);
 
-const COVER_STATES: Record<string, State> = { open: "open", opening: "open", closed: "closed", closing: "closed" };
+// Closed is only what has arrived there: a door still closing or a lock still locking may stop half way.
+const COVER_STATES: Record<string, State> = { open: "open", opening: "open", closed: "closed", closing: "open" };
 const LOCK_STATES: Record<string, State> = {
   locked: "closed",
-  locking: "closed",
+  locking: "open",
   unlocked: "open",
   unlocking: "open",
   open: "open",
@@ -85,7 +86,7 @@ function doorState(e: LiveEntity, domain: string, state: string): State | "untyp
     return s === "closed" || shade(e) ? undefined : "untyped";
   }
   if (domain === "cover") return DOOR_COVER_CLASSES.has(cls) ? stateIn(COVER_STATES, state) : undefined;
-  return DOOR_SENSOR_CLASSES.has(cls) ? stateIn(ON_OFF, state) : undefined;
+  return DOOR_SENSOR_CLASSES.has(cls) || cls === LOCK_SENSOR_CLASS ? stateIn(ON_OFF, state) : undefined;
 }
 
 function deviceClass(e: LiveEntity): string | undefined {
@@ -104,7 +105,6 @@ export function sortOpenThings(entities: readonly LiveEntity[], lightWords: read
     const isLight = domain === "light" || (domain === "switch" && e.names.some((n) => words(n).some((w) => lightSet.has(w))));
     if (isLight) {
       out.lightCount++;
-      if (UNAVAILABLE.has(state)) continue; // its wall switch is off
       const s = stateIn(ON_OFF, state);
       if (s === "open") out.lights.push(name);
       else if (s === "unread") out.unread.push(name);

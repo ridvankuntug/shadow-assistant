@@ -27,14 +27,14 @@ const sort = (...e: string[]) => {
   return { lights: t.lights, doors: t.doors, unread: t.unread, counts: [t.lightCount - 1, t.doorCount] };
 };
 
-test("lights: on is open, unavailable is ignored; a switch only with a light word; an unknown state is unread", () => {
+test("lights: on is open, unavailable is unread, never closed; a switch only with a light word; an unknown state is unread", () => {
   assert.deepEqual(sort("A|light|on", "B|light|off", "C|light|unavailable", "D|light|unknown", "Hol Işığı|switch|on", "Priz|switch|on", "E|light|dimmed"), {
     lights: ["A", "Hol Işığı"],
     doors: [],
-    unread: ["E"],
+    unread: ["C", "D", "E"],
     counts: [6, 0],
   });
-  // No `state` at all, or an empty one: not "unavailable", the field is missing.
+  // No `state` at all, or an empty one.
   assert.deepEqual(sort("A|light|-", "B|light|").unread, ["A", "B"]);
   assert.equal(readOpenThings(home("Hol Işığı|switch|on", "A|light|off"), []).lightCount, 1, "CORE_ROUTER=off: `light` only");
 });
@@ -48,10 +48,15 @@ test("doors, windows and locks: each row of the D9 table", () => {
       [`X|binary_sensor|-|${c}`, "unread"],
       [`X|binary_sensor|Kapalı|${c}`, "unread"],
     ]),
+    ["X|binary_sensor|on|lock", "open"],
+    ["X|binary_sensor|off|lock", "closed"],
+    ["X|binary_sensor|unavailable|lock", "unread"],
+    ["X|binary_sensor|unknown|lock", "unread"],
     ["X|binary_sensor|on|motion", "none"],
     ...["door", "garage", "gate", "window"].flatMap((c): Array<[string, "open" | "closed" | "unread"]> => [
       [`X|cover|open|${c}`, "open"],
       [`X|cover|opening|${c}`, "open"],
+      [`X|cover|closing|${c}`, "open"],
       [`X|cover|closed|${c}`, "closed"],
       [`X|cover|unknown|${c}`, "unread"],
     ]),
@@ -59,7 +64,7 @@ test("doors, windows and locks: each row of the D9 table", () => {
     ["X|cover|open|blind", "none"],
     ["Perde|cover|open", "none"],
     ["X|lock|locked", "closed"],
-    ["X|lock|locking", "closed"],
+    ["X|lock|locking", "open"],
     ["X|lock|unlocked", "open"],
     ["X|lock|open", "open"],
     ["X|lock|jammed", "open"],
@@ -131,6 +136,18 @@ test("evening: what is open and what could not be read; the title has numbers on
 
 test("evening: all closed is no card; the note shows that no door is visible", async () => {
   assert.deepEqual(await evening({ home: home("B|light|off") }), { kind: "clear", note: "1 ışık, 0 kapı/pencere; hepsi kapalı" });
+});
+
+test("evening: an unavailable light is said, also when every light is and no door is visible; never 'hepsi kapalı'", async () => {
+  assert.deepEqual(await evening({ home: home("A|light|unavailable", "B|light|unknown") }), {
+    kind: "card",
+    title: "Akşam kontrolü: 2 şey okunamadı",
+    body: "Saat 23:00 itibarıyla:\nOkunamadı: A, B.",
+    spoken: "Akşam kontrolünde 2 şey okunamadı.",
+    note: "2 ışık, 0 kapı/pencere; 2 okunamadı",
+  });
+  const one = await evening({ home: home("A|light|off", "B|light|unavailable", "Kapı|binary_sensor|off|door") });
+  assert.deepEqual([one.kind, one.note], ["card", "2 ışık, 1 kapı/pencere; 1 okunamadı"]);
 });
 
 test("evening: a home that cannot be read is a failure, never `clear`", async () => {
