@@ -72,7 +72,8 @@ or calls a model is missing here.
 | Model kind of a scheduled job (docs/19; no built-in job is one) | `jobs/model.ts` | none of its own: the prompt is a constant; its tools answer through `mcp-gateway.ts` | - | not wrapped |
 | Turn prompts, one-shot calls | `agent.ts`, `device-agent.ts` | none of their own: they send what the paths above made | - | - |
 
-These do not reach a model: notifications and their producers, the
+These do not reach a model: notifications and their producers, the two built-in
+scheduled jobs (docs/19: their reads go to code and to the inbox only), the
 notification of a turn that went on after a lost connection (T79.3; the model
 sees that turn through its own session), development notes, "yanlış anladın" records, the learning store,
 confirmed names, service health, the mirror, the assistant's vault area. The

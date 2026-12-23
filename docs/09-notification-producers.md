@@ -55,6 +55,12 @@ These are for producers of recurring conditions. The session's `turn` items
 (T79.3) are not one: keyless, raised once each, for the answer or failure of a
 turn that lost its connection ([`02-core-protocol.md`](02-core-protocol.md#turn-handover)).
 
+The scheduled jobs (source `job`, [`19-scheduled-jobs.md`](19-scheduled-jobs.md)) are
+not one either: one keyed item per job, raised again with `renotify` by each day's run
+and resolved when there is nothing to say or the job is switched off. They adopt nothing
+at startup: the state is the job's own file. Source `decision` (learned rules and
+suggestions waiting for approval, docs/19 D13) is designed, not built yet.
+
 - One producer module per source (`source`: `backup`, `service`, `ha`), each a
   small class taking `NotificationCenter` (or a `raise`/`resolve` port), a clock
   and its input; started in `index.ts`, closed in the shutdown chain.

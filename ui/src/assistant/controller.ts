@@ -31,6 +31,7 @@ import {
   initialState,
   isCancelled,
   memoryAvailable,
+  jobsAvailable,
   namesAvailable,
   notificationsAvailable,
   notificationsUnavailable,
@@ -80,6 +81,8 @@ export const NOTIFICATIONS_TIMEOUT_MS = 8_000;
 export const PC_PERMISSIONS_TIMEOUT_MS = 8_000;
 /** Same for `names_list` / `names_delete` in the "Cihaz adları" panel. */
 export const NAMES_TIMEOUT_MS = 8_000;
+/** Same for `jobs_list` / `job_set` in the settings. */
+export const JOBS_TIMEOUT_MS = 8_000;
 /**
  * A `pc_wake` without an answer after this long says the result is not known (T65.2). The Core
  * asks wake-svc with its own 5 s limit, so a working Core answers well within it; a late answer
@@ -229,6 +232,7 @@ export class AssistantController {
   private devTimer: ReturnType<typeof setTimeout> | null = null;
   private pcPermissionsTimer: ReturnType<typeof setTimeout> | null = null;
   private namesTimer: ReturnType<typeof setTimeout> | null = null;
+  private jobsTimer: ReturnType<typeof setTimeout> | null = null;
   private pcWakeTimer: ReturnType<typeof setTimeout> | null = null;
   /** The İzinler page is open: a list that arrives with new rows is answered with `pc_permissions_seen`. */
   private pcPermissionsOpen = false;
@@ -756,6 +760,41 @@ export class AssistantController {
     return true;
   }
 
+  /** Asks the Core for the scheduled jobs (`jobs_list`). Only with the `jobs` feature, while connected and no such request is in flight. */
+  requestJobs(): boolean {
+    return this.sendJobs((id) => ({ type: "jobs_list", id }));
+  }
+
+  /**
+   * One job's switch and time, set in the settings (`job_set`, both explicit). Only for a listed
+   * job, a change, and a device that may (`canManage`); the Core checks the device again.
+   */
+  setJob(jobId: string, enabled: boolean, time: string): boolean {
+    const j = this.state.jobs;
+    const job = j.items?.find((i) => i.jobId === jobId);
+    if (!job || !j.canManage || (job.enabled === enabled && job.time === time)) return false;
+    return this.sendJobs((id) => ({ type: "job_set", id, jobId, enabled, time }), { jobId, enabled });
+  }
+
+  /** The settings were closed: as closeNames, the request in flight is abandoned. */
+  closeJobs(): void {
+    this.clearJobsTimer();
+    this.dispatch({ type: "jobs_closed" });
+  }
+
+  private sendJobs(frame: (id: string) => Extract<ClientMessage, { type: "jobs_list" | "job_set" }>, acting?: { jobId: string; enabled: boolean }): boolean {
+    if (!jobsAvailable(this.state) || this.state.jobs.status === "loading") return false;
+    const id = this.newId();
+    if (!this.client?.send(frame(id))) return false;
+    this.dispatch({ type: "jobs_requested", id, ...(acting ? { acting } : {}) });
+    this.clearJobsTimer();
+    this.jobsTimer = setTimeout(() => {
+      this.jobsTimer = null;
+      this.dispatch({ type: "jobs_timeout", id });
+    }, JOBS_TIMEOUT_MS);
+    return true;
+  }
+
   /**
    * Asks the Core for the confirmed device names (`names_list`). Only with the
    * `names` feature, while connected and no request of the panel is in flight.
@@ -997,6 +1036,11 @@ export class AssistantController {
     this.pcPermissionsTimer = null;
   }
 
+  private clearJobsTimer(): void {
+    if (this.jobsTimer !== null) clearTimeout(this.jobsTimer);
+    this.jobsTimer = null;
+  }
+
   private clearNamesTimer(): void {
     if (this.namesTimer !== null) clearTimeout(this.namesTimer);
     this.namesTimer = null;
@@ -1035,6 +1079,7 @@ export class AssistantController {
         this.clearMemoryTimer(); // and the memory view
         this.clearDevTimer(); // and the Development view
         this.clearPcPermissionsTimer(); // and the İzinler page
+        this.clearJobsTimer(); // and the scheduled jobs
         this.clearNamesTimer(); // and the device names
         this.clearNotificationsTimer(); // and the inbox
         this.catchUpPending = true;
@@ -1053,6 +1098,9 @@ export class AssistantController {
         break;
       case "memory":
         if (msg.id === this.state.memory.requestId) this.clearMemoryTimer();
+        break;
+      case "jobs":
+        if (msg.id === this.state.jobs.requestId) this.clearJobsTimer();
         break;
       case "names":
         if (msg.id === this.state.names.requestId) this.clearNamesTimer();

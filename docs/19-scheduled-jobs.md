@@ -1,6 +1,6 @@
 # 19 - Scheduled jobs and one card per topic
 
-Status: design (T72.1, T76 in the vault plan), 2026-12-23; T72.2 built.
+Status: T72.2 and T72.3 built (2026-12-23), every job off by default; T76 designed, not built; T72.4 (live check) open.
 Builds on the notification store and producers ([`08`](08-learning-fast-path.md#t7w5-notification-store),
 [`09`](09-notification-producers.md)), the usage-limit run of T73
 ([`04`](04-router.md#waiting-for-the-usage-limit)), the external text rule
@@ -167,10 +167,15 @@ One read of the live context, sorted by a pure function (`jobs/open-things.ts`):
 | Light | `light`; `switch` with a light word (`router.yaml` `learning.keywords.light`) in its name (`CORE_ROUTER=off`: `light` only) | `on` |
 | Door / window | `binary_sensor` with `device_class` door, window, garage_door, opening | `on` |
 | | `cover` with `device_class` door, garage, gate, window (not curtains or blinds) | `open`, `opening` |
-| | `lock` | anything but `locked`, `locking` |
+| | `lock` | `unlocked`, `unlocking`, `open`, `opening`, `jammed` |
 
 - A door, window or lock that is `unavailable` / `unknown` is listed as "Okunamadı",
   never as closed. A light in that state is ignored (its wall switch is off).
+- **An unknown shape is never closed** (the real `GetLiveContext` output is not verified):
+  a state this table does not know (also of a light) is "Okunamadı". A `binary_sensor`
+  without `device_class` and with a door-like word in its name is "Okunamadı"; a `cover`
+  like that counts as a door by its state. If no `binary_sensor` at all has a
+  `device_class`, the card says "Okunamadı: kapı ve pencere sensörleri".
 - Something open or unreadable → card. All closed → `clear`: no card, the old one goes.
 - No light and no door in the context → failed card ("Home Assistant'ta görebildiğim
   ışık ya da kapı yok"). Only exposed entities are visible, so the note counts both
@@ -178,7 +183,9 @@ One read of the live context, sorted by a pure function (`jobs/open-things.ts`):
 - At most 6 names per group, then "ve 3 tane daha". Names: control characters
   removed, cut with `clipText` (exported by `ha-producer.ts`).
 
-> **Akşam kontrolü: 2 şey açık** — Saat 23:00'te açık: Hol Lambası, Atölye Penceresi.
+> **Akşam kontrolü: 2 şey açık** — Saat 23:00 itibarıyla:
+> Açık ışıklar: Hol Lambası.
+> Açık kapı ve pencereler: Atölye Penceresi.
 
 The card is a snapshot with its time; it does not follow the lights afterwards.
 
@@ -232,7 +239,8 @@ of `reads` + `run`); no built-in job is of this kind.
 - `job_set` is a frame, not a turn: no router rule, tool or learned rule produces it,
   and `JobStore.set()` has this one caller (as docs/11 D3).
 - UI: section "Zamanlanmış işler" in `SettingsPanel` (own component): switch with
-  title, hint, `<input type="time">`, last run ("Son çalışma: 22.12, 12 ışık, 3
+  title, hint, `<input type="time">` (a new time is sent with "Saati kaydet" or with the
+  switch, not on every keystroke), last run ("Son çalışma: 22.12, 12 ışık, 3
   kapı/pencere; 1 açık"). Hidden without the feature. Without `canManage` disabled with the hint
   "Bu cihaz zamanlanmış işleri değiştiremez." Rows wrap; no overflow at 360 px.
 - Titles come from the Core, so a new job needs no new APK.
@@ -343,15 +351,15 @@ Boxes: `[ ]` not started, `[~]` started, `[x]` done. Order: T76 a, then T72.2, T
   - [x] Model job kind (`jobs/model.ts`): `runReadOnlyTurn` out of `limit-retry-run.ts` into
     `read-only-turn.ts`, exact tool list,
     skipped at the usage limit and the daily threshold; docs/18 row
-- **T72.3 — Two jobs and the settings page** — Durum: Başlanmadı
-  - [ ] `core/src/jobs/open-things.ts`, `morning.ts`, `evening.ts` (new)
-  - [ ] Protocol: `core/src/protocol.ts`, `core/src/session.ts` (`jobs_list`, `job_set`),
+- **T72.3 — Two jobs and the settings page** — Durum: Tamamlandı
+  - [x] `core/src/jobs/open-things.ts`, `morning.ts`, `evening.ts` (new)
+  - [x] Protocol: `core/src/protocol.ts`, `core/src/session.ts` (`jobs_list`, `job_set`),
     `core/test/protocol-examples.ts`, `protocol/examples.json`, `ui/src/protocol/types.ts`, docs/02
-  - [ ] `core/src/index.ts`: wiring, feature, start after the producers, close as the first shutdown step
-  - [ ] UI: `ui/src/ui/JobsSection.tsx` (new), `Panels.tsx`, `App.tsx`,
+  - [x] `core/src/index.ts`: wiring, feature, start after the producers, close as the first shutdown step
+  - [x] UI: `ui/src/ui/JobsSection.tsx` (new), `Panels.tsx`, `App.tsx`,
     `assistant/state.ts`, `assistant/controller.ts`, `strings.ts` (source names `job`,
     `decision`, `claude-login`, `vault-sync`), `index.css`
-  - [ ] docs/05 (what `CORE_DEV_DEVICES` now also allows), docs/09 (sources `job`, `decision`),
+  - [x] docs/05 (what `CORE_DEV_DEVICES` now also allows), docs/09 (sources `job`, `decision`),
     docs/18 (jobs do not reach a model)
 - [ ] **T76 b — Suggestions card.** `core/src/decision-producer.ts` (new),
   `core/src/session.ts` (`onView`), `core/src/index.ts`, docs/08, docs/09

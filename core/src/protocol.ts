@@ -218,6 +218,27 @@ export interface PcPermissionsSeenFrame {
   id: string;
 }
 
+/** Asks for the scheduled jobs (feature `jobs`, docs/19 D11); answered by `jobs` or `error`. */
+export interface JobsListFrame {
+  type: "jobs_list";
+  id: string;
+}
+
+/**
+ * Sets the switch and the time of one scheduled job; answered by a fresh `jobs` frame or `error`.
+ * Only from a device in CORE_DEV_DEVICES (else `not_allowed`). Both values are explicit, so a
+ * repeat is harmless.
+ */
+export interface JobSetFrame {
+  type: "job_set";
+  id: string;
+  /** `items[].jobId` of a `jobs` frame. */
+  jobId: string;
+  enabled: boolean;
+  /** `HH:MM` (00:00-23:59), the Core host's local time. */
+  time: string;
+}
+
 /** Asks for the confirmed device names (feature `names`, docs/14 Decision 8); answered by `names` or `error`. */
 export interface NamesListFrame {
   type: "names_list";
@@ -263,6 +284,8 @@ export type ClientFrame =
   | PcPermissionSetFrame
   | PcPermissionDeleteFrame
   | PcPermissionsSeenFrame
+  | JobsListFrame
+  | JobSetFrame
   | NamesListFrame
   | NamesDeleteFrame
   | PcWakeFrame;
@@ -379,7 +402,9 @@ export type ProtocolFeature =
    * T28.3: the Core records `misunderstood` turn notes (correction phrase) and takes the
    * `dev_action` values `cause_stt` / `cause_understanding`.
    */
-  | "dev_misunderstood";
+  | "dev_misunderstood"
+  /** T72.3: scheduled jobs (`jobs_list` / `job_set` -> `jobs`; docs/19); not listed in role dev and rehearsal, where none runs. */
+  | "jobs";
 
 export interface HistoryItem {
   id: string;
@@ -672,6 +697,33 @@ export interface PcPermissionsFrame {
   available: boolean;
 }
 
+/** How the last run of a scheduled job ended (core/src/jobs/types.ts); clients take an unknown value as "no text". */
+export type JobRunOutcome = "started" | "done" | "clear" | "failed" | "timeout" | "cancelled" | "suppressed" | "skipped" | "interrupted";
+
+/** One scheduled job as the settings page shows it (docs/19 D11). */
+export interface JobInfo {
+  /** Send it back in `job_set.jobId`. */
+  jobId: string;
+  /** Turkish, from the Core: a new job needs no new client. */
+  title: string;
+  hint: string;
+  enabled: boolean;
+  /** `HH:MM`, the Core host's local time. */
+  time: string;
+  /** Absent while it never ran. `day`: local day `YYYY-MM-DD`; `note`: fixed words and numbers, no device name. */
+  last?: { day: string; outcome: JobRunOutcome; note?: string };
+}
+
+/** Reply to `jobs_list` / `job_set` (feature `jobs`), to the requesting socket only. */
+export interface JobsFrame {
+  type: "jobs";
+  /** The `jobs_list` / `job_set` request id. */
+  id: string;
+  /** Whether this device may send `job_set` (CORE_DEV_DEVICES). */
+  canManage: boolean;
+  items: JobInfo[];
+}
+
 /** One confirmed device name (docs/14 Decision 6) as the "Cihaz adları" panel shows it. */
 export interface ConfirmedNameInfo {
   /** `n-` + 6 hex digits; send it back in `names_delete.ids`. */
@@ -794,6 +846,7 @@ export type ServerFrame =
   | PcFrame
   | PcWakeResultFrame
   | DevLinkFrame
+  | JobsFrame
   | NamesFrame
   | DevWriteResultFrame
   /** `retryAt` (epoch ms): only on `usage_limit`, when the reset time is known. */
@@ -810,6 +863,10 @@ export type ParseResult =
 
 /** `pc_permission_set.rowId` / `pc_permission_delete.rowId`: `p-` + 16 lower-case hex digits (core/src/pc/permissions.ts pcRowId). */
 const PC_ROW_ID_RE = /^p-[0-9a-f]{16}$/;
+
+/** `job_set.jobId`, and `job_set.time` (as core/src/jobs/schedule.ts isJobTime; this file imports nothing). */
+const JOB_ID_RE = /^[a-z][a-z0-9-]{0,63}$/;
+const JOB_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 function isObj(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -974,6 +1031,15 @@ export function parseClientFrame(raw: string): ParseResult {
     case "pc_permissions_seen":
       if (!isId(data.id)) return bad("pc_permissions_seen.id must be a non-empty string");
       return { ok: true, frame: { type: "pc_permissions_seen", id: data.id } };
+    case "jobs_list":
+      if (!isId(data.id)) return bad("jobs_list.id must be a non-empty string");
+      return { ok: true, frame: { type: "jobs_list", id: data.id } };
+    case "job_set":
+      if (!isId(data.id)) return bad("job_set.id must be a non-empty string");
+      if (typeof data.jobId !== "string" || !JOB_ID_RE.test(data.jobId)) return bad("job_set.jobId must be a job id");
+      if (typeof data.enabled !== "boolean") return bad("job_set.enabled must be a boolean");
+      if (typeof data.time !== "string" || !JOB_TIME_RE.test(data.time)) return bad("job_set.time must be HH:MM");
+      return { ok: true, frame: { type: "job_set", id: data.id, jobId: data.jobId, enabled: data.enabled, time: data.time } };
     case "names_list":
       if (!isId(data.id)) return bad("names_list.id must be a non-empty string");
       return { ok: true, frame: { type: "names_list", id: data.id } };

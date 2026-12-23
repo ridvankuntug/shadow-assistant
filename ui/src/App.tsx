@@ -18,6 +18,7 @@ import {
   devBadgeCount,
   hasFeature,
   memoryAvailable,
+  jobsAvailable,
   namesAvailable,
   notificationsAvailable,
   notificationsBadgeCount,
@@ -58,6 +59,7 @@ import { DevPanel } from "./ui/DevPanel.tsx";
 import { MemoryPanel } from "./ui/MemoryPanel.tsx";
 import { NamesPanel } from "./ui/NamesPanel.tsx";
 import { NotificationsPanel } from "./ui/NotificationsPanel.tsx";
+import { JobsSection } from "./ui/JobsSection.tsx";
 import { HistoryPanel, SettingsPanel } from "./ui/Panels.tsx";
 import { PermissionsPanel } from "./ui/PermissionsPanel.tsx";
 import { ServiceIndicator } from "./ui/ServiceIndicator.tsx";
@@ -214,6 +216,16 @@ export default function App({ adapter, controller }: Props) {
     controller.openPcPermissions();
     return () => controller.closePcPermissions();
   }, [controller, panel, pcPermissionsOn]);
+
+  // The settings list the scheduled jobs each time they open, as the panel below.
+  const jobsOn = jobsAvailable(state);
+  useEffect(() => {
+    if (panel === "settings" && jobsOn) controller.requestJobs();
+  }, [controller, panel, jobsOn]);
+  useEffect(() => {
+    if (panel !== "settings") return;
+    return () => controller.closeJobs();
+  }, [controller, panel]);
 
   // The "Cihaz adları" panel lists the names each time it opens (and again
   // after a reconnect, which resets them); leaving it abandons its request.
@@ -714,6 +726,17 @@ export default function App({ adapter, controller }: Props) {
               onPreview={(v) => controller.previewVoice(v)}
               onRetry={() => controller.requestVoices()}
             />
+          }
+          // Hidden without the Core feature `jobs`; shown (disabled) while reconnecting.
+          jobs={
+            hasFeature(state, "jobs") && (
+              <JobsSection
+                jobs={state.jobs}
+                connected={connected}
+                onSet={(jobId, enabled, time) => controller.setJob(jobId, enabled, time)}
+                onRetry={() => controller.requestJobs()}
+              />
+            )
           }
           onOpenMemory={memoryOn ? () => setPanel("memory") : undefined}
           onOpenDev={devOn ? () => openDev("settings") : undefined}

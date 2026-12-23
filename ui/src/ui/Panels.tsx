@@ -87,6 +87,7 @@ export function SettingsPanel({
   reducedMotion,
   coreUrl,
   voicePicker,
+  jobs,
   onOpenMemory,
   onOpenDev,
   devOpen = 0,
@@ -101,6 +102,8 @@ export function SettingsPanel({
   coreUrl: string;
   /** "Ses" picker (the Core voice, on every host); absent = no picker. */
   voicePicker?: ReactNode;
+  /** "Zamanlanmış işler" (JobsSection); absent without the Core feature `jobs`. */
+  jobs?: ReactNode;
   /** Opens the "Hafıza" panel; absent (section hidden) without the Core feature `memory`. */
   onOpenMemory?: () => void;
   /** Opens the "Geliştirme" panel; absent (section hidden) without the Core feature `dev`. */
@@ -140,6 +143,7 @@ export function SettingsPanel({
         <span>Cevapları sesli oku</span>
       </label>
       {voicePicker}
+      {jobs}
       {onOpenMemory && (
         <div className="field">
           <span className="field-label">Hafıza</span>

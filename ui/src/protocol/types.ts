@@ -96,6 +96,10 @@ export type PcPermissionSetMessage = { type: "pc_permission_set"; id: string; ro
 export type PcPermissionDeleteMessage = { type: "pc_permission_delete"; id: string; rowId: string };
 /** Marks every PC permission row seen (the page was opened). */
 export type PcPermissionsSeenMessage = { type: "pc_permissions_seen"; id: string };
+/** Asks for the scheduled jobs (Core feature `jobs`, docs/02 §Scheduled jobs). */
+export type JobsListMessage = { type: "jobs_list"; id: string };
+/** Sets one job's switch and time (`HH:MM`), both explicit; only a device in the Core's CORE_DEV_DEVICES may (else `not_allowed`). */
+export type JobSetMessage = { type: "job_set"; id: string; jobId: string; enabled: boolean; time: string };
 /** Asks for the confirmed device names (Core feature `names`, docs/02 §Device names). */
 export type NamesListMessage = { type: "names_list"; id: string };
 /** Deletes confirmed device names (1-200 ids); answered by a fresh `names` frame. */
@@ -127,6 +131,8 @@ export type ClientMessage =
   | PcPermissionSetMessage
   | PcPermissionDeleteMessage
   | PcPermissionsSeenMessage
+  | JobsListMessage
+  | JobSetMessage
   | NamesListMessage
   | NamesDeleteMessage
   | PcWakeMessage;
@@ -156,7 +162,9 @@ export type CoreFeature =
   /** T65.1: the Core wakes the PC (`pc_wake` -> `pc_wake_result`); listed only while waking is configured on it. */
   | "pc_wake"
   /** T28.3: the Core records `misunderstood` notes and takes `cause_stt` / `cause_understanding` dev actions. */
-  | "dev_misunderstood";
+  | "dev_misunderstood"
+  /** T72.3: scheduled jobs: the settings page shows "Zamanlanmış işler" only with it. */
+  | "jobs";
 export type WelcomeMessage = {
   type: "welcome";
   protocol: number;
@@ -380,6 +388,20 @@ export type PcMessage = { type: "pc"; state: PcState; since: number };
 export type DevLinkMessage = { type: "dev_link"; connected: boolean };
 /** PC permission badge count change, broadcast to every authenticated socket. */
 export type PcPermissionsCountMessage = { type: "pc_permissions_count"; unseen: number };
+/**
+ * One scheduled job; `title` and `hint` are the Core's texts. `last`: its last run, `outcome` as
+ * the Core names it (docs/02 *Scheduled jobs*; an unknown value shows the note only).
+ */
+export type JobItem = {
+  jobId: string;
+  title: string;
+  hint: string;
+  enabled: boolean;
+  time: string;
+  last?: { day: string; outcome: string; note?: string };
+};
+/** Answer to `jobs_list` / `job_set` (only to the requesting socket). */
+export type JobsMessage = { type: "jobs"; id: string; canManage: boolean; items: JobItem[] };
 /** The device a confirmed name points to, as seen when it was confirmed. `areas` may be empty. */
 export type DeviceNameTarget = { name: string; domain: string; areas: string[] };
 /**
@@ -439,6 +461,7 @@ export type ServerMessage =
   | PcPermissionsCountMessage
   | PcMessage
   | DevLinkMessage
+  | JobsMessage
   | NamesMessage
   | PcWakeResultMessage
   | PongMessage;
@@ -816,6 +839,34 @@ function toDeviceNameItem(v: unknown): DeviceNameItem | null {
   };
 }
 
+/** A valid scheduled job with only the known fields, or null. A malformed `last` is dropped, the job stays. */
+function toJobItem(v: unknown): JobItem | null {
+  if (!isObj(v) || !str(v, "jobId") || !v.jobId || !str(v, "title") || !str(v, "hint") || !str(v, "time") || !bool(v, "enabled")) return null;
+  const job: JobItem = {
+    // Sent back in `job_set`: never cut.
+    jobId: v.jobId as string,
+    title: (v.title as string).slice(0, 100),
+    hint: (v.hint as string).slice(0, 300),
+    enabled: v.enabled as boolean,
+    time: v.time as string,
+  };
+  const l = v.last;
+  if (isObj(l) && str(l, "day") && str(l, "outcome")) {
+    job.last = { day: (l.day as string).slice(0, 10), outcome: (l.outcome as string).slice(0, 32), ...(str(l, "note") ? { note: (l.note as string).slice(0, 200) } : {}) };
+  }
+  return job;
+}
+
+function toJobs(o: Obj): JobsMessage | null {
+  if (!str(o, "id") || !bool(o, "canManage") || !Array.isArray(o.items)) return null;
+  return {
+    type: "jobs",
+    id: o.id as string,
+    canManage: o.canManage as boolean,
+    items: o.items.map(toJobItem).filter((i): i is JobItem => i !== null),
+  };
+}
+
 function toNames(o: Obj): NamesMessage | null {
   if (!str(o, "id") || !Array.isArray(o.items)) return null;
   return {
@@ -946,6 +997,8 @@ export function parseServerMessage(raw: string): ServerMessage | null {
       return { type: "pc", state: oneOf(o, "state", PC_STATES) ? (o.state as PcState) : "off", since: o.since as number };
     case "dev_link":
       return typeof o.connected === "boolean" ? { type: "dev_link", connected: o.connected } : null;
+    case "jobs":
+      return toJobs(o);
     case "names":
       return toNames(o);
     case "pc_wake_result":

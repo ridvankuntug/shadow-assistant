@@ -31,6 +31,8 @@ import {
   type TurnNotes,
 } from "./dev-notes.js";
 import type { DeviceRegistry } from "./device-registry.js";
+import type { JobRunner } from "./jobs/runner.js";
+import type { JobSetCode } from "./jobs/store.js";
 import type { PcPermissionStore } from "./pc/permissions.js";
 import { runPcDirectPlan, type PcCallReport } from "./pc/direct.js";
 import { PC_SERVICE } from "./pc/tool-availability.js";
@@ -234,6 +236,14 @@ const PC_SET_MESSAGES: Record<"not_allowed" | "unknown_item" | "pc_permissions_u
   internal: "the pc permission list could not be stored",
 };
 
+/** Error messages of a refused `job_set`. */
+const JOB_SET_MESSAGES: Record<JobSetCode, string> = {
+  not_allowed: "this device may not change scheduled jobs (CORE_DEV_DEVICES)",
+  unknown_item: "unknown scheduled job",
+  bad_request: "invalid time",
+  internal: "the scheduled jobs could not be read or stored",
+};
+
 /** What the model is told when the gate denies one of its tool calls. */
 const DENY_MESSAGES: Record<GateDeny, string> = {
   tier_service: "This tool is not available in this mode.",
@@ -330,6 +340,11 @@ export interface SessionDeps {
    * `deleteRow` (pinned by test/pc-permissions-separation.test.ts).
    */
   pcPermissions?: Pick<PcPermissionStore, "list" | "setEnabled" | "deleteRow" | "markAllSeen" | "canManage">;
+  /**
+   * The scheduled jobs (T72.3, feature `jobs`, docs/19 D11): `jobs_list` / `job_set`; absent =
+   * `bad_request`. Only handleJobs() uses it: no turn, router rule or tool changes a job.
+   */
+  jobs?: Pick<JobRunner, "available" | "canManage" | "list" | "set">;
   /**
    * T35.1: a short read-only block for the user message of every model turn (the turn envelope,
    * after the memory block), today the PC's open series / film services (pc/sites.ts
@@ -1053,6 +1068,12 @@ export class Session {
       case "pc_permissions_seen":
         await this.handlePcPermissions(frame.id, "seen");
         return;
+      case "jobs_list":
+        await this.handleJobs(frame.id);
+        return;
+      case "job_set":
+        await this.handleJobs(frame.id, { jobId: frame.jobId, enabled: frame.enabled, time: frame.time });
+        return;
       case "names_list":
         await this.handleNames(frame.id);
         return;
@@ -1178,6 +1199,39 @@ export class Session {
     } catch (err) {
       this.deps.logger.warn(`[shadow-core] pc permissions request failed: ${(err as Error)?.name ?? "error"}`);
       this.error("internal", "the pc permission list is unavailable", id);
+    }
+  }
+
+  // ------------------------------------------------------------ scheduled jobs (T72.3)
+
+  /**
+   * `jobs_list` (no `change`) and `job_set`: answered with a fresh `jobs` frame to this socket
+   * only, or an `error` with the request id. The device is the one from the token
+   * (`info.device`); the store checks it against CORE_DEV_DEVICES itself.
+   */
+  private async handleJobs(id: string, change?: { jobId: string; enabled: boolean; time: string }): Promise<void> {
+    const jobs = this.deps.jobs;
+    if (!jobs) {
+      this.error("bad_request", "scheduled jobs are disabled", id);
+      return;
+    }
+    try {
+      if (change) {
+        const r = await jobs.set(this.info.device, change.jobId, change.enabled, change.time);
+        if (!r.ok) {
+          this.error(r.code, JOB_SET_MESSAGES[r.code], id);
+          return;
+        }
+        if (r.changed) this.deps.logger.info(`[shadow-core] job ${change.jobId}: ${change.enabled ? "on" : "off"}, ${change.time}, by device ${this.info.device}`);
+      }
+      if (!jobs.available) {
+        this.error("internal", "the scheduled jobs could not be read", id);
+        return;
+      }
+      this.emit({ type: "jobs", id, canManage: jobs.canManage(this.info.device), items: jobs.list() });
+    } catch (err) {
+      this.deps.logger.warn(`[shadow-core] jobs request failed: ${(err as Error)?.name ?? "error"}`);
+      this.error("internal", "the scheduled jobs are unavailable", id);
     }
   }
 

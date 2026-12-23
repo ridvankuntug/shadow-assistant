@@ -14,6 +14,7 @@ import {
   type DevClientFrame,
   type DevItem,
   type ErrorCode,
+  type JobRunOutcome,
   type NotificationInfo,
   type PcFrame,
   type PcPermissionInfo,
@@ -67,6 +68,9 @@ const clientToCore: Record<string, ClientFrame> = {
   "pc_permission_set: off": { type: "pc_permission_set", id: "p2", rowId: ROW, enabled: false },
   pc_permission_delete: { type: "pc_permission_delete", id: "p3", rowId: ROW },
   pc_permissions_seen: { type: "pc_permissions_seen", id: "p4" },
+  jobs_list: { type: "jobs_list", id: "j1" },
+  "job_set: on": { type: "job_set", id: "j2", jobId: "example-job", enabled: true, time: "23:00" },
+  "job_set: off": { type: "job_set", id: "j2", jobId: "example-job", enabled: false, time: "23:00" },
   names_list: { type: "names_list", id: "n1" },
   names_delete: { type: "names_delete", id: "n2", ids: ["n-0a1b2c", "n-3d4e5f"] },
   pc_wake: { type: "pc_wake", id: "w1" },
@@ -120,6 +124,7 @@ const STATES: ServerState[] = ["idle", "thinking", "awaiting_confirm"];
 const TOOL_STATUSES: ToolStatus[] = ["started", "done", "denied", "error"];
 const PC_STATES: PcFrame["state"][] = ["off", "no_session", "full", "dev"];
 const WAKE_RESULTS: PcWakeResultFrame["result"][] = ["unreachable", "not_configured", "rejected", "failed", "read_only"];
+const JOB_OUTCOMES: JobRunOutcome[] = ["started", "done", "clear", "failed", "timeout", "cancelled", "suppressed", "skipped", "interrupted"];
 const ERROR_CODES: ErrorCode[] = [
   "unauthorized",
   "bad_request",
@@ -159,6 +164,7 @@ const coreToClient: Record<string, ServerFrame> = {
       "pc_status",
       "pc_wake",
       "dev_misunderstood",
+      "jobs",
     ],
     version: "1.2.3",
     warnings: ["version_base"],
@@ -291,6 +297,21 @@ const coreToClient: Record<string, ServerFrame> = {
   ...each(WAKE_RESULTS, (result) => ({ type: "pc_wake_result", id: "w1", result, message: "Örnek ileti" })),
   "dev_link: up": { type: "dev_link", connected: true },
   "dev_link: down": { type: "dev_link", connected: false },
+  jobs: {
+    type: "jobs",
+    id: "j1",
+    canManage: true,
+    items: [
+      { jobId: "example-job", title: "Örnek iş", hint: "Örnek açıklama", enabled: true, time: "23:00", last: { day: "2026-01-02", outcome: "done", note: "2 ışık" } },
+      { jobId: "example-off", title: "Örnek kapalı iş", hint: "Örnek açıklama", enabled: false, time: "09:00" },
+    ],
+  },
+  ...each(JOB_OUTCOMES, (outcome) => ({
+    type: "jobs",
+    id: "j1",
+    canManage: false,
+    items: [{ jobId: "example-job", title: "Örnek iş", hint: "Örnek açıklama", enabled: true, time: "23:00", last: { day: "2026-01-02", outcome } }],
+  })),
   names: {
     type: "names",
     id: "n1",

@@ -29,6 +29,13 @@ import { createHaAlerts } from "./ha-producer.js";
 import { coreStatusServices, CoreStatusSource } from "./core-status.js";
 import { buildHealthTargets, followPcState, HealthMonitor, publicServiceHealth } from "./health.js";
 import { learnPolicy, learnTargetFilter } from "./learn/extract.js";
+import { eveningCheck } from "./jobs/evening.js";
+import { runModelJob } from "./jobs/model.js";
+import { morningSummary } from "./jobs/morning.js";
+import { createJobReader } from "./jobs/reader.js";
+import { JobRunner } from "./jobs/runner.js";
+import { JOBS_DIR, JobStore } from "./jobs/store.js";
+import type { JobDef } from "./jobs/types.js";
 import { LimitRetryQueue } from "./limit-retry.js";
 import { runDelayedRequest, type DelayedRunDeps } from "./limit-retry-run.js";
 import { loadListenerConfig } from "./listeners.js";
@@ -795,6 +802,43 @@ export async function main(): Promise<void> {
       })
     : undefined;
 
+  // Scheduled jobs (T72, docs/19): read only, every one off until a device of CORE_DEV_DEVICES switches it on.
+  // Not in role dev or rehearsal: they would double the cards of the live Core.
+  const lightWords = cfg.router?.learning.keywords.light ?? [];
+  const jobDefs: JobDef[] = [morningSummary({ lightWords }), eveningCheck({ lightWords })];
+  const jobs =
+    cfg.role === "dev" || cfg.rehearsal
+      ? undefined
+      : new JobRunner({
+          defs: jobDefs,
+          store: new JobStore({ dir: join(layout.stateDir, JOBS_DIR), defs: jobDefs, managers: cfg.devDevices, log: (m) => logger.warn(m) }),
+          reader: (reads, signal) => createJobReader({ services: gatedServices, remote: mcpClient, gateway }, reads, signal),
+          model: (def, signal) =>
+            runModelJob(
+              {
+                agent,
+                stt,
+                tts,
+                log,
+                logger,
+                modelLogin: claudeLogin,
+                isLimitText: isUsageLimitText,
+                services: gatedServices,
+                model: cfg.router ? cfg.models[2] : cfg.model,
+                onUsage: (u) => void usageLog.append(u),
+                open: () => usageBudget?.tier3Open() ?? true,
+              },
+              def,
+              signal,
+            ),
+          notifications: {
+            raise: (input) => notificationCenter.raise(input),
+            resolve: (source, key) => notificationCenter.resolve(source, key),
+          },
+          log: (m) => logger.info(m),
+        });
+  await jobs?.load();
+
   const server = createCoreServer({
     tokens,
     ...(devRole ? { devRole } : {}),
@@ -856,6 +900,7 @@ export async function main(): Promise<void> {
                 },
               }
             : {}),
+          ...(jobs ? { jobs } : {}),
           names: confirmedNames,
           gateWords,
           modelLogin: claudeLogin,
@@ -888,6 +933,7 @@ export async function main(): Promise<void> {
       "pc_permissions",
       "pc_permissions_delete",
       "names",
+      ...(jobs ? (["jobs"] as ProtocolFeature[]) : []),
       ...rehearsalFeatures(cfg.rehearsal),
       // Role dev (T21.1): clients show the "GELİŞTİRME" band.
       ...roleFeatures(cfg.role),
@@ -988,6 +1034,10 @@ export async function main(): Promise<void> {
   logger.info(
     `[shadow-core] claude login check: on, every ${claudeLogin.intervalMs / 60_000} min (${loginFileOff ? `file check off: ${loginFileOff}; turn errors only` : "credentials file + turn errors"})`,
   );
+  jobs?.start();
+  logger.info(
+    `[shadow-core] scheduled jobs: ${jobs ? (jobs.available ? jobs.list().map((j) => `${j.jobId} ${j.enabled ? j.time : "off"}`).join(", ") : "off (file could not be read)") : "not run in role dev or rehearsal"}`,
+  );
   // List the remote services once now, so the first session gets their tools and instructions.
   void gateway.warm();
   logger.info(`[shadow-core] mcp gateway: ${gateway.services.join(", ") || "no services"}`);
@@ -1002,7 +1052,9 @@ export async function main(): Promise<void> {
     void runShutdown(
       {
         close: [
-          // First: no delayed run starts any more, and what still waits is in the inbox before its flush.
+          // First: a job cut here is reported by the next start.
+          { name: "scheduled jobs", run: () => jobs?.close() },
+          // No delayed run starts any more, and what still waits is in the inbox before its flush.
           { name: "limit retry", run: () => limitRetry?.close() },
           { name: "maintenance", run: () => maintenance?.close() },
           { name: "background", run: () => background.abort() },

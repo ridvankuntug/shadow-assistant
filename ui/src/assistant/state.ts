@@ -11,6 +11,7 @@ import type {
   ConfirmResolvedBy,
   CoreFeature,
   DeviceNameItem,
+  JobItem,
   DevAction,
   DevItem,
   HistoryItem,
@@ -198,6 +199,22 @@ export type PcPermissionsView = {
 };
 
 /**
+ * "Zamanlanmış işler" in the settings (Core feature `jobs`, docs/19 D11). Same request model as
+ * the "Cihaz adları" panel: one `jobs_list` / `job_set` at a time (`acting` = the change being
+ * sent), `error` keeps the last items, closing the settings abandons the request (`jobs_closed`).
+ */
+export type JobsView = {
+  status: "idle" | "loading" | "ready" | "error";
+  requestId: string | null;
+  acting: { jobId: string; enabled: boolean } | null;
+  items: JobItem[] | null;
+  canManage: boolean;
+  errorCode: string | null;
+  errorMessage: string | null;
+  staleIds: string[];
+};
+
+/**
  * The "Cihaz adları" panel (Core feature `names`, docs/14 Decision 8). Same
  * request model as the memory panel: one `names_list` / `names_delete` at a
  * time (`deleting` = the id being deleted), `error` keeps the last items, and
@@ -298,6 +315,7 @@ export type AssistantState = {
   dev: DevView;
   notifications: NotificationsView;
   pcPermissions: PcPermissionsView;
+  jobs: JobsView;
   names: NamesView;
   pcWake: PcWakeView;
 };
@@ -331,6 +349,9 @@ export type Action =
   | { type: "notifications_timeout"; id: string }
   | { type: "pc_permissions_requested"; id: string; acting?: PcPermissionActing }
   | { type: "pc_permissions_timeout"; id: string }
+  | { type: "jobs_requested"; id: string; acting?: { jobId: string; enabled: boolean } }
+  | { type: "jobs_timeout"; id: string }
+  | { type: "jobs_closed" }
   | { type: "names_requested"; id: string; deleting?: string }
   | { type: "names_timeout"; id: string }
   | { type: "names_closed" }
@@ -346,6 +367,7 @@ const MAX_STALE_DEV = 8;
 const MAX_STALE_NOTIFICATIONS = 8;
 const MAX_STALE_PC_PERMISSIONS = 8;
 const MAX_STALE_NAMES = 8;
+const MAX_STALE_JOBS = 8;
 
 export const initialState: AssistantState = {
   connection: { status: "closed", attempt: 0 },
@@ -408,6 +430,7 @@ export const initialState: AssistantState = {
     errorMessage: null,
     staleIds: [],
   },
+  jobs: { status: "idle", requestId: null, acting: null, items: null, canManage: false, errorCode: null, errorMessage: null, staleIds: [] },
   names: { status: "idle", requestId: null, deleting: null, items: null, errorCode: null, errorMessage: null, staleIds: [] },
   pcWake: { pending: false, requestId: null, shown: null },
 };
@@ -497,6 +520,11 @@ export function hasFeature(s: AssistantState, feature: CoreFeature): boolean {
 /** The memory panel may be offered: connected to a Core with the `memory` feature. */
 export function memoryAvailable(s: AssistantState): boolean {
   return s.connection.status === "connected" && hasFeature(s, "memory");
+}
+
+/** The settings may show "Zamanlanmış işler": connected to a Core with the `jobs` feature. */
+export function jobsAvailable(s: AssistantState): boolean {
+  return s.connection.status === "connected" && hasFeature(s, "jobs");
 }
 
 /** The "Cihaz adları" panel may be offered: connected to a Core with the `names` feature (independent of `memory`). */
@@ -778,6 +806,11 @@ function devFailed(d: DevView, code: string, message?: string): DevView {
   return { ...d, status: "error", acting: null, errorCode: code, errorMessage: message ?? null };
 }
 
+/** A failed or unanswered scheduled-jobs request (keeps the shown items). */
+function jobsFailed(j: JobsView, code: string, message?: string): JobsView {
+  return { ...j, status: "error", acting: null, errorCode: code, errorMessage: message ?? null };
+}
+
 /** A failed or unanswered device-names request (keeps the shown items). */
 function namesFailed(n: NamesView, code: string, message?: string): NamesView {
   return { ...n, status: "error", deleting: null, errorCode: code, errorMessage: message ?? null };
@@ -863,6 +896,7 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
         dev: s.dev.status === "loading" ? devFailed(s.dev, "connection") : s.dev,
         notifications: s.notifications.status === "loading" ? notificationsFailed(s.notifications, "connection") : s.notifications,
         pcPermissions: s.pcPermissions.status === "loading" ? pcPermissionsFailed(s.pcPermissions, "connection") : s.pcPermissions,
+        jobs: s.jobs.status === "loading" ? jobsFailed(s.jobs, "connection") : s.jobs,
         names: s.names.status === "loading" ? namesFailed(s.names, "connection") : s.names,
         // A wake's answer can no longer arrive; whether wake-svc got it is not known.
         pcWake: s.pcWake.pending
@@ -1037,6 +1071,33 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
         ? { ...s, pcPermissions: pcPermissionsFailed(s.pcPermissions, "timeout") }
         : s;
 
+    case "jobs_requested": {
+      const j = s.jobs;
+      const staleIds = j.requestId && j.requestId !== a.id ? [...j.staleIds, j.requestId].slice(-MAX_STALE_JOBS) : j.staleIds;
+      return { ...s, jobs: { ...j, status: "loading", requestId: a.id, acting: a.acting ?? null, errorCode: null, errorMessage: null, staleIds } };
+    }
+
+    case "jobs_timeout":
+      return s.jobs.status === "loading" && s.jobs.requestId === a.id ? { ...s, jobs: jobsFailed(s.jobs, "timeout") } : s;
+
+    case "jobs_closed": {
+      // As `names_closed`; a change already sent stays done on the Core.
+      const j = s.jobs;
+      if (j.requestId === null) return s;
+      return {
+        ...s,
+        jobs: {
+          ...j,
+          status: j.items ? "ready" : "idle",
+          requestId: null,
+          acting: null,
+          errorCode: null,
+          errorMessage: null,
+          staleIds: [...j.staleIds, j.requestId].slice(-MAX_STALE_JOBS),
+        },
+      };
+    }
+
     case "names_requested": {
       const prev = s.names.requestId;
       const staleIds = prev && prev !== a.id ? [...s.names.staleIds, prev].slice(-MAX_STALE_NAMES) : s.names.staleIds;
@@ -1120,6 +1181,8 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
         notifications: initialState.notifications,
         // And the PC permission list and its count (the controller asks again).
         pcPermissions: initialState.pcPermissions,
+        // And the scheduled jobs (the settings ask again).
+        jobs: initialState.jobs,
         // And the confirmed device names (the panel asks again).
         names: initialState.names,
       };
@@ -1268,6 +1331,11 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
         return s.pcPermissions.status === "loading" ? { ...s, pcPermissions: pcPermissionsFailed(s.pcPermissions, msg.code, msg.message) } : s;
       }
       if (msg.id !== undefined && s.pcPermissions.staleIds.includes(msg.id)) return s;
+      // And errors of "Zamanlanmış işler" in the settings (not_allowed, unknown_item, internal).
+      if (msg.id !== undefined && msg.id === s.jobs.requestId) {
+        return s.jobs.status === "loading" ? { ...s, jobs: jobsFailed(s.jobs, msg.code, msg.message) } : s;
+      }
+      if (msg.id !== undefined && s.jobs.staleIds.includes(msg.id)) return s;
       // And errors of the "Cihaz adları" panel (bad_request, internal).
       if (msg.id !== undefined && msg.id === s.names.requestId) {
         return s.names.status === "loading" ? { ...s, names: namesFailed(s.names, msg.code, msg.message) } : s;
@@ -1402,6 +1470,14 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
           errorMessage: null,
           staleIds: s.pcPermissions.staleIds,
         },
+      };
+
+    case "jobs":
+      // Only the answer to the latest request, as with names.
+      if (s.jobs.requestId === null || msg.id !== s.jobs.requestId) return s;
+      return {
+        ...s,
+        jobs: { ...s.jobs, status: "ready", acting: null, items: msg.items, canManage: msg.canManage, errorCode: null, errorMessage: null },
       };
 
     case "names":

@@ -524,6 +524,10 @@ const NOTIFICATION_SOURCE: Record<string, string> = {
   ha: "Ev",
   "device-state": "Cihaz durumu",
   turn: "Yanıt",
+  job: "Zamanlanmış iş",
+  decision: "Karar bekleyen",
+  "claude-login": "Claude girişi",
+  "vault-sync": "Vault eşitleme",
   test: "Deneme",
 };
 
@@ -680,6 +684,53 @@ export const CONFIRM_REMEMBER_HINT =
   "“Evet” yalnız bu seferlik. “Evet, hep bu”: bu söz bu cihaz için kaydedilir, bir dahaki sefere sorulmaz.";
 
 export const CONFIRM_REMEMBER_VOICE_HINT = "Sesle de cevap verebilirsin: “evet”, “evet hep bu” ya da “hayır”.";
+
+// ------------------------------------------------ scheduled jobs in the settings (docs/19 D11)
+
+export const JOBS_TITLE = "Zamanlanmış işler";
+export const JOBS_INTRO = "Günde bir kez, belirlenen saatte çalışır; yalnız bilgi verir, evde bir şey değiştirmez.";
+export const JOBS_CANNOT_MANAGE = "Bu cihaz zamanlanmış işleri değiştiremez. Çekirdekte CORE_DEV_DEVICES ayarına bu cihazın adı eklenmeli.";
+
+/** A whole `HH:MM`, as the Core takes it. */
+export const isJobTime = (time: string): boolean => /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
+
+/** What an outcome says before the note; `done` and `clear` say nothing, the note is enough. */
+const JOB_OUTCOME: Record<string, string> = {
+  started: "çalışıyor",
+  failed: "yapılamadı",
+  timeout: "yapılamadı",
+  interrupted: "yarıda kaldı",
+  cancelled: "durduruldu",
+  skipped: "atlandı",
+  suppressed: "Kart gizli",
+};
+
+/** "Son çalışma: 22.12, 12 ışık, 3 kapı/pencere; 1 açık"; undefined while it never ran. */
+export function jobLastText(last: { day: string; outcome: string; note?: string } | undefined): string | undefined {
+  if (!last) return undefined;
+  const [, month, day] = last.day.split("-");
+  const outcome = Object.hasOwn(JOB_OUTCOME, last.outcome) ? JOB_OUTCOME[last.outcome] : undefined;
+  return `Son çalışma: ${[day && month ? `${day}.${month}` : last.day, outcome, last.note].filter(Boolean).join(", ")}`;
+}
+
+/** Why the last request of the section failed (`timeout` / `connection` are local codes). */
+export function jobsErrorText(code: string, message?: string | null): string {
+  switch (code) {
+    case "timeout":
+      return "Çekirdek zamanlanmış işler isteğine yanıt vermedi.";
+    case "connection":
+      return "Bağlantı koptu; zamanlanmış işler alınamadı.";
+    case "not_allowed":
+      return "Bu cihaz zamanlanmış işleri değiştiremez.";
+    case "unknown_item":
+    case "bad_request":
+      return "Çekirdek isteği reddetti. Listeyi yenile.";
+    case "internal":
+      return "Zamanlanmış işler okunamadı ya da kaydedilemedi.";
+    default:
+      return noticeText(code, message ?? undefined);
+  }
+}
 
 // ------------------------------------------------ device names panel ("Cihaz adları", docs/14 Decision 8)
 

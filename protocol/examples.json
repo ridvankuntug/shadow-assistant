@@ -214,6 +214,24 @@
       "type": "pc_permissions_seen",
       "id": "p4"
     },
+    "jobs_list": {
+      "type": "jobs_list",
+      "id": "j1"
+    },
+    "job_set: on": {
+      "type": "job_set",
+      "id": "j2",
+      "jobId": "example-job",
+      "enabled": true,
+      "time": "23:00"
+    },
+    "job_set: off": {
+      "type": "job_set",
+      "id": "j2",
+      "jobId": "example-job",
+      "enabled": false,
+      "time": "23:00"
+    },
     "names_list": {
       "type": "names_list",
       "id": "n1"
@@ -300,7 +318,8 @@
         "dev_role",
         "pc_status",
         "pc_wake",
-        "dev_misunderstood"
+        "dev_misunderstood",
+        "jobs"
       ],
       "version": "1.2.3",
       "warnings": [
@@ -947,6 +966,194 @@
     "dev_link: down": {
       "type": "dev_link",
       "connected": false
+    },
+    "jobs": {
+      "type": "jobs",
+      "id": "j1",
+      "canManage": true,
+      "items": [
+        {
+          "jobId": "example-job",
+          "title": "Örnek iş",
+          "hint": "Örnek açıklama",
+          "enabled": true,
+          "time": "23:00",
+          "last": {
+            "day": "2026-01-02",
+            "outcome": "done",
+            "note": "2 ışık"
+          }
+        },
+        {
+          "jobId": "example-off",
+          "title": "Örnek kapalı iş",
+          "hint": "Örnek açıklama",
+          "enabled": false,
+          "time": "09:00"
+        }
+      ]
+    },
+    "jobs: started": {
+      "type": "jobs",
+      "id": "j1",
+      "canManage": false,
+      "items": [
+        {
+          "jobId": "example-job",
+          "title": "Örnek iş",
+          "hint": "Örnek açıklama",
+          "enabled": true,
+          "time": "23:00",
+          "last": {
+            "day": "2026-01-02",
+            "outcome": "started"
+          }
+        }
+      ]
+    },
+    "jobs: done": {
+      "type": "jobs",
+      "id": "j1",
+      "canManage": false,
+      "items": [
+        {
+          "jobId": "example-job",
+          "title": "Örnek iş",
+          "hint": "Örnek açıklama",
+          "enabled": true,
+          "time": "23:00",
+          "last": {
+            "day": "2026-01-02",
+            "outcome": "done"
+          }
+        }
+      ]
+    },
+    "jobs: clear": {
+      "type": "jobs",
+      "id": "j1",
+      "canManage": false,
+      "items": [
+        {
+          "jobId": "example-job",
+          "title": "Örnek iş",
+          "hint": "Örnek açıklama",
+          "enabled": true,
+          "time": "23:00",
+          "last": {
+            "day": "2026-01-02",
+            "outcome": "clear"
+          }
+        }
+      ]
+    },
+    "jobs: failed": {
+      "type": "jobs",
+      "id": "j1",
+      "canManage": false,
+      "items": [
+        {
+          "jobId": "example-job",
+          "title": "Örnek iş",
+          "hint": "Örnek açıklama",
+          "enabled": true,
+          "time": "23:00",
+          "last": {
+            "day": "2026-01-02",
+            "outcome": "failed"
+          }
+        }
+      ]
+    },
+    "jobs: timeout": {
+      "type": "jobs",
+      "id": "j1",
+      "canManage": false,
+      "items": [
+        {
+          "jobId": "example-job",
+          "title": "Örnek iş",
+          "hint": "Örnek açıklama",
+          "enabled": true,
+          "time": "23:00",
+          "last": {
+            "day": "2026-01-02",
+            "outcome": "timeout"
+          }
+        }
+      ]
+    },
+    "jobs: cancelled": {
+      "type": "jobs",
+      "id": "j1",
+      "canManage": false,
+      "items": [
+        {
+          "jobId": "example-job",
+          "title": "Örnek iş",
+          "hint": "Örnek açıklama",
+          "enabled": true,
+          "time": "23:00",
+          "last": {
+            "day": "2026-01-02",
+            "outcome": "cancelled"
+          }
+        }
+      ]
+    },
+    "jobs: suppressed": {
+      "type": "jobs",
+      "id": "j1",
+      "canManage": false,
+      "items": [
+        {
+          "jobId": "example-job",
+          "title": "Örnek iş",
+          "hint": "Örnek açıklama",
+          "enabled": true,
+          "time": "23:00",
+          "last": {
+            "day": "2026-01-02",
+            "outcome": "suppressed"
+          }
+        }
+      ]
+    },
+    "jobs: skipped": {
+      "type": "jobs",
+      "id": "j1",
+      "canManage": false,
+      "items": [
+        {
+          "jobId": "example-job",
+          "title": "Örnek iş",
+          "hint": "Örnek açıklama",
+          "enabled": true,
+          "time": "23:00",
+          "last": {
+            "day": "2026-01-02",
+            "outcome": "skipped"
+          }
+        }
+      ]
+    },
+    "jobs: interrupted": {
+      "type": "jobs",
+      "id": "j1",
+      "canManage": false,
+      "items": [
+        {
+          "jobId": "example-job",
+          "title": "Örnek iş",
+          "hint": "Örnek açıklama",
+          "enabled": true,
+          "time": "23:00",
+          "last": {
+            "day": "2026-01-02",
+            "outcome": "interrupted"
+          }
+        }
+      ]
     },
     "names": {
       "type": "names",

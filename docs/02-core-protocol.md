@@ -477,6 +477,8 @@ variants of one message type (variants are counted together; today only
 | `{"type":"pc_permission_set","id":"p2","rowId":"p-3f9a1c2e5b7d0a11","enabled":true}` | Switch one PC permission row (feature `pc_permissions`; only devices in `CORE_PC_PERMISSION_DEVICES`). See *PC permissions*. |
 | `{"type":"pc_permission_delete","id":"p4","rowId":"p-3f9a1c2e5b7d0a11"}` | Delete one PC permission row ("Kaldır"; feature `pc_permissions_delete`, T39; only devices in `CORE_PC_PERMISSION_DEVICES`). See *PC permissions*. |
 | `{"type":"pc_permissions_seen","id":"p3"}` | Mark every PC permission row seen (feature `pc_permissions`). See *PC permissions*. |
+| `{"type":"jobs_list","id":"j1"}` | Ask for the scheduled jobs (feature `jobs`). See *Scheduled jobs*. |
+| `{"type":"job_set","id":"j2","jobId":"evening-check","enabled":true,"time":"23:00"}` | Set one job's switch and time (feature `jobs`; only `CORE_DEV_DEVICES`). See *Scheduled jobs*. |
 | `{"type":"names_list","id":"n1"}` | Ask for the confirmed device names (feature `names`). See *Device names*. |
 | `{"type":"names_delete","id":"n2","ids":["n-3f9a1c"]}` | Delete confirmed device names (feature `names`). See *Device names*. |
 | `{"type":"pc_wake","id":"w1"}` | Wake the PC through the Core (feature `pc_wake`); answered by `pc_wake_result`. See *Waking the PC*. |
@@ -506,6 +508,7 @@ variants of one message type (variants are counted together; today only
 | `{"type":"pc","state":"off"\|"no_session"\|"full"\|"dev","since":<epoch ms>}` | The PC state (feature `pc_status`): after `welcome` + `state` (+ `services`) and to every authenticated socket on change. See *PC state*. |
 | `{"type":"pc_wake_result","id":"w1","result":"sent"\|"locked"\|"rate_limited"\|"unreachable"\|"not_configured"\|"rejected"\|"failed"\|"read_only","message":"…","retryAfterS"?:30,"waitS"?:240}` | Reply to `pc_wake`, to the requesting socket only. See *Waking the PC*. |
 | `{"type":"dev_link","connected":false}` | Only from the development Core (feature `dev_core`): whether its link to the Pi is up; after `welcome` + `state` (+ `services`, `pc`) and to every authenticated socket on change. `false`: the UI shows "[dev] Pi'ye ulaşılamıyor, yazmalar yerelde kaydediliyor". See *Development Core link*. |
+| `{"type":"jobs","id":"j1","canManage":true,"items":[…]}` | Reply to `jobs_list` / `job_set`. See *Scheduled jobs*. |
 | `{"type":"names","id":"n1","items":[…]}` | Reply to `names_list` / `names_delete`. See *Device names*. |
 | `{"type":"voices","id":"v1","default":"tr_TR-dfki-medium","voices":[{"id":"tr_TR-dfki-medium","label":"DFKI (orta kalite)","quality":"medium"}]}` | Reply to a `voices` request. Added in protocol 1 without a version bump. |
 | `{"type":"history","items":[{"id":"…","role":"user"\|"assistant","text":"…","ts":<epoch ms>}]}` | Oldest first. |
@@ -536,6 +539,7 @@ The protocol number stays 1.
 | `pc_permissions` | The PC permission list (T17.2, docs/11 D3): `pc_permissions_list` / `pc_permission_set` / `pc_permissions_seen` are answered and `pc_permissions_count` is sent. Without it clients hide the İzinler page and its count. |
 | `pc_permissions_delete` | `pc_permission_delete` is answered (T39, a row's "Kaldır"; see *PC permissions*). Without it clients show no "Kaldır" (an older Core answers the frame with `bad_request`). Listed together with `pc_permissions`. |
 | `names` | Confirmed device names (T4.4b, docs/14 Decisions 6-8): `names_list` / `names_delete` are answered with `names`. Without it clients hide the "Cihaz adları" panel. (`confirm_request.remember` needs no feature: it is optional and old clients ignore it.) |
+| `jobs` | Scheduled jobs (T72.3, docs/19): `jobs_list` / `job_set` are answered with `jobs`. Without it clients hide "Zamanlanmış işler". Not listed in role dev and rehearsal, where no job runs. |
 | `rehearsal` | The Core runs in rehearsal mode (T11.5, CORE_REHEARSAL on): its notification producers are not started (except the Claude login check, T20) and urgent notifications are not spoken; the inbox still works. Clients show a "prova" band while it is listed. Old clients ignore it. |
 | `dev_core` | The Core is the development Core (T21.1, docs/13 §7.7, `SHADOW_ROLE=dev`): its log lines and its own notification titles carry `[dev] ` and urgent notifications are not spoken. Clients show a "dev" band while it is listed. It also sends `dev_link` (T21.4, see *Development Core link*). Not the same as `dev` (the Development tab). Old clients ignore it. |
 | `dev_role` | This Core takes the development Core's write link (`hello.role:"dev"`, T21.3, docs/13 §7.7): listed only in role prod while `CORE_DEV_ROLE_DEVICES` and `CORE_AGENT_SOURCE` are set and valid. See *Development Core link*. Normal clients ignore it. |
@@ -562,7 +566,7 @@ Agent SDK's `mcp__<service>__` prefix.
 | `busy` | A turn is already running (one turn per session at a time). On the development Core link: too many frames (see *Development Core link*). |
 | `usage_limit` | The subscription's usage limit is reached. Optional `retryAt` (epoch ms) is when it resets. The turn is not retried or escalated. When the Core itself will try the request once more after the reset (T73.2, docs/04 *Waiting for the usage limit*), the turn ends with a normal `assistant_done` that says so instead of this error. The client should show the reset time when it is known. |
 | `unknown_item` | `dev_action` names an `itemId` that is not (or no longer) listed; `notification_action` names a `notificationId` that does not exist (or was deleted); `pc_permission_set` / `pc_permission_delete` names a `rowId` that is not in the list. |
-| `not_allowed` | `dev_action`: the action is not valid for the item (e.g. `fixed` on a rule), or this device may not do it (`add_rule` / `remove_rule` outside `CORE_DEV_DEVICES`). Any frame other than `dev_write` / `dev_notify` on the development Core link. `notification_action` `urgent_yes` / `urgent_no`: the item's Home Assistant alert type is not known yet (a repair the Core has not listed from HA since it started; try again later). `pc_permission_set` / `pc_permission_delete` from a device not in `CORE_PC_PERMISSION_DEVICES` (unset = nobody). |
+| `not_allowed` | `dev_action`: the action is not valid for the item (e.g. `fixed` on a rule), or this device may not do it (`add_rule` / `remove_rule` outside `CORE_DEV_DEVICES`). Any frame other than `dev_write` / `dev_notify` on the development Core link. `notification_action` `urgent_yes` / `urgent_no`: the item's Home Assistant alert type is not known yet (a repair the Core has not listed from HA since it started; try again later). `pc_permission_set` / `pc_permission_delete` from a device not in `CORE_PC_PERMISSION_DEVICES` (unset = nobody). `job_set` from a device not in `CORE_DEV_DEVICES` (unset = nobody). |
 | `notifications_unavailable` | `notifications_list` / `notification_action` while the Core cannot read its notifications file (see *Notifications*): the inbox is unknown, not empty. |
 | `pc_permissions_unavailable` | `pc_permission_set` / `pc_permission_delete` / `pc_permissions_seen` while the PC permission list could not be loaded (see *PC permissions*); nothing is changed. Added in protocol 1 (T17.2). |
 | `internal` | Unexpected server error. |
@@ -1078,6 +1082,38 @@ Rows are sorted most recently requested first.
   unavailable after a restart while the file is missing and a `.corrupt-<ts>`
   copy is next to it. Recovery is by hand (restore the quarantined copy or a
   backup; delete the copies to start empty on purpose) and a restart.
+
+## Scheduled jobs
+
+With the feature `jobs` (T72.3). Design: [`docs/19-scheduled-jobs.md`](19-scheduled-jobs.md).
+The Core's jobs (morning summary, evening check) run once a day at their time, only read,
+and put one card into the inbox (source `job`). Every job is off by default.
+
+```json
+{"type":"jobs","id":"j1","canManage":true,
+ "items":[{"jobId":"evening-check","title":"Akşam kontrolü","hint":"…","enabled":true,"time":"23:00",
+           "last"?:{"day":"2026-12-22","outcome":"done","note"?:"12 ışık, 3 kapı/pencere; 1 açık"}}]}
+```
+
+| Field | Meaning |
+|---|---|
+| `canManage` | Whether this device may send `job_set` (`CORE_DEV_DEVICES`). |
+| `jobId` | Send it back as `job_set.jobId`. |
+| `title`, `hint` | Turkish texts of the Core; clients show them as they are, so a new job needs no new client. |
+| `enabled`, `time` | The switch and the time (`HH:MM`, the Core host's local time). |
+| `last` | The last run; absent while it never ran. `day`: local day of the run. `note`: fixed words and numbers, no device name. |
+| `last.outcome` | `started` (running), `done` (card), `clear` (nothing to say, no card), `failed`, `timeout`, `interrupted` (the Core stopped during the run), `cancelled` (switched off during the run), `suppressed` (the card is hidden by "Tekrar gösterme"), `skipped` (usage limit, model jobs only). Clients show an unknown value without a text. |
+
+- `jobs_list` is open to every authenticated device. `job_set` sets both values
+  (explicit, a repeat changes nothing); each change is logged with the device.
+  Both are answered with a fresh `jobs` frame to the requesting socket only.
+- Switching off stops a run in progress and removes the job's card. Switching on,
+  or a new time, counts from now: a time already past starts the next day.
+- Errors (with `id`): device not in `CORE_DEV_DEVICES` → `not_allowed`, checked
+  first; unknown `jobId` → `unknown_item`; malformed frame (`time` not `HH:MM`) →
+  `bad_request`; the file cannot be read or written → `internal` (nothing changed).
+- Only `job_set` changes a job: no turn, router rule, tool or learned rule does.
+- Store: `<SHADOW_DATA_DIR>/jobs/jobs.json`, written on every change.
 
 ## Device names
 

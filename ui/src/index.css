@@ -827,6 +827,44 @@ input {
   height: 22px;
   accent-color: var(--interface);
 }
+/* Scheduled jobs in the settings (T72.3): the time and "Saati kaydet" wrap under a long title on a 360 px phone. */
+.job-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+.job-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+.job-head .switch {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.job-head .switch input {
+  flex: none;
+}
+.job-head .switch span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.job-time {
+  flex: none;
+  max-width: 100%;
+  min-height: var(--touch);
+  padding: 0 var(--space-md);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--panel-solid);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--font-lg);
+}
+.job-time:disabled {
+  opacity: 0.6;
+}
 /* İzinler (T35.1): "yeni" after the label of a row not yet seen; text, no animation. */
 .permission-new {
   flex: none;

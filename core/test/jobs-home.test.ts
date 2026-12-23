@@ -1,0 +1,153 @@
+/**
+ * The two scheduled jobs (docs/19 D8, D9): what counts as open, what as unread, and the cards.
+ * The live contexts here are written by hand; whether the installed Home Assistant sends these
+ * states and `device_class` is not verified, so every unknown shape has to end as unread or failed.
+ */
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { eveningCheck } from "../src/jobs/evening.js";
+import { morningSummary } from "../src/jobs/morning.js";
+import { cleanName, HOME_EMPTY, HOME_UNREAD, nameList, readOpenThings } from "../src/jobs/open-things.js";
+import { JobReadError } from "../src/jobs/reader.js";
+import { JobFailure, type JobResult, type ReadJobDef } from "../src/jobs/types.js";
+
+const WORDS = ["ışık", "ışığı", "lamba"];
+
+/** One entity: `name|domain|state|device_class`. */
+function home(...entities: string[]): string {
+  const lines = entities.flatMap((e) => {
+    const [name, domain, state, cls] = e.split("|");
+    return [`- names: ${JSON.stringify(name)}`, `  domain: ${domain}`, ...(state === "-" ? [] : [`  state: '${state}'`]), ...(cls ? ["  attributes:", `    device_class: ${cls}`] : [])];
+  });
+  return JSON.stringify({ success: true, result: `Live Context: overview\n${lines.join("\n")}` });
+}
+const sort = (...e: string[]) => {
+  const t = readOpenThings(home("Bekçi|light|off", ...e), WORDS);
+  return { lights: t.lights, doors: t.doors, unread: t.unread, counts: [t.lightCount - 1, t.doorCount] };
+};
+
+test("lights: on is open, unavailable is ignored; a switch only with a light word; an unknown state is unread", () => {
+  assert.deepEqual(sort("A|light|on", "B|light|off", "C|light|unavailable", "D|light|unknown", "Hol Işığı|switch|on", "Priz|switch|on", "E|light|dimmed"), {
+    lights: ["A", "Hol Işığı"],
+    doors: [],
+    unread: ["E"],
+    counts: [6, 0],
+  });
+  assert.equal(readOpenThings(home("Hol Işığı|switch|on", "A|light|off"), []).lightCount, 1, "CORE_ROUTER=off: `light` only");
+});
+
+test("doors, windows and locks: each row of the D9 table", () => {
+  const cases: Array<[string, "open" | "closed" | "unread" | "none"]> = [
+    ...["door", "window", "garage_door", "opening"].flatMap((c): Array<[string, "open" | "closed" | "unread"]> => [
+      [`X|binary_sensor|on|${c}`, "open"],
+      [`X|binary_sensor|off|${c}`, "closed"],
+      [`X|binary_sensor|unavailable|${c}`, "unread"],
+      [`X|binary_sensor|-|${c}`, "unread"],
+      [`X|binary_sensor|Kapalı|${c}`, "unread"],
+    ]),
+    ["X|binary_sensor|on|motion", "none"],
+    ...["door", "garage", "gate", "window"].flatMap((c): Array<[string, "open" | "closed" | "unread"]> => [
+      [`X|cover|open|${c}`, "open"],
+      [`X|cover|opening|${c}`, "open"],
+      [`X|cover|closed|${c}`, "closed"],
+      [`X|cover|unknown|${c}`, "unread"],
+    ]),
+    ["X|cover|open|curtain", "none"],
+    ["X|cover|open|blind", "none"],
+    ["Perde|cover|open", "none"],
+    ["X|lock|locked", "closed"],
+    ["X|lock|locking", "closed"],
+    ["X|lock|unlocked", "open"],
+    ["X|lock|open", "open"],
+    ["X|lock|jammed", "open"],
+    ["X|lock|unavailable", "unread"],
+    ["X|lock|Kilitli", "unread"],
+    ["X|climate|on", "none"],
+  ];
+  for (const [entity, want] of cases) {
+    const r = sort(entity);
+    const got = r.doors.length ? "open" : r.unread.length ? "unread" : r.counts[1] ? "closed" : "none";
+    assert.equal(got, want, entity);
+  }
+});
+
+test("without device_class nothing that may be a door is called closed", () => {
+  assert.deepEqual(sort("Atölye Penceresi|binary_sensor|off", "Hareket|binary_sensor|off|motion").unread, ["Atölye Penceresi"]);
+  assert.deepEqual(sort("Garaj Kapısı|cover|open").doors, ["Garaj Kapısı"]);
+  // No binary sensor has a kind at all: Home Assistant does not send it.
+  assert.deepEqual(sort("Giriş|binary_sensor|off", "Balkon|binary_sensor|off").unread, ["kapı ve pencere sensörleri"]);
+  assert.deepEqual(sort("Giriş|binary_sensor|off", "Balkon|binary_sensor|off|door").unread, []);
+});
+
+test("a text that is no live context, or one without a light or a door, fails", () => {
+  for (const text of ["", "{}", '{"success":false,"error":"x"}', "- [", "Live Context: nothing"]) assert.throws(() => readOpenThings(text, WORDS), (e: Error) => e instanceof JobFailure && e.message === HOME_UNREAD, text);
+  assert.throws(() => readOpenThings(home("X|climate|heat"), WORDS), (e: Error) => e.message === HOME_EMPTY);
+});
+
+test("names: one plain line, cut; at most six in a list", () => {
+  assert.equal(cleanName("Hol\nLambası\u202e\u0007 x"), "Hol Lambası x");
+  assert.equal(cleanName("a".repeat(500)).length, 60);
+  assert.equal(cleanName("\u0000"), "Adsız cihaz");
+  assert.equal(nameList(["A", "B"]), "A, B");
+  assert.equal(nameList(["A", "B", "C", "D", "E", "F", "G", "H", "I"]), "A, B, C, D, E, F ve 3 tane daha");
+});
+
+const NOW = new Date(2026, 11, 22, 23, 0);
+type Reads = Record<string, string | Error>;
+const run = (def: ReadJobDef, reads: Reads): Promise<JobResult> =>
+  def.run(async (n) => {
+    const r = reads[n];
+    if (r === undefined || r instanceof Error) throw r ?? new JobReadError("not_configured");
+    return r;
+  }, { now: NOW, signal: new AbortController().signal });
+const evening = (reads: Reads) => run(eveningCheck({ lightWords: WORDS }), reads);
+const morning = (reads: Reads) => run(morningSummary({ lightWords: WORDS }), reads);
+
+test("evening: what is open and what could not be read; the title has numbers only", async () => {
+  assert.deepEqual(await evening({ home: home("Hol Lambası|light|on", "B|light|off", "Atölye Penceresi|binary_sensor|on|window", "Ön Kapı|lock|unavailable") }), {
+    kind: "card",
+    title: "Akşam kontrolü: 2 şey açık, 1 şey okunamadı",
+    body: "Saat 23:00 itibarıyla:\nAçık ışıklar: Hol Lambası.\nAçık kapı ve pencereler: Atölye Penceresi.\nOkunamadı: Ön Kapı.",
+    note: "2 ışık, 2 kapı/pencere; 2 açık, 1 okunamadı",
+  });
+  const unread = await evening({ home: home("B|light|off", "Ön Kapı|lock|unknown") });
+  assert.equal(unread.kind === "card" && unread.title, "Akşam kontrolü: 1 şey okunamadı");
+});
+
+test("evening: all closed is no card; the note shows that no door is visible", async () => {
+  assert.deepEqual(await evening({ home: home("B|light|off") }), { kind: "clear", note: "1 ışık, 0 kapı/pencere; hepsi kapalı" });
+});
+
+test("evening: a home that cannot be read is a failure, never `clear`", async () => {
+  for (const reads of [{}, { home: new JobReadError("refused") }, { home: "?" }]) await assert.rejects(evening(reads), (e: Error) => e instanceof JobFailure && e.message === HOME_UNREAD);
+});
+
+test("morning: weather and open things, each on its line; a failed part says so", async () => {
+  const open = home("Hol Lambası|light|on", "Atölye Penceresi|binary_sensor|on|window");
+  const closed = home("Hol Lambası|light|off");
+  const body = async (reads: Reads) => {
+    const r = await morning(reads);
+    return r.kind === "card" ? [r.title, r.body] : [r.kind];
+  };
+  const failed = new JobReadError("failed");
+  assert.deepEqual(await body({ weather: "Bugün açık.", home: open }), ["Sabah özeti", "Bugün açık.\nAçık kalanlar: Hol Lambası, Atölye Penceresi."]);
+  assert.deepEqual(await body({ weather: "Bugün açık.", home: closed }), ["Sabah özeti", "Bugün açık."]);
+  assert.deepEqual(await body({ weather: "Bugün açık.", home: failed }), ["Sabah özeti", `Bugün açık.\n${HOME_UNREAD}`]);
+  assert.deepEqual(await body({ weather: failed, home: closed }), ["Sabah özeti", "Hava durumu alınamadı."]);
+  assert.deepEqual(await body({ home: open }), ["Sabah özeti", "Açık kalanlar: Hol Lambası, Atölye Penceresi."], "no weather entity: no line");
+  assert.deepEqual(await body({ home: closed }), ["clear"]);
+  assert.deepEqual(await body({ weather: "Bugün açık.", home: home("Ön Kapı|lock|unknown") }), ["Sabah özeti", "Bugün açık.\nOkunamadı: Ön Kapı."]);
+  await assert.rejects(morning({ weather: failed, home: failed }), (e: Error) => e instanceof JobFailure && e.message === `Hava durumu alınamadı. ${HOME_UNREAD}`);
+  await assert.rejects(morning({ home: failed }), (e: Error) => e instanceof JobFailure && e.message === HOME_UNREAD);
+});
+
+test("the jobs only read, with constants, and import no session, gateway, wake or PC module", () => {
+  for (const def of [morningSummary({ lightWords: [] }), eveningCheck({ lightWords: [] })]) {
+    for (const r of Object.values(def.reads)) assert.ok(["homeassistant__GetLiveContext", "weather"].includes(r.tool));
+  }
+  for (const f of ["morning", "evening", "open-things"]) {
+    const imports = [...readFileSync(new URL(`../src/jobs/${f}.ts`, import.meta.url), "utf8").matchAll(/from "([^"]+)"/g)].map((m) => m[1] as string);
+    assert.deepEqual(imports.filter((i) => /session|gateway|wake|\/pc\/|notifications|mcp-direct/.test(i)), [], f);
+  }
+});

@@ -2720,3 +2720,32 @@ describe("device names panel (docs/14 Decision 8, feature names)", () => {
     });
   });
 });
+
+describe("scheduled jobs in the settings (docs/19 D11, feature jobs)", () => {
+  const item = { jobId: "evening-check", title: "Akşam kontrolü", hint: "h", enabled: false, time: "23:00" };
+  const frame = (id: string, canManage = true): ServerMessage => ({ type: "jobs", id, canManage, items: [item] });
+
+  it("nothing is sent without the feature; never asked on welcome", () => {
+    const t = setup(undefined, ["names"]);
+    expect(t.controller.requestJobs()).toBe(false);
+    expect(setup(undefined, ["jobs"]).sentTypes()).not.toContain("jobs_list");
+  });
+
+  it("list, then a change with both values; only a real change of a listed job by a device that may", () => {
+    const t = setup(undefined, ["jobs"]);
+    expect(t.controller.requestJobs()).toBe(true);
+    expect(t.controller.requestJobs()).toBe(false);
+    t.receive(frame("t1"));
+    expect(t.controller.setJob("evening-check", false, "23:00")).toBe(false);
+    expect(t.controller.setJob("other", true, "23:00")).toBe(false);
+    expect(t.controller.setJob("evening-check", true, "22:30")).toBe(true);
+    expect(t.sent).toEqual([
+      { type: "jobs_list", id: "t1" },
+      { type: "job_set", id: "t2", jobId: "evening-check", enabled: true, time: "22:30" },
+    ]);
+    t.receive(frame("t2", false));
+    expect(t.controller.setJob("evening-check", true, "22:30")).toBe(false);
+    t.controller.closeJobs();
+    expect(t.controller.getState().jobs).toMatchObject({ status: "ready", requestId: null });
+  });
+});

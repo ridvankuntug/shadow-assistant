@@ -17,6 +17,8 @@
 //               MOCK_DEV_MANAGE=0 (canManage false: "Kuralı ekle" hidden, add_rule gets not_allowed),
 //               MOCK_NOTIFICATIONS=0 (no `notifications` feature; notifications_list/notification_action get bad_request),
 //               MOCK_NAMES=0 (no `names` feature; names_list/names_delete get bad_request),
+//               MOCK_JOBS=0 (no `jobs` feature; jobs_list/job_set get bad_request),
+//               MOCK_JOBS_MANAGE=0 (canManage false: switches disabled, job_set gets not_allowed),
 //               MOCK_PC=off|no_session|full|dev (feature `pc_status` and that `pc` frame after welcome; T22.2).
 // Confirm cards: a message with "kilit"/"kilid" asks for the lock (Evet / Hayır only); one with
 // "pompa" asks with a "Evet, hep bu" offer (`confirm_request.remember`). Answering that card with
@@ -42,6 +44,8 @@ const DEV = process.env.MOCK_DEV !== "0";
 const DEV_MANAGE = process.env.MOCK_DEV_MANAGE !== "0";
 const NOTIFICATIONS = process.env.MOCK_NOTIFICATIONS !== "0";
 const NAMES = process.env.MOCK_NAMES !== "0";
+const JOBS = process.env.MOCK_JOBS !== "0";
+const JOBS_MANAGE = process.env.MOCK_JOBS_MANAGE !== "0";
 const PC = ["off", "no_session", "full", "dev"].includes(process.env.MOCK_PC ?? "") ? process.env.MOCK_PC : null;
 // Like the real Core: service tool names without the Agent SDK's mcp__<service>__ prefix.
 const LOCK_TOOL = "intent__HassTurnOff";
@@ -463,6 +467,33 @@ function handleNames(ctx, msg) {
   later(ctx, 200, () => send(ctx.ws, { type: "names", id: msg.id, items: namesStore }));
 }
 
+// ---------------------------------------------------------- scheduled jobs
+// docs/02 *Scheduled jobs*, feature `jobs`; shared across connections, kept until the mock restarts.
+const jobsStore = [
+  { jobId: "morning-summary", title: "Sabah özeti", hint: "Günün hava durumunu ve evde açık kalanları bildirimlere yazar.", enabled: false, time: "09:00" },
+  {
+    jobId: "evening-check",
+    title: "Akşam kontrolü",
+    hint: "Açık kalan ışık, kapı ve pencereleri bildirimlere yazar. Hepsi kapalıysa bildirim gelmez.",
+    enabled: true,
+    time: "23:00",
+    last: { day: "2026-12-22", outcome: "done", note: "12 ışık, 3 kapı/pencere; 1 açık" },
+  },
+];
+
+function handleJobs(ctx, msg) {
+  if (!JOBS) return sendError(ctx.ws, "bad_request", "scheduled jobs are disabled", msg.id);
+  if (typeof msg.id !== "string" || msg.id === "") return sendError(ctx.ws, "bad_request", "id must be a non-empty string");
+  if (msg.type === "job_set") {
+    if (typeof msg.enabled !== "boolean" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(msg.time))) return sendError(ctx.ws, "bad_request", "job_set is invalid", msg.id);
+    if (!JOBS_MANAGE) return sendError(ctx.ws, "not_allowed", "this device may not change scheduled jobs", msg.id);
+    const job = jobsStore.find((j) => j.jobId === msg.jobId);
+    if (!job) return sendError(ctx.ws, "unknown_item", "unknown scheduled job", msg.id);
+    Object.assign(job, { enabled: msg.enabled, time: msg.time });
+  }
+  later(ctx, 200, () => send(ctx.ws, { type: "jobs", id: msg.id, canManage: JOBS_MANAGE, items: jobsStore }));
+}
+
 // --------------------------------------------------------------- development
 // Shared across connections; actions last until the mock restarts. Item
 // statuses follow docs/02 *Development*; `add_rule` needs MOCK_DEV_MANAGE.
@@ -687,6 +718,9 @@ function handleFrame(ctx, msg) {
     case "dev_list":
     case "dev_action":
       return handleDev(ctx, msg);
+    case "jobs_list":
+    case "job_set":
+      return handleJobs(ctx, msg);
     case "names_list":
     case "names_delete":
       return handleNames(ctx, msg);
@@ -735,7 +769,7 @@ function onMessage(ctx, raw) {
     ctx.authed = true;
     clearTimeout(ctx.authTimer);
     const welcome = { type: "welcome", protocol: 1, sessionId: randomUUID(), device: "browser" };
-    const features = [...(SPEECH_STREAM ? ["speech_stream", "usage_limit"] : []), ...(MEMORY ? ["memory"] : []), ...(DEV ? ["dev"] : []), ...(NOTIFICATIONS ? ["notifications"] : []), ...(NAMES ? ["names"] : []), ...(PC ? ["pc_status"] : [])];
+    const features = [...(SPEECH_STREAM ? ["speech_stream", "usage_limit"] : []), ...(MEMORY ? ["memory"] : []), ...(DEV ? ["dev"] : []), ...(NOTIFICATIONS ? ["notifications"] : []), ...(NAMES ? ["names"] : []), ...(JOBS ? ["jobs"] : []), ...(PC ? ["pc_status"] : [])];
     if (features.length > 0) welcome.features = features;
     send(ctx.ws, welcome);
     send(ctx.ws, { type: "state", state: "idle" });
