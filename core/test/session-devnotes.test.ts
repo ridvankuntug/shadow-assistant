@@ -38,6 +38,8 @@ import type {
   ProviderCapabilities,
   ProviderSession,
 } from "../src/model-provider.js";
+import { pcServiceDef } from "../src/pc/tools.js";
+import { wakeServiceDef } from "../src/pc/wake-tool.js";
 import { PermissionPolicy } from "../src/permissions.js";
 import type { ServerFrame } from "../src/protocol.js";
 import { parseRouterConfig } from "../src/router-config.js";
@@ -121,6 +123,8 @@ class MockHa implements DirectToolClient {
 interface ToolUse {
   tool?: string;
   full?: string;
+  /** Refused before the gate, like a PC tool whose permission row is off: only its result is seen. */
+  beforeGate?: boolean;
   args?: Record<string, unknown>;
   isError?: boolean;
   /** Error text of the result (as the SDK reports it); only with `isError`. */
@@ -140,6 +144,10 @@ async function useTools(
   for (const u of uses) {
     const id = `tu-${++useSeq}`;
     const name = u.full ?? `${HA}${u.tool ?? "homeassistant__GetLiveContext"}`;
+    if (u.beforeGate) {
+      onResult?.(id, name, true, u.errorText);
+      continue;
+    }
     const d = await gate(name, u.args ?? {}, { signal: signal ?? new AbortController().signal, toolUseID: id });
     await u.beforeResult?.();
     const isError = d.behavior !== "allow" || u.isError === true;
@@ -237,7 +245,7 @@ function harness(o: { live?: FakeLive; tierServices?: Record<number, string[]>; 
     {
       agent,
       ...(o.live ? { registry: new FakeRegistry(o.live) } : {}),
-      policy: new PermissionPolicy(SERVICES, { readOnly: o.readOnly }),
+      policy: new PermissionPolicy([...SERVICES, pcServiceDef(), wakeServiceDef()], { readOnly: o.readOnly }),
       router,
       stt: { transcribe: async () => ({ text: "" }) },
       tts: { synthesize: async () => ({ mime: "audio/wav", data: Buffer.from("RIFF") }), voices: async () => ({ default: "v", voices: ["v"] }) },
@@ -592,8 +600,50 @@ test("unknown_name (T7.w.10i): a static tier-0 rule that finds no entity for the
   assert.equal(h.agent.calls.length, 2, "the two unknown names went to the model");
   const un = notes.filter((n) => n.kind === "unknown_name");
   assert.deepEqual(un.map((n) => [n.name, n.count, n.lastTurnId]), [["bahçe", 2, "t2"]]);
-  assert.match(un[0]?.message ?? "", /takma ad/);
+  assert.doesNotMatch(un[0]?.message ?? "", /HA|takma ad/, "no tool was used: nothing says a home device was meant (T85)");
   assert.equal(notes.length, 1);
+});
+
+test("T85: no unknown_name note when the model took the command to the PC, refused or not, on both runners", async () => {
+  const uses: Array<{ why: string; use: ToolUse }> = [
+    { why: "opened", use: { full: "mcp__shadow-pc__pc_open_app", args: { app: "WoW" } } },
+    { why: "refused before the gate (permission row off)", use: { full: "mcp__shadow-pc__pc_open_app", beforeGate: true, errorText: "izinli değil" } },
+    { why: "woken", use: { full: "mcp__shadow-wake__pc_wake" } },
+  ];
+  for (const persistent of [false, true]) {
+    for (const { why, use } of uses) {
+      const live = persistent ? new FakeLive() : undefined;
+      const h = harness({ ...(live ? { live } : {}) });
+      // A home read first (the model looked around) does not make it a home command.
+      (live ?? h.agent).queue.push({ uses: [readCtx, use] });
+      await h.say("bahçe ışığını aç");
+      assert.deepEqual((await h.settledNotes()).filter((n) => n.kind === "unknown_name"), [], `${why}, persistent ${persistent}`);
+    }
+  }
+});
+
+test("T85: the alias hint is given when the model asked the home, and a later turn without it does not take it back", async () => {
+  const h = harness();
+  h.agent.queue.push({}, { uses: [readCtx] }, {});
+  for (let i = 0; i < 3; i++) await h.say("bahçe ışığını aç");
+  const un = (await h.settledNotes()).filter((n) => n.kind === "unknown_name");
+  assert.deepEqual(un.map((n) => [n.name, n.count]), [["bahçe", 3]]);
+  assert.equal(un[0]?.message, "bilinmeyen ad: hızlı yol bu adı bulamadı; HA'da bu ada takma ad eklenebilir");
+});
+
+test("T85: a cancelled or failed turn notes the name only when the home was asked", async () => {
+  const cancelled = harness();
+  cancelled.agent.queue.push({ uses: [{ full: "mcp__shadow-weather__weather", beforeResult: () => cancelled.session.handle({ type: "cancel", id: "t1" }) }] });
+  await cancelled.say("bahçe ışığını aç");
+  assert.deepEqual((await cancelled.settledNotes()).filter((n) => n.kind === "unknown_name"), []);
+
+  for (const [uses, count] of [[[], 0], [[readCtx], 1]] as Array<[ToolUse[], number]>) {
+    const live = new FakeLive();
+    live.queue.push({ uses, status: "error" });
+    const failed = harness({ live });
+    await failed.say("bahçe ışığını aç");
+    assert.equal((await failed.settledNotes()).filter((n) => n.kind === "unknown_name").length, count);
+  }
 });
 
 test("unknown_name (T7.w.10i): an ambiguous name falls back to the model without an unknown_name note", async () => {

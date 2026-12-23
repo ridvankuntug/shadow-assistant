@@ -666,6 +666,11 @@ test("unknown_name: one note per normalized spoken name, counted; odd or long na
   );
   assert.equal(f.notes[0]?.message, "bilinmeyen ad: hızlı yol bu adı bulamadı; HA'da bu ada takma ad eklenebilir");
   assert.equal(turnNoteKey(f.notes[0] as TurnNotesFile["notes"][number]), JSON.stringify(["unknown_name", "bahçe"]));
+  // T85: the same note without the Home Assistant hint; the flag itself is not stored.
+  await turns.record({ kind: "unknown_name", name: "wow", homeAsked: false });
+  const wow = (await turns.read()).notes.find((n) => n.name === "wow");
+  assert.equal(wow?.message, "bilinmeyen ad: hızlı yol bu adı bulamadı; komut bir ev cihazı için olmayabilir");
+  assert.equal(Object.hasOwn(wow ?? {}, "homeAsked"), false);
   assert.equal(normalizeSpokenName("x".repeat(MAX_SPOKEN_NAME)), "x".repeat(MAX_SPOKEN_NAME));
   assert.equal(normalizeSpokenName("salon-2 'lamba'"), "salon-2 'lamba'");
   // A typographic apostrophe is the same name as the ASCII one.

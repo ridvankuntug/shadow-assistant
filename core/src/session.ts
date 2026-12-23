@@ -487,6 +487,10 @@ interface ActiveTurn {
   toolCalls: number;
   /** Their distinct tool names (service-relative), bounded by MAX_TURN_TOOL_NAMES. */
   toolNames: Set<string>;
+  /** Services whose tools the model called, refused calls included (T85, `noteUnknownName`). */
+  services: Set<string>;
+  /** T85: the name a tier-0 rule of `service` could not resolve; noted at the turn's end. */
+  unknownName?: { name: string; service: string };
   /** Tool use ids the gate allowed: only their `isError` results are `tool_error` notes (a denial is not an error). */
   allowedUseIds: Set<string>;
   /**
@@ -1870,6 +1874,7 @@ export class Session {
       startedAt: Date.now(),
       toolCalls: 0,
       toolNames: new Set(),
+      services: new Set(),
       allowedUseIds: new Set(),
       repeats: new RepeatGuard(),
       // The raw text, before the router's prepareText drops the punctuation ("?").
@@ -1918,6 +1923,7 @@ export class Session {
       this.broker.cancelAll(id);
       if (this.turn === turn) this.turn = null;
       const completed = turn.completed !== undefined && !turn.abort.signal.aborted && !turn.cancelled;
+      this.noteUnknownName(turn, completed);
       // T75: this turn is the reaction to the learned rule used before the user spoke. One used since then
       // (typed during the transcription) got no reaction that can be told: it is not counted.
       this.judgeRun(heard.run, (run) =>
@@ -2206,8 +2212,8 @@ export class Session {
 
     if (outcome.kind === "fallback") {
       if (UNRESOLVED_NAME_FALLBACKS.has(outcome.reason) && plan.name !== undefined) turn.utterance.unresolvedName = plan.name;
-      // The spoken name matched no entity (static or learned rule): a missing HA alias, most likely (T7.w.10i).
-      if (outcome.reason === "name_not_found" && plan.name !== undefined) this.note({ kind: "unknown_name", name: plan.name, turnId: id }, turn);
+      // The spoken name matched no entity (static or learned rule, T7.w.10i). What was meant shows in what the model does with it (T85).
+      if (outcome.reason === "name_not_found" && plan.name !== undefined) turn.unknownName = { name: plan.name, service: plan.service };
       void this.slog.append({ kind: "route", id, tier: 0, rule: plan.rule, fallback: outcome.reason });
       this.recordUsage(usage("fallback"));
       return false;
@@ -2349,9 +2355,30 @@ export class Session {
     this.note({ kind: "tool_error", service, tool, errorClass: verdict, turnId: turn.id }, turn);
   }
 
+  /**
+   * T85: the `unknown_name` note of a turn whose tier-0 rule did not find the name, written when the turn is
+   * over. No note when the model took it to the PC (`shadow-pc` / `shadow-wake`, also when that was refused):
+   * the name was an app, not a home device. The Home Assistant alias is suggested only when the model asked
+   * that service too. A cancelled or failed turn that never asked it says nothing about the name: no note.
+   */
+  private noteUnknownName(turn: ActiveTurn, completed: boolean): void {
+    const unknown = turn.unknownName;
+    if (!unknown || turn.services.has(PC_SERVICE) || turn.services.has(WAKE_SERVICE)) return;
+    const homeAsked = turn.services.has(unknown.service);
+    if (!homeAsked && !completed) return;
+    this.note({ kind: "unknown_name", name: unknown.name, homeAsked, turnId: turn.id }, turn);
+  }
+
+  /** The service of a model tool call. From the gate and from the results: a PC call refused before the gate has only the latter. */
+  private noteService(turn: ActiveTurn, toolName: string | undefined): void {
+    const service = toolName !== undefined ? this.deps.policy.levelFor(toolName).identity.service : undefined;
+    if (service !== undefined) turn.services.add(service);
+  }
+
   /** One model tool call reached the gate: counted for `wandering`. */
   private countToolCall(turn: ActiveTurn, toolName: string): void {
     turn.toolCalls++;
+    this.noteService(turn, toolName);
     if (turn.toolNames.size < MAX_TURN_TOOL_NAMES) turn.toolNames.add(this.deps.policy.levelFor(toolName).identity.tool);
   }
 
@@ -2689,6 +2716,7 @@ export class Session {
         onToolResult: (toolUseId, name, isError, errorText) => {
           this.toolFinished(id, name, isError);
           turn.wakeCalls?.delete(toolUseId);
+          this.noteService(turn, name);
           this.observeResult(turn, toolUseId, isError);
           this.noteModelResult(turn, toolUseId, name, isError, errorText);
           this.rememberResult(turn, toolUseId, isError);
@@ -2902,6 +2930,7 @@ export class Session {
           onToolResult: (toolUseId, name, isError, errorText) => {
             this.toolFinished(turn.id, name, isError);
             turn.wakeCalls?.delete(toolUseId);
+            this.noteService(turn, name);
             this.observeResult(turn, toolUseId, isError);
             this.noteModelResult(turn, toolUseId, name, isError, errorText);
             this.rememberResult(turn, toolUseId, isError);

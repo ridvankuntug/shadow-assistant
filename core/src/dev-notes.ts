@@ -707,7 +707,13 @@ export type TurnNoteInputFields =
   | { kind: "tool_error"; service: string; tool: string; errorClass: ToolErrorClass; turnId?: string }
   | { kind: "rule_suspended"; ruleId: string; reason: string; turnId?: string }
   /** `name`: the spoken name the tier-0 rule could not resolve (user data; see the privacy note above). */
-  | { kind: "unknown_name"; name: string; turnId?: string };
+  | {
+      kind: "unknown_name";
+      name: string;
+      /** False (T85): the turn asked no home service for it, so the message does not suggest a Home Assistant alias. Absent = true. */
+      homeAsked?: boolean;
+      turnId?: string;
+    };
 
 export interface TurnNote extends CountedNote {
   kind: TurnNoteKind;
@@ -785,6 +791,8 @@ const ERROR_MESSAGES: Record<ToolErrorClass, string> = {
 const WANDER_MESSAGE = "tur dağıldı: çok fazla araç çağrısı";
 const SUSPENDED_MESSAGE = "öğrenilen kural askıya alındı";
 const UNKNOWN_NAME_MESSAGE = "bilinmeyen ad: hızlı yol bu adı bulamadı; HA'da bu ada takma ad eklenebilir";
+/** T85: nothing in the turn showed that a home device was meant (it may have been an app, a site or no name at all). */
+const UNKNOWN_NAME_MESSAGE_PLAIN = "bilinmeyen ad: hızlı yol bu adı bulamadı; komut bir ev cihazı için olmayabilir";
 const MISUNDERSTOOD_MESSAGES: Record<MisunderstoodInput, string> = {
   voice: "yanlış anlaşılan komut (sesli)",
   text: "yanlış anlaşılan komut (yazılı)",
@@ -1054,7 +1062,7 @@ export function normalizeTurnInput(input: TurnNoteInput): Omit<TurnNote, keyof C
     case "unknown_name": {
       const name = normalizeSpokenName(input.name);
       if (name === undefined) return undefined;
-      return { kind: input.kind, name, message: UNKNOWN_NAME_MESSAGE };
+      return { kind: input.kind, name, message: input.homeAsked === false ? UNKNOWN_NAME_MESSAGE_PLAIN : UNKNOWN_NAME_MESSAGE };
     }
     default:
       return undefined;
@@ -1114,6 +1122,8 @@ export class TurnNotes {
         ...(opts.origin !== undefined ? { origin: opts.origin } : {}),
       }));
       if (!r.created && fields.trigger !== undefined) r.note.trigger = fields.trigger;
+      // T85: once a turn asked the home for the name, the alias hint holds; a later turn without it does not take it back.
+      if (!r.created && fields.kind === "unknown_name" && fields.message === UNKNOWN_NAME_MESSAGE) r.note.message = fields.message;
       if (turnId !== undefined) r.note.lastTurnId = turnId;
       if (command !== undefined) r.note.commands = addCommand(r.note.commands, command);
       if (fields.kind === "unknown_name") capKind(data.notes, "unknown_name", MAX_UNKNOWN_NAME_NOTES);

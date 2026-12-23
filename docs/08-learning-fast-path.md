@@ -583,7 +583,7 @@ writers on one file, a schema migration, and nothing gained.
 | `wandering` | a model turn with ≥ `wander_calls` tool calls (default 5; `DEFAULT_WANDER_CALLS` in session.ts, not a router.yaml key in v1) or stopped by the tool-call cap (`tool_cap`, persistent sessions) | kind + tier + route source/rule + sorted unique tool names (max 5) |
 | `tool_error` | a tool result with `isError`, or the service unreachable (model or tier 0); user denials and results of a cancelled turn are not errors | kind + service + tool + class (`timeout` / `not_found` / `forbidden` / `unreachable` / `invalid_value` / `error`; T7.w.10j) |
 | `rule_suspended` | a learned rule was suspended | kind + rule id + reason |
-| `unknown_name` | a tier-0 rule (static or learned) found no entity for the spoken name (`name_not_found`) and the turn fell back to the model (T7.w.10i); message: "bilinmeyen ad: … HA'da bu ada takma ad eklenebilir" | kind + spoken name (normalized) |
+| `unknown_name` | a tier-0 rule (static or learned) found no entity for the spoken name (`name_not_found`) and the turn fell back to the model (T7.w.10i). Written when the turn is over (T85): none when the model then called a PC tool (`shadow-pc` / `shadow-wake`, also a refused call); message "bilinmeyen ad: … HA'da bu ada takma ad eklenebilir" when it called the home service, otherwise "… komut bir ev cihazı için olmayabilir". A cancelled or failed turn is noted only when the home service was called. The development Core's link carries only the name, so its notes keep the first message | kind + spoken name (normalized) |
 
 Each note: key fields, a short Turkish `message`, `count`, `firstSeen`,
 `lastSeen`, `lastTurnId`, `commands?` (T69, below), and the Development-tab
@@ -645,8 +645,8 @@ state `status?` (`ignored` / `fixed`; absent = open) with `statusAt`.
   or a thrown call), on the model path for an `isError` result of a call the gate
   allowed; a denied call (user, timeout, read-only, tier) and a result of a turn
   the user cancelled (Durdur, barge-in; also at tier 0, T7.w.10k)
-  are not errors. `unknown_name` in the session when a tier-0 run falls back with
-  `name_not_found` (a `direct.on_tool_error: reply` answer is not a fallback and
+  are not errors. `unknown_name` in the session at the end of a turn whose tier-0 run fell back with
+  `name_not_found`, by what the model then called (T85, table above) (a `direct.on_tool_error: reply` answer is not a fallback and
   not noted; `name_ambiguous` is not noted). `rule_suspended` when a run suspends
   a learned rule (a load-time suspension by router.yaml is only logged).
 - **Error classes (T7.w.10j).** `classifyToolError` (dev-notes.ts) reads the error
