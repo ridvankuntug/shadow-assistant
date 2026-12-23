@@ -49,7 +49,11 @@ export type SpeechTuning = { speed?: number; steps?: number };
 export type SpeakMessage = { type: "speak"; id: string; text: string; voice?: string; speed?: number; steps?: number };
 /** Asks for the tts-svc voice list (answered by `voices` or `error tts_unavailable`). */
 export type VoicesRequestMessage = { type: "voices"; id: string };
-export type CancelMessage = { type: "cancel"; id: string };
+/**
+ * Barge-in. `stop` (T91.5): the user pressed "Durdur"; the Core then also takes back what the turn was going
+ * to do after its answer. An older Core ignores it.
+ */
+export type CancelMessage = { type: "cancel"; id: string; stop?: true };
 export type HistoryRequestMessage = { type: "history_request"; limit?: number };
 /** T88 (feature `conversation`): this device's own last conversation, for a page that shows none. */
 export type ConversationRequestMessage = { type: "conversation_request"; id: string };

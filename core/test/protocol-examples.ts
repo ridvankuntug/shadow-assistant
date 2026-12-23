@@ -57,6 +57,7 @@ const clientToCore: Record<string, ClientFrame> = {
   "speak: speed and quality": { type: "speak", id: "t1", text: "Merhaba", voice: "example-voice", speed: 1.2, steps: 10 },
   voices: { type: "voices", id: "v1" },
   cancel: { type: "cancel", id: "t1" },
+  "cancel: the user pressed stop": { type: "cancel", id: "t1", stop: true },
   "history_request: default limit": { type: "history_request" },
   "history_request: with limit": { type: "history_request", limit: 20 },
   conversation_request: { type: "conversation_request", id: "k1" },

@@ -9,7 +9,7 @@
  * detaches it while work is pending, `resume()` binds it to the same device's
  * next socket, and without one the answer ends in the inbox.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 // Type-only: agent.ts loads the provider SDK, which session.ts must never do.
 import type { AgentRunner, TurnResult } from "./agent.js";
 import { CLAUDE_LOGIN_TURN_MESSAGE, type ModelLoginWatch } from "./claude-login.js";
@@ -463,6 +463,8 @@ interface ActiveTurn {
   /** Settles when the turn is over and its speech stream has all its text (T91, `replied`). */
   over: Promise<void>;
   abort: AbortController;
+  /** T91.5: aborted by the user's "Durdur" (`cancel.stop`), also after the visible end while `replied` waits. */
+  stop: AbortController;
   text: string;
   /** Turn start (frame received; for voice: transcript ready), epoch ms. */
   startedAt: number;
@@ -707,6 +709,8 @@ export class Session {
   private readonly awaitedSpeak = new Map<string, () => void>();
   /** What the client says next (T91, `replied`): replaced by every `cancel`, and by a message that follows another one. */
   private nextInput: NextInput | undefined;
+  /** Turns a tool still waits for to act after their answer (`replied`), by id: "Durdur" takes that back (T91.5). */
+  private readonly awaited = new Map<string, ActiveTurn>();
   /**
    * T28.3: the last turn that ended normally; cleared when a turn starts (a cancelled or
    * failed turn leaves it cleared). Never replaced by a correction phrase.
@@ -1163,6 +1167,7 @@ export class Session {
         return;
       }
       case "cancel":
+        if (frame.stop) (this.turn?.id === frame.id ? this.turn : this.awaited.get(frame.id))?.stop.abort();
         // An utterance still being transcribed must never become a turn.
         this.transcribing.get(frame.id)?.abort();
         // Barge-in after the visible end: stop the answer that is still being spoken.
@@ -1893,6 +1898,7 @@ export class Session {
       id,
       over: new Promise<void>((resolve) => (markOver = resolve)),
       abort: new AbortController(),
+      stop: new AbortController(),
       text: "",
       startedAt: Date.now(),
       toolCalls: 0,
@@ -2048,8 +2054,24 @@ export class Session {
    * the speech services are no longer needed for it (the client plays what it has). At once after a turn
    * without speech; at most REPLY_SPEECH_LIMIT_MS after any other. When the user interrupted that speech or
    * spoke meanwhile, what they said is handled first (`nextInputHandled`): it may take the request back.
+   * "Durdur" for this turn before all that is `stopped` (T91.5): the client says it was that button, so an
+   * ordinary cancel, the end of the playback or a lost connection never counts as one.
    */
-  private async replied(turn: ActiveTurn): Promise<"delivered" | "cancelled"> {
+  private async replied(turn: ActiveTurn): Promise<"delivered" | "cancelled" | "stopped"> {
+    const { signal } = turn.stop;
+    const stopped = new Promise<"stopped">((resolve) => signal.addEventListener("abort", () => resolve("stopped"), { once: true }));
+    this.awaited.set(turn.id, turn);
+    try {
+      const outcome = await Promise.race([this.replyOut(turn), stopped]);
+      if (!signal.aborted) return outcome;
+      await turn.over; // its last frames go before what is said about it
+      return "stopped";
+    } finally {
+      this.awaited.delete(turn.id);
+    }
+  }
+
+  private async replyOut(turn: ActiveTurn): Promise<"delivered" | "cancelled"> {
     await turn.over;
     if (turn.cancelled || turn.abort.signal.aborted) return "cancelled";
     const before = this.nextInput;
@@ -2077,6 +2099,20 @@ export class Session {
       }
       if (this.nextInput === next) return;
     }
+  }
+
+  /**
+   * `ToolCallOrigin.tell` (T91.5): a message of its own after an answer. Shown and logged like an answer (so
+   * the history and a reloaded page have it), never spoken: it follows a "Durdur".
+   */
+  private tell(text: string): void {
+    if (this.closing) return;
+    const id = `tell-${randomUUID()}`;
+    this.emit({ type: "assistant_done", id, text });
+    // A client that opted in waits for the speech of every answer: there is none.
+    if (this.speechPrefs) this.emit({ type: "speech_chunk", id, seq: 0, final: true });
+    this.logAnswer(id, text);
+    this.addDirectNote(`Kullanıcı Durdur'a bastı.\nShadow: ${text}`);
   }
 
   private async clientSpoke(id: string): Promise<void> {
@@ -3110,6 +3146,7 @@ export class Session {
       turnId: turn.id,
       ...(tier !== undefined ? { tier } : {}),
       replied: () => this.replied(turn),
+      tell: (text) => this.tell(text),
       pcRefused: (call) => void (turn.pcRefused ??= []).push(call),
       pcRan: (call) => void (turn.pcRefused = settleRefused(turn.pcRefused, call)),
     };

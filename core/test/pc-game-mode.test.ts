@@ -14,6 +14,7 @@ import type { AgentRunner, TurnResult } from "../src/agent.js";
 import type { AtomicFs } from "../src/atomic-file.js";
 import { ConversationLog } from "../src/conversation-log.js";
 import { McpGateway } from "../src/mcp-gateway.js";
+import type { PermissionCallback } from "../src/model-provider.js";
 import { PcStateTracker, type PcDesktopState } from "../src/pc-state.js";
 import type { PcActionRecord } from "../src/pc/action-log.js";
 import {
@@ -138,7 +139,7 @@ class NoModel implements AgentRunner {
 const pcFlags = (o: Partial<PcDesktopState> = {}): PcDesktopState => ({ locked: false, fullscreen: false, gameMode: false, gameModeControl: true, ...o });
 
 let n = 0;
-async function setup(o: { pc?: PcDesktopState | null; state?: "off"; readOnly?: boolean; heard?: string; offAnswerWaitMs?: number } = {}) {
+async function setup(o: { agent?: (call: (gate: PermissionCallback) => Promise<unknown>) => AgentRunner; pc?: PcDesktopState | null; state?: "off"; readOnly?: boolean; heard?: string; offAnswerWaitMs?: number } = {}) {
   const events: Event[] = [];
   const pc = new FakePc(events);
   const tts = new FakeTts(events);
@@ -168,7 +169,7 @@ async function setup(o: { pc?: PcDesktopState | null; state?: "off"; readOnly?: 
   });
   const gateway = new McpGateway({ availability: pcToolAvailability(tracker), sources: [{ kind: "local", service: PC_SERVICE, tools }] });
   const deps: SessionDeps = {
-    agent: model,
+    agent: o.agent?.((gate) => gateway.call(PC_SERVICE, PC_GAME_MODE_ON_TOOL, {}, gate, { signal: new AbortController().signal })) ?? model,
     policy: new PermissionPolicy([pcServiceDef()], { readOnly: o.readOnly === true }),
     router,
     stt,
@@ -388,6 +389,106 @@ test("only cancel ('Durdur'): the speech stops, the 'aç' still goes, after a sh
   } finally {
     mock.timers.reset();
   }
+});
+
+const stop = (s: Awaited<ReturnType<typeof setup>>, id: string) => s.session.handle({ type: "cancel", id, stop: true });
+/** What the chat shows besides the answers of the turns themselves. */
+const told = (s: Awaited<ReturnType<typeof setup>>) => s.frames.flatMap((f) => (f.type === "assistant_done" && f.id.startsWith("tell-") ? [f.text] : []));
+
+test("'Durdur' while the answer is spoken withdraws the 'aç' at once, says so once and leaves nothing behind (T91.5)", async () => {
+  const s = await opening();
+  await stop(s, "t1");
+  await settle();
+  assert.deepEqual(told(s), [GAME_MODE_TEXT.withdrawn]);
+  // Not spoken, and the client is told that no speech follows.
+  const id = s.frames.flatMap((f) => (f.type === "assistant_done" && f.id !== "t1" ? [f.id] : []))[0];
+  assert.deepEqual(s.frames.filter((f) => f.type === "speech_chunk" && f.id === id), [{ type: "speech_chunk", id, seq: 0, final: true }]);
+  await stop(s, "t1");
+  s.tts.hold?.resolve();
+  await tick(50);
+  assert.deepEqual([s.pc.sent, s.notices, told(s).length], [[], [], 1]);
+  // It is in the history, and it can be opened again.
+  s.tts.hold = undefined;
+  await s.session.handle({ type: "history_request" });
+  const history = s.frames.findLast((f) => f.type === "history");
+  assert.equal(history?.type === "history" && history.items.at(-1)?.text, GAME_MODE_TEXT.withdrawn);
+  await s.say("t2", "oyun modunu aç");
+  assert.equal(s.answer("t2"), GAME_MODE_TEXT.opening);
+  await until("asked", () => s.pc.sent.length === 1);
+});
+
+test("'Durdur' after an ordinary cancel of the same answer still withdraws it; for another answer it does not (T91.5)", async () => {
+  const s = await opening();
+  await cancel(s, "t1");
+  await stop(s, "t1");
+  await settle();
+  assert.deepEqual([s.pc.sent, told(s)], [[], [GAME_MODE_TEXT.withdrawn]]);
+
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const other = await opening();
+    await cancel(other, "t1");
+    await other.say("t2", "oyun modunu aç"); // "zaten açılıyor", spoken
+    assert.equal(other.answer("t2"), GAME_MODE_TEXT.alreadyOpening);
+    await stop(other, "t2");
+    await settle();
+    mock.timers.tick(REPLY_NEXT_INPUT_GRACE_MS);
+    await settle();
+    assert.deepEqual([other.pc.sent.length, told(other)], [1, []]);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("'Durdur' after 'kapat' withdrew it, or once the request was sent, changes nothing (T91.5)", async () => {
+  const s = await opening();
+  s.tts.hold = undefined;
+  await Promise.all([cancel(s, "t1"), s.say("t2", "oyun modunu kapat")]);
+  await stop(s, "t1");
+  await tick(30);
+  assert.deepEqual([s.pc.sent, told(s)], [[], []]);
+
+  const sent = await setup();
+  await sent.speech();
+  await sent.say("t1", "oyun modunu aç");
+  await until("asked", () => sent.pc.sent.length === 1);
+  await stop(sent, "t1");
+  await tick(30);
+  assert.deepEqual([sent.pc.sent.length, told(sent)], [1, []]);
+});
+
+test("'Durdur' while the model still writes the answer: withdrawn and said so after the turn's end; an ordinary cancel stays silent (T91.5)", async () => {
+  for (const pressed of [true, false]) {
+    const writing = deferred<void>();
+    let answered: unknown;
+    const s = await setup({
+      agent: (call) => ({
+        async runTurn(req, cb) {
+          answered = await call(req.canUseTool);
+          cb.onDelta("Oyun modunu");
+          await writing.promise;
+          return { text: "Oyun modunu", inputTokens: 1, outputTokens: 1, durationMs: 1 };
+        },
+      }),
+    });
+    const turn = s.say("t1", "birazdan oynayacağım, bilgisayarda yer açar mısın");
+    await until("the tool's answer", () => answered !== undefined);
+    assert.match(JSON.stringify(answered), /Oyun modunu açıyorum/);
+    await (pressed ? stop(s, "t1") : cancel(s, "t1"));
+    writing.resolve();
+    await turn;
+    await tick(30);
+    assert.deepEqual([s.pc.sent, told(s)], [[], pressed ? [GAME_MODE_TEXT.withdrawn] : []]);
+    if (pressed) assert.ok(s.frames.findIndex((f) => f.type === "state" && f.state === "idle") < s.frames.findIndex((f) => f.type === "assistant_done" && f.id !== "t1"));
+  }
+});
+
+test("a lost connection or a closed page is no 'Durdur': the 'aç' goes on as before (T91.5)", async () => {
+  const s = await opening();
+  s.tts.hold?.resolve();
+  void s.session.drop();
+  await until("asked", () => s.pc.sent.length === 1);
+  assert.deepEqual(told(s), []);
 });
 
 test("on, by voice from an older client: its `speak` of the answer is waited for", async () => {

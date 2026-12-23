@@ -343,7 +343,7 @@ describe("AssistantController", () => {
     t.receive({ type: "assistant_delta", id: "t1", text: "" });
     expect(canStop(t.controller.getState())).toBe(true);
     t.controller.stop();
-    expect(t.sent.filter((m) => m.type === "cancel")).toEqual([{ type: "cancel", id: "t1" }]);
+    expect(t.sent.filter((m) => m.type === "cancel")).toEqual([{ type: "cancel", id: "t1", stop: true }]);
     t.receive({ type: "state", state: "idle" });
     expect(t.phase()).toBe("idle");
   });
@@ -560,7 +560,7 @@ describe("AssistantController", () => {
     t.receive({ type: "assistant_done", id: "t1", text: "y" });
     t.receive({ type: "speech", id: "t1", mime: "audio/wav", data: "UklGRg==" });
     t.controller.stop();
-    expect(t.sent).toContainEqual({ type: "cancel", id: "t1" });
+    expect(t.sent).toContainEqual({ type: "cancel", id: "t1", stop: true });
     expect(t.phase()).toBe("idle");
   });
 
@@ -856,7 +856,7 @@ describe("streamed speech (speech_stream)", () => {
     expect(playedData(t)).toEqual(["A"]);
   });
 
-  it("what the Core gets after an answer that is still spoken: the same cancel for typing, talking and Durdur (T91)", async () => {
+  it("what the Core gets after an answer that is still spoken: a cancel for typing and talking, marked for Durdur only (T91.5)", async () => {
     const answered = (heard: boolean) => {
       const t = setup(undefined, STREAM);
       t.controller.sendText("oyun modunu aç");
@@ -879,7 +879,20 @@ describe("streamed speech (speech_stream)", () => {
 
     const stopped = answered(true);
     stopped.controller.stop();
-    expect(stopped.sent).toEqual([{ type: "cancel", id: "t1" }]);
+    expect(stopped.sent).toEqual([{ type: "cancel", id: "t1", stop: true }]);
+    // What the Core says about it is an ordinary, silent message.
+    stopped.receive({ type: "assistant_done", id: "tell-1", text: "Oyun modunu açmaktan vazgeçtim; açılmadı." });
+    stopped.receive({ type: "speech_chunk", id: "tell-1", seq: 0, final: true });
+    expect(stopped.controller.getState().messages.at(-1)).toMatchObject({ role: "assistant", text: "Oyun modunu açmaktan vazgeçtim; açılmadı.", pending: false });
+    expect(stopped.sentTypes()).toEqual(["cancel"]);
+    expect(derivePhase(stopped.controller.getState())).toBe("idle");
+
+    // The answer ended by itself, or the connection went: no stop.
+    const ended = answered(true);
+    ended.receive({ type: "speech_chunk", id: "t1", seq: 1, final: true });
+    await flush();
+    ended.drop();
+    expect(ended.sent).toEqual([]);
 
     // No clip had arrived yet: no cancel at all.
     const early = answered(false);
@@ -924,7 +937,7 @@ describe("streamed speech (speech_stream)", () => {
     u.receive(chunk("t1", 0, "A"));
     u.receive(chunk("t1", 1, "B"));
     u.controller.stop();
-    expect(u.sent).toContainEqual({ type: "cancel", id: "t1" });
+    expect(u.sent).toContainEqual({ type: "cancel", id: "t1", stop: true });
     u.receive(chunk("t1", 2, "C", true));
     await flush();
     expect(playedData(u)).toEqual(["A"]);

@@ -52,9 +52,12 @@ export interface ToolCallOrigin {
   tier?: number;
   /**
    * Resolves once the turn has ended and its spoken answer is out (T91; bounded, never rejects):
-   * `cancelled` when the user cancelled the turn before that. For a tool that must act after its answer.
+   * `cancelled` when the user cancelled the turn before that, `stopped` when the user pressed "Durdur" before
+   * that (T91.5), also while the answer was only being spoken. For a tool that must act after its answer.
    */
-  replied?: () => Promise<"delivered" | "cancelled">;
+  replied?: () => Promise<"delivered" | "cancelled" | "stopped">;
+  /** Shows the user a message after the answer (T91.5: what `stopped` took back); not spoken. Never throws. */
+  tell?: (text: string) => void;
   /** Told of a PC call the permission list refused (T87, pc/permission-retry.ts); synchronous, never throws. */
   pcRefused?: (call: PcRefusedCall) => void;
   /** Told of a PC call that ran successfully (T87): it settles an earlier refusal of the same row and tool; as `pcRefused`. */

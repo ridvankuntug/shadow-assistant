@@ -110,6 +110,11 @@ export interface VoicesRequestFrame {
 export interface CancelFrame {
   type: "cancel";
   id: string;
+  /**
+   * T91.5: the user pressed "Durdur". Absent for every other cancel (before a new message, at push-to-talk):
+   * only a stop also takes back what turn `id` was still going to do after its answer. An older Core ignores it.
+   */
+  stop?: true;
 }
 
 export interface HistoryRequestFrame {
@@ -1087,7 +1092,7 @@ export function parseClientFrame(raw: string): ParseResult {
       return { ok: true, frame: { type: "voices", id: data.id } };
     case "cancel":
       if (!isId(data.id)) return bad("cancel.id must be a non-empty string");
-      return { ok: true, frame: { type: "cancel", id: data.id } };
+      return { ok: true, frame: { type: "cancel", id: data.id, ...(data.stop === true ? { stop: true as const } : {}) } };
     case "history_request": {
       const limit = data.limit;
       if (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1)) {

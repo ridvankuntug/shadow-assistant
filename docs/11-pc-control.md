@@ -1354,16 +1354,25 @@ phrases; a visible button turns game mode off.
   a lost client does not hold it; a turn without speech does not wait; a voice
   turn of an older client that sends its own `speak` gets 1.5 s to do so;
   (3) a `cancel` during that speech, or a message that arrives during it, does
-  not release the request yet: clients send the same `cancel` for "Durdur" and
-  before every new message, push-to-talk included. The Core waits up to 8 s
+  not release the request yet: clients send a `cancel` before every new message,
+  push-to-talk included. The Core waits up to 8 s
   (`REPLY_NEXT_INPUT_GRACE_MS`) for the client's next message, then until that
   one is dealt with (transcription, turn and its speech), all of it at most 30 s
-  more. "Kapat" withdraws the "on"; after anything else, or when nothing comes
-  (a mere "Durdur"), it goes on; (4) the row, the PC state and
+  more. "Kapat" withdraws the "on"; after anything else, or when nothing comes,
+  it goes on; (4) the row, the PC state and
   `gameModeControl` are checked again and the request goes to the PC; when they
   no longer allow it, nothing is sent and a notification says why ("açılmadı:
   …"). A turn cancelled before its answer sends nothing. The Core does not know when the client has
   finished **playing**; the audio already delivered plays on without tts-svc.
+- **"Durdur" (T91.5):** the client marks that cancel with `stop: true`
+  (docs/02). For the answer of the "on", before the request has gone to the PC,
+  it withdraws the "on" at once and the chat says "Oyun modunu açmaktan
+  vazgeçtim; açılmadı." (shown and logged, not spoken). Once the request was
+  sent it only stops the audio; the Core sends it when the answer's audio has
+  been produced and sent, which is before the client has finished playing it.
+  "Durdur" on another answer, the end of the playback, a closed page and a lost
+  connection withdraw nothing. An older client sends no `stop`: its "Durdur" is
+  the ordinary cancel above.
 - **A failure after the answer** (docker, PC gone, timeout) is raised as a
   notification (source `pc`, title "Oyun modu"); the next success resolves it.
   `interrupted`, `timeout` and a `failed` without `reason` (the service lost the

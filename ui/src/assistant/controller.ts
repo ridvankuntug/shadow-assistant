@@ -543,7 +543,7 @@ export class AssistantController {
   stop(): void {
     // "Durdur" also silences urgent items still waiting to be spoken (they stay in the inbox).
     this.clearAnnouncements();
-    this.bargeIn();
+    this.bargeIn(true);
   }
 
   /**
@@ -1051,8 +1051,9 @@ export class AssistantController {
   /**
    * Barge-in: stop local audio at once and tell the Core to drop the turn.
    * Late deltas/speech for that turn are then ignored (state.cancelled).
+   * `stop`: the user pressed "Durdur", which the Core is told (T91.5).
    */
-  private bargeIn(): void {
+  private bargeIn(stop = false): void {
     const target = bargeInTarget(this.state);
     this.dropPendingSpeech();
     if (!target && this.silenceForConfirm()) return;
@@ -1066,12 +1067,12 @@ export class AssistantController {
       return;
     }
     const serverTurnRunning = this.state.activeTurn?.id === target;
-    if (this.sendCancel(target) && serverTurnRunning) this.awaitCancelled();
+    if (this.sendCancel(target, stop) && serverTurnRunning) this.awaitCancelled();
     this.dispatch({ type: "barge_in", turnId: target });
   }
 
-  private sendCancel(id: string): boolean {
-    return this.connected && this.client?.send({ type: "cancel", id }) === true;
+  private sendCancel(id: string, stop = false): boolean {
+    return this.connected && this.client?.send({ type: "cancel", id, ...(stop ? { stop: true as const } : {}) }) === true;
   }
 
   /** Holds new turns until the cancelled one has wound down (`state: idle`), at most CANCEL_SETTLE_MS. */

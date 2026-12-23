@@ -137,6 +137,11 @@
       "type": "cancel",
       "id": "t1"
     },
+    "cancel: the user pressed stop": {
+      "type": "cancel",
+      "id": "t1",
+      "stop": true
+    },
     "history_request: default limit": {
       "type": "history_request"
     },

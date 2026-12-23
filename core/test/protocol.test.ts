@@ -35,6 +35,9 @@ test("valid frames parse", () => {
   assert.equal(ok({ type: "confirm_response", requestId: "c1", approved: false }).type, "confirm_response");
   assert.equal(ok({ type: "speak", id: "t1", text: "selam" }).type, "speak");
   assert.equal(ok({ type: "cancel", id: "t1" }).type, "cancel");
+  // `stop` (T91.5) only when it is exactly true: anything else is an ordinary cancel.
+  assert.deepEqual(ok({ type: "cancel", id: "t1", stop: true }), { type: "cancel", id: "t1", stop: true });
+  for (const stop of [false, "true", 1, null]) assert.deepEqual(ok({ type: "cancel", id: "t1", stop }), { type: "cancel", id: "t1" });
   assert.equal(ok({ type: "history_request" }).type, "history_request");
   assert.equal(ok({ type: "history_request", limit: 5 }).type, "history_request");
   assert.equal(ok({ type: "ping" }).type, "ping");

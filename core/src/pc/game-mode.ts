@@ -9,8 +9,9 @@
  *   "Oyun modunu açıyorum…" (not "açtım": nothing has happened yet). The `pc_request` is sent once the
  *   turn has ended and its speech is out (`ToolCallOrigin.replied`, session.ts, which also bounds that
  *   wait; an answer interrupted by the user's next message waits for that message too, so "kapat" can still
- *   withdraw it). A turn cancelled before its answer was out sends nothing. The permission row and the PC
- *   are checked again right before sending.
+ *   withdraw it). A turn cancelled before its answer was out sends nothing. "Durdur" before the request was
+ *   sent withdraws it and says so in the chat (T91.5); after that it changes nothing. The permission row and
+ *   the PC are checked again right before sending.
  * - **Off.** Asked at once and answered with the outcome, for at most `OFF_ANSWER_WAIT_MS` ("Kapattım");
  *   after that the answer is "kapatıyorum" and the outcome follows as below. The UI button waits for the
  *   real outcome (`ToolCallOrigin.awaitOutcome`).
@@ -210,6 +211,11 @@ export class PcGameMode {
     // No turn to wait for (a caller without one): the PC is asked at once.
     const replied = (await ctx.origin.replied?.().catch(() => "delivered" as const)) ?? "delivered";
     if (change.withdrawn) return NOT_SENT;
+    if (replied === "stopped") {
+      this.log("info", "not sent: the user pressed stop");
+      ctx.origin.tell?.(GAME_MODE_TEXT.withdrawn);
+      return NOT_SENT;
+    }
     if (replied === "cancelled") {
       this.log("info", "not sent: the turn was cancelled before its answer");
       return NOT_SENT;

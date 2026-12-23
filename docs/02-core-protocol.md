@@ -511,7 +511,7 @@ variants of one message type (variants are counted together; today only
 | `{"type":"confirm_response","requestId":"c1","approved":true,"remember"?:true}` | Answer a confirmation with the on-screen button. `remember: true` = "Evet, hep bu" (only where the request offered `remember`; see *Confirmation flow*). |
 | `{"type":"speak","id":"t1","text":"…","voice"?:"tr_TR-dfki-medium","speed"?:1.2,"steps"?:8}` | Ask the Core to synthesize speech via tts-svc (web adapter). `voice`, `speed` and `steps` are optional; see *Voices*. The text is spoken through the *Pronunciation lexicon*. |
 | `{"type":"voices","id":"v1"}` | List the selectable tts-svc voices; answered by `voices` or `error tts_unavailable` (with the same `id`). See *Voices*. |
-| `{"type":"cancel","id":"t1"}` | Barge-in: stop turn `t1`. |
+| `{"type":"cancel","id":"t1","stop"?:true}` | Barge-in: stop turn `t1`. `stop` (T91.5): the user pressed "Durdur" for it, so what the turn was still going to do after its answer is taken back too (today: turning game mode on, docs/11 *T91*). Clients leave it out of every other cancel (before a new message, at push-to-talk); an older Core ignores it, an older client never sends it, and both then behave as before. |
 | `{"type":"history_request","limit":20}` | Recent conversation items (default 20, max 100). |
 | `{"type":"conversation_request","id":"k1"}` | This device's own last conversation (feature `conversation`). See *Conversation restore*. |
 | `{"type":"turn_request","id":"k2","turnId":"t1"}` | One turn of this device by its message id (feature `conversation`). See *Conversation restore*. |
@@ -542,7 +542,7 @@ variants of one message type (variants are counted together; today only
 | `{"type":"state","state":"idle"\|"thinking"\|"awaiting_confirm"}` | Server-side state. `listening` and `speaking` are client-local states. |
 | `{"type":"transcript","id":"t2","text":"…"}` | Result of speech-to-text for an `audio` frame. |
 | `{"type":"assistant_delta","id":"t1","text":"<chunk>"}` | Streaming answer chunk. |
-| `{"type":"assistant_done","id":"t1","text":"<full text>"}` | Answer finished (also sent after `cancel`, with the partial text). |
+| `{"type":"assistant_done","id":"t1","text":"<full text>"}` | Answer finished (also sent after `cancel`, with the partial text). With an id the client does not know: a message of its own, shown like an answer and not spoken (T91.5: "Oyun modunu açmaktan vazgeçtim; açılmadı."; a client with streamed speech gets an empty `final` chunk for it). |
 | `{"type":"tool","id":"t1","name":"<tool>","status":"started"\|"done"\|"denied"\|"error"}` | Tool activity. |
 | `{"type":"confirm_request","requestId":"c1","id":"t1","tool":"<tool>","summary":"…","expiresAt":<epoch ms>,"remember"?:{"spoken":"…","target":"…"}}` | The turn is paused until the user confirms. `remember`: the card may offer "Evet, hep bu" (see *Confirmation flow*). |
 | `{"type":"confirm_resolved","requestId":"c1","approved":true\|false,"by":"button"\|"voice"\|"timeout"}` | Sent exactly once per `confirm_request`. |
