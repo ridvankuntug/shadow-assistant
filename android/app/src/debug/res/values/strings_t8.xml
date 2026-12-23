@@ -5,6 +5,7 @@
     <string name="t8_position">Komut %1$d · Tur %2$d</string>
     <string name="t8_previous">Önceki</string>
     <string name="t8_next">Sonraki</string>
+    <string name="t8_restart">Başa dön (komut 1, tur 1)</string>
     <string name="t8_recognizer">Tanıyıcı</string>
     <string name="t8_on_device">Cihaz üstü (sistem)</string>
     <string name="t8_prefer_offline">Çevrimdışı tanımayı tercih et</string>

@@ -37,6 +37,12 @@
             android:layout_marginTop="8dp"
             android:text="@string/t8_next" />
 
+        <Button
+            android:id="@+id/t8_restart"
+            style="@style/Widget.Shadow.Button"
+            android:layout_marginTop="8dp"
+            android:text="@string/t8_restart" />
+
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -49,13 +55,15 @@
             android:id="@+id/t8_recognizer"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:minHeight="48dp" />
+            android:minHeight="48dp"
+            android:saveEnabled="false" />
 
         <CheckBox
             android:id="@+id/t8_prefer_offline"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:minHeight="48dp"
+            android:saveEnabled="false"
             android:text="@string/t8_prefer_offline"
             android:textColor="@color/ui_text" />
 

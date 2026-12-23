@@ -423,13 +423,20 @@ uses it.)
    If the first choice only gives errors, try the next.
 5. Per utterance: check "Komut N · Tur P", tap **Dinle**, speak after "Konuşun" appears.
    The screen shows the text, the other candidates and the latency, or the error
-   code. **Sonraki** goes to the next command (after #30 to pass 2). Speaking a command
-   again adds another row; decide beforehand which one counts (suggested: the first).
-6. For the action part: **Metni kopyala**, then paste the text into Shadow and send it
+   code. **Sonraki** goes to the next command (after #30 to pass 2). The screen remembers
+   the position, the recognizer and the offline box when the app is closed, so check the
+   line "Komut N · Tur P" before going on; **Başa dön** goes to command 1, pass 1.
+   Speaking a command again adds another row. Suggested: **the first row that is not
+   `cancelled`** counts, also when it is `empty` or `error`.
+6. For the action part: **Metni kopyala** (puts the text on the phone's clipboard), then paste the text into Shadow and send it
    as a text turn, exactly as recognized. This can also be done afterwards from the
    exported file.
-7. **Offline record**: airplane mode on, Wi-Fi off; tick "Çevrimdışı tanımayı tercih et"
-   (or choose "Cihaz üstü (sistem)"), go back to #1 and speak #1-#10.
+7. **Offline record**: airplane mode on, Wi-Fi off, VPN (e.g. Tailscale) off; tick
+   "Çevrimdışı tanımayı tercih et" (or choose "Cihaz üstü (sistem)"), tap **Başa dön** and
+   speak #1-#10. The screen does not show the connection: check in the exported file that
+   the first offline row says `online` = `no`. These rows have the same `command` and
+   `pass` as the online pass 1; tell them apart by `prefer_offline`, `online` and
+   `recognizer`, and apply the first-row rule to each run separately.
 8. **Get the results**: "Kayıtları dosyaya aktar" opens the system file dialog; choose a
    folder on the phone (e.g. Downloads) and copy `t8-android.tsv` over USB to
    `<measure-dir>/t8/`. It can hold real names: not into the repo or the vault.
@@ -438,10 +445,11 @@ uses it.)
 
 Columns of the file (tab-separated, one row per utterance): `at` (UTC) | `command` |
 `pass` | `recognizer` (`on-device` or the service) | `prefer_offline` | `online` (the
-phone had a working connection at the start) | `outcome` (`result`, `error`, `cancelled`) |
+phone had a working connection at the start) | `outcome` (`result`,
+`empty` = the recognizer answered without a text, `error`, `cancelled`) |
 `error` (code and name) | `text` | `alternatives` | `end_of_speech_ms` | `finished_ms`
-(both after the start of listening) | `latency_ms`. `latency_ms` is empty for errors and
-when the recognizer reported no end of speech; count those utterances separately.
+(both after the start of listening) | `latency_ms`. `latency_ms` is filled only for `result`,
+and stays empty there too when the recognizer reported no end of speech; count those utterances separately.
 Cancelling, or leaving the screen while it listens, also adds a row. The other columns
 of the local sheet below (`normalized`, `exact`, device names, `tier`, `tools`, action)
 are filled in by hand.

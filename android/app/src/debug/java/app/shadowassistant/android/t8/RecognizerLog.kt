@@ -21,6 +21,9 @@ data class Position(val command: Int, val pass: Int) {
         const val COMMANDS = 30
         const val PASSES = 2
         val FIRST = Position(1, 1)
+
+        /** A stored position; values outside the set are moved to its nearest end. */
+        fun of(command: Int, pass: Int) = Position(command.coerceIn(1, COMMANDS), pass.coerceIn(1, PASSES))
     }
 }
 
@@ -34,19 +37,26 @@ data class RunSetup(
     val online: Boolean,
 )
 
-enum class Outcome(val label: String) { RESULT("result"), ERROR("error"), CANCELLED("cancelled") }
+enum class Outcome(val label: String) {
+    RESULT("result"),
+
+    /** `onResults` without a recognized text: not a result, so it has no latency either. */
+    EMPTY("empty"),
+    ERROR("error"),
+    CANCELLED("cancelled"),
+}
 
 /** One line of the results file. Times are milliseconds after the start of listening. */
 data class Row(
     val setup: RunSetup,
     val outcome: Outcome,
     val error: String?,
-    /** The recognizer's candidates, best first; empty unless [outcome] is RESULT. */
+    /** The recognizer's candidates, best first; none for errors and cancelled utterances. */
     val texts: List<String>,
     val endOfSpeechMs: Long?,
     val finishedMs: Long,
 ) {
-    /** docs/17: `onEndOfSpeech` → `onResults`; null for errors or when no end of speech was reported. */
+    /** docs/17: `onEndOfSpeech` → `onResults`; null unless [outcome] is RESULT and an end of speech was reported. */
     val latencyMs: Long? = if (outcome == Outcome.RESULT) endOfSpeechMs?.let { finishedMs - it } else null
 }
 
@@ -65,7 +75,8 @@ class Run(private val setup: RunSetup, private val startedMs: Long) {
         if (!finished && endOfSpeechMs == null) endOfSpeechMs = now - startedMs
     }
 
-    fun results(now: Long, texts: List<String>): Row? = finish(now, Outcome.RESULT, null, texts)
+    fun results(now: Long, texts: List<String>): Row? =
+        finish(now, if (texts.firstOrNull().isNullOrBlank()) Outcome.EMPTY else Outcome.RESULT, null, texts)
 
     fun error(now: Long, code: Int): Row? = finish(now, Outcome.ERROR, RecognizerErrors.describe(code), emptyList())
 

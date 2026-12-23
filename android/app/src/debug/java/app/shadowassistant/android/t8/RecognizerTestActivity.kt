@@ -25,6 +25,7 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.Spinner
 import android.widget.TextView
+import androidx.core.content.edit
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import app.shadowassistant.android.R
@@ -41,6 +42,9 @@ import java.time.Instant
 class RecognizerTestActivity : Activity() {
     /** [component] null: the system's on-device recognizer (API 31+). */
     private class Choice(val component: String?, val label: String) {
+        /** As written to the results file. */
+        val id = component ?: ON_DEVICE
+
         override fun toString() = label // shown by ArrayAdapter
     }
 
@@ -55,6 +59,7 @@ class RecognizerTestActivity : Activity() {
 
     private var position = Position.FIRST
     private var lastText = ""
+    private var micMissing = false
     private var recognizer: SpeechRecognizer? = null
     private var current: Run? = null
 
@@ -75,13 +80,13 @@ class RecognizerTestActivity : Activity() {
         copyButton = findViewById(R.id.t8_copy)
         rowsView = findViewById(R.id.t8_rows)
 
-        // The user switches to Shadow between utterances: the position survives a killed process.
-        savedInstanceState?.let { position = Position(it.getInt(STATE_COMMAND, 1), it.getInt(STATE_PASS, 1)) }
         val choices = choices()
         recognizerView.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, choices)
+        restoreSetup(choices)
 
         onClick(R.id.t8_previous) { moveTo(position.previous()) }
         onClick(R.id.t8_next) { moveTo(position.next()) }
+        onClick(R.id.t8_restart) { moveTo(Position.FIRST) }
         onClick(R.id.t8_listen) { if (current == null) listen() else cancel() }
         onClick(R.id.t8_copy) {
             getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("T8", lastText))
@@ -95,10 +100,18 @@ class RecognizerTestActivity : Activity() {
         }
     }
 
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        outState.putInt(STATE_COMMAND, position.command)
-        outState.putInt(STATE_PASS, position.pass)
+    /** The microphone may have been allowed in the permission dialog or in the system settings. */
+    override fun onResume() {
+        super.onResume()
+        if (micMissing && hasMic()) {
+            micMissing = false
+            statusView.setText(R.string.t8_idle)
+        }
+    }
+
+    override fun onPause() {
+        saveSetup()
+        super.onPause()
     }
 
     /** Never listens in the background. */
@@ -106,6 +119,29 @@ class RecognizerTestActivity : Activity() {
         cancel()
         super.onStop()
     }
+
+    /**
+     * Position, recognizer and offline choice survive a closed app: the measurement takes a
+     * while and the user switches to Shadow in between. Own file, debug builds only.
+     */
+    private fun restoreSetup(choices: List<Choice>) {
+        val stored = setupPrefs()
+        position = Position.of(stored.getInt(KEY_COMMAND, 1), stored.getInt(KEY_PASS, 1))
+        offlineView.isChecked = stored.getBoolean(KEY_OFFLINE, false)
+        val index = choices.indexOfFirst { it.id == stored.getString(KEY_RECOGNIZER, null) }
+        if (index >= 0) recognizerView.setSelection(index) // else (none stored, or uninstalled): the first
+    }
+
+    private fun saveSetup() = setupPrefs().edit {
+        putInt(KEY_COMMAND, position.command)
+        putInt(KEY_PASS, position.pass)
+        putBoolean(KEY_OFFLINE, offlineView.isChecked)
+        putString(KEY_RECOGNIZER, (recognizerView.selectedItem as? Choice)?.id)
+    }
+
+    private fun setupPrefs() = getSharedPreferences("t8", MODE_PRIVATE)
+
+    private fun hasMic() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     private fun choices(): List<Choice> {
         val installed = packageManager.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0)
@@ -116,7 +152,8 @@ class RecognizerTestActivity : Activity() {
     }
 
     private fun listen() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        if (!hasMic()) {
+            micMissing = true
             statusView.setText(R.string.t8_no_mic) // stays if the user denies
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
             return
@@ -126,7 +163,7 @@ class RecognizerTestActivity : Activity() {
             statusView.setText(R.string.t8_start_failed)
             return
         }
-        val setup = RunSetup(Instant.now(), position, choice.component ?: ON_DEVICE, offlineView.isChecked, isOnline())
+        val setup = RunSetup(Instant.now(), position, choice.id, offlineView.isChecked, isOnline())
         val started = Run(setup, SystemClock.elapsedRealtime())
         recognizer = created
         current = started
@@ -185,19 +222,22 @@ class RecognizerTestActivity : Activity() {
         positionView.text = getString(R.string.t8_position, position.command, position.pass)
         listenButton.setText(if (idle) R.string.t8_start else R.string.t8_cancel)
         for (id in IDLE_ONLY) findViewById<View>(id).isEnabled = idle
-        copyButton.isEnabled = lastText.isNotEmpty()
-        rowsView.text = try {
-            getString(R.string.t8_rows, log.count())
+        copyButton.isEnabled = lastText.isNotBlank()
+        val rows = try {
+            log.count()
         } catch (_: IOException) {
-            getString(R.string.t8_file_failed)
+            null
         }
+        rowsView.text = rows?.let { getString(R.string.t8_rows, it) } ?: getString(R.string.t8_file_failed)
+        // Without rows an export would only overwrite an older file with nothing.
+        findViewById<View>(R.id.t8_export).isEnabled = idle && rows != null && rows > 0
     }
 
     private fun describe(row: Row): String {
         val none = getString(R.string.t8_none)
         return getString(
             R.string.t8_result,
-            row.texts.firstOrNull().orEmpty().ifEmpty { none },
+            row.texts.firstOrNull().orEmpty().ifBlank { none },
             row.texts.drop(1).joinToString(" | ").ifEmpty { none },
             row.latencyMs?.let { getString(R.string.t8_latency, it) } ?: none,
         )
@@ -291,12 +331,14 @@ class RecognizerTestActivity : Activity() {
         const val REQ_EXPORT = 2
         const val MAX_RESULTS = 5
         const val ON_DEVICE = "on-device"
-        const val STATE_COMMAND = "command"
-        const val STATE_PASS = "pass"
+        const val KEY_COMMAND = "command"
+        const val KEY_PASS = "pass"
+        const val KEY_OFFLINE = "prefer_offline"
+        const val KEY_RECOGNIZER = "recognizer"
 
         /** Not usable while an utterance runs: they would change what its row says. */
         val IDLE_ONLY = listOf(
-            R.id.t8_previous, R.id.t8_next, R.id.t8_recognizer, R.id.t8_prefer_offline, R.id.t8_export, R.id.t8_delete,
+            R.id.t8_previous, R.id.t8_next, R.id.t8_restart, R.id.t8_recognizer, R.id.t8_prefer_offline, R.id.t8_delete,
         )
     }
 }

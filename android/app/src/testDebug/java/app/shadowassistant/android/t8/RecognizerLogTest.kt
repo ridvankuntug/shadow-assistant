@@ -39,7 +39,20 @@ class RecognizerLogTest {
         val run = Run(setup, 0)
         run.endOfSpeech(1_000)
         run.endOfSpeech(1_800)
-        assertEquals(1_000L, run.results(2_000, emptyList())!!.latencyMs)
+        assertEquals(1_000L, run.results(2_000, listOf("a"))!!.latencyMs)
+    }
+
+    @Test
+    fun resultsWithoutTextAreEmptyAndHaveNoLatency() {
+        for (texts in listOf(emptyList(), listOf(""), listOf(" ", "aç"))) {
+            val run = Run(setup, 0)
+            run.endOfSpeech(1_000)
+            val row = run.results(1_400, texts)!!
+            assertEquals(Outcome.EMPTY, row.outcome)
+            assertNull(row.latencyMs)
+            assertEquals(1_000L, row.endOfSpeechMs)
+            assertEquals("empty", RecognizerLog.line(row).split("\t")[6])
+        }
     }
 
     @Test
@@ -73,6 +86,13 @@ class RecognizerLogTest {
         assertEquals(Position(30, 2), Position(30, 2).next())
         assertEquals(Position(30, 1), Position(1, 2).previous())
         assertEquals(Position.FIRST, Position.FIRST.previous())
+    }
+
+    @Test
+    fun storedPositionOutsideTheSetIsMovedInside() {
+        assertEquals(Position(12, 2), Position.of(12, 2))
+        assertEquals(Position.FIRST, Position.of(0, -1))
+        assertEquals(Position(30, 2), Position.of(31, 3))
     }
 
     // --- recognizer list ----------------------------------------------------------
