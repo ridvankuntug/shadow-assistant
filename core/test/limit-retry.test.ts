@@ -3,7 +3,7 @@
  * timers, the session side (what waits, what the user is told, cancel) and the later read-only run.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test, type TestContext } from "node:test";
@@ -25,6 +25,7 @@ import {
 import { DELAYED_REQUEST_NOTE, runDelayedRequest } from "../src/limit-retry-run.js";
 import type { AttemptOutcome, AttemptRequest, ProviderSession } from "../src/model-provider.js";
 import type { RaiseInput } from "../src/notifications.js";
+import { wakeServiceDef } from "../src/pc/wake-tool.js";
 import { PermissionPolicy } from "../src/permissions.js";
 import type { ServerFrame } from "../src/protocol.js";
 import { parseServices } from "../src/services.js";
@@ -64,7 +65,10 @@ function queue(t: TestContext, run: (req: LimitRetryRequest, signal: AbortSignal
       runs.push(req.text);
       return run(req, signal);
     },
-    raise: async (input) => void raised.push(input),
+    raise: async (input) => {
+      raised.push(input);
+      return { ok: true };
+    },
   });
   return {
     q,
@@ -120,6 +124,19 @@ test("the same request asked again waits once", async (t) => {
   h.q.wait({ device: "d", text: "x", retryAt: T0 + HOUR });
   await h.tick(HOUR + LIMIT_RETRY_SLACK_MS);
   assert.equal(h.runs.length, 1);
+});
+
+test("asked again with a later reset time: the later one counts, also while the first is running", async (t) => {
+  const h = queue(t, (req) => (req.retryAt === T0 + 2 * HOUR ? new Promise(() => {}) : Promise.resolve("ok")));
+  h.q.wait({ device: "d", text: "x", retryAt: T0 + HOUR });
+  h.q.wait({ device: "d", text: "x", retryAt: T0 + 2 * HOUR });
+  await h.tick(HOUR + LIMIT_RETRY_SLACK_MS);
+  assert.equal(h.runs.length, 0);
+  await h.tick(HOUR);
+  assert.equal(h.runs.length, 1);
+  assert.equal(h.q.wait({ device: "d", text: "x", retryAt: T0 + 4 * HOUR }), true);
+  h.q.cancel("d");
+  assert.equal(h.q.waiting("d"), false);
 });
 
 test("cancel: only the device's own requests, silently; also one that runs", async (t) => {
@@ -352,23 +369,28 @@ function later(script: Script, extra: { router?: SessionDeps["router"]; direct?:
     },
   };
   const abort = new AbortController();
+  const dir = join(base, `r${++counter}`);
   const run = (text = "ışığı aç") =>
     runDelayedRequest(
       {
         agent,
-        services,
+        services: [...services, wakeServiceDef()],
         isLimitText: (x) => x.startsWith("You've hit your limit"),
         router: extra.router ?? { route: () => ({ model: "m", tier: 2 }) },
         stt: { transcribe: async () => ({ text: "" }) },
         tts: { synthesize: async (x) => ({ mime: "audio/wav", data: Buffer.from(x) }), voices: async () => ({ default: "v", voices: ["v"] }) },
-        log: new ConversationLog(join(base, `r${++counter}`)),
+        log: new ConversationLog(dir),
         logger: { info: () => {}, warn: () => {} },
         ...(extra.direct ? { direct: extra.direct } : {}),
       },
       { device: "phone", text, retryAt: 0 },
       abort.signal,
     );
-  return { run, calls, abort };
+  const device = () => {
+    const file = readdirSync(dir, { recursive: true, encoding: "utf8" }).find((f) => f.endsWith(".jsonl")) as string;
+    return (JSON.parse(readFileSync(join(dir, file), "utf8").split("\n")[0] as string) as { device: string }).device;
+  };
+  return { run, calls, abort, device };
 }
 
 test("the later run can only read: write and confirm tools are denied without a card", async () => {
@@ -380,6 +402,8 @@ test("the later run can only read: write and confirm tools are denied without a 
   assert.equal(await h.run(), "Bunu yapmadım, yeniden iste.");
   assert.deepEqual(seen, { homeassistant__GetLiveContext: "allow", intent__HassTurnOn: "deny", lock__open: "deny", unknown_tool: "deny" });
   assert.equal(h.calls[0]?.resume, undefined, "a conversation of its own");
+  assert.deepEqual(h.calls[0]?.mcpServerNames, ["home-assistant"], "no PC or wake tools");
+  assert.equal(h.device(), "phone#delayed", "not in the device's own records");
   assert.equal(h.calls[0]?.prompt, `${DELAYED_REQUEST_NOTE}\nışığı aç`);
 });
 

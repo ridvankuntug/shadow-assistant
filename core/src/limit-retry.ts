@@ -75,7 +75,7 @@ export interface LimitRetryRequest {
 export interface LimitRetryOptions {
   /** One read-only run; the answer, or undefined when there is none. Must end soon after `signal` aborts. */
   run: (req: LimitRetryRequest, signal: AbortSignal) => Promise<string | undefined>;
-  raise: (input: RaiseInput) => Promise<unknown>;
+  raise: (input: RaiseInput) => Promise<{ ok: boolean }>;
   log?: (msg: string) => void;
 }
 
@@ -83,6 +83,7 @@ interface Waiting {
   req: LimitRetryRequest;
   timer: NodeJS.Timeout;
   abort: AbortController;
+  running: boolean;
 }
 
 export class LimitRetryQueue {
@@ -99,12 +100,13 @@ export class LimitRetryQueue {
     const { retryAt, device, text } = req;
     const now = Date.now();
     if (this.closed || !Number.isFinite(retryAt) || retryAt <= now || retryAt - now > LIMIT_WAIT_MAX_MS) return false;
-    // Asked again while it waits: still one run.
-    if ([...this.items].some((i) => i.req.device === device && i.req.text === text)) return true;
+    // Asked again while it waits: still one run, at the time the user is told now.
+    for (const i of [...this.items]) if (!i.running && i.req.device === device && i.req.text === text) this.remove(i);
     if (this.items.size >= LIMIT_WAIT_MAX_ITEMS) return false;
     const item: Waiting = {
       req,
       abort: new AbortController(),
+      running: false,
       timer: setTimeout(() => {
         this.chain = this.chain.then(() => this.start(item));
       }, retryAt + LIMIT_RETRY_SLACK_MS - now),
@@ -141,6 +143,7 @@ export class LimitRetryQueue {
 
   private async start(item: Waiting): Promise<void> {
     if (!this.items.has(item)) return;
+    item.running = true;
     let answer: string | undefined;
     let why: string = LIMIT_RETRY_NOTICE.failed;
     if (Date.now() > item.req.retryAt + LIMIT_RETRY_SLACK_MS + LIMIT_RETRY_LATE_MS) {
@@ -165,12 +168,13 @@ export class LimitRetryQueue {
     const question = `Sorun: “${clip(req.text.trim(), QUESTION_CHARS, "…")}”`;
     const body = answer === undefined ? why : clip(answer, ANSWER_CHARS, LIMIT_RETRY_NOTICE.cut);
     try {
-      await this.o.raise({
+      const r = await this.o.raise({
         source: LIMIT_RETRY_NOTICE.source,
         urgency: "normal",
         title: answer === undefined ? LIMIT_RETRY_NOTICE.failedTitle : LIMIT_RETRY_NOTICE.answerTitle,
         body: `${question}\n${body}`,
       });
+      if (!r.ok) this.o.log?.("[shadow-core] delayed request notice not stored");
     } catch (err) {
       this.o.log?.(`[shadow-core] delayed request notice failed: ${(err as Error)?.name ?? "error"}`);
     }

@@ -549,7 +549,8 @@ sets a threshold per local day; near it, tier 3 is off until midnight.
   make the threshold useless. To get it back the same day, raise or remove the
   amount and restart the Core.
 - The user is told by one inbox item (source `usage`, key `tier3-off`, `normal`,
-  not spoken) when tier 3 closes. It is removed at the first request or usage
+  not spoken) when tier 3 closes, once a day also across restarts
+  (`usage/tier3-off-told` holds the day). It is removed at the first request or usage
   record of the next day, which is also when tier 3 is open again.
 - The sum is read from today's usage file at startup, so a restart does not reopen
   tier 3. Usage is known at the end of a call, so a running call can go past the
@@ -569,11 +570,12 @@ spoken like any answer and every client shows it. Nothing stays open meanwhile: 
 turn, session, socket or device lock. The turn handover times (docs/02) apply to
 the turn that was cut, not to the wait.
 
-**What waits.** Only a turn in which no tool call reached the gate, not even a read:
-a turn that may have done something is never repeated by itself. The reset time must
+**What waits.** Only a turn in which the model called no tool, not even a read, and
+tier 0 was allowed no write (a tier-0 read that fell back to the model may wait): a
+turn that may have done something is never repeated by itself. The reset time must
 be known, in the future and at most 6 hours away (the 5-hour window; not a weekly
 limit). At most 5 requests wait, all devices together; the same text from the same
-device waits once. Anything else gets `error usage_limit` with `retryAt`, as before.
+device waits once, for the latest reset time. Anything else gets `error usage_limit` with `retryAt`, as before.
 The legacy runner does not report a limit as such, so its turns do not wait.
 
 **The later run** starts 1 minute after the reset time, one request at a time, and
@@ -581,13 +583,17 @@ may take 120 s:
 
 - **It can only read.** The gate runs with the read-only policy of `CORE_READ_ONLY`:
   `write` and `confirm` tools are denied, for the model and for tier 0. An hours-old
-  "ışığı kapat" does nothing; the answer says to ask again. No confirm card is opened.
+  "ışığı kapat" does nothing; the model is told to say so. No confirm card is opened.
+  The PC and wake tools are not loaded at all, so an old request leaves no refused row
+  on the İzinler page either.
 - It is a model conversation of its own (legacy runner, no device registry): it does
   not make the device `busy` and does not mix with what the user talks about by then.
   So it does not see the earlier conversation; the model is told, and says so when the
   request depends on it.
 - The question and the answer go to the inbox (source `turn`, `normal`, not spoken),
-  which the whole home sees. The run is in the conversation log like a turn.
+  which the whole home sees. The run is in the conversation log and history like a turn,
+  but under `<device>#delayed`, so memory extraction and the compaction summary do not
+  take the old request for the newest one.
 - A second limit, an error or the time limit ends it with a "yanıtlanamadı" item. It
   never waits a second time.
 

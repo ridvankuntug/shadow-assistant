@@ -1,6 +1,6 @@
 /** Daily usage threshold (T73.1, docs/04 §Daily usage threshold). The clock is injected. */
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -8,7 +8,7 @@ import { parseDailyBudget } from "../src/config.js";
 import type { RaiseInput } from "../src/notifications.js";
 import { parseRouterConfig } from "../src/router-config.js";
 import { TieredRouter } from "../src/router.js";
-import { BUDGET_NOTICE, DailyUsageBudget } from "../src/usage-budget.js";
+import { BUDGET_NOTICE, DailyUsageBudget, TOLD_FILE } from "../src/usage-budget.js";
 import { UsageLog } from "../src/usage-log.js";
 
 const base = mkdtempSync(join(tmpdir(), "shadow-budget-test-"));
@@ -25,7 +25,7 @@ function setup(o: { limitUsd?: number; file?: string } = {}) {
   const calls: Array<["raise", RaiseInput] | ["resolve", string]> = [];
   const make = () => new DailyUsageBudget({ limitUsd: o.limitUsd ?? 1, dataDir, now: () => at });
   const notices = {
-    raise: async (input: RaiseInput) => void calls.push(["raise", input]),
+    raise: async (input: RaiseInput) => ({ ok: calls.push(["raise", input]) > 0 }),
     resolve: async (source: string, key: string) => void calls.push(["resolve", `${source}:${key}`]),
   };
   return { dataDir, make, notices, calls, raises: () => calls.filter((c) => c[0] === "raise"), setTime: (d: Date) => (at = d), now: () => at };
@@ -70,7 +70,30 @@ test("a restart keeps today's sum; broken lines are skipped", () => {
   assert.equal(s.calls.length, 0, "no inbox yet");
   b.start(s.notices);
   assert.equal(s.raises().length, 1);
-  assert.equal((s.raises()[0]?.[1] as RaiseInput).renotify, undefined, "an item from before the restart is not shown as new");
+});
+
+test("told once a day also across a restart: an item the user deleted does not come back", async () => {
+  const s = setup({ file: '{"costUsd":0.9}\n' });
+  s.make().start(s.notices);
+  const file = join(s.dataDir, "usage", TOLD_FILE);
+  for (let i = 0; i < 200 && !existsSync(file); i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(readFileSync(file, "utf8"), "2026-12-23");
+  const again = s.make();
+  again.start(s.notices);
+  assert.equal(again.tier3Open(), false);
+  assert.equal(s.raises().length, 1);
+});
+
+test("the first record of a new day closes tier 3 again: the old item goes, a new one with the new date comes", () => {
+  const s = setup();
+  const b = s.make();
+  b.start(s.notices);
+  b.add({ costUsd: 0.9 });
+  s.setTime(new Date(2026, 11, 24, 0, 5, 0));
+  b.add({ costUsd: 0.85 });
+  assert.equal(b.tier3Open(), false);
+  assert.deepEqual(s.calls.map((c) => c[0]), ["resolve", "raise", "resolve", "raise"]);
+  assert.match((s.raises()[1]?.[1] as RaiseInput).body ?? "", /^24\.12 /);
 });
 
 test("a restart below the threshold removes an item left from an earlier day", () => {

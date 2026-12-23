@@ -10,19 +10,24 @@
  * The sum is seeded from today's usage file, so a Core restart does not reopen tier 3.
  */
 import { readFileSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { dayStamp } from "./conversation-log.js";
+import { assertDataWrite } from "./dev-writes.js";
 import type { RaiseInput } from "./notifications.js";
 import type { UsageRecord } from "./router.js";
 
 /** Tier 3 closes at this share of the limit ("near the threshold"). */
 export const TIER3_OFF_SHARE = 0.8;
 
+/** In `usage/`: the day the user was last told (`YYYY-MM-DD`), so a deleted item does not come back after a restart. */
+export const TOLD_FILE = "tier3-off-told";
+
 export const BUDGET_NOTICE = { source: "usage", key: "tier3-off", title: "Günlük kullanım eşiğine yaklaşıldı" } as const;
 
 /** The inbox (index.ts: the notification center). */
 export interface BudgetNotices {
-  raise(input: RaiseInput): Promise<unknown>;
+  raise(input: RaiseInput): Promise<{ ok: boolean }>;
   resolve(source: string, key: string): Promise<unknown>;
 }
 
@@ -70,13 +75,11 @@ export class DailyUsageBudget {
     this.tell();
   }
 
-  /**
-   * Connects the inbox, which is created after the usage log. A closed state found at
-   * startup is raised without `renotify`: an item from before the restart stays as it is.
-   */
+  /** Connects the inbox, which is created after the usage log. Closed at startup: told only if today's notice is not out yet. */
   start(notices: BudgetNotices): void {
     this.notices = notices;
     this.roll();
+    if (!this.isOpen() && this.readTold() === this.day) this.toldOpen = false;
     this.tell();
   }
 
@@ -89,6 +92,8 @@ export class DailyUsageBudget {
     if (today === this.day) return;
     this.day = today;
     this.spent = 0;
+    // At once: the first record of the new day may close tier 3 again, which is a new item.
+    this.tell();
   }
 
   /** Tells the inbox when the state changed: one item per closed day, removed once a new day opens tier 3. */
@@ -96,10 +101,13 @@ export class DailyUsageBudget {
     const open = this.isOpen();
     if (!this.notices || open === this.toldOpen) return;
     this.toldOpen = open;
+    const day = this.day;
     if (!open) this.o.log?.(`[shadow-core] daily usage threshold: tier 3 off until midnight (about $${this.spent.toFixed(2)} of $${this.o.limitUsd})`);
     const done = open
       ? this.notices.resolve(BUDGET_NOTICE.source, BUDGET_NOTICE.key)
-      : this.notices.raise({ source: BUDGET_NOTICE.source, key: BUDGET_NOTICE.key, urgency: "normal", title: BUDGET_NOTICE.title, body: this.body() });
+      : this.notices
+          .raise({ source: BUDGET_NOTICE.source, key: BUDGET_NOTICE.key, urgency: "normal", title: BUDGET_NOTICE.title, body: this.body(), renotify: true })
+          .then((r) => (r.ok ? this.writeTold(day) : undefined));
     done.catch((err: unknown) => this.o.log?.(`[shadow-core] daily usage notice failed: ${(err as Error)?.name ?? "error"}`));
   }
 
@@ -109,6 +117,25 @@ export class DailyUsageBudget {
       `${day}.${month} için ayarlanan günlük eşiğin %${Math.round(TIER3_OFF_SHARE * 100)}'i doldu. ` +
       "Derin analiz ve plan istekleri gece yarısına kadar güçlü model yerine normal modelle yanıtlanacak; sonra kendiliğinden eski haline döner."
     );
+  }
+
+  private get toldFile(): string {
+    return join(this.o.dataDir, "usage", TOLD_FILE);
+  }
+
+  private async writeTold(day: string): Promise<void> {
+    assertDataWrite(this.toldFile);
+    await mkdir(join(this.o.dataDir, "usage"), { recursive: true });
+    await writeFile(this.toldFile, day, "utf8");
+  }
+
+  /** Missing or unreadable = not told: at worst the user is told again. */
+  private readTold(): string | undefined {
+    try {
+      return readFileSync(this.toldFile, "utf8").trim();
+    } catch {
+      return undefined;
+    }
   }
 
   private readDay(day: string): number {
