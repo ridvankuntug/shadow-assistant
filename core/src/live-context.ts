@@ -31,7 +31,8 @@ function splitList(v: unknown): string[] {
     .filter(Boolean);
 }
 
-export function parseLiveContext(text: string): LiveEntity[] {
+/** `onSkipped` is called for each list entry without a usable name or domain; it is not in the result. */
+export function parseLiveContext(text: string, onSkipped?: () => void): LiveEntity[] {
   let body = text;
   try {
     const j = JSON.parse(text) as unknown;
@@ -52,10 +53,16 @@ export function parseLiveContext(text: string): LiveEntity[] {
   if (!Array.isArray(doc)) throw new LiveContextError("live context is not a list");
   const out: LiveEntity[] = [];
   for (const raw of doc) {
-    if (typeof raw !== "object" || raw === null) continue;
+    if (typeof raw !== "object" || raw === null) {
+      onSkipped?.();
+      continue;
+    }
     const r = raw as Record<string, unknown>;
     const names = splitList(r.names);
-    if (names.length === 0 || typeof r.domain !== "string") continue;
+    if (names.length === 0 || typeof r.domain !== "string") {
+      onSkipped?.();
+      continue;
+    }
     out.push({
       names,
       domain: r.domain,

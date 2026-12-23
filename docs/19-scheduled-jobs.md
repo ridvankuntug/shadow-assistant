@@ -172,10 +172,13 @@ One read of the live context, sorted by a pure function (`jobs/open-things.ts`):
 - A door, window or lock that is `unavailable` / `unknown` is listed as "Okunamadı",
   never as closed. A light in that state is ignored (its wall switch is off).
 - **An unknown shape is never closed** (the real `GetLiveContext` output is not verified):
-  a state this table does not know (also of a light) is "Okunamadı". A `binary_sensor`
-  without `device_class` and with a door-like word in its name is "Okunamadı"; a `cover`
-  like that counts as a door by its state. If no `binary_sensor` at all has a
-  `device_class`, the card says "Okunamadı: kapı ve pencere sensörleri".
+  a state this table does not know, or none (also of a light), is "Okunamadı". Without
+  `device_class`: a `binary_sensor` with a door-like name is "Okunamadı", a `cover` with
+  one counts as a door by its state; for any other such sensor, and any other such cover
+  that is not closed (a curtain-like name excepted), the card has one line "türü belirsiz
+  sensör ya da kapılar". An entry without a usable name or domain gives "tanınmayan
+  cihaz kayıtları". So a home that exposes a sensor without a kind gets a card every
+  evening until that sensor gets a kind or is hidden from Assist ([user decision 10](#user-decisions)).
 - Something open or unreadable → card. All closed → `clear`: no card, the old one goes.
 - No light and no door in the context → failed card ("Home Assistant'ta görebildiğim
   ışık ya da kapı yok"). Only exposed entities are visible, so the note counts both
@@ -324,6 +327,8 @@ Each default is reversible; building goes ahead with it.
 8. **Who may switch:** `CORE_DEV_DEVICES`. Alternative: a list of its own.
 9. **Every light counts**, also one left on on purpose. No exception list; hiding it from
    Assist in Home Assistant also hides it from the assistant.
+10. **A sensor without a kind is reported** every evening (D9), so that a door is never
+   taken for closed. Alternative: ignore it when its name does not sound like a door.
 
 Nothing here is irreversible, so nothing is held back. Switching the jobs on is the
 user's own step (T72.4).

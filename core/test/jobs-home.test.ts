@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { eveningCheck } from "../src/jobs/evening.js";
 import { morningSummary } from "../src/jobs/morning.js";
-import { cleanName, HOME_EMPTY, HOME_UNREAD, nameList, readOpenThings } from "../src/jobs/open-things.js";
+import { cleanName, HOME_EMPTY, HOME_UNREAD, nameList, readOpenThings, UNKNOWN_ENTRIES, UNTYPED } from "../src/jobs/open-things.js";
 import { JobReadError } from "../src/jobs/reader.js";
 import { JobFailure, type JobResult, type ReadJobDef } from "../src/jobs/types.js";
 
@@ -34,6 +34,8 @@ test("lights: on is open, unavailable is ignored; a switch only with a light wor
     unread: ["E"],
     counts: [6, 0],
   });
+  // No `state` at all, or an empty one: not "unavailable", the field is missing.
+  assert.deepEqual(sort("A|light|-", "B|light|").unread, ["A", "B"]);
   assert.equal(readOpenThings(home("Hol Işığı|switch|on", "A|light|off"), []).lightCount, 1, "CORE_ROUTER=off: `light` only");
 });
 
@@ -75,9 +77,18 @@ test("doors, windows and locks: each row of the D9 table", () => {
 test("without device_class nothing that may be a door is called closed", () => {
   assert.deepEqual(sort("Atölye Penceresi|binary_sensor|off", "Hareket|binary_sensor|off|motion").unread, ["Atölye Penceresi"]);
   assert.deepEqual(sort("Garaj Kapısı|cover|open").doors, ["Garaj Kapısı"]);
-  // No binary sensor has a kind at all: Home Assistant does not send it.
-  assert.deepEqual(sort("Giriş|binary_sensor|off", "Balkon|binary_sensor|off").unread, ["kapı ve pencere sensörleri"]);
-  assert.deepEqual(sort("Giriş|binary_sensor|off", "Balkon|binary_sensor|off|door").unread, []);
+  // A name that says nothing: one line for all of them, also next to sensors with a kind.
+  assert.deepEqual(sort("Giriş|binary_sensor|off", "Balkon|binary_sensor|on", "Hareket|binary_sensor|off|motion").unread, [UNTYPED]);
+  assert.deepEqual(sort("Bahçe Girişi|cover|open").unread, [UNTYPED]);
+  assert.deepEqual(sort("Bahçe Girişi|cover|closed", "Salon Perdesi|cover|open", "Hareket|binary_sensor|on|motion").unread, []);
+});
+
+test("an entry that cannot be read is said, never dropped; the domain's case does not matter", () => {
+  const text = (entry: string) => `Live Context:\n- names: Bekçi\n  domain: light\n  state: 'off'\n${entry}`;
+  for (const entry of ["- names: 101\n  domain: lock\n  state: unlocked", "- name: Kilit\n  domain: lock\n  state: unlocked", "- names: Kilit\n  state: unlocked", "- Kilit"]) {
+    assert.deepEqual(readOpenThings(text(entry), WORDS).unread, [UNKNOWN_ENTRIES], entry);
+  }
+  assert.deepEqual(readOpenThings(text("- names: Kilit\n  domain: Lock\n  state: unlocked"), WORDS).doors, ["Kilit"]);
 });
 
 test("a text that is no live context, or one without a light or a door, fails", () => {

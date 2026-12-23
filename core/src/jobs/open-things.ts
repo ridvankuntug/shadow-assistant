@@ -3,7 +3,8 @@
  * and doors / windows / locks. Used by both jobs.
  *
  * Nothing is called closed on a guess. A state this file does not know, a door that is
- * unavailable, and a door sensor without its kind (`device_class`) are `unread`. Whether the
+ * unavailable, a sensor without its kind (`device_class`), a cover without it that is not closed,
+ * and an entry of the list that could not be read are `unread`. Whether the
  * installed Home Assistant sends raw states and `device_class` here is not verified (docs/19).
  */
 import { clipText } from "../ha-producer.js";
@@ -17,7 +18,9 @@ export const LIVE_CONTEXT_READ: JobRead = { service: LEARNABLE_SERVICE, tool: LI
 
 export const HOME_UNREAD = "Ev durumu okunamadı.";
 export const HOME_EMPTY = "Home Assistant'ta görebildiğim ışık ya da kapı yok.";
-const SENSORS_UNREAD = "kapı ve pencere sensörleri";
+/** Lines of `unread` for what has no name to show, or none that says it is a door. */
+export const UNTYPED = "türü belirsiz sensör ya da kapılar";
+export const UNKNOWN_ENTRIES = "tanınmayan cihaz kayıtları";
 
 const MAX_NAMES = 6;
 const MAX_NAME_CHARS = 60;
@@ -27,8 +30,12 @@ const DOOR_COVER_CLASSES = new Set(["door", "garage", "gate", "window"]);
 /** Word beginnings (folded) that make an entity without `device_class` a possible door. */
 const DOOR_WORDS = ["kapi", "pencere", "garaj", "door", "window", "gate", "garage"];
 
+/** The same for covers that are no door. */
+const SHADE_WORDS = ["perde", "stor", "jaluzi", "panjur", "tente", "curtain", "blind", "shade", "shutter", "awning"];
+
 type State = "open" | "closed" | "unread";
-const UNAVAILABLE = new Set(["unavailable", "unknown", ""]);
+/** An empty state is not one of these: Home Assistant did not say "unavailable", the field is missing. */
+const UNAVAILABLE = new Set(["unavailable", "unknown"]);
 
 const COVER_STATES: Record<string, State> = { open: "open", opening: "open", closed: "closed", closing: "closed" };
 const LOCK_STATES: Record<string, State> = {
@@ -44,6 +51,7 @@ const ON_OFF: Record<string, State> = { on: "open", off: "closed" };
 
 const stateIn = (table: Record<string, State>, state: string): State => (Object.hasOwn(table, state) ? (table[state] as State) : "unread");
 const words = (name: string): string[] => fold(cleanTurkish(name)).split(" ");
+const named = (e: LiveEntity, starts: readonly string[]): boolean => e.names.some((n) => words(n).some((w) => starts.some((s) => w.startsWith(s))));
 
 export interface OpenThings {
   /** Names as Home Assistant has them, cleaned; not cut to a number yet. */
@@ -60,17 +68,20 @@ export function cleanName(name: string): string {
   return clipText(name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").replace(/ +/g, " "), MAX_NAME_CHARS) || "Adsız cihaz";
 }
 
-/** `undefined`: not a door. A door-like name without `device_class` counts, its sensor state does not. */
-function doorState(e: LiveEntity, state: string): State | undefined {
-  if (e.domain === "lock") return stateIn(LOCK_STATES, state);
-  if (e.domain !== "cover" && e.domain !== "binary_sensor") return undefined;
+/** `undefined`: not a door; `untyped`: it may be one, nothing says so. */
+function doorState(e: LiveEntity, domain: string, state: string): State | "untyped" | undefined {
+  if (domain === "lock") return stateIn(LOCK_STATES, state);
+  if (domain !== "cover" && domain !== "binary_sensor") return undefined;
   const cls = deviceClass(e);
   if (cls === undefined) {
-    if (!e.names.some((n) => words(n).some((w) => DOOR_WORDS.some((d) => w.startsWith(d))))) return undefined;
-    // `open` / `closed` say the same for every cover; `on` / `off` mean nothing without the kind.
-    return e.domain === "cover" ? stateIn(COVER_STATES, state) : "unread";
+    const door = named(e, DOOR_WORDS);
+    // `on` / `off` mean nothing without the kind; `open` / `closed` say the same for every cover.
+    if (domain === "binary_sensor") return door ? "unread" : "untyped";
+    const s = stateIn(COVER_STATES, state);
+    if (door) return s;
+    return s === "closed" || named(e, SHADE_WORDS) ? undefined : "untyped";
   }
-  if (e.domain === "cover") return DOOR_COVER_CLASSES.has(cls) ? stateIn(COVER_STATES, state) : undefined;
+  if (domain === "cover") return DOOR_COVER_CLASSES.has(cls) ? stateIn(COVER_STATES, state) : undefined;
   return DOOR_SENSOR_CLASSES.has(cls) ? stateIn(ON_OFF, state) : undefined;
 }
 
@@ -82,10 +93,12 @@ function deviceClass(e: LiveEntity): string | undefined {
 export function sortOpenThings(entities: readonly LiveEntity[], lightWords: readonly string[]): OpenThings {
   const lightSet = new Set(lightWords.map((w) => fold(cleanTurkish(w))));
   const out: OpenThings = { lights: [], doors: [], unread: [], lightCount: 0, doorCount: 0 };
+  let untyped = false;
   for (const e of entities) {
+    const domain = e.domain.trim().toLowerCase();
     const name = cleanName(e.names[0] ?? "");
     const state = e.state.trim().toLowerCase();
-    const isLight = e.domain === "light" || (e.domain === "switch" && e.names.some((n) => words(n).some((w) => lightSet.has(w))));
+    const isLight = domain === "light" || (domain === "switch" && e.names.some((n) => words(n).some((w) => lightSet.has(w))));
     if (isLight) {
       out.lightCount++;
       if (UNAVAILABLE.has(state)) continue; // its wall switch is off
@@ -94,29 +107,30 @@ export function sortOpenThings(entities: readonly LiveEntity[], lightWords: read
       else if (s === "unread") out.unread.push(name);
       continue;
     }
-    const door = doorState(e, state);
-    if (door === undefined) continue;
+    const door = doorState(e, domain, state);
+    if (door === "untyped") untyped = true;
+    if (door === undefined || door === "untyped") continue;
     out.doorCount++;
     if (door === "open") out.doors.push(name);
     else if (door === "unread") out.unread.push(name);
   }
-  // Binary sensors, but not one with a kind: this Home Assistant does not send it, so a door could be any of them.
-  const sensors = entities.filter((e) => e.domain === "binary_sensor");
-  if (sensors.length > 0 && sensors.every((e) => deviceClass(e) === undefined)) out.unread.push(SENSORS_UNREAD);
+  if (untyped) out.unread.push(UNTYPED);
   return out;
 }
 
 /** The text of `LIVE_CONTEXT_READ`, sorted. Throws JobFailure when it is not one, or shows no light and no door. */
 export function readOpenThings(text: string, lightWords: readonly string[]): OpenThings {
   let entities: LiveEntity[];
+  let skipped = 0;
   try {
-    entities = parseLiveContext(text);
+    entities = parseLiveContext(text, () => skipped++);
   } catch (err) {
     if (err instanceof LiveContextError) throw new JobFailure(HOME_UNREAD);
     throw err;
   }
   const things = sortOpenThings(entities, lightWords);
   if (things.lightCount + things.doorCount === 0) throw new JobFailure(HOME_EMPTY);
+  if (skipped > 0) things.unread.push(UNKNOWN_ENTRIES);
   return things;
 }
 

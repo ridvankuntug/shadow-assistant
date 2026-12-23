@@ -50,6 +50,12 @@ export function JobsSection({ jobs, connected, onSet, onRetry }: Props) {
 function JobRow({ job, disabled, sending, onSet }: { job: JobItem; disabled: boolean; sending: JobsView["acting"]; onSet: Props["onSet"] }) {
   /** The time being edited; null = the Core's. */
   const [draft, setDraft] = useState<string | null>(null);
+  const [coreTime, setCoreTime] = useState(job.time);
+  if (job.time !== coreTime) {
+    // Adjusted during render: saved here or changed on another device, the edit is over (an old one must not go back later).
+    setCoreTime(job.time);
+    setDraft(null);
+  }
   const time = draft ?? job.time;
   const valid = isJobTime(time);
   const last = jobLastText(job.last);
