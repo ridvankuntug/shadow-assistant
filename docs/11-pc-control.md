@@ -1478,8 +1478,10 @@ Core does it (`pc/permission-retry.ts`, session.ts `takePcRetry`):
   turn, in memory only, so it belongs to that device and conversation. A turn
   with several different refused calls keeps none.
 - **What runs it.** The whole utterance says only that the permission was given
-  ("izin verdim", "izni açtım", "tamam, izin verdim tekrar dene"); not a
-  question, not with a target or another command in it. It must be the user's
+  ("izin verdim", "izni açtım", "tamam, izin verdim tekrar dene", "izin verdim
+  tekrardan", "izni tekrar açtım"); not a question, not with a target or another
+  command in it. "Aç", "kapat", "çalıştır" and "devam et" after it go to the model:
+  they can mean something else than the refused command. It must be the user's
   **next** words and come within **5 minutes** (`PC_RETRY_WINDOW_MS`) of the refused
   turn's end. Anything else said in between drops it. Words spoken before the refusal
   and transcribed after it go to the model.

@@ -607,6 +607,29 @@ test("T87: parsePermissionGranted takes only words that say the permission was g
   }
 });
 
+test("T87: 'izin verdim tekrardan' and other short variants count; another request, a target, a negation or a question does not", () => {
+  const yes = [
+    "İzin verdim tekrardan", "izin verdim, tekrardan dene", "tekrardan izin verdim", "izin verdim bir daha dene", "izin verdim bi daha", "izin verdim birdaha dene",
+    "izin verdim yine dene", "tekrar izin verdim", "izni tekrar açtım", "izni şimdi verdim", "az önce izin verdim", "izinverdim", "sana izin verdim", "izin verdim sana",
+    "gerekli izni verdim", "izinleri verdim", "izinler açıldı", "izni aktif ettim", "izni etkinleştirdim", "hadi izin verdim", "bak izin verdim", "izin verdim dedim ya",
+    "izin verdim işte", "izin verdim dene bakalım", "izin verdim denesene", "izin verdim deneyebilir misin", "izin verdim yapabilirsin", "Tamam. İzin verdim. Hemen yap.",
+  ];
+  for (const t of yes) assert.equal(parsePermissionGranted(t), true, t);
+  const no = [
+    // Negated, taken back, or not (yet) done.
+    "izin vermedim", "izin vermedim tekrardan", "tekrardan izin vermedim", "izin verdim yapma", "izin verdim ama yapma", "izin verdim deneme", "izni geri aldım", "izin vereceğim", "izin verme", "tekrardan izin ver", "izin verdim sanmıştım",
+    // A question, with and without the mark.
+    "izin verdim mi tekrardan", "tekrardan izin verdim mi", "izin verdim tamam mı", "izin verdim tekrar dener misin?", "izin açık mı", "izin verildi mi", "neden izin verdim",
+    // A target or another request.
+    "Steam'e tekrardan izin verdim", "izin verdim tekrardan Chrome'u aç", "izin verdim tekrardan ışığı kapat", "tüm izinleri verdim", "Ayşe'ye izin verdim", "kamera izni verdim",
+    // Words that can name another action than the refused one.
+    "izin verdim aç", "izin verdim kapat", "izin verdim çalıştır", "izin verdim devam et", "izin verdim tekrarla", "izin verdim kontrol et",
+    // Nothing about the permission, or not said by the user about himself.
+    "tekrardan", "tekrardan dene", "bir daha", "izin verdin", "izin", "izin var", "onay verdim",
+  ];
+  for (const t of no) assert.equal(parsePermissionGranted(t), false, t);
+});
+
 test("T87: refused at tier 0, permission given, 'izin verdim' runs it once without a model; said again it does not run", async () => {
   const h = await harness({ off: [STEAM] });
   await h.say("Steam'i aç");

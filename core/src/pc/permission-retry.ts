@@ -37,11 +37,21 @@ export interface PcRetry {
   at: number;
 }
 
-const BEFORE = "tamam|tamamdir|evet|peki|oldu|simdi|artik|ben|shadow|ona|buna|onun|bunun";
-const AFTER = "simdi|artik|tamam|oldu|hadi|haydi|lutfen|tekrar|yeniden|bir daha|dene|deneyebilirsin|dener misin|yap|yapabilirsin|yapar misin";
+/** "Again", as people say it and as speech recognition writes it. */
+const AGAIN = "tekrar|tekrardan|yeniden|yine|bir daha|bi daha|birdaha|bidaha";
+const NOW = "simdi|artik|az once|demin|hemen";
+const BEFORE = `${AGAIN}|${NOW}|tamam|tamamdir|ok|okey|evet|peki|oldu|hadi|haydi|bak|ben|shadow|sana|ona|buna|onun|bunun|o|bu|gerekli|gereken|istedigin`;
+/**
+ * What may follow. Only words that fit any command: "ac", "kapat", "calistir", "devam et" can mean something else
+ * than the refused call ("Steam'i kapat" refused, "izin verdim, ac"), so with them the model decides.
+ */
+const AFTER =
+  `${AGAIN}|${NOW}|tamam|oldu|hadi|haydi|lutfen|sana|iste|ya|dedim|bakalim|buyur|` +
+  "dene|denesene|deneyebilirsin|dener misin|deneyebilir misin|yap|yapsana|yapabilirsin|yapar misin|yapabilir misin";
+const GIVEN = "verdim|verildi|veriyorum|actim|acildi|acik|aktif ettim|etkinlestirdim";
 /** The whole utterance, folded; a named target ("chrome'a izin verdim") or anything else is the model's. */
 const GRANTED = new RegExp(
-  `^(?:(?:${BEFORE}) )*(?:izin|izni|izini|iznini|izinleri|yetki|yetkiyi) (?:verdim|verildi|veriyorum|actim|acildi|acik)(?: (?:${AFTER}))*$`,
+  `^(?:(?:${BEFORE}) )*(?:izinverdim|(?:izin|izni|izini|iznini|izinler|izinleri|izinlerini|yetki|yetkiyi) (?:(?:${AGAIN}|${NOW}) )?(?:${GIVEN}))(?: (?:${AFTER}))*$`,
 );
 
 /** Whether `text` only says that the permission was given ("izin verdim", "tamam izni açtım, tekrar dene"); a question does not. */
