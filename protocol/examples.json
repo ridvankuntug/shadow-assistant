@@ -27,6 +27,62 @@
       "clientVersion": "1.2.3",
       "role": "dev"
     },
+    "hello: page cold": {
+      "type": "hello",
+      "protocol": 1,
+      "token": "example-token",
+      "client": "android",
+      "pageStart": "cold"
+    },
+    "hello: page recreated": {
+      "type": "hello",
+      "protocol": 1,
+      "token": "example-token",
+      "client": "android",
+      "pageStart": "recreated"
+    },
+    "hello: page renderer_gone": {
+      "type": "hello",
+      "protocol": 1,
+      "token": "example-token",
+      "client": "android",
+      "pageStart": "renderer_gone"
+    },
+    "hello: page address_home": {
+      "type": "hello",
+      "protocol": 1,
+      "token": "example-token",
+      "client": "android",
+      "pageStart": "address_home"
+    },
+    "hello: page address_away": {
+      "type": "hello",
+      "protocol": 1,
+      "token": "example-token",
+      "client": "android",
+      "pageStart": "address_away"
+    },
+    "hello: page policy": {
+      "type": "hello",
+      "protocol": 1,
+      "token": "example-token",
+      "client": "android",
+      "pageStart": "policy"
+    },
+    "hello: page permission": {
+      "type": "hello",
+      "protocol": 1,
+      "token": "example-token",
+      "client": "android",
+      "pageStart": "permission"
+    },
+    "hello: page retry": {
+      "type": "hello",
+      "protocol": 1,
+      "token": "example-token",
+      "client": "android",
+      "pageStart": "retry"
+    },
     "user_text": {
       "type": "user_text",
       "id": "t1",
@@ -87,6 +143,15 @@
     "history_request: with limit": {
       "type": "history_request",
       "limit": 20
+    },
+    "conversation_request": {
+      "type": "conversation_request",
+      "id": "k1"
+    },
+    "turn_request": {
+      "type": "turn_request",
+      "id": "k2",
+      "turnId": "t1"
     },
     "ping": {
       "type": "ping"
@@ -341,7 +406,8 @@
         "pc_game_mode",
         "dev_misunderstood",
         "jobs",
-        "speech_tuning"
+        "speech_tuning",
+        "conversation"
       ],
       "version": "1.2.3",
       "warnings": [
@@ -485,6 +551,112 @@
           "ts": 1893553446000
         }
       ]
+    },
+    "conversation": {
+      "type": "conversation",
+      "id": "k1",
+      "items": [
+        {
+          "id": "t1",
+          "role": "user",
+          "text": "Merhaba",
+          "ts": 1893553445000
+        },
+        {
+          "id": "t1",
+          "role": "assistant",
+          "text": "Mer",
+          "ts": 1893553446000,
+          "state": "cancelled"
+        },
+        {
+          "id": "t2",
+          "role": "user",
+          "text": "Örnek soru",
+          "ts": 1893553447000,
+          "state": "unanswered"
+        }
+      ],
+      "forgotten": 2
+    },
+    "conversation: nothing recent": {
+      "type": "conversation",
+      "id": "k1",
+      "items": [],
+      "forgotten": 0
+    },
+    "turn": {
+      "type": "turn",
+      "id": "k2",
+      "turnId": "t1",
+      "items": [
+        {
+          "id": "t1",
+          "role": "user",
+          "text": "Merhaba",
+          "ts": 1893553445000
+        },
+        {
+          "id": "t1",
+          "role": "assistant",
+          "text": "Merhaba!",
+          "ts": 1893553446000
+        }
+      ]
+    },
+    "turn: stopped": {
+      "type": "turn",
+      "id": "k2",
+      "turnId": "t1",
+      "items": [
+        {
+          "id": "t1",
+          "role": "user",
+          "text": "Merhaba",
+          "ts": 1893553445000
+        },
+        {
+          "id": "t1",
+          "role": "assistant",
+          "text": "Mer",
+          "ts": 1893553446000,
+          "state": "cancelled"
+        }
+      ]
+    },
+    "turn: ended without an answer": {
+      "type": "turn",
+      "id": "k2",
+      "turnId": "t2",
+      "items": [
+        {
+          "id": "t2",
+          "role": "user",
+          "text": "Örnek soru",
+          "ts": 1893553445000,
+          "state": "unanswered"
+        }
+      ]
+    },
+    "turn: still running": {
+      "type": "turn",
+      "id": "k2",
+      "turnId": "t1",
+      "items": [
+        {
+          "id": "t1",
+          "role": "user",
+          "text": "Merhaba",
+          "ts": 1893553445000
+        }
+      ],
+      "running": true
+    },
+    "turn: not found": {
+      "type": "turn",
+      "id": "k2",
+      "turnId": "t1",
+      "items": []
     },
     "memory": {
       "type": "memory",
@@ -765,9 +937,21 @@
           "readAt": null,
           "raised": 1,
           "urgencyFeedback": false
+        },
+        {
+          "id": "n-3123456789abcdef",
+          "source": "turn",
+          "urgency": "normal",
+          "title": "Yanıt hazır, geçmişe bak",
+          "body": "",
+          "createdAt": "2030-01-02T03:04:05.000Z",
+          "updatedAt": "2030-01-02T03:04:05.000Z",
+          "readAt": null,
+          "raised": 1,
+          "turnId": "t1"
         }
       ],
-      "unread": 2
+      "unread": 3
     },
     "notifications: with an item of the development Core": {
       "type": "notifications",
@@ -854,12 +1038,13 @@
         "id": "n-0123456789abcdef",
         "source": "turn",
         "urgency": "normal",
-        "title": "Bağlantı kopunca yarım kalan isteğin yanıtı",
-        "body": "Örnek yanıt",
+        "title": "Yanıt hazır, geçmişe bak",
+        "body": "",
         "createdAt": "2030-01-02T03:04:05.000Z",
         "updatedAt": "2030-01-02T03:04:05.000Z",
         "readAt": null,
-        "raised": 1
+        "raised": 1,
+        "turnId": "t1"
       }
     },
     "notification: from the development Core": {

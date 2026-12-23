@@ -1,6 +1,6 @@
-import { useEffect, useRef } from "react";
+import { Fragment, useEffect, useRef } from "react";
 import type { ChatMessage } from "../assistant/state.ts";
-import { toolStatusText } from "./strings.ts";
+import { FORGOTTEN_TEXT, toolStatusText, UNFINISHED_TEXT } from "./strings.ts";
 
 function messageText(m: ChatMessage): string {
   if (m.role === "user" && !m.text) {
@@ -28,24 +28,26 @@ export function Conversation({ messages }: { messages: ChatMessage[] }) {
 
   return (
     <div className="conversation" role="log" aria-live="polite" aria-relevant="additions text">
-      {messages.map((m) => (
-        <article
-          key={m.key}
-          className={`msg msg-${m.role}${m.pending ? " msg-pending" : ""}${m.failed ? " msg-failed" : ""}`}
-        >
-          {m.tools.length > 0 && (
-            <ul className="tools" aria-label="Araçlar">
-              {m.tools.map((t) => (
-                <li key={t.name} className={`tool tool-${t.status}`}>
-                  {t.name} · {toolStatusText(t.status)}
-                </li>
-              ))}
-            </ul>
-          )}
-          <p>{messageText(m)}</p>
-          {m.cancelled && <p className="msg-note">Yarıda kesildi</p>}
-          {m.failed && m.role === "assistant" && <p className="msg-note">Tamamlanamadı</p>}
-        </article>
+      {messages.map((m, i) => (
+        <Fragment key={m.key}>
+          <article className={`msg msg-${m.role}${m.pending ? " msg-pending" : ""}${m.failed ? " msg-failed" : ""}`}>
+            {m.tools.length > 0 && (
+              <ul className="tools" aria-label="Araçlar">
+                {m.tools.map((t) => (
+                  <li key={t.name} className={`tool tool-${t.status}`}>
+                    {t.name} · {toolStatusText(t.status)}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p>{messageText(m)}</p>
+            {m.cancelled && <p className="msg-note">Yarıda kesildi</p>}
+            {m.failed && m.role === "assistant" && <p className="msg-note">Tamamlanamadı</p>}
+            {m.unfinished === "lost" && !m.failed && <p className="msg-note">{UNFINISHED_TEXT}</p>}
+          </article>
+          {/* Restored after a reload, but the model starts anew (T88.1): the user must not count on it. */}
+          {m.forgotten && !messages[i + 1]?.forgotten && <p className="conversation-forgotten">{FORGOTTEN_TEXT}</p>}
+        </Fragment>
       ))}
       <div ref={end} />
     </div>

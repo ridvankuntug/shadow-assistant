@@ -71,6 +71,8 @@ export interface NotificationItem {
    * Added like `origin`: no file version bump, an invalid value in the file is dropped.
    */
   spoken?: string;
+  /** T88.4: the turn whose answer the item announces (an id, never text). Added like `spoken`. */
+  turnId?: string;
 }
 
 export interface NotificationsFile {
@@ -102,6 +104,8 @@ export interface RaiseInput {
    * not decide whether the item is spoken.
    */
   spoken?: string;
+  /** T88.4: the turn whose answer the item announces; goes with this raise like `spoken`. A value that is no plain id is dropped. */
+  turnId?: string;
 }
 
 export type RaiseResult =
@@ -272,6 +276,8 @@ export class NotificationStore {
             existing.urgency = clean.urgency;
             if (clean.spoken !== undefined) existing.spoken = clean.spoken;
             else delete existing.spoken;
+            if (clean.turnId !== undefined) existing.turnId = clean.turnId;
+            else delete existing.turnId;
             existing.updatedAt = stamp;
             // A text update is no new raise: clients show an unread item again when `raised` changes.
             if (!clean.onlyIfExists || clean.renotify) existing.raised++;
@@ -301,6 +307,7 @@ export class NotificationStore {
           raised: 1,
           ...(clean.origin !== undefined ? { origin: clean.origin } : {}),
           ...(clean.spoken !== undefined ? { spoken: clean.spoken } : {}),
+          ...(clean.turnId !== undefined ? { turnId: clean.turnId } : {}),
         };
         add(inbox, item);
         return { result: { ok: true, item: copy(item), created: true }, changed: true };
@@ -548,11 +555,15 @@ function spokenLine(s: string): string | undefined {
   return line.slice(0, MAX_SPOKEN_CHARS).replace(/[\uD800-\uDBFF]$/, "").trim() || undefined;
 }
 
+/** Client message ids are free text for the protocol; only plain ones are stored, so no text gets in as an "id". */
+const TURN_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const isTurnId = (v: unknown): v is string => typeof v === "string" && TURN_ID_RE.test(v);
+
 function normalizeInput(
   input: RaiseInput,
-): (Required<Omit<RaiseInput, "key" | "origin" | "spoken">> & Pick<RaiseInput, "key" | "origin" | "spoken">) | undefined {
+): (Required<Omit<RaiseInput, "key" | "origin" | "spoken" | "turnId">> & Pick<RaiseInput, "key" | "origin" | "spoken" | "turnId">) | undefined {
   if (typeof input !== "object" || input === null) return undefined;
-  const { source, key, urgency = "normal", title, body = "", renotify = false, onlyIfExists = false, origin, spoken: rawSpoken } = input;
+  const { source, key, urgency = "normal", title, body = "", renotify = false, onlyIfExists = false, origin, spoken: rawSpoken, turnId } = input;
   if (origin !== undefined && origin !== "dev") return undefined;
   if (rawSpoken !== undefined && typeof rawSpoken !== "string") return undefined;
   const spoken = rawSpoken === undefined ? undefined : spokenLine(rawSpoken);
@@ -573,6 +584,8 @@ function normalizeInput(
     onlyIfExists,
     ...(origin !== undefined ? { origin } : {}),
     ...(spoken !== undefined ? { spoken } : {}),
+    // The link is an extra: an unusual client id must not cost the user the item.
+    ...(isTurnId(turnId) ? { turnId } : {}),
   };
 }
 
@@ -603,6 +616,7 @@ function validateItem(v: unknown): NotificationItem | undefined {
     // Only the one known value is kept; anything else (a newer Core's value) is dropped, the item stays.
     ...(o.origin === "dev" ? { origin: "dev" as const } : {}),
     ...(typeof o.spoken === "string" && spokenLine(o.spoken) === o.spoken ? { spoken: o.spoken } : {}),
+    ...(isTurnId(o.turnId) ? { turnId: o.turnId } : {}),
   };
 }
 

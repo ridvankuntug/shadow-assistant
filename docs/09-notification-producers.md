@@ -16,7 +16,7 @@ service the Core depends on going down, and Home Assistant's own alerts.
 ## Current state (what the design relies on)
 
 - **Store.** `raise({source, key, urgency, title, body, renotify})` replaces a keyed
-  item in place; `renotify: true` makes it unread again; `resolve(source, key)`
+  item in place (an optional `turnId`, T88.4, names the turn an answer notice announces); `renotify: true` makes it unread again; `resolve(source, key)`
   removes it. `NotificationCenter.raise` speaks an urgent item once, on the most
   recent speech-enabled socket, only when it is new or re-raised with `renotify`;
   with no such socket it is pending speech (T7.w.11.4, implemented; see

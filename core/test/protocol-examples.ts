@@ -14,6 +14,7 @@ import {
   type DevClientFrame,
   type DevItem,
   type ErrorCode,
+  PAGE_STARTS,
   type JobRunOutcome,
   type NotificationInfo,
   type PcFrame,
@@ -43,6 +44,9 @@ const clientToCore: Record<string, ClientFrame> = {
   "hello: Android app": { type: "hello", protocol: 1, token: "example-token", client: "android", clientVersion: "1.2.3" },
   "hello: required fields only": { type: "hello", protocol: 1, token: "example-token" },
   "hello: development Core": { type: "hello", protocol: 1, token: "example-token", client: "core", clientVersion: "1.2.3", role: "dev" },
+  ...Object.fromEntries(
+    PAGE_STARTS.map((pageStart) => [`hello: page ${pageStart}`, { type: "hello", protocol: 1, token: "example-token", client: "android", pageStart }]),
+  ),
   user_text: { type: "user_text", id: "t1", text: "Örnek lambayı aç" },
   audio: { type: "audio", id: "t2", mime: "audio/webm;codecs=opus", data: "AAAA" },
   "confirm_response: yes": { type: "confirm_response", requestId: "c1", approved: true },
@@ -55,6 +59,8 @@ const clientToCore: Record<string, ClientFrame> = {
   cancel: { type: "cancel", id: "t1" },
   "history_request: default limit": { type: "history_request" },
   "history_request: with limit": { type: "history_request", limit: 20 },
+  conversation_request: { type: "conversation_request", id: "k1" },
+  turn_request: { type: "turn_request", id: "k2", turnId: "t1" },
   ping: { type: "ping" },
   "speech_prefs: audio with voice": { type: "speech_prefs", enabled: true, mode: "audio", voice: "example-voice" },
   "speech_prefs: speed and quality": { type: "speech_prefs", enabled: true, mode: "audio", voice: "example-voice", speed: 0.9, steps: 5 },
@@ -170,6 +176,7 @@ const coreToClient: Record<string, ServerFrame> = {
       "dev_misunderstood",
       "jobs",
       "speech_tuning",
+      "conversation",
     ],
     version: "1.2.3",
     warnings: ["version_base"],
@@ -204,6 +211,38 @@ const coreToClient: Record<string, ServerFrame> = {
       { id: "h2", role: "assistant", text: "Merhaba!", ts: MS + 1000 },
     ],
   },
+  conversation: {
+    type: "conversation",
+    id: "k1",
+    items: [
+      { id: "t1", role: "user", text: "Merhaba", ts: MS },
+      { id: "t1", role: "assistant", text: "Mer", ts: MS + 1000, state: "cancelled" },
+      { id: "t2", role: "user", text: "Örnek soru", ts: MS + 2000, state: "unanswered" },
+    ],
+    forgotten: 2,
+  },
+  "conversation: nothing recent": { type: "conversation", id: "k1", items: [], forgotten: 0 },
+  turn: {
+    type: "turn",
+    id: "k2",
+    turnId: "t1",
+    items: [
+      { id: "t1", role: "user", text: "Merhaba", ts: MS },
+      { id: "t1", role: "assistant", text: "Merhaba!", ts: MS + 1000 },
+    ],
+  },
+  "turn: stopped": {
+    type: "turn",
+    id: "k2",
+    turnId: "t1",
+    items: [
+      { id: "t1", role: "user", text: "Merhaba", ts: MS },
+      { id: "t1", role: "assistant", text: "Mer", ts: MS + 1000, state: "cancelled" },
+    ],
+  },
+  "turn: ended without an answer": { type: "turn", id: "k2", turnId: "t2", items: [{ id: "t2", role: "user", text: "Örnek soru", ts: MS, state: "unanswered" }] },
+  "turn: still running": { type: "turn", id: "k2", turnId: "t1", items: [{ id: "t1", role: "user", text: "Merhaba", ts: MS }], running: true },
+  "turn: not found": { type: "turn", id: "k2", turnId: "t1", items: [] },
   memory: {
     type: "memory",
     id: "m1",
@@ -261,8 +300,9 @@ const coreToClient: Record<string, ServerFrame> = {
       notification,
       { ...notification, id: "n-1123456789abcdef", urgency: "urgent", body: "Örnek metin", spoken: "Örnek cümle.", updatedAt: LATER, readAt: LATER, raised: 2 },
       { ...notification, id: "n-2123456789abcdef", source: "ha", urgencyFeedback: false },
+      { ...notification, id: "n-3123456789abcdef", source: "turn", title: "Yanıt hazır, geçmişe bak", turnId: "t1" },
     ],
-    unread: 2,
+    unread: 3,
   },
   "notifications: with an item of the development Core": {
     type: "notifications",
@@ -283,7 +323,7 @@ const coreToClient: Record<string, ServerFrame> = {
   },
   "notification: answer of a turn nobody came back for (turn handover)": {
     type: "notification",
-    item: { ...notification, source: "turn", title: "Bağlantı kopunca yarım kalan isteğin yanıtı", body: "Örnek yanıt" },
+    item: { ...notification, source: "turn", title: "Yanıt hazır, geçmişe bak", turnId: "t1" },
   },
   "notification: from the development Core": {
     type: "notification",

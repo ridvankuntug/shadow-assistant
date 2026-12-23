@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { notificationToggleAction, urgencyFeedbackOffered, type NotificationsView } from "../assistant/state.ts";
 import type { NotificationAction, NotificationInfo } from "../protocol/types.ts";
+import { announcedTurn } from "./openedNotification.ts";
 import { Drawer } from "./Panels.tsx";
 import {
   NOTIFICATION_ACTION_LABEL,
@@ -21,6 +22,8 @@ type Props = {
   canFeedback?: boolean;
   onRefresh: () => void;
   onAction: (notificationId: string, action: NotificationAction) => void;
+  /** T88.4: opens the answer an item announces ("" = which one is not known: the history). */
+  onOpenAnswer?: (turnId: string) => void;
   onClose: () => void;
 };
 
@@ -52,7 +55,7 @@ const timeText = (iso: string) => {
  * `notifications_list` when the panel opens and renders it only with the Core
  * feature `notifications`.
  */
-export function NotificationsPanel({ notifications, connected, canSuppress, canFeedback = false, onRefresh, onAction, onClose }: Props) {
+export function NotificationsPanel({ notifications, connected, canSuppress, canFeedback = false, onRefresh, onAction, onOpenAnswer, onClose }: Props) {
   /** Item and clearing action whose confirm question is shown. */
   const [confirming, setConfirming] = useState<{ id: string; action: Dismiss } | null>(null);
   const busy = notifications.status === "loading";
@@ -188,23 +191,37 @@ export function NotificationsPanel({ notifications, connected, canSuppress, canF
       {notifications.items !== null && items.length === 0 && !notifications.unavailable && <p className="hint">Bildirim yok.</p>}
       {items.length > 0 && (
         <ul className="memory-list">
-          {items.map((n) => (
-            <li key={n.id} className={`memory-entry notification-entry${n.readAt === null ? " notification-unread" : ""}`}>
-              <p className="notification-title">
-                <strong>{n.title}</strong>
-                {n.urgency === "urgent" && <span className="notification-urgent">Acil</span>}
-                {n.readAt === null && <span className="visually-hidden"> (okunmadı)</span>}
-              </p>
-              {n.body && <p>{n.body}</p>}
-              <span className="history-meta">
-                {notificationSourceText(n.source)}
-                {timeText(n.updatedAt) && ` · ${timeText(n.updatedAt)}`}
-                {n.raised > 1 && ` · ${n.raised} kez`}
-              </span>
-              {actionButtons(n)}
-              {feedbackButtons(n)}
-            </li>
-          ))}
+          {items.map((n) => {
+            const turnId = onOpenAnswer ? announcedTurn(n) : null;
+            return (
+              <li
+                key={n.id}
+                className={`memory-entry notification-entry${n.readAt === null ? " notification-unread" : ""}${turnId !== null ? " notification-opens" : ""}`}
+              >
+                <p className="notification-title">
+                  <strong>
+                    {turnId !== null ? (
+                      <button type="button" className="notification-open" disabled={!connected} onClick={() => onOpenAnswer?.(turnId)}>
+                        {n.title}
+                      </button>
+                    ) : (
+                      n.title
+                    )}
+                  </strong>
+                  {n.urgency === "urgent" && <span className="notification-urgent">Acil</span>}
+                  {n.readAt === null && <span className="visually-hidden"> (okunmadı)</span>}
+                </p>
+                {n.body && <p>{n.body}</p>}
+                <span className="history-meta">
+                  {notificationSourceText(n.source)}
+                  {timeText(n.updatedAt) && ` · ${timeText(n.updatedAt)}`}
+                  {n.raised > 1 && ` · ${n.raised} kez`}
+                </span>
+                {actionButtons(n)}
+                {feedbackButtons(n)}
+              </li>
+            );
+          })}
         </ul>
       )}
     </Drawer>

@@ -43,6 +43,7 @@ import type { CoreFeature, SpeechTuning } from "./protocol/types.ts";
 import { STORAGE_KEYS, type PlatformAdapter } from "./platform/types.ts";
 import { PHASE_COLOR } from "./scene/phaseStyle.ts";
 import { resolveQuality, type Quality } from "./scene/quality.ts";
+import { AnswerPanel } from "./ui/AnswerPanel.tsx";
 import { AppMenu } from "./ui/AppMenu.tsx";
 import { startBackHandling, useBackLayer } from "./ui/backLayer.ts";
 import { BackLevel } from "./ui/backStack.ts";
@@ -60,6 +61,7 @@ import { DevPanel } from "./ui/DevPanel.tsx";
 import { MemoryPanel } from "./ui/MemoryPanel.tsx";
 import { NamesPanel } from "./ui/NamesPanel.tsx";
 import { NotificationsPanel } from "./ui/NotificationsPanel.tsx";
+import { notificationTarget } from "./ui/openedNotification.ts";
 import { JobsSection } from "./ui/JobsSection.tsx";
 import { HistoryPanel, SettingsPanel } from "./ui/Panels.tsx";
 import { PermissionsPanel } from "./ui/PermissionsPanel.tsx";
@@ -102,7 +104,7 @@ import {
 
 type Props = { adapter: PlatformAdapter; controller: AssistantController };
 
-type Panel = "none" | "history" | "settings" | "memory" | "dev" | "notifications" | "connect" | "version" | "permissions" | "names";
+type Panel = "none" | "history" | "settings" | "memory" | "dev" | "notifications" | "connect" | "version" | "permissions" | "names" | "answer";
 
 /** The Core feature a panel needs to be drawn (its render condition below); the rest always are. */
 const PANEL_FEATURE: Partial<Record<Panel, CoreFeature>> = {
@@ -161,6 +163,19 @@ export default function App({ adapter, controller }: Props) {
   // Where closing the Development panel returns to (it opens from Settings or the badge).
   const [devFrom, setDevFrom] = useState<"none" | "settings">("none");
   const closeDev = useCallback(() => setPanel(devFrom), [devFrom]);
+  // Where closing the answer returns to (T88.4: tapped in the inbox, or a system notification).
+  const [answerFrom, setAnswerFrom] = useState<"none" | "notifications">("none");
+  const [answerTurn, setAnswerTurn] = useState("");
+  const closeAnswer = useCallback(() => setPanel(answerFrom), [answerFrom]);
+  const openAnswer = (turnId: string, from: "none" | "notifications") => {
+    setAnswerFrom(from);
+    setAnswerTurn(turnId);
+    setPanel("answer");
+  };
+  // The tapped system notification (T88.4, Android shell); kept until the inbox says what it is.
+  const openedNotification = adapter.app?.openedNotification;
+  const [openedId, setOpenedId] = useState(() => openedNotification?.current() ?? null);
+  const [openedDone, setOpenedDone] = useState<{ id: string } | null>(null);
   // `#dev` asked for the Development panel; it opens once the Core offers it.
   const [devWanted, setDevWanted] = useState(atDevHash);
   // `#notifications` asked for the inbox; it opens once the Core offers it.
@@ -290,6 +305,27 @@ export default function App({ adapter, controller }: Props) {
     setPermissionsWanted(false);
     setPanel("permissions");
   }
+
+  // A tapped notification opens its answer (or the inbox) once the list is there (T88.4).
+  useEffect(() => openedNotification?.onOpen(() => setOpenedId(openedNotification.current())), [openedNotification]);
+  const openedTarget = openedId === null ? null : notificationTarget(state, openedId);
+  if (openedTarget && openedId !== null) {
+    setOpenedDone({ id: openedId });
+    setOpenedId(null);
+    if (openedTarget.panel === "answer") openAnswer(openedTarget.turnId, "none");
+    else setPanel(openedTarget.panel);
+  }
+  // Only now: a page that is reloaded before this still finds it at the shell.
+  useEffect(() => {
+    if (openedDone) openedNotification?.clear(openedDone.id);
+  }, [openedNotification, openedDone]);
+  useEffect(() => {
+    if (panel !== "answer") return;
+    controller.openAnswer(answerTurn);
+    return () => controller.closeAnswer();
+  }, [controller, panel, answerTurn]);
+  // Not in the Core's records (or it cannot be asked): the history, which the controller refreshes.
+  if (panel === "answer" && state.answer?.status === "missing") setPanel("history");
 
   // Back in the foreground: skip the remaining reconnect backoff. Visibility
   // never touches a recording here: in a browser tab it keeps running while
@@ -499,7 +535,7 @@ export default function App({ adapter, controller }: Props) {
   const panelShown = connectScreen
     ? panel === "connect" && !!coreUrl && !!token && !unauthorized
     : panel !== "none" && (panelFeature === undefined || hasFeature(state, panelFeature));
-  useBackLayer(panelShown, panel === "memory" || panel === "connect" ? backToSettings : panel === "dev" ? closeDev : closePanel);
+  useBackLayer(panelShown, panel === "memory" || panel === "connect" ? backToSettings : panel === "dev" ? closeDev : panel === "answer" ? closeAnswer : closePanel);
   // The connection message: as its close button (closed for the rest of this outage).
   useBackLayer(connMessage !== undefined, () => setOutage(dismissOutage));
   // The wake message: as its close button.
@@ -759,6 +795,7 @@ export default function App({ adapter, controller }: Props) {
           onClose={closePanel}
         />
       )}
+      {panel === "answer" && <AnswerPanel answer={state.answer} connected={connected} onClose={closeAnswer} />}
       {panel === "settings" && (
         <SettingsPanel
           quality={quality}
@@ -855,6 +892,7 @@ export default function App({ adapter, controller }: Props) {
           canFeedback={notificationsUrgencyFeedbackAvailable(state)}
           onRefresh={() => controller.requestNotifications()}
           onAction={(id, action) => controller.notificationAction(id, action)}
+          onOpenAnswer={(turnId) => openAnswer(turnId, "notifications")}
           onClose={closePanel}
         />
       )}

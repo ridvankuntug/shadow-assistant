@@ -723,7 +723,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
       };
       bound.add(self);
       const sessionId = bindTo.info.sessionId;
-      opts.logger.info(`[shadow-core] device '${device}' connected (session ${sessionId})`);
+      opts.logger.info(`[shadow-core] device '${device}' connected (session ${sessionId}${hello.pageStart ? `, page: ${hello.pageStart}` : ""})`);
       send({
         type: "welcome",
         protocol: PROTOCOL_VERSION,

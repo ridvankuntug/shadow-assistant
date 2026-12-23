@@ -448,6 +448,13 @@ input:focus-visible {
   gap: var(--space-sm);
   overscroll-behavior: contain;
 }
+/* Between restored messages the model no longer has and the ones after them (T88.1). */
+.conversation-forgotten {
+  margin: 0;
+  text-align: center;
+  font-size: var(--font-xs);
+  color: var(--muted);
+}
 .conversation-empty {
   justify-content: center;
   text-align: center;
@@ -1231,6 +1238,31 @@ input {
 .notification-entry:not(.notification-unread) .notification-title strong {
   font-weight: 500;
   color: var(--muted);
+}
+/* An item that announces an answer: its title is the button that opens it (T88.4). */
+.notification-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+/* The whole card takes the tap; its other buttons stay above that. */
+.notification-opens {
+  position: relative;
+}
+.notification-open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.notification-opens .memory-actions {
+  position: relative;
+  z-index: 1;
 }
 .notification-unread {
   border-left: 3px solid color-mix(in srgb, var(--interface) 60%, transparent);

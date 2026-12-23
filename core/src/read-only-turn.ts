@@ -39,7 +39,7 @@ export interface ReadOnlyTurn {
 }
 
 /** `logged`: the answer is in the conversation history. */
-export type ReadOnlyTurnResult = { kind: "answer"; text: string; logged: boolean } | { kind: "usage_limit" } | { kind: "failed" };
+export type ReadOnlyTurnResult = { kind: "answer"; turnId: string; text: string; logged: boolean } | { kind: "usage_limit" } | { kind: "failed" };
 
 /** Never answers after `signal` aborted (`failed` then). */
 export async function runReadOnlyTurn(deps: ReadOnlyTurnDeps, turn: ReadOnlyTurn, signal: AbortSignal): Promise<ReadOnlyTurnResult> {
@@ -75,5 +75,5 @@ export async function runReadOnlyTurn(deps: ReadOnlyTurnDeps, turn: ReadOnlyTurn
   if (signal.aborted) return { kind: "failed" };
   if (error === "usage_limit" || (answer !== undefined && isLimitText(answer))) return { kind: "usage_limit" };
   if (error !== undefined || answer === undefined) return { kind: "failed" };
-  return { kind: "answer", text: answer, logged: answer.trim() !== "" && (await session.ensureLogged(id, answer)) };
+  return { kind: "answer", turnId: id, text: answer, logged: answer.trim() !== "" && (await session.ensureLogged(id, answer)) };
 }

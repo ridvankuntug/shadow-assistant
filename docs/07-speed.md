@@ -373,7 +373,7 @@ socket). The frames of a turn go to the socket that started it.
 | `CORE_AGENT_PREWARM` | `on` | start the device's query on `hello` |
 | `CORE_TURN_TIMEOUT_MS` | `120000` | host-side limit per model turn |
 | `CORE_AGENT_SKIP_TURN_SUMMARY` | off | `1`: `CLAUDE_CODE_CLASSIFIER_SUMMARY=0` for the SDK subprocess (undocumented CLI variable, see *Turn boundaries*); read by `subprocessEnv` |
-| `CORE_CONTINUITY_MIN` | `30` | A4 window |
+| `CORE_CONTINUITY_MIN` | `30` | A4 window; also how old the conversation may be that a reloaded page gets back (T88, docs/02 *Conversation restore*) |
 
 ## A2. Sentence-by-sentence speech
 

@@ -6,7 +6,7 @@
  * device (`delayedDevice`), so memory extraction and the compaction summary do not read the
  * old request as the newest thing the user said. A second limit ends it.
  */
-import { DELAYED_SUFFIX, type LimitRetryRequest } from "./limit-retry.js";
+import { delayedDevice, type LimitRetryRequest } from "./limit-retry.js";
 import { PC_SERVICE } from "./pc/tool-availability.js";
 import { WAKE_SERVICE } from "./pc/wake-tool.js";
 import { runReadOnlyTurn, type ReadOnlyTurnDeps } from "./read-only-turn.js";
@@ -18,11 +18,8 @@ export const DELAYED_REQUEST_NOTE =
 
 export type DelayedRunDeps = ReadOnlyTurnDeps & { services: readonly ServiceDef[] };
 
-/** Not a possible DEVICE_TOKEN_<NAME> name, so no device's records are mixed with it. */
-export const delayedDevice = (device: string): string => `${device}${DELAYED_SUFFIX}`;
-
-/** Whether the run gave an answer that is now in the conversation history; its text goes nowhere else (T82.1). */
-export async function runDelayedRequest(deps: DelayedRunDeps, req: LimitRetryRequest, signal: AbortSignal): Promise<boolean> {
+/** The turn id of the run's answer once that is in the conversation history, else undefined; its text goes nowhere else (T82.1). */
+export async function runDelayedRequest(deps: DelayedRunDeps, req: LimitRetryRequest, signal: AbortSignal): Promise<string | undefined> {
   const { services, ...shared } = deps;
   const r = await runReadOnlyTurn(
     shared,
@@ -35,5 +32,5 @@ export async function runDelayedRequest(deps: DelayedRunDeps, req: LimitRetryReq
     },
     signal,
   );
-  return r.kind === "answer" && r.logged;
+  return r.kind === "answer" && r.logged ? r.turnId : undefined;
 }

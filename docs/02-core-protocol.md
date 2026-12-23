@@ -245,7 +245,8 @@ two items.
 
 `source: "turn"`, `urgency: "normal"` (never spoken), no key: every item is its
 own event, and "Tekrar gösterme" must not leave a record behind. An empty answer
-has the title `İstek bitti, yanıt metni yok`. No item has `spoken`.
+has the title `İstek bitti, yanıt metni yok`. No item has `spoken`. The answer item
+carries the turn's id (`turnId`, T88.4), so a tap can open the answer itself.
 
 **Privacy (T82.1).** The inbox is shared by the home: an item is broadcast to every
 authenticated device and may show as a system notification. So the item, also as
@@ -369,6 +370,49 @@ New `core/test/session-handover.test.ts` (fake timers) and
 - `pc_wake` / `speak` / panel requests that are not turns.
 - A per-device inbox (would change the stored item).
 
+## Conversation restore
+
+T88 (feature `conversation`). A page that was loaded again (or a new session of the
+device) shows the device's last conversation, and a message cut off by a lost
+connection becomes the whole answer. Both read the conversation records
+(*Conversation records*); nothing is run, sent to the model or spoken again.
+
+```json
+{"type":"conversation","id":"k1","items":[
+  {"id":"t1","role":"user","text":"…","ts":1800000000000},
+  {"id":"t1","role":"assistant","text":"…","ts":1800000004000},
+  {"id":"t2","role":"user","text":"…","ts":1800000060000,"state":"unanswered"}],
+ "forgotten":0}
+```
+
+- **Whose:** only sessions whose `session_start` names exactly the device of the
+  socket's token. Never another device's, never a scheduled job's or a delayed
+  run's, on the development Core never the mirror's. `turn_request` also finds this
+  device's delayed runs (usage limit), because their inbox item names them.
+- **How far back:** `CORE_CONTINUITY_MIN` (default 30 min), the same window after
+  which the model starts a new conversation. The last message must be younger than
+  that, and the conversation goes back to the first pause longer than that. At most
+  50 messages, from files written in the last 24 h. `turn_request` looks through the
+  last 14 day folders, as the history does.
+- **`state`:** `cancelled` on an answer that was stopped, `unanswered` on a request
+  that failed or whose session ended (also with the Core) without an answer. A
+  request that still runs has no `state`; its answer comes with the ordinary frames.
+- **`forgotten`:** how many of the first items the model does not remember: a
+  conversation dropped after a usage limit or API error, a new model conversation, or
+  no resumable one. Clients say so under them ("Shadow buradan öncesini
+  hatırlamıyor."). A compaction does not count: its summary stays.
+- **Client:** asks once per page, after a `welcome`, while it shows no message. It
+  joins the items with what arrived meanwhile by id and role, so nothing appears
+  twice. If the user cleared the conversation, neither a late reply nor a later
+  connection brings it back.
+- **After a reconnect** the client asks `turn_request` for each message the lost
+  connection cut off. An answer replaces the part on screen; no item, `unanswered` or
+  no reply within 8 s marks it "Yarım kaldı"; `running` changes nothing, and an inbox
+  item with that `turnId` makes the client ask again.
+- **Known gap:** a tier-0 exchange reaches the model as a note of the next model turn
+  of the same session. If the session ends before that, the restored message is shown
+  as remembered, but the model does not know it.
+
 ## Protocol versioning
 
 Two numbers are involved: the **protocol number** (`hello.protocol` /
@@ -461,7 +505,7 @@ variants of one message type (variants are counted together; today only
 
 | Frame | Meaning |
 |---|---|
-| `{"type":"hello","protocol":1,"token":"…","client":"web"\|"android","clientVersion":"…"}` | Authenticate (first frame only). The development Core adds `"role":"dev"` (see *Development Core link*). |
+| `{"type":"hello","protocol":1,"token":"…","client":"web"\|"android","clientVersion":"…"}` | Authenticate (first frame only). The development Core adds `"role":"dev"` (see *Development Core link*). `"pageStart"?` (T88.2): why the Android shell loaded this page, only on the first `hello` of a page: `cold`, `recreated`, `renderer_gone`, `address_home`, `address_away`, `policy`, `permission` or `retry` (docs/03 `getPageStart`). The Core writes it to its connect log line and uses it for nothing; any other value is dropped. |
 | `{"type":"user_text","id":"t1","text":"…"}` | Start a turn with typed text. |
 | `{"type":"audio","id":"t2","mime":"audio/webm","data":"<base64>"}` | One complete utterance (push-to-talk). See *Voice input*. |
 | `{"type":"confirm_response","requestId":"c1","approved":true,"remember"?:true}` | Answer a confirmation with the on-screen button. `remember: true` = "Evet, hep bu" (only where the request offered `remember`; see *Confirmation flow*). |
@@ -469,6 +513,8 @@ variants of one message type (variants are counted together; today only
 | `{"type":"voices","id":"v1"}` | List the selectable tts-svc voices; answered by `voices` or `error tts_unavailable` (with the same `id`). See *Voices*. |
 | `{"type":"cancel","id":"t1"}` | Barge-in: stop turn `t1`. |
 | `{"type":"history_request","limit":20}` | Recent conversation items (default 20, max 100). |
+| `{"type":"conversation_request","id":"k1"}` | This device's own last conversation (feature `conversation`). See *Conversation restore*. |
+| `{"type":"turn_request","id":"k2","turnId":"t1"}` | One turn of this device by its message id (feature `conversation`). See *Conversation restore*. |
 | `{"type":"ping"}` | Keep-alive; answered with `pong`. |
 | `{"type":"speech_prefs","enabled":true,"mode":"audio"\|"text","voice"?:"tr_TR-dfki-medium","speed"?:1.2,"steps"?:8}` | Opt in to streamed speech for this socket's turns (feature `speech_stream`). See *Streamed speech*. |
 | `{"type":"memory_list","id":"m1"}` | Ask for the memory contents (feature `memory`). See *Memory*. |
@@ -518,6 +564,8 @@ variants of one message type (variants are counted together; today only
 | `{"type":"names","id":"n1","items":[…]}` | Reply to `names_list` / `names_delete`. See *Device names*. |
 | `{"type":"voices","id":"v1","default":"tr_TR-dfki-medium","voices":[{"id":"tr_TR-dfki-medium","label":"DFKI (orta kalite)","quality"?:"medium","engine"?:"supertonic"}]}` | Reply to a `voices` request. Added in protocol 1 without a version bump. |
 | `{"type":"history","items":[{"id":"…","role":"user"\|"assistant","text":"…","ts":<epoch ms>}]}` | Oldest first. |
+| `{"type":"conversation","id":"k1","items":[…],"forgotten":0}` | Reply to `conversation_request`, to the requesting socket only. See *Conversation restore*. |
+| `{"type":"turn","id":"k2","turnId":"t1","items":[…],"running"?:true}` | Reply to `turn_request`, to the requesting socket only. See *Conversation restore*. |
 | `{"type":"error","id"?:"t1","code":"…","message":"…","retryAt"?:<epoch ms>}` | See *Errors*. `retryAt` only with `usage_limit`. |
 | `{"type":"services","items":[{"name":"whisper-svc","status":"ok"\|"loading"\|"down"\|"disabled","checkedAt":<epoch ms>,"detail"?:"timeout"}]}` | Service health; see *Service health*. Added in protocol 1 without a version bump. |
 | `{"type":"pong"}` | Reply to `ping`. |
@@ -547,6 +595,7 @@ The protocol number stays 1.
 | `pc_permissions_delete` | `pc_permission_delete` is answered (T39, a row's "Kaldır"; see *PC permissions*). Without it clients show no "Kaldır" (an older Core answers the frame with `bad_request`). Listed together with `pc_permissions`. |
 | `names` | Confirmed device names (T4.4b, docs/14 Decisions 6-8): `names_list` / `names_delete` are answered with `names`. Without it clients hide the "Cihaz adları" panel. (`confirm_request.remember` needs no feature: it is optional and old clients ignore it.) |
 | `jobs` | Scheduled jobs (T72.3, docs/19): `jobs_list` / `job_set` are answered with `jobs`. Without it clients hide "Zamanlanmış işler". Not listed in role dev and rehearsal, where no job runs. |
+| `conversation` | The device's own conversation can be read back (T88): `conversation_request` / `turn_request` are answered with `conversation` / `turn`. Without it a reloaded page starts empty and a cut message stays as it is. See *Conversation restore*. |
 | `rehearsal` | The Core runs in rehearsal mode (T11.5, CORE_REHEARSAL on): its notification producers are not started (except the Claude login check, T20) and urgent notifications are not spoken; the inbox still works. Clients show a "prova" band while it is listed. Old clients ignore it. |
 | `dev_core` | The Core is the development Core (T21.1, docs/13 §7.7, `SHADOW_ROLE=dev`): its log lines and its own notification titles carry `[dev] ` and urgent notifications are not spoken. Clients show a "dev" band while it is listed. It also sends `dev_link` (T21.4, see *Development Core link*). Not the same as `dev` (the Development tab). Old clients ignore it. |
 | `dev_role` | This Core takes the development Core's write link (`hello.role:"dev"`, T21.3, docs/13 §7.7): listed only in role prod while `CORE_DEV_ROLE_DEVICES` and `CORE_AGENT_SOURCE` are set and valid. See *Development Core link*. Normal clients ignore it. |
@@ -915,6 +964,7 @@ approval (source `decision`, [docs/19 D13](19-scheduled-jobs.md#d13-the-suggesti
 | `urgency` | `normal` or `urgent`. Clients treat unknown values as `normal`. |
 | `title`, `body` | Short Turkish text; `body` may be empty. |
 | `spoken` | Optional (T76, added in protocol 1 without a version bump): one line, at most 200 characters, to say instead of title + body when the frame has `"speak":true`. The field alone never makes a client speak: on a `normal` item it is only carried. Absent = title + body are read. System notifications and the inbox show title + body. |
+| `turnId` | Optional (T88.4, added in protocol 1 without a version bump): on `source:"turn"` items that announce an answer, the message id of that turn. An id only (`[A-Za-z0-9_-]`, at most 128), never text (T82.1). A tap asks for it with `turn_request`; the Core gives a turn only to the device that asked it, so on another device (or without the field) the tap opens the history. |
 | `createdAt`, `updatedAt` | ISO 8601. A producer raising the same condition again replaces title / body / urgency and bumps `updatedAt` and `raised`; a mere text update bumps only `updatedAt`. |
 | `readAt` | ISO 8601 when read on any device, `null` while unread. Shared by every device. |
 | `raised` | How many times the producer raised it (1 for a new item). Clients show an unread item again when it changes. |

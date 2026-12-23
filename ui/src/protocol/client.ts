@@ -8,6 +8,7 @@ import {
   parseServerMessage,
   type ClientKind,
   type ClientMessage,
+  type PageStart,
   type ServerMessage,
 } from "./types.ts";
 
@@ -51,6 +52,8 @@ export type CoreClientOptions = {
   token: string;
   client: ClientKind;
   clientVersion: string;
+  /** T88.2: sent with `hello` until the first welcome, not on a reconnect of the same page. */
+  pageStart?: PageStart;
   onMessage: (msg: ServerMessage) => void;
   onStatus: (ev: StatusEvent) => void;
   createSocket?: (url: string) => SocketLike;
@@ -98,9 +101,11 @@ export class CoreClient {
   private welcomeTimer: unknown = null;
   private pingTimer: unknown = null;
   private pongTimer: unknown = null;
+  private pageStart: PageStart | undefined;
 
   constructor(opts: CoreClientOptions) {
     this.opts = opts;
+    this.pageStart = opts.pageStart;
     this.timers = opts.timers ?? defaultTimers;
     this.random = opts.random ?? Math.random;
   }
@@ -166,6 +171,7 @@ export class CoreClient {
           token: this.opts.token,
           client: this.opts.client,
           clientVersion: this.opts.clientVersion,
+          ...(this.pageStart ? { pageStart: this.pageStart } : {}),
         } satisfies ClientMessage),
       );
       this.setStatus("authenticating");
@@ -202,6 +208,7 @@ export class CoreClient {
 
   private handle(msg: ServerMessage): void {
     if (msg.type === "welcome") {
+      this.pageStart = undefined;
       this.timers.clearTimeout(this.welcomeTimer);
       this.welcomeTimer = null;
       this.attempt = 0;

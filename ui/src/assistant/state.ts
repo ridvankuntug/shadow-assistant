@@ -6,9 +6,11 @@
  * listening and speaking are local (microphone / playback), see §5.
  */
 import type { StatusEvent } from "../protocol/client.ts";
+import { applyTurn, clearCut, markCut, markLost, restoreConversation } from "./restore.ts";
 import type {
   ConfirmRemember,
   ConfirmResolvedBy,
+  ConversationItem,
   CoreFeature,
   DeviceNameItem,
   JobItem,
@@ -43,6 +45,22 @@ export type ChatMessage = {
   tools: { name: string; status: ToolStatus }[];
   cancelled?: boolean;
   failed?: boolean;
+  /**
+   * T88.5: the connection was lost before the answer was complete (on the last message of the turn).
+   * `asking`: the Core will be asked for it; `lost`: it has none, the message stays as it is.
+   */
+  unfinished?: "asking" | "lost";
+  /** T88.1: shown again after a reload, but the model does not remember it. */
+  forgotten?: true;
+};
+
+/** T88.4: the answer an inbox item points to, asked for with `turn_request`. */
+export type AnswerView = {
+  turnId: string;
+  requestId: string | null;
+  /** `missing`: the Core has no such answer (or cannot be asked); the history is shown instead. */
+  status: "loading" | "ready" | "missing";
+  items: ConversationItem[];
 };
 
 export type PendingConfirm = {
@@ -329,6 +347,9 @@ export type AssistantState = {
   names: NamesView;
   pcWake: PcWakeView;
   gameModeOff: GameModeView;
+  /** The open `conversation_request` of this page (T88.1). */
+  restoreId: string | null;
+  answer: AnswerView | null;
 };
 
 export type Action =
@@ -348,6 +369,11 @@ export type Action =
   | { type: "notice"; notice: Notice }
   | { type: "dismiss_notice" }
   | { type: "reset_conversation" }
+  | { type: "restore_requested"; id: string }
+  | { type: "turn_lost"; turnId: string }
+  | { type: "answer_requested"; turnId: string; id: string | null }
+  | { type: "answer_timeout"; id: string }
+  | { type: "answer_closed" }
   | { type: "voices_requested"; id: string }
   | { type: "voices_timeout"; id: string }
   | { type: "voice_preview_requested"; id: string }
@@ -450,6 +476,8 @@ export const initialState: AssistantState = {
   names: { status: "idle", requestId: null, deleting: null, items: null, errorCode: null, errorMessage: null, staleIds: [] },
   pcWake: { pending: false, requestId: null, shown: null },
   gameModeOff: { pending: false, requestId: null, shown: null },
+  restoreId: null,
+  answer: null,
 };
 
 // ---------------------------------------------------------------------------
@@ -854,7 +882,7 @@ export function shouldPlaySpeech(s: AssistantState, turnId: string): boolean {
 // ---------------------------------------------------------------------------
 // Helpers
 
-const keyOf = (turnId: string, role: ChatMessage["role"]) => `${turnId}:${role}`;
+export const keyOf = (turnId: string, role: ChatMessage["role"]) => `${turnId}:${role}`;
 
 function upsertMessage(
   messages: ChatMessage[],
@@ -912,7 +940,10 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
       if (a.ev.status === "connected") return { ...next, notice: s.notice?.code === "connection" ? null : s.notice };
       // Nothing in flight is known to go on: a Core that kept the turn names it
       // again after the next welcome (touchTurn). A queued turn was never sent.
-      const messages = s.queuedTurn ? failTurn(s.messages, s.queuedTurn) : s.messages;
+      const kept = s.queuedTurn ? failTurn(s.messages, s.queuedTurn) : s.messages;
+      // The Core may have finished them: the controller asks after the next welcome (T88.5).
+      const cut = kept.filter((m) => m.pending || m.turnId === s.activeTurn?.id).map((m) => m.turnId);
+      const messages = markCut(kept, cut);
       return {
         ...next,
         voices: s.voices.status === "loading" ? initialState.voices : s.voices,
@@ -1010,7 +1041,23 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
       return { ...s, notice: null };
 
     case "reset_conversation":
-      return { ...s, messages: [], cancelled: [] };
+      // An answer still on its way must not bring the old conversation back.
+      return { ...s, messages: [], cancelled: [], restoreId: null };
+
+    case "restore_requested":
+      return { ...s, restoreId: a.id };
+
+    case "turn_lost":
+      return { ...s, messages: markLost(s.messages, a.turnId) };
+
+    case "answer_requested":
+      return { ...s, answer: { turnId: a.turnId, requestId: a.id, status: a.id === null ? "missing" : "loading", items: [] } };
+
+    case "answer_timeout":
+      return s.answer?.status === "loading" && s.answer.requestId === a.id ? { ...s, answer: { ...s.answer, status: "missing" } } : s;
+
+    case "answer_closed":
+      return s.answer ? { ...s, answer: null } : s;
 
     case "voices_requested":
       return { ...s, voices: { ...s.voices, status: "loading", requestId: a.id } };
@@ -1255,7 +1302,7 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
         // A transcript alone does not promote a voice answer: the Core may
         // still apply it to the confirm (then `confirm_resolved` follows).
         activeTurn: s.voiceAnswer === msg.id ? s.activeTurn : touchTurn(s, msg.id).activeTurn,
-        messages: upsertMessage(s.messages, msg.id, "user", (m) => ({ ...m, text: msg.text, pending: false, failed: false })),
+        messages: upsertMessage(clearCut(s.messages, msg.id), msg.id, "user", (m) => ({ ...m, text: msg.text, pending: false, failed: false })),
       };
 
     case "assistant_delta":
@@ -1263,7 +1310,7 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
       return {
         ...s,
         ...touchTurn(s, msg.id),
-        messages: upsertMessage(s.messages, msg.id, "assistant", (m) => ({ ...m, text: m.text + msg.text, pending: true })),
+        messages: upsertMessage(clearCut(s.messages, msg.id), msg.id, "assistant", (m) => ({ ...m, text: m.text + msg.text, pending: true })),
       };
 
     case "assistant_done":
@@ -1271,7 +1318,7 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
       return {
         ...s,
         ...touchTurn(s, msg.id),
-        messages: upsertMessage(s.messages, msg.id, "assistant", (m) => ({ ...m, text: msg.text, pending: false })),
+        messages: upsertMessage(clearCut(s.messages, msg.id), msg.id, "assistant", (m) => ({ ...m, text: msg.text, pending: false })),
       };
 
     case "tool":
@@ -1279,7 +1326,7 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
       return {
         ...s,
         ...touchTurn(s, msg.id),
-        messages: upsertMessage(s.messages, msg.id, "assistant", (m) => {
+        messages: upsertMessage(clearCut(s.messages, msg.id), msg.id, "assistant", (m) => {
           const tools = m.tools.filter((t) => t.name !== msg.name);
           return { ...m, tools: [...tools, { name: msg.name, status: msg.status }] };
         }),
@@ -1343,6 +1390,17 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
 
     case "history":
       return { ...s, history: msg.items, historyLoaded: true };
+
+    case "conversation":
+      if (s.restoreId === null || msg.id !== s.restoreId) return s;
+      return { ...s, restoreId: null, messages: restoreConversation(s.messages, msg.items, msg.forgotten) };
+
+    case "turn": {
+      const messages = applyTurn(s.messages, msg.turnId, msg.items, msg.running === true);
+      if (s.answer?.requestId !== msg.id) return { ...s, messages };
+      const found = msg.items.some((i) => i.role === "assistant");
+      return { ...s, messages, answer: { ...s.answer, status: found ? "ready" : "missing", items: found ? msg.items : [] } };
+    }
 
     case "error": {
       // Errors of the voice picker stay in the picker, not in the chat.

@@ -312,6 +312,38 @@ test("dropConversation: the next session and the legacy fallback start anew, als
   assert.equal(port.stored.get("browser")?.sessionId, "sess-B");
 });
 
+test("contextFrom (T88.1): how far back the next turn's conversation goes; starts no session", async () => {
+  let now = 1_000_000;
+  const port = new MemPort();
+  port.stored.set("kept", { provider: "fake", sessionId: "old", lastTurnAt: now });
+  const provider = new FakeProvider();
+  const make = () => new DeviceRegistry({ provider, model: "m", continuity: port, continuityMin: 30, now: () => now });
+  const reg = make();
+  // The question is shared: asked while the first one is open, the answer is the same.
+  assert.deepEqual(await Promise.all([reg.contextFrom("kept"), reg.contextFrom("kept")]), [0, 0]);
+  assert.equal(port.lookups, 1);
+  assert.equal(await reg.contextFrom("unknown"), Infinity);
+  assert.equal(provider.sessions.length, 0);
+  // Resumed: everything; a new conversation: from its start on.
+  await reg.acquire("kept");
+  assert.equal(await reg.contextFrom("kept"), 0);
+  await reg.acquire("unknown");
+  assert.equal(await reg.contextFrom("unknown"), now);
+  // Dropped (usage limit, API error): nothing until the next conversation starts, then from there on.
+  now += 1000;
+  await reg.dropConversation("kept");
+  assert.equal(await reg.contextFrom("kept"), Infinity);
+  await reg.acquire("kept");
+  now += 1000;
+  assert.equal(await reg.contextFrom("kept"), now - 1000);
+  // Past the window without a session: nothing.
+  const later = make();
+  port.stored.set("kept", { provider: "fake", sessionId: "old", lastTurnAt: now });
+  assert.equal(await later.contextFrom("kept"), 0);
+  now += 30 * 60_000 + 1;
+  assert.equal(await later.contextFrom("kept"), Infinity);
+});
+
 test("fallbackResume without a session uses the stored pointer", async () => {
   const port = new MemPort();
   port.stored.set("browser", { provider: "fake", sessionId: "old-9" });

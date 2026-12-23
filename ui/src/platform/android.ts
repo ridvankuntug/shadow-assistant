@@ -15,6 +15,7 @@ import {
   type GeminiHandoff,
   type HomeAddress,
   type HomeAddressProblem,
+  type OpenedNotification,
   type PlatformAdapter,
   type PlatformErrorCode,
   type ShellCoreStatus,
@@ -24,6 +25,7 @@ import {
   type UpdateFlow,
   type Utterance,
 } from "./types.ts";
+import { PAGE_STARTS, type PageStart } from "../protocol/types.ts";
 
 export const ANDROID_BRIDGE_VERSION = 1;
 
@@ -79,6 +81,14 @@ export interface ShadowAndroidBridge {
    * as the event `back`; without one the shell keeps Android's own Back.
    */
   setBackLayers?(hasLayers: boolean): void;
+  /**
+   * Optional (T88.4, the two together): the inbox item whose notification was tapped, "" when none.
+   * The event `notificationOpened` says that there is a new one; the page clears it once shown.
+   */
+  getOpenedNotification?(): string;
+  clearOpenedNotification?(id: string): void;
+  /** Optional (T88.2): why this page was loaded, one of PAGE_STARTS. */
+  getPageStart?(): string;
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
@@ -310,6 +320,8 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
   const updateListeners = new Set<(state: ShellUpdateState) => void>();
   // The shell's Back (T64.7): sent only while the page said it has an open layer.
   const backListeners = new Set<() => void>();
+  // A tapped inbox notification (T88.4): the shell keeps which one.
+  const openedListeners = new Set<() => void>();
 
   win.__shadowAndroidEvent = (name, payload) => {
     let data: Record<string, unknown>;
@@ -325,6 +337,7 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
     }
     if (name === "geminiFailed") for (const l of geminiFailedListeners) l();
     if (name === "back") for (const l of backListeners) l();
+    if (name === "notificationOpened") for (const l of openedListeners) l();
     if (name === "coreStatus") {
       const status = parseCoreStatus(data);
       if (status) {
@@ -458,6 +471,33 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
     app.back = back;
   }
 
+  if (typeof bridge.getOpenedNotification === "function" && typeof bridge.clearOpenedNotification === "function") {
+    const opened: OpenedNotification = {
+      current() {
+        try {
+          const id = bridge.getOpenedNotification?.();
+          return typeof id === "string" && id !== "" ? id : null;
+        } catch {
+          return null;
+        }
+      },
+      onOpen(listener) {
+        openedListeners.add(listener);
+        return () => openedListeners.delete(listener);
+      },
+      clear(id) {
+        try {
+          bridge.clearOpenedNotification?.(id);
+        } catch {
+          // ignore
+        }
+      },
+    };
+    app.openedNotification = opened;
+  }
+  const pageStart = pageStartOf(bridge);
+  if (pageStart) app.pageStart = pageStart;
+
   const safeNumber = (fn: () => number): number => {
     try {
       const n = Number(fn());
@@ -582,6 +622,16 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
     ...(gemini ? { gemini } : {}),
     app,
   };
+}
+
+/** T88.2: only a reason this side knows: it goes to the Core. */
+function pageStartOf(bridge: ShadowAndroidBridge): PageStart | undefined {
+  try {
+    const why = bridge.getPageStart?.();
+    return PAGE_STARTS.find((p) => p === why);
+  } catch {
+    return undefined;
+  }
 }
 
 /** The shell's answer to a home address check or save: "" = fine, a known problem, anything else = invalid. */

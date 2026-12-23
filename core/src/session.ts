@@ -13,6 +13,7 @@ import { createHash } from "node:crypto";
 // Type-only: agent.ts loads the provider SDK, which session.ts must never do.
 import type { AgentRunner, TurnResult } from "./agent.js";
 import { CLAUDE_LOGIN_TURN_MESSAGE, type ModelLoginWatch } from "./claude-login.js";
+import { DEFAULT_CONTINUITY_MIN } from "./continuity.js";
 import type { ConversationLog, SessionLog } from "./conversation-log.js";
 import { piRefused, type DevWriteSink } from "./dev-writes.js";
 import {
@@ -110,7 +111,7 @@ import { clipForTts, describeVoice, SpeechServiceError, type SttClient, type Tts
 import { SpeechStream } from "./speech-stream.js";
 import { buildTurnEnvelope, ESCALATION_CONTINUE, wrapDirectNotes } from "./turn-envelope.js";
 import { cleanTurkish, fold } from "./turkish.js";
-import { ANSWER_READY_TITLE, LIMIT_WAIT_CANCELLED, limitWaitText, parseLimitWaitCancel, type LimitRetryQueue } from "./limit-retry.js";
+import { ANSWER_READY_TITLE, delayedDevice, LIMIT_WAIT_CANCELLED, limitWaitText, parseLimitWaitCancel, type LimitRetryQueue } from "./limit-retry.js";
 import { parseMisunderstood } from "./misunderstood.js";
 import { isNamedCall, isQuestionTurn, nameMatchNeedsSnapshot, namedTarget, PROVENANCE_WINDOW, targetProvenance } from "./write-gate.js";
 
@@ -281,7 +282,7 @@ export type SessionRegistry = Pick<
   "acquire" | "live" | "prewarm" | "beginTurn" | "endTurn" | "fallbackResume" | "turnEnded" | "capabilities"
 > &
   // Memory and compaction (docs/06); optional so a registry without them still works.
-  Partial<Pick<DeviceRegistry, "dropConversation" | "sentEntries" | "peekSeedNote" | "seedDelivered" | "isHeld" | "beginActivity" | "waitHold">>;
+  Partial<Pick<DeviceRegistry, "contextFrom" | "dropConversation" | "sentEntries" | "peekSeedNote" | "seedDelivered" | "isHeld" | "beginActivity" | "waitHold">>;
 
 /** What a session needs from the memory store (docs/06); absent = CORE_MEMORY=off. */
 export type SessionMemory = Pick<MemoryStore, "entries" | "snapshot" | "forget">;
@@ -299,6 +300,8 @@ export interface SessionDeps {
   stt: SttClient;
   tts: TtsClient;
   log: ConversationLog;
+  /** T88.1: how long a pause ends a conversation (CORE_CONTINUITY_MIN, as for the model's memory of it). Default 30 min. */
+  conversationWindowMs?: number;
   logger: Logger;
   confirmTimeoutMs?: number;
   /** Tier 0 MCP client; without it every direct plan falls back to the model. */
@@ -672,6 +675,7 @@ export class Session {
   /** Messages a resume named before they became a turn: without one they still owe the client a `state idle`. */
   private readonly announced = new Set<string>();
   private latestWork = 0;
+  private readonly startedAt = Date.now();
   /** Settles when the session has ended (`drop()`). */
   private readonly ended: Promise<void>;
   private markEnded!: () => void;
@@ -967,8 +971,8 @@ export class Session {
       if (u.failed) return handoverNotice("failed", wrote);
       if (u.answer.trim() === "") return handoverNotice("empty", wrote);
       // Asynchronous only after a failed write: at shutdown the item must be raised at once.
-      if (!this.unlogged.has(u.id)) return handoverNotice("answer", wrote);
-      return this.ensureLogged(u.id, u.answer).then((ok) => handoverNotice(ok ? "answer" : "lost", wrote));
+      if (!this.unlogged.has(u.id)) return handoverNotice("answer", wrote, u.id);
+      return this.ensureLogged(u.id, u.answer).then((ok) => handoverNotice(ok ? "answer" : "lost", wrote, u.id));
     });
     if (this.detachedAt !== undefined && this.working() && !wakeTells) {
       items.push(handoverNotice("failed", this.turn?.wrote === true));
@@ -1149,6 +1153,12 @@ export class Session {
         this.emit({ type: "history", items });
         return;
       }
+      case "conversation_request":
+        await this.handleConversation(frame.id);
+        return;
+      case "turn_request":
+        await this.handleTurn(frame.id, frame.turnId);
+        return;
       case "memory_list":
         await this.handleMemory(frame.id);
         return;
@@ -1198,6 +1208,28 @@ export class Session {
         await this.handleGameModeOff(frame.id);
         return;
     }
+  }
+
+  // ------------------------------------------------------------ the device's own conversation (T88)
+
+  /** `conversation_request`: what a reloaded page shows again. The device is the one from the token. */
+  private async handleConversation(id: string): Promise<void> {
+    const { device } = this.info;
+    const items = await this.deps.log.conversation(device, this.deps.conversationWindowMs ?? DEFAULT_CONTINUITY_MIN * 60_000);
+    // Without a registry the model only knows this session's own turns.
+    const from = this.deps.registry?.contextFrom ? await this.deps.registry.contextFrom(device) : this.startedAt;
+    const known = items.findIndex((i) => i.ts >= from);
+    this.emit({ type: "conversation", id, items, forgotten: known < 0 ? items.length : known });
+  }
+
+  /** `turn_request`: one turn of this device, or its later run after a usage limit (the inbox item names that one). */
+  private async handleTurn(id: string, turnId: string): Promise<void> {
+    const { device } = this.info;
+    const found = await this.deps.log.turn([device, delayedDevice(device)], turnId);
+    const items = found?.items ?? [];
+    // Read last: the turn may have ended while the files were read, then its frames are already sent.
+    const running = (found?.running ?? false) || this.turn?.id === turnId || this.transcribing.has(turnId);
+    this.emit({ type: "turn", id, turnId, items, ...(running && !items.some((i) => i.role === "assistant") ? { running: true as const } : {}) });
   }
 
   // ------------------------------------------------------------ waking the PC (T65.1)
@@ -3431,10 +3463,10 @@ export class Session {
   }
 }
 
-/** The inbox item of a request whose socket was lost; no text of the question or the answer (T82.1). `lost`: the answer is not in the history. */
-function handoverNotice(what: "answer" | "empty" | "failed" | "lost", wrote: boolean): RaiseInput {
+/** The inbox item of a request whose socket was lost; no text of the question or the answer (T82.1), only the turn's id to find it (T88.4). `lost`: the answer is not in the history. */
+function handoverNotice(what: "answer" | "empty" | "failed" | "lost", wrote: boolean, turnId?: string): RaiseInput {
   const base = { source: HANDOVER_NOTICE.source, urgency: "normal" } as const;
-  if (what === "answer") return { ...base, title: HANDOVER_NOTICE.answerTitle };
+  if (what === "answer") return { ...base, title: HANDOVER_NOTICE.answerTitle, ...(turnId !== undefined ? { turnId } : {}) };
   if (what === "empty") return { ...base, title: HANDOVER_NOTICE.noTextTitle };
   const body = what === "lost" ? HANDOVER_NOTICE.lostBody : HANDOVER_NOTICE.failedBody;
   return { ...base, title: HANDOVER_NOTICE.failedTitle, body: body + (wrote ? HANDOVER_NOTICE.wrote : "") };
@@ -4032,6 +4064,7 @@ export function notificationInfo(item: NotificationItem): NotificationInfo {
     raised: item.raised,
     ...(item.origin !== undefined ? { origin: item.origin } : {}),
     ...(item.spoken !== undefined ? { spoken: item.spoken } : {}),
+    ...(item.turnId !== undefined ? { turnId: item.turnId } : {}),
   };
 }
 

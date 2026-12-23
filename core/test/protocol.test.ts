@@ -6,6 +6,7 @@ import {
   MAX_TEXT_CHARS,
   NOTIFICATION_ACTIONS,
   parseClientFrame,
+  type HelloFrame,
   type ProtocolFeature,
   type ServerFrame,
 } from "../src/protocol.js";
@@ -37,6 +38,20 @@ test("valid frames parse", () => {
   assert.equal(ok({ type: "history_request" }).type, "history_request");
   assert.equal(ok({ type: "history_request", limit: 5 }).type, "history_request");
   assert.equal(ok({ type: "ping" }).type, "ping");
+});
+
+test("hello.pageStart (T88.2): a known value is kept, any other is dropped and never refused", () => {
+  const start = (pageStart: unknown) => (ok({ type: "hello", protocol: 1, token: "x", pageStart }) as HelloFrame).pageStart;
+  assert.equal(start("address_away"), "address_away");
+  for (const v of ["http://10.0.0.1", "", 5, null, {}]) assert.equal(start(v), undefined);
+});
+
+test("conversation_request / turn_request (feature conversation, T88): ids required", () => {
+  assert.deepEqual(ok({ type: "conversation_request", id: "k1", device: "phone" }), { type: "conversation_request", id: "k1" });
+  assert.deepEqual(ok({ type: "turn_request", id: "k1", turnId: "t1" }), { type: "turn_request", id: "k1", turnId: "t1" });
+  bad({ type: "conversation_request" });
+  bad({ type: "turn_request", id: "k1" });
+  bad({ type: "turn_request", turnId: "t1" });
 });
 
 test("malformed frames are rejected", () => {

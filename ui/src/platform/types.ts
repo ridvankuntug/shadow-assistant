@@ -6,7 +6,7 @@
  *
  * Contract and the Android bridge mapping: docs/03-platform-adapter.md.
  */
-import type { ClientKind } from "../protocol/types.ts";
+import type { ClientKind, PageStart } from "../protocol/types.ts";
 
 export type DeviceClass = "phone" | "tablet" | "desktop";
 
@@ -177,6 +177,10 @@ export type AppInfo = {
    * host's own Back (always in a browser).
    */
   back?: ShellBack;
+  /** T88.4: the inbox notification the user tapped (Android shells that say so); absent = a tap only opens the app. */
+  openedNotification?: OpenedNotification;
+  /** T88.2: why the shell loaded this page (Android shells that say so); goes to the Core's log with the first `hello`. */
+  pageStart?: PageStart;
 };
 
 /** Why the shell refuses a home address: not a usable `ws(s)://` URL, or plain `ws://` to a host the gate refuses. */
@@ -195,6 +199,16 @@ export interface HomeAddress {
   check(url: string): HomeAddressProblem | null;
   /** Stores it ("" removes it); the shell then checks the Core again. Null = stored. */
   set(url: string): HomeAddressProblem | null;
+}
+
+/** A tapped inbox notification (T88.4). The shell keeps it until `clear`, so it survives a page that loads meanwhile. */
+export interface OpenedNotification {
+  /** The item id (`NotifyItem.id`) of the last tapped notification not cleared yet, else null. Never throws. */
+  current(): string | null;
+  /** A notification was tapped; read `current()`. Returns an unsubscribe function. */
+  onOpen(listener: () => void): () => void;
+  /** The page has shown it (a newer tap stays). Never throws. */
+  clear(id: string): void;
 }
 
 /** The shell side of the page's Back stack (T64.7, ui/backStack.ts). */

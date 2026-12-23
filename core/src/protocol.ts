@@ -48,7 +48,16 @@ export interface HelloFrame {
    * a normal client. Any other value is refused (`bad_request`, close 4400).
    */
   role?: string;
+  /** T88.2: why the app's page was loaded; only on the first `hello` of a page, logged by the Core. A value it does not know is dropped. */
+  pageStart?: PageStart;
 }
+
+/**
+ * T88.2: what made the Android shell load its page. `recreated`: the screen was built again;
+ * `address_home` / `address_away`: the Core address in use changed to that one.
+ */
+export type PageStart = "cold" | "recreated" | "renderer_gone" | "address_home" | "address_away" | "policy" | "permission" | "retry";
+export const PAGE_STARTS: readonly PageStart[] = ["cold", "recreated", "renderer_gone", "address_home", "address_away", "policy", "permission", "retry"];
 
 export interface UserTextFrame {
   type: "user_text";
@@ -106,6 +115,22 @@ export interface CancelFrame {
 export interface HistoryRequestFrame {
   type: "history_request";
   limit?: number;
+}
+
+/**
+ * T88 (feature `conversation`): this device's own last conversation, asked by a client whose page is
+ * empty (it was loaded again). Answered by `conversation`; nothing is run or spoken again.
+ */
+export interface ConversationRequestFrame {
+  type: "conversation_request";
+  id: string;
+}
+
+/** T88 (feature `conversation`): one turn of this device by its message id. Answered by `turn`. */
+export interface TurnRequestFrame {
+  type: "turn_request";
+  id: string;
+  turnId: string;
 }
 
 export interface PingFrame {
@@ -296,6 +321,8 @@ export type ClientFrame =
   | VoicesRequestFrame
   | CancelFrame
   | HistoryRequestFrame
+  | ConversationRequestFrame
+  | TurnRequestFrame
   | PingFrame
   | SpeechPrefsFrame
   | MemoryListFrame
@@ -433,13 +460,42 @@ export type ProtocolFeature =
   /** T59.2: `speak` and `speech_prefs` take `speed` and `steps` (an older Core ignores them). */
   | "speech_tuning"
   /** T72.3: scheduled jobs (`jobs_list` / `job_set` -> `jobs`; docs/19); not listed in role dev and rehearsal, where none runs. */
-  | "jobs";
+  | "jobs"
+  /** T88: the device's own last conversation and single turns (`conversation_request` -> `conversation`, `turn_request` -> `turn`). */
+  | "conversation";
 
 export interface HistoryItem {
   id: string;
   role: "user" | "assistant";
   text: string;
   ts: number;
+}
+
+/** One message of a device's own conversation (T88). `id` is the message id of its turn, as in the live frames. */
+export interface ConversationItem extends HistoryItem {
+  /** `cancelled`: an answer that was stopped. `unanswered`: a request that ended without an answer (never while it runs). */
+  state?: "cancelled" | "unanswered";
+}
+
+/** Reply to `conversation_request`, to the requesting socket only. */
+export interface ConversationFrame {
+  type: "conversation";
+  id: string;
+  /** Oldest first; empty when the last conversation is older than the continuity window (CORE_CONTINUITY_MIN). */
+  items: ConversationItem[];
+  /** How many of the first items the model no longer remembers. */
+  forgotten: number;
+}
+
+/** Reply to `turn_request`, to the requesting socket only. */
+export interface TurnFrame {
+  type: "turn";
+  id: string;
+  turnId: string;
+  /** The request and, once there is one, its whole answer; empty = not found (or not this device's). */
+  items: ConversationItem[];
+  /** The turn has no answer yet and still runs: it comes with the ordinary frames. */
+  running?: true;
 }
 
 /** Health of one services.yaml entry, as seen by the Core's health monitor. */
@@ -658,6 +714,8 @@ export interface NotificationInfo {
    * frame has `speak: true`. Its presence alone never makes a client speak.
    */
   spoken?: string;
+  /** T88.4: the turn whose answer the item announces, for `turn_request`. An id only: the item holds no text of it (T82.1). */
+  turnId?: string;
 }
 
 export interface NotificationsFrame {
@@ -884,6 +942,8 @@ export type ServerFrame =
   | { type: "confirm_resolved"; requestId: string; approved: boolean; by: ConfirmResolvedBy }
   | { type: "speech"; id: string; mime: string; data: string }
   | { type: "history"; items: HistoryItem[] }
+  | ConversationFrame
+  | TurnFrame
   | SpeechChunkFrame
   | MemoryFrame
   | DevFrame
@@ -984,6 +1044,7 @@ export function parseClientFrame(raw: string): ParseResult {
           client: data.client as string | undefined,
           clientVersion: data.clientVersion as string | undefined,
           ...(data.role !== undefined ? { role: typeof data.role === "string" ? data.role : "" } : {}),
+          ...(PAGE_STARTS.includes(data.pageStart as PageStart) ? { pageStart: data.pageStart as PageStart } : {}),
         },
       };
     case "user_text":
@@ -1118,6 +1179,13 @@ export function parseClientFrame(raw: string): ParseResult {
       }
       return { ok: true, frame: { type: "names_delete", id: data.id, ids: [...new Set(ids as string[])] } };
     }
+    case "conversation_request":
+      if (!isId(data.id)) return bad("conversation_request.id must be a non-empty string");
+      return { ok: true, frame: { type: "conversation_request", id: data.id } };
+    case "turn_request":
+      if (!isId(data.id)) return bad("turn_request.id must be a non-empty string");
+      if (!isId(data.turnId)) return bad("turn_request.turnId must be a non-empty string");
+      return { ok: true, frame: { type: "turn_request", id: data.id, turnId: data.turnId } };
     case "pc_wake":
       if (!isId(data.id)) return bad("pc_wake.id must be a non-empty string");
       return { ok: true, frame: { type: "pc_wake", id: data.id } };

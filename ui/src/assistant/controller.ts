@@ -13,6 +13,7 @@ import type {
   NotificationAction,
   NotificationInfo,
   NotificationMessage,
+  PageStart,
   ServerMessage,
   SpeechChunkMessage,
   SpeechPrefsMessage,
@@ -20,6 +21,7 @@ import type {
 } from "../protocol/types.ts";
 import { STORAGE_KEYS, toPlatformError, type AudioClip, type PlatformAdapter } from "../platform/types.ts";
 import { announcementsOverflowText } from "../ui/strings.ts";
+import { isAnswered, turnsToAsk } from "./restore.ts";
 import {
   bargeInTarget,
   canPreviewVoice,
@@ -84,6 +86,10 @@ export const PC_PERMISSIONS_TIMEOUT_MS = 8_000;
 export const NAMES_TIMEOUT_MS = 8_000;
 /** Same for `jobs_list` / `job_set` in the settings. */
 export const JOBS_TIMEOUT_MS = 8_000;
+/** T88: no `turn` by then: the cut message stays marked, the tapped answer is looked for in the history. */
+export const TURN_TIMEOUT_MS = 8_000;
+/** Cut turns asked for after a reconnect; there is hardly ever more than one. */
+const MAX_TURNS_ASKED = 5;
 /**
  * A `pc_wake` without an answer after this long says the result is not known (T65.2). The Core
  * asks wake-svc with its own 5 s limit, so a working Core answers well within it; a late answer
@@ -182,6 +188,8 @@ export interface CoreClientLike {
 export type ControllerDeps = {
   adapter: PlatformAdapter;
   clientVersion: string;
+  /** T88.2: why the shell loaded this page, sent with the page's first `hello`. */
+  pageStart?: PageStart;
   createClient?: (opts: CoreClientOptions) => CoreClientLike;
   newId?: () => string;
 };
@@ -240,6 +248,11 @@ export class AssistantController {
   private jobsTimer: ReturnType<typeof setTimeout> | null = null;
   private pcWakeTimer: ReturnType<typeof setTimeout> | null = null;
   private gameModeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Open `turn_request`s by request id (T88). */
+  private readonly turnTimers = new Map<string, { turnId: string; timer: ReturnType<typeof setTimeout> }>();
+  private pageStart: PageStart | undefined;
+  /** This page has its conversation back, or the user started a new one: never asked for again (T88.1). */
+  private restored = false;
   /** The İzinler page is open: a list that arrives with new rows is answered with `pc_permissions_seen`. */
   private pcPermissionsOpen = false;
   private notificationsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -292,6 +305,7 @@ export class AssistantController {
     this.deps = deps;
     this.adapter = deps.adapter;
     this.newId = deps.newId ?? defaultNewId;
+    this.pageStart = deps.pageStart;
   }
 
   // --- store interface (useSyncExternalStore) ------------------------------
@@ -351,6 +365,7 @@ export class AssistantController {
       token,
       client: this.adapter.clientKind,
       clientVersion: this.deps.clientVersion,
+      ...(this.pageStart ? { pageStart: this.pageStart } : {}),
       onMessage: (msg) => {
         if (this.client === client) this.handleServer(msg);
       },
@@ -386,6 +401,7 @@ export class AssistantController {
     this.clearPcWakeTimer();
     this.clearGameModeTimer();
     this.clearNotificationsTimer();
+    this.clearTurnTimers();
     // The Core picked this socket to speak them; a new connection never speaks them again.
     this.clearAnnouncements();
     // No more chunks can come: play what arrived, then end. The next Core
@@ -962,10 +978,75 @@ export class AssistantController {
   }
 
   clearConversation(): void {
+    this.restored = true;
     this.dispatch({ type: "reset_conversation" });
   }
 
+  /**
+   * T88.4: the whole answer of `turnId` (an inbox item was tapped), shown from `state.answer`. When the
+   * Core does not have it, cannot be asked or does not answer it is `missing`, and the history is refreshed for it.
+   */
+  openAnswer(turnId: string): void {
+    this.askAnswer(turnId);
+    this.answerMissing();
+  }
+
+  closeAnswer(): void {
+    this.dispatch({ type: "answer_closed" });
+  }
+
   // --- internals -------------------------------------------------------------
+
+  private askAnswer(turnId: string): void {
+    this.dispatch({ type: "answer_requested", turnId, id: turnId ? this.askTurn(turnId) : null });
+  }
+
+  private answerMissing(): void {
+    if (this.state.answer?.status === "missing") this.requestHistory();
+  }
+
+  /** Sends one `turn_request`; its id, or null when the Core cannot be asked. */
+  private askTurn(turnId: string): string | null {
+    if (!hasFeature(this.state, "conversation")) return null;
+    const id = this.newId();
+    if (!this.client?.send({ type: "turn_request", id, turnId })) return null;
+    const timer = setTimeout(() => {
+      this.turnTimers.delete(id);
+      this.dispatch({ type: "turn_lost", turnId });
+      if (this.state.answer?.requestId !== id) return;
+      this.dispatch({ type: "answer_timeout", id });
+      this.answerMissing();
+    }, TURN_TIMEOUT_MS);
+    this.turnTimers.set(id, { turnId, timer });
+    return id;
+  }
+
+  /** After a welcome (T88): the conversation of a page that shows none, and the ends of turns the last connection cut off. */
+  private restore(): void {
+    if (!hasFeature(this.state, "conversation")) return;
+    if (this.state.messages.length > 0) this.restored = true;
+    if (!this.restored) {
+      const id = this.newId();
+      if (this.client?.send({ type: "conversation_request", id })) this.dispatch({ type: "restore_requested", id });
+    }
+    for (const turnId of turnsToAsk(this.state.messages).slice(-MAX_TURNS_ASKED)) this.askTurn(turnId);
+    // An answer tapped while the connection was already gone.
+    if (this.state.answer?.status === "loading") this.askAnswer(this.state.answer.turnId);
+  }
+
+  /** The inbox names an answer: a question on screen that waits for it gets it (its turn outlived the connection). */
+  private takeAnswers(items: readonly NotificationInfo[]): void {
+    const asked = new Set([...this.turnTimers.values()].map((t) => t.turnId));
+    for (const { turnId } of items) {
+      if (turnId === undefined || asked.has(turnId) || isAnswered(this.state.messages, turnId)) continue;
+      if (this.state.messages.some((m) => m.turnId === turnId)) this.askTurn(turnId);
+    }
+  }
+
+  private clearTurnTimers(): void {
+    for (const { timer } of this.turnTimers.values()) clearTimeout(timer);
+    this.turnTimers.clear();
+  }
 
   /**
    * Barge-in: stop local audio at once and tell the Core to drop the turn.
@@ -1137,7 +1218,9 @@ export class AssistantController {
         this.catchUpPending = true;
         this.sentPrefs = null; // a new Core session: opt in again
         this.syncSpeechPrefs();
+        this.pageStart = undefined;
         this.requestHistory();
+        this.restore();
         // The badge count: the Core sends `dev_count` only when it changes.
         this.requestDev();
         // The inbox badge and the catch-up of unread items not yet shown here.
@@ -1145,6 +1228,16 @@ export class AssistantController {
         // The İzinler count: the Core sends `pc_permissions_count` only when it changes.
         this.requestPcPermissions();
         break;
+      case "conversation":
+        this.restored = true;
+        break;
+      case "turn": {
+        const open = this.turnTimers.get(msg.id);
+        if (open) clearTimeout(open.timer);
+        this.turnTimers.delete(msg.id);
+        if (this.state.answer?.requestId === msg.id) this.answerMissing();
+        break;
+      }
       case "voices":
         if (msg.id === this.state.voices.requestId) this.clearVoicesTimer();
         break;
@@ -1179,12 +1272,14 @@ export class AssistantController {
       case "notifications":
         if (msg.id !== this.state.notifications.requestId) break;
         this.clearNotificationsTimer();
+        this.takeAnswers(msg.items);
         if (this.catchUpPending) {
           this.catchUpPending = false;
           this.catchUp(msg.items);
         }
         break;
       case "notification":
+        this.takeAnswers([msg.item]);
         this.onNotification(msg);
         break;
       case "state":

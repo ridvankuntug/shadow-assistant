@@ -898,6 +898,7 @@ export async function main(): Promise<void> {
           stt,
           tts,
           log,
+          conversationWindowMs: cfg.agent.continuityMin * 60_000,
           logger,
           confirmTimeoutMs: cfg.confirmTimeoutMs,
           direct,
@@ -985,6 +986,7 @@ export async function main(): Promise<void> {
       "pc_permissions",
       "pc_permissions_delete",
       "names",
+      "conversation",
       ...(jobs ? (["jobs"] as ProtocolFeature[]) : []),
       ...rehearsalFeatures(cfg.rehearsal),
       // Role dev (T21.1): clients show the "GELİŞTİRME" band.

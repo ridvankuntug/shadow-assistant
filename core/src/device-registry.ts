@@ -103,6 +103,13 @@ interface Entry {
   active: number;
   /** The continuity port was asked once for this device (only the first start after a Core start needs it). */
   looked?: boolean;
+  /** That question while it is open; shared by concurrent callers. */
+  looking?: Promise<void>;
+  /**
+   * When the conversation the next turn continues began without the ones before it (epoch ms). Undefined =
+   * not since this Core started: it goes back further than anything known here.
+   */
+  contextFrom?: number;
   guard?: RestartGuard;
   /** Memory entries already sent in this device's conversation (docs/06 §Relevant note entries). */
   sent: SentEntries;
@@ -227,7 +234,23 @@ export class DeviceRegistry {
     if (live?.sessionId) return live.sessionId;
     await this.lookupOnce(device, e);
     this.expire(device, e);
+    if (e.lastSessionId === undefined) e.contextFrom = this.now();
     return e.lastSessionId;
+  }
+
+  /**
+   * T88.1: from which moment on (epoch ms) the model of the device's next turn knows what was said;
+   * `Infinity` = nothing, that turn starts a new conversation. A compaction keeps a summary, so it does
+   * not count as forgetting. Starts no session.
+   */
+  async contextFrom(device: string): Promise<number> {
+    const e = this.entry(device);
+    if (!this.live(device)) {
+      await this.lookupOnce(device, e);
+      if (!this.live(device)) this.expire(device, e);
+    }
+    const kept = this.live(device) !== undefined || (this.capabilities.resume && e.lastSessionId !== undefined);
+    return kept ? (e.contextFrom ?? 0) : Infinity;
   }
 
   /**
@@ -258,6 +281,7 @@ export class DeviceRegistry {
     e.lastSessionId = undefined;
     e.lastTurnAt = undefined;
     e.looked = true; // the stored pointer names the dropped conversation
+    e.contextFrom = this.now();
     e.sent.clear(); // also for legacy turns, which start no session
     s?.close();
     this.log("info", `[shadow-core] conversation of ${device} dropped (its last request has no answer); the next turn starts a new one`);
@@ -471,27 +495,35 @@ export class DeviceRegistry {
     e.lastTurnAt = undefined;
   }
 
-  /** The stored pointer, asked once per device and process; undefined for another provider. */
-  private async lookupOnce(device: string, e: Entry): Promise<string | undefined> {
-    if (e.looked || !this.o.continuity || !this.capabilities.resume) return undefined;
+  /** Takes the stored pointer, asked once per device and process; one of another provider is left alone. */
+  private lookupOnce(device: string, e: Entry): Promise<void> {
+    if (e.looking) return e.looking;
+    const port = this.o.continuity;
+    if (e.looked || !port || !this.capabilities.resume) return Promise.resolve();
     e.looked = true;
+    e.looking = this.lookup(port, device, e).finally(() => {
+      e.looking = undefined;
+    });
+    return e.looking;
+  }
+
+  private async lookup(port: ContinuityPort, device: string, e: Entry): Promise<void> {
     let p: ContinuityPointer | undefined;
     try {
-      p = await this.o.continuity.lookup(device);
+      p = await port.lookup(device);
     } catch (err) {
       this.log("warn", `[shadow-core] continuity lookup failed for ${device}: ${(err as Error)?.message ?? String(err)}`);
-      return undefined;
+      return;
     }
-    if (!p) return undefined;
+    if (!p) return;
     if (p.provider !== this.o.provider.id) {
       this.log("info", `[shadow-core] continuity: device ${device} was on provider ${p.provider}; starting a new conversation`);
-      return undefined;
+      return;
     }
     if (e.lastSessionId === undefined) {
       e.lastSessionId = p.sessionId;
       e.lastTurnAt = p.lastTurnAt;
     }
-    return p.sessionId;
   }
 
   private async start(device: string, e: Entry): Promise<ProviderSession | undefined> {
@@ -503,7 +535,10 @@ export class DeviceRegistry {
     this.expire(device, e);
     const resume = this.capabilities.resume ? e.lastSessionId : undefined;
     // A new conversation has had no turn yet.
-    if (!resume) e.lastTurnAt = undefined;
+    if (!resume) {
+      e.lastTurnAt = undefined;
+      e.contextFrom = this.now();
+    }
     const gen = this.briefGen;
     const systemAppend = await this.readSystemAppend(device);
     if (this.closed) return undefined;

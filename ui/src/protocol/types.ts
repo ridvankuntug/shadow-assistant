@@ -22,7 +22,12 @@ export type HelloMessage = {
   client?: ClientKind | "core";
   clientVersion?: string;
   role?: "dev";
+  /** T88.2: why the shell loaded this page; only on the first `hello` of a page. */
+  pageStart?: PageStart;
 };
+/** T88.2: why the Android shell loaded its page (docs/03 `getPageStart`); the Core only logs it. */
+export type PageStart = "cold" | "recreated" | "renderer_gone" | "address_home" | "address_away" | "policy" | "permission" | "retry";
+export const PAGE_STARTS: readonly PageStart[] = ["cold", "recreated", "renderer_gone", "address_home", "address_away", "policy", "permission", "retry"];
 export type UserTextMessage = { type: "user_text"; id: string; text: string };
 export type AudioMessage = { type: "audio"; id: string; mime: string; data: string };
 export type ConfirmResponseMessage = {
@@ -46,6 +51,10 @@ export type SpeakMessage = { type: "speak"; id: string; text: string; voice?: st
 export type VoicesRequestMessage = { type: "voices"; id: string };
 export type CancelMessage = { type: "cancel"; id: string };
 export type HistoryRequestMessage = { type: "history_request"; limit?: number };
+/** T88 (feature `conversation`): this device's own last conversation, for a page that shows none. */
+export type ConversationRequestMessage = { type: "conversation_request"; id: string };
+/** T88 (feature `conversation`): one turn of this device by its message id. */
+export type TurnRequestMessage = { type: "turn_request"; id: string; turnId: string };
 export type PingMessage = { type: "ping" };
 /** How streamed speech is delivered: tts-svc clips (`audio`) or sentence text for native TTS (`text`). */
 export type SpeechMode = "audio" | "text";
@@ -131,6 +140,8 @@ export type ClientMessage =
   | VoicesRequestMessage
   | CancelMessage
   | HistoryRequestMessage
+  | ConversationRequestMessage
+  | TurnRequestMessage
   | PingMessage
   | SpeechPrefsMessage
   | MemoryListMessage
@@ -183,7 +194,9 @@ export type CoreFeature =
   /** T59.2: `speak` and `speech_prefs` take `speed` and `steps`: the settings page shows both only with it. */
   | "speech_tuning"
   /** T72.3: scheduled jobs: the settings page shows "Zamanlanmış işler" only with it. */
-  | "jobs";
+  | "jobs"
+  /** T88: the Core gives this device's last conversation and single turns back (`conversation_request`, `turn_request`). */
+  | "conversation";
 export type WelcomeMessage = {
   type: "welcome";
   protocol: number;
@@ -232,6 +245,19 @@ export type HistoryItem = {
   ts: number;
 };
 export type HistoryMessage = { type: "history"; items: HistoryItem[] };
+/** One message of this device's own conversation (T88); `id` = the message id of its turn. */
+export type ConversationItem = {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  ts: number;
+  /** `cancelled`: an answer that was stopped. `unanswered`: a request that ended without one. */
+  state?: "cancelled" | "unanswered";
+};
+/** Answer to `conversation_request`, oldest first; the model does not remember the first `forgotten` items. */
+export type ConversationMessage = { type: "conversation"; id: string; items: ConversationItem[]; forgotten: number };
+/** Answer to `turn_request`: the request and its whole answer, if there are any. `running`: the answer is still to come. */
+export type TurnMessage = { type: "turn"; id: string; turnId: string; items: ConversationItem[]; running?: true };
 /**
  * `code` as in docs/02 §Errors, kept a string: unknown codes are generic errors.
  * `message`: "" when a Core sent none.
@@ -356,6 +382,8 @@ export type NotificationInfo = {
   urgencyFeedback?: false;
   /** T76: the sentence to say instead of title + body (only when the frame has `speak`); absent = title + body. */
   spoken?: string;
+  /** T88.4: the turn whose answer the item announces (`turn_request`); an id, never text. */
+  turnId?: string;
 };
 /** Answer to `notifications_list` / `notification_action`. */
 export type NotificationsMessage = { type: "notifications"; id: string; items: NotificationInfo[]; unread: number };
@@ -484,6 +512,8 @@ export type ServerMessage =
   | ConfirmResolvedMessage
   | SpeechMessage
   | HistoryMessage
+  | ConversationMessage
+  | TurnMessage
   | ErrorMessage
   | ServicesMessage
   | VoicesMessage
@@ -778,6 +808,7 @@ function toNotificationInfo(v: unknown): NotificationInfo | null {
     ...(v.origin === "dev" ? { origin: "dev" as const } : {}),
     ...(v.urgencyFeedback === false ? { urgencyFeedback: false as const } : {}),
     ...(str(v, "spoken") ? { spoken: v.spoken as string } : {}),
+    ...(str(v, "turnId") && v.turnId ? { turnId: v.turnId as string } : {}),
   };
 }
 
@@ -882,6 +913,14 @@ function toDeviceNameItem(v: unknown): DeviceNameItem | null {
 }
 
 /** A valid scheduled job with only the known fields, or null. A malformed `last` is dropped, the job stays. */
+/** The valid messages, with only a known `state`. */
+function toConversationItems(v: unknown[]): ConversationItem[] {
+  return v.filter(isHistoryItem).map((i) => {
+    const state = (i as ConversationItem).state;
+    return { id: i.id, role: i.role, text: i.text, ts: i.ts, ...(state === "cancelled" || state === "unanswered" ? { state } : {}) };
+  });
+}
+
 function toJobItem(v: unknown): JobItem | null {
   if (!isObj(v) || !str(v, "jobId") || !v.jobId || !str(v, "title") || !str(v, "hint") || !str(v, "time") || !bool(v, "enabled")) return null;
   const job: JobItem = {
@@ -1008,6 +1047,20 @@ export function parseServerMessage(raw: string): ServerMessage | null {
     case "history":
       return Array.isArray(o.items)
         ? { type: "history", items: o.items.filter(isHistoryItem) }
+        : null;
+    case "conversation":
+      return str(o, "id") && isCount(o.forgotten) && Array.isArray(o.items)
+        ? { type: "conversation", id: o.id as string, items: toConversationItems(o.items), forgotten: o.forgotten }
+        : null;
+    case "turn":
+      return str(o, "id") && str(o, "turnId") && Array.isArray(o.items)
+        ? {
+            type: "turn",
+            id: o.id as string,
+            turnId: o.turnId as string,
+            items: toConversationItems(o.items),
+            ...(o.running === true ? { running: true as const } : {}),
+          }
         : null;
     case "services":
       return Array.isArray(o.items)

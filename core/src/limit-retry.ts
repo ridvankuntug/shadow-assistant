@@ -50,8 +50,10 @@ export function limitWaitText(retryAt: number): string {
   );
 }
 
-/** Suffix of the log name of a later run (limit-retry-run.ts `delayedDevice`): no device of its own. */
+/** Suffix of the log name of a later run (`delayedDevice`): no device of its own. */
 export const DELAYED_SUFFIX = "#delayed";
+/** Not a possible DEVICE_TOKEN_<NAME> name, so no device's records are mixed with it. */
+export const delayedDevice = (device: string): string => `${device}${DELAYED_SUFFIX}`;
 
 const CANCEL_PHRASES = new Set(
   [
@@ -77,8 +79,8 @@ export interface LimitRetryRequest {
 }
 
 export interface LimitRetryOptions {
-  /** One read-only run; whether its answer is in the conversation history. Must end soon after `signal` aborts. */
-  run: (req: LimitRetryRequest, signal: AbortSignal) => Promise<boolean>;
+  /** One read-only run; the turn id of its answer in the conversation history (undefined = none there). Must end soon after `signal` aborts. */
+  run: (req: LimitRetryRequest, signal: AbortSignal) => Promise<string | undefined>;
   raise: (input: RaiseInput) => Promise<{ ok: boolean }>;
   log?: (msg: string) => void;
 }
@@ -146,7 +148,7 @@ export class LimitRetryQueue {
     this.closed = true;
     const left = [...this.items];
     for (const item of left) this.remove(item);
-    await Promise.all(left.map(() => this.notice(false, LIMIT_RETRY_NOTICE.shutdown)));
+    await Promise.all(left.map(() => this.notice(undefined, LIMIT_RETRY_NOTICE.shutdown)));
   }
 
   private remove(item: Waiting): void {
@@ -160,29 +162,29 @@ export class LimitRetryQueue {
     // Here, not at the timer: the clock may also be set back while the item waits behind another run.
     if (Date.now() < item.req.retryAt + LIMIT_RETRY_SLACK_MS) return this.arm(item);
     item.running = true;
-    let answered = false;
+    let answer: string | undefined;
     let why: string = LIMIT_RETRY_NOTICE.failed;
     if (Date.now() > item.req.retryAt + LIMIT_RETRY_SLACK_MS + LIMIT_RETRY_LATE_MS) {
       why = LIMIT_RETRY_NOTICE.late;
     } else {
-      answered = (await timedRun(
+      answer = await timedRun(
         (signal) => this.o.run(item.req, signal),
         LIMIT_RETRY_RUN_MS,
         item.abort,
         (name) => this.o.log?.(`[shadow-core] delayed request failed: ${name}`),
-      )) === true;
+      );
     }
     if (!this.items.delete(item)) return; // cancelled or reported meanwhile
-    await this.notice(answered, why);
+    await this.notice(answer, why);
   }
 
   /** Never rejects. The item holds no text of the request or the answer, nor does the log. */
-  private async notice(answered: boolean, why: string): Promise<void> {
+  private async notice(answer: string | undefined, why: string): Promise<void> {
     try {
       const r = await this.o.raise({
         source: LIMIT_RETRY_NOTICE.source,
         urgency: "normal",
-        ...(answered ? { title: LIMIT_RETRY_NOTICE.answerTitle } : { title: LIMIT_RETRY_NOTICE.failedTitle, body: why }),
+        ...(answer !== undefined ? { title: LIMIT_RETRY_NOTICE.answerTitle, turnId: answer } : { title: LIMIT_RETRY_NOTICE.failedTitle, body: why }),
       });
       if (!r.ok) this.o.log?.("[shadow-core] delayed request notice not stored");
     } catch (err) {

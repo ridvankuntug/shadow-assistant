@@ -12,10 +12,10 @@
  * also reads the mirror's `conversations/` (`readDirs`). Every write path is
  * checked by the data write guard (dev-writes.ts).
  */
-import { appendFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { assertDataWrite } from "./dev-writes.js";
-import type { HistoryItem } from "./protocol.js";
+import type { ConversationItem, HistoryItem } from "./protocol.js";
 
 export type LogEntry =
   | { kind: "session_start"; device: string; client?: string; clientVersion?: string }
@@ -88,6 +88,19 @@ export type StoredEntry = LogEntry & { ts: number; sessionId: string };
 const SELF_IGNORE = "# Created by Shadow Assistant Core: this folder holds private runtime data.\n*\n";
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
+/** T88.1: messages of a restored conversation, and how far back its files are looked for. */
+export const MAX_CONVERSATION_ITEMS = 50;
+const CONVERSATION_LOOKBACK_MS = 24 * 3_600_000;
+/** Day folders the UI's reads go back (as `history`). */
+const MAX_DAYS = 14;
+
+/** One turn read back from the files (T88). */
+export interface StoredTurn {
+  items: ConversationItem[];
+  /** No answer yet and its session is open in this process. */
+  running: boolean;
+}
+
 /** Local calendar date `YYYY-MM-DD`. */
 export function dayStamp(d: Date): string {
   const p = (n: number) => String(n).padStart(2, "0");
@@ -96,6 +109,8 @@ export function dayStamp(d: Date): string {
 
 export class ConversationLog {
   private ready: Promise<void> | undefined;
+  /** Sessions of this process without a `session_end`; any other file without one was cut off. */
+  private readonly open = new Map<string, SessionLog>();
 
   /**
    * @param readDirs further `conversations` folders the history reads (role dev:
@@ -127,7 +142,59 @@ export class ConversationLog {
   session(sessionId: string): SessionLog {
     if (!SESSION_ID_RE.test(sessionId)) throw new Error("invalid session id");
     const file = join(this.dataDir, "conversations", dayStamp(this.now()), `${sessionId}.jsonl`);
-    return new SessionLog(this, sessionId, file, this.now, this.warn);
+    const s = new SessionLog(this, sessionId, file, this.now, this.warn);
+    this.open.set(sessionId, s);
+    return s;
+  }
+
+  /** Called by the session's own log once its `session_end` was written (or failed). */
+  ended(sessionId: string): void {
+    this.open.delete(sessionId);
+  }
+
+  /**
+   * T88.1: the device's last conversation, oldest first: its messages back to the first pause longer
+   * than `windowMs`; empty when the last one is older than that. Only sessions whose `session_start`
+   * names exactly this device (so no scheduled job or delayed run), never the mirror (`readDirs`).
+   */
+  async conversation(device: string, windowMs: number): Promise<ConversationItem[]> {
+    const now = this.now().getTime();
+    const items = (await this.turnsOf((d) => d === device, now - CONVERSATION_LOOKBACK_MS)).flatMap((t) => t.items);
+    items.sort((a, b) => a.ts - b.ts);
+    let from = items.length;
+    let next = now;
+    while (from > 0 && next - (items[from - 1] as ConversationItem).ts <= windowMs) next = (items[--from] as ConversationItem).ts;
+    return items.slice(Math.max(from, items.length - MAX_CONVERSATION_ITEMS));
+  }
+
+  /** T88.4, T88.5: the turn `id` of one of `devices` (session names), or undefined. */
+  async turn(devices: readonly string[], id: string): Promise<StoredTurn | undefined> {
+    return (await this.turnsOf((d) => devices.includes(d), 0, id)).at(-1);
+  }
+
+  /** The turns in this data dir's sessions of the matching devices, from files written since `since`. */
+  private async turnsOf(matches: (device: string) => boolean, since: number, id?: string): Promise<StoredTurn[]> {
+    // The other sessions of the device may have lines still on their way to the disk.
+    await Promise.all([...this.open.values()].map((s) => s.flush()));
+    const root = join(this.dataDir, "conversations");
+    const days = (await readdir(root).catch(() => [] as string[])).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().slice(-MAX_DAYS);
+    const out: StoredTurn[] = [];
+    for (const day of days) {
+      for (const f of await readdir(join(root, day)).catch(() => [] as string[])) {
+        if (!f.endsWith(".jsonl")) continue;
+        const file = join(root, day, f);
+        // By write time, not by folder: a long session keeps writing into the folder of its first day.
+        if (since > 0 && ((await stat(file).catch(() => undefined))?.mtimeMs ?? 0) < since) continue;
+        const text = await readFile(file, "utf8").catch(() => "");
+        if (id !== undefined && !text.includes(JSON.stringify(id))) continue;
+        const entries = parseLines(text);
+        const start = entries.find((e) => e.kind === "session_start");
+        if (start?.kind !== "session_start" || !matches(start.device)) continue;
+        const live = this.open.has(start.sessionId) && !entries.some((e) => e.kind === "session_end");
+        out.push(...turnsIn(entries, live, id));
+      }
+    }
+    return out;
   }
 
   /**
@@ -135,7 +202,7 @@ export class ConversationLog {
    * Scans the newest day folders until `limit` items are collected; with
    * `readDirs`, a day is the same-named folder in each of them.
    */
-  async history(limit: number, maxDays = 14): Promise<HistoryItem[]> {
+  async history(limit: number, maxDays = MAX_DAYS): Promise<HistoryItem[]> {
     const roots = [join(this.dataDir, "conversations"), ...this.readDirs];
     const found = new Set<string>();
     for (const root of roots) {
@@ -156,15 +223,9 @@ export class ConversationLog {
       }
       for (const file of files) {
         const text = await readFile(file, "utf8").catch(() => "");
-        for (const line of text.split("\n")) {
-          if (!line.trim()) continue;
-          try {
-            const e = JSON.parse(line) as StoredEntry;
-            if ((e.kind === "user" || e.kind === "assistant") && typeof e.text === "string" && e.text !== "") {
-              items.push({ id: e.id, role: e.kind, text: e.text, ts: e.ts });
-            }
-          } catch {
-            // A torn last line (crash mid-write) is skipped.
+        for (const e of parseLines(text)) {
+          if ((e.kind === "user" || e.kind === "assistant") && typeof e.text === "string" && e.text !== "") {
+            items.push({ id: e.id, role: e.kind, text: e.text, ts: e.ts });
           }
         }
       }
@@ -173,6 +234,56 @@ export class ConversationLog {
     items.sort((a, b) => a.ts - b.ts);
     return items.slice(-limit);
   }
+}
+
+function parseLines(text: string): StoredEntry[] {
+  const out: StoredEntry[] = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const e = JSON.parse(line) as StoredEntry | null;
+      if (typeof e === "object" && e !== null) out.push(e);
+    } catch {
+      // A torn last line (crash mid-write) is skipped.
+    }
+  }
+  return out;
+}
+
+/** The turns (or only `id`) of one session file; `live`: the session still runs in this process. */
+function turnsIn(entries: readonly StoredEntry[], live: boolean, id?: string): StoredTurn[] {
+  interface Turn {
+    user?: StoredEntry & { kind: "user" };
+    answer?: StoredEntry & { kind: "assistant" };
+    failed?: boolean;
+    routed?: boolean;
+  }
+  const turns = new Map<string, Turn>();
+  for (const e of entries) {
+    if (e.kind !== "user" && e.kind !== "assistant" && e.kind !== "error" && e.kind !== "route") continue;
+    if (typeof e.id !== "string" || (id !== undefined && e.id !== id)) continue;
+    let t = turns.get(e.id);
+    if (!t) turns.set(e.id, (t = {}));
+    if (e.kind === "user") t.user = e;
+    else if (e.kind === "assistant") t.answer = e;
+    else if (e.kind === "error") t.failed = true;
+    else t.routed = true;
+  }
+  const out: StoredTurn[] = [];
+  for (const [turnId, t] of turns) {
+    const items: ConversationItem[] = [];
+    const running = !t.answer && !t.failed && live;
+    // A spoken "evet" to a card is a user line without a route: nothing is missing after it.
+    const unanswered = !t.answer && !running && (t.failed === true || t.routed === true);
+    if (typeof t.user?.text === "string" && t.user.text !== "") {
+      items.push({ id: turnId, role: "user", text: t.user.text, ts: t.user.ts, ...(unanswered ? { state: "unanswered" as const } : {}) });
+    }
+    if (typeof t.answer?.text === "string" && t.answer.text !== "") {
+      items.push({ id: turnId, role: "assistant", text: t.answer.text, ts: t.answer.ts, ...(t.answer.cancelled ? { state: "cancelled" as const } : {}) });
+    }
+    if (items.length > 0) out.push({ items, running });
+  }
+  return out;
 }
 
 export class SessionLog {
@@ -205,7 +316,9 @@ export class SessionLog {
         this.warn(`[shadow-core] conversation log write failed: ${err.message}`);
         return false;
       });
-    this.queue = written.then(() => {});
+    this.queue = written.then(() => {
+      if (entry.kind === "session_end") this.log.ended(this.sessionId);
+    });
     return written;
   }
 

@@ -9,6 +9,7 @@ import {
   WELCOME_TIMEOUT_MS,
   backoffDelay,
   normalizeCoreUrl,
+  type CoreClientOptions,
   type SocketLike,
   type StatusEvent,
   type Timers,
@@ -716,7 +717,7 @@ class ManualTimers implements Timers {
   }
 }
 
-function setup() {
+function setup(extra: Partial<CoreClientOptions> = {}) {
   const sockets: FakeSocket[] = [];
   const statuses: StatusEvent[] = [];
   const messages: ServerMessage[] = [];
@@ -735,6 +736,7 @@ function setup() {
     },
     timers,
     random: () => 1,
+    ...extra,
   });
   const last = () => sockets[sockets.length - 1];
   const status = () => statuses[statuses.length - 1]?.status;
@@ -753,6 +755,23 @@ describe("CoreClient", () => {
     t.last().receive({ type: "welcome", protocol: 1, sessionId: "s", device: "browser" });
     expect(t.status()).toBe("connected");
     expect(t.messages[0].type).toBe("welcome");
+  });
+
+  it("pageStart (T88.2): with every hello until the first welcome, not on a reconnect of the same page", () => {
+    const t = setup({ pageStart: "cold" });
+    const hello = () => t.last().sent[0] as { pageStart?: string };
+    t.client.start();
+    t.last().open();
+    expect(hello().pageStart).toBe("cold");
+    t.last().serverClose(1006);
+    t.timers.advance(BACKOFF_MAX_MS);
+    t.last().open();
+    expect(hello().pageStart).toBe("cold");
+    t.last().receive({ type: "welcome", protocol: 1, sessionId: "s", device: "browser" });
+    t.last().serverClose(1006);
+    t.timers.advance(BACKOFF_MAX_MS);
+    t.last().open();
+    expect(hello().pageStart).toBeUndefined();
   });
 
   it("does not put the token in the URL", () => {

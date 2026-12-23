@@ -167,8 +167,8 @@ const useTool = (req: TurnRequest, name: string, input: Record<string, unknown> 
   req.canUseTool(name, input, { signal: req.signal, toolUseID: `tu-${name}` } as Parameters<TurnRequest["canUseTool"]>[2]) as Promise<{ behavior: string }>;
 
 const item = (title: string) => ({ source: "turn", urgency: "normal", title });
-/** The whole item, compared with deepEqual: no body, no `spoken`, so no text of the answer (T82.1). */
-const answerItem = () => item("Yanıt hazır, geçmişe bak");
+/** The whole item, compared with deepEqual: no body, no `spoken`, so no text of the answer (T82.1); only the turn's id (T88.4). */
+const answerItem = (turnId = "t1") => ({ ...item("Yanıt hazır, geçmişe bak"), turnId });
 const failedItem = (wrote = false) => ({
   source: "turn",
   urgency: "normal",
@@ -734,7 +734,7 @@ test("a barge-in that is cancelled or loses its socket while it waits", async (t
     await settle();
     assert.equal(h.calls.length, how === "cancel" ? 1 : 2);
     await h.tick(RECONNECT_GRACE_MS);
-    assert.deepEqual(h.raised, how === "cancel" ? [] : [answerItem()]);
+    assert.deepEqual(h.raised, how === "cancel" ? [] : [answerItem("t2")]);
   }
 });
 

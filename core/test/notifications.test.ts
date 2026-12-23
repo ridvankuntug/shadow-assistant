@@ -377,6 +377,27 @@ test("spoken (T76): stored, replaced, removed by a raise without it; one line, c
   assert.deepEqual(await store.raise({ source: "test", title: "B", spoken: 5 as never }), { ok: false, reason: "invalid" });
 });
 
+test("turnId (T88.4): stored, replaced, removed by a raise without it; anything but a plain id is dropped, the item stays", async () => {
+  const dir = freshDir();
+  mkdirSync(dir, { recursive: true });
+  const store = new NotificationStore({ coalesceMs: 0, dir });
+  const raise = async (turnId?: unknown) => {
+    const r = await store.raise({ source: "test", key: "k", title: "Başlık", ...(turnId !== undefined ? { turnId: turnId as string } : {}) });
+    assert.ok(r.ok);
+    return r.item.turnId;
+  };
+  assert.equal(await raise("t-1"), "t-1");
+  assert.equal(disk(dir).items[0]?.turnId, "t-1");
+  assert.equal(await raise("t-2"), "t-2");
+  for (const bad of [undefined, "", "gizli soru metni", "a\nb", "x".repeat(129), 5]) assert.equal(await raise(bad), undefined);
+  assert.equal("turnId" in disk(dir).items[0]!, false);
+  const [item] = (JSON.parse(readFileSync(join(dir, NOTIFICATIONS_FILE), "utf8")) as { items: object[] }).items;
+  writeFileSync(join(dir, NOTIFICATIONS_FILE), JSON.stringify({ version: 1, items: [{ ...item, turnId: "iki kelime" }] }));
+  const [again] = await new NotificationStore({ dir }).list();
+  assert.equal(again?.title, "Başlık");
+  assert.equal(again?.turnId, undefined);
+});
+
 test("spoken (T76): a file without it loads; an invalid value is dropped, the item stays", async () => {
   const valid = { source: "test", urgency: "normal", title: "B", body: "", createdAt: iso(0), updatedAt: iso(0), readAt: null, raised: 1 };
   const values = [undefined, "Cümle.", 5, "", "iki\nsatır", "a".repeat(MAX_SPOKEN_CHARS + 1)];

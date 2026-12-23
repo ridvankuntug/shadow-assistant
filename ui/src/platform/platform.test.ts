@@ -213,6 +213,39 @@ describe("Android adapter", () => {
     expect(failed).toHaveBeenCalledTimes(1);
   });
 
+  it("app.openedNotification (T88.4) only with a shell that has both methods; read from the shell, nothing throws", () => {
+    let id = "n-1";
+    const clear = vi.fn(() => void (id = ""));
+    const win: AndroidWindow = { ShadowAndroid: fakeBridge({ getOpenedNotification: () => id, clearOpenedNotification: clear }) };
+    const opened = createAndroidAdapter(win).app?.openedNotification;
+    expect(opened?.current()).toBe("n-1"); // a cold start: tapped before the page was there
+    const onOpen = vi.fn();
+    const off = opened?.onOpen(onOpen);
+    win.__shadowAndroidEvent?.("notificationOpened", "{}");
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    opened?.clear("n-1");
+    expect(clear).toHaveBeenCalledWith("n-1");
+    expect(opened?.current()).toBeNull();
+    off?.();
+    win.__shadowAndroidEvent?.("notificationOpened", "{}");
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    const broken = () => {
+      throw new Error("x");
+    };
+    const bad = createAndroidAdapter({ ShadowAndroid: fakeBridge({ getOpenedNotification: broken, clearOpenedNotification: broken }) }).app?.openedNotification;
+    expect(bad?.current()).toBeNull();
+    expect(() => bad?.clear("n-1")).not.toThrow();
+    expect(createAndroidAdapter({ ShadowAndroid: fakeBridge() }).app?.openedNotification).toBeUndefined();
+  });
+
+  it("app.pageStart (T88.2): only a known reason", () => {
+    const start = (v: unknown) => createAndroidAdapter({ ShadowAndroid: fakeBridge({ getPageStart: () => v as string }) }).app?.pageStart;
+    expect(start("address_away")).toBe("address_away");
+    expect(start("http://10.0.0.1")).toBeUndefined();
+    expect(start(5)).toBeUndefined();
+    expect(createAndroidAdapter({ ShadowAndroid: fakeBridge() }).app?.pageStart).toBeUndefined();
+  });
+
   it("app.homeAddress only with a shell that offers all three methods; answers mapped, nothing throws (T65.2)", () => {
     const stored = { url: "ws://192.168.1.20:8700/ws" };
     const getHomeCoreUrl = vi.fn(() => stored.url);
