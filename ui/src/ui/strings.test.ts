@@ -78,6 +78,18 @@ describe("development panel texts", () => {
     ]);
   });
 
+  it("rule results: none yet, too few for a rate, a rate (T75)", () => {
+    const rule = { tokens: ["<ad>"], tool: "intent__HassTurnOn", domains: [], observations: 3 };
+    const lines = (results: { worked: number; mixed: number; failed: number; unknown: number }, hitRate?: number) =>
+      devRuleDetails({ ...rule, results, ...(hitRate !== undefined ? { hitRate } : {}) }).slice(2);
+    expect(lines({ worked: 0, mixed: 0, failed: 0, unknown: 0 })).toEqual(["Sonuç: henüz kayıt yok"]);
+    expect(lines({ worked: 2, mixed: 0, failed: 1, unknown: 4 })).toEqual([
+      "Sonuç: 2 işe yaradı, 0 karışık, 1 olmadı, 4 bilinmiyor",
+      "İsabet: az veri (bilinen 3 sonuç), oran için erken",
+    ]);
+    expect(lines({ worked: 4, mixed: 1, failed: 0, unknown: 0 }, 80)[1]).toBe("İsabet: %80 (bilinen 5 sonuç)");
+  });
+
   it("statuses and kinds in Turkish; unknown values as-is", () => {
     expect(devStatusText("candidate")).toBe("aday");
     expect(devStatusText("brand_new")).toBe("brand_new");

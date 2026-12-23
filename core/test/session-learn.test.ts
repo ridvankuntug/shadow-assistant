@@ -16,6 +16,7 @@ import { ConversationLog } from "../src/conversation-log.js";
 import { learnPolicy, learnTargetFilter, type Extracted } from "../src/learn/extract.js";
 import { LearnedRuleStore } from "../src/learn/store.js";
 import type { DirectToolClient, DirectToolResult } from "../src/mcp-direct.js";
+import type { RuleResult } from "../src/learn/outcome.js";
 import type { AttemptHandle, AttemptOutcome, AttemptRequest, ProviderCapabilities, ProviderSession } from "../src/model-provider.js";
 import { PermissionPolicy } from "../src/permissions.js";
 import type { ServerFrame } from "../src/protocol.js";
@@ -203,14 +204,19 @@ class FakeRegistry implements SessionRegistry {
 }
 
 let counter = 0;
-function harness(o: { readOnly?: boolean; services?: ReturnType<typeof servicesYaml>; live?: FakeLive; yaml?: string } = {}) {
+function harness(o: { misunderstood?: boolean; heard?: string[]; readOnly?: boolean; services?: ReturnType<typeof servicesYaml>; live?: FakeLive; yaml?: string } = {}) {
   const dir = join(base, `d${++counter}`);
   const config = parseRouterConfig(o.yaml ?? ROUTER_YAML);
   const services = o.services ?? servicesYaml();
   const store = new LearnedRuleStore({ dir: join(dir, "fast-path"), config, log: () => {} });
   const observed: Extracted[] = [];
   const outcomes: Array<[string, string, string | undefined]> = [];
+  const results: Array<[string, RuleResult]> = [];
   const spy = {
+    recordResult: (id: string, result: RuleResult) => {
+      results.push([id, result]);
+      return store.recordResult(id, result);
+    },
     observe: (x: Extracted) => {
       observed.push(x);
       return store.observe(x);
@@ -232,12 +238,13 @@ function harness(o: { readOnly?: boolean; services?: ReturnType<typeof servicesY
       ...(o.live ? { registry: new FakeRegistry(o.live) } : {}),
       policy: new PermissionPolicy(services, { readOnly: o.readOnly }),
       router,
-      stt: { transcribe: async () => ({ text: "" }) },
+      stt: { transcribe: async () => ({ text: o.heard?.shift() ?? "" }) },
       tts: { synthesize: async () => ({ mime: "audio/wav", data: Buffer.from("RIFF") }), voices: async () => ({ default: "v", voices: ["v"] }) },
       log: new ConversationLog(dir),
       logger: { info: () => {}, warn: () => {} },
       confirmTimeoutMs: 5_000,
       direct: ha,
+      ...(o.misunderstood ? { misunderstood: { keepsMisunderstood: true, recordMisunderstood: async () => "created" as const } } : {}),
       learning: { store: spy, policy, minObservations: config.learning.minObservations },
     },
     { sessionId: `s${counter}`, device: "browser" },
@@ -253,6 +260,7 @@ function harness(o: { readOnly?: boolean; services?: ReturnType<typeof servicesY
     store,
     observed,
     outcomes,
+    results,
     ha,
     agent,
     frames,
@@ -615,4 +623,80 @@ test("a static tier-0 command still runs without a model and is not observed", a
   await drain(h);
   assert.equal(h.observed.length, 0);
   assert.deepEqual(h.outcomes, []);
+});
+
+// ------------------------------------------------------------------ outcome tracking (T75)
+
+const RUN = "mutfak lambası parlaklığı yüzde 55 olsun";
+/** Runs `fn` with the clock moved forward. */
+async function later<T>(ms: number, fn: () => Promise<T>): Promise<T> {
+  const real = Date.now;
+  Date.now = () => real() + ms;
+  try {
+    return await fn();
+  } finally {
+    Date.now = real;
+  }
+}
+const kinds = (h: ReturnType<typeof harness>) => h.results.map(([, r]) => r);
+
+test("T75: the correction phrase after a learned run is `failed`, once, also after the window; no model call", async () => {
+  const { h, id } = await withActiveRule({ misunderstood: true });
+  await h.say(RUN);
+  assert.deepEqual(h.results, [], "not judged before the user reacts");
+  await later(120_000, () => h.say("yanlış anladın"));
+  await h.say("yanlış anladın");
+  assert.deepEqual(h.results, [[id, "failed"]]);
+  assert.equal(h.agent.calls.length, 0);
+  await drain(h);
+  assert.equal(h.results.length, 1);
+  const rule = (await h.store.list())[0];
+  assert.deepEqual(rule?.results, { worked: 0, mixed: 0, failed: 1, unknown: 0 });
+  assert.equal(rule?.status, "active");
+});
+
+test("T75: repeat, same device by model or tier 0 = mixed; another tier-0 device = worked; a remark = unknown", async () => {
+  const { h } = await withActiveRule();
+  await h.say(RUN);
+  await h.say(RUN); // judges the first run, is a run itself
+  h.agent.queue.push({ uses: [setLevel("Mutfak Lamba", 20)] });
+  await h.say("orayı biraz kıs"); // the model acts on the same device
+  await h.say(RUN);
+  await h.say("salon ışığını aç"); // static tier 0, another device
+  await h.say(RUN);
+  await h.say("mutfak ışığını aç"); // static tier 0, the same device
+  await h.say(RUN);
+  await h.say("neden böyle oldu"); // model, no home call
+  assert.deepEqual(kinds(h), ["mixed", "mixed", "worked", "mixed", "unknown"]);
+});
+
+test("T75: closing the session: worked after a quiet window, else unknown", async () => {
+  const early = (await withActiveRule()).h;
+  await early.say(RUN);
+  await drain(early);
+  assert.deepEqual(kinds(early), ["unknown"]);
+  assert.equal((await early.store.list())[0]?.results?.unknown, 1, "stored before close() ends");
+
+  const quiet = (await withActiveRule()).h;
+  await quiet.say(RUN);
+  await later(61_000, () => drain(quiet));
+  assert.deepEqual(kinds(quiet), ["worked"]);
+});
+
+test("T75: an utterance that was not recognized leaves the run unknown; a later phrase does not flag it", async () => {
+  const { h } = await withActiveRule({ misunderstood: true, heard: [""] });
+  await h.say(RUN);
+  await h.session.handle({ type: "audio", id: "a1", mime: "audio/webm", data: Buffer.from("x").toString("base64") });
+  await h.say("yanlış anladın");
+  assert.deepEqual(kinds(h), ["unknown"]);
+});
+
+test("T75: the rule's own fallback is `failed` in the store; the model turn that recovers is no run", async () => {
+  const { h } = await withActiveRule({ misunderstood: true });
+  h.agent.queue.push({});
+  await h.say("bilinmeyen lambası parlaklığı yüzde 55 olsun");
+  await h.say("yanlış anladın");
+  await drain(h);
+  assert.deepEqual(h.results, []);
+  assert.deepEqual((await h.store.list())[0]?.results, { worked: 0, mixed: 0, failed: 1, unknown: 0 });
 });

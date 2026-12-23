@@ -570,6 +570,8 @@ export async function main(): Promise<void> {
         store: {
           observe: (x) => store.observe(x).finally(() => devTab?.changed()),
           recordOutcome: (id, outcome, reason) => store.recordOutcome(id, outcome, reason).finally(() => devTab?.changed()),
+          // Counts only (T75): the badge does not change.
+          recordResult: (id, result) => store.recordResult(id, result),
         },
         policy,
         minObservations: cfg.router.learning.minObservations,

@@ -185,3 +185,37 @@ describe("DevPanel misunderstood commands (T28.3)", () => {
     expect(text).not.toContain(">Anlama</button>");
   });
 });
+
+describe("DevPanel rule results (T75)", () => {
+  const rule = (itemId: string, extra: Partial<NonNullable<DevItem["rule"]>>): DevItem => ({
+    itemId,
+    type: "rule",
+    kind: "learned_rule",
+    status: "active",
+    message: "",
+    count: 3,
+    firstSeen: "2026-12-10T19:00:00.000Z",
+    lastSeen: "2026-12-10T20:00:00.000Z",
+    rule: { tokens: ["<ad>", itemId], tool: "intent__HassTurnOn", domains: ["light"], observations: 3, ...extra },
+  });
+  const render = (items: DevItem[], canManage: boolean) =>
+    renderToStaticMarkup(
+      createElement(DevPanel, { dev: { ...dev, items, canManage }, causeEnabled: false, connected: true, onRefresh: () => {}, onAction: () => {}, onClose: () => {} }),
+    );
+  const good = rule("iyi", { results: { worked: 9, mixed: 1, failed: 0, unknown: 0 }, hitRate: 90 });
+  const low = rule("zayıf", { results: { worked: 1, mixed: 1, failed: 3, unknown: 2 }, hitRate: 20, lowHitRate: true });
+
+  it("suggests a review only on the low rule, listed first, with the existing Kaldır button", () => {
+    const html = render([good, low], true);
+    expect(html.match(/Öneri: bu kuralın isabeti düşük/g)).toHaveLength(1);
+    expect(html.indexOf("zayıf")).toBeLessThan(html.indexOf("iyi"));
+    expect(html).toContain("İsabet: %20 (bilinen 5 sonuç)");
+    expect(html.match(/>Kaldır<\/button>/g)).toHaveLength(2);
+  });
+
+  it("a device that may not manage rules sees the suggestion without a button", () => {
+    const html = render([low], false);
+    expect(html).toContain("Öneri: bu kuralın isabeti düşük");
+    expect(html).not.toContain(">Kaldır</button>");
+  });
+});

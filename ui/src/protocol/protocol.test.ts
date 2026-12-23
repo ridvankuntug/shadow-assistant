@@ -128,6 +128,33 @@ const VALID: ServerMessage[] = [
     canManage: false,
   },
   { type: "dev", id: "d2", items: [], open: 0, canManage: true },
+  {
+    type: "dev",
+    id: "d3",
+    items: [
+      {
+        itemId: "r-lr-00000001",
+        type: "rule",
+        kind: "learned_rule",
+        status: "active",
+        message: "",
+        count: 3,
+        firstSeen: "2026-11-07T18:00:00.000Z",
+        lastSeen: "2026-11-08T07:30:00.000Z",
+        rule: {
+          tokens: ["<ad>", "aç"],
+          tool: "intent__HassTurnOn",
+          domains: ["light"],
+          observations: 3,
+          results: { worked: 1, mixed: 1, failed: 3, unknown: 2 },
+          hitRate: 20,
+          lowHitRate: true,
+        },
+      },
+    ],
+    open: 0,
+    canManage: true,
+  },
   { type: "dev_count", open: 0 },
   { type: "dev_count", open: 7 },
   { type: "pc", state: "off", since: 1 },
@@ -321,6 +348,7 @@ describe("parseServerMessage protocol additions (speech_stream, memory, usage_li
           { ...base, itemId: "r-4", type: "rule", rule: { ...rule, domains: [1] } },
           { ...base, itemId: "r-5", type: "rule", rule: { ...rule, numberRange: { min: 1 } } },
           { ...base, itemId: "r-6", type: "rule", rule: { ...rule, observations: -1 } },
+          { ...base, itemId: "r-7", type: "rule", rule: { ...rule, results: { worked: 1 }, hitRate: 20, lowHitRate: true } },
           { ...base, itemId: "", type: "note" },
           { ...base, itemId: "n-2", type: "other" },
           { ...base, itemId: "n-3", type: "note", count: "1" },
@@ -338,6 +366,8 @@ describe("parseServerMessage protocol additions (speech_stream, memory, usage_li
       items: [
         { ...base, itemId: "n-1", type: "note" },
         { ...base, itemId: "r-1", type: "rule", status: "candidate", rule },
+        // Malformed results (T75) are dropped with the rate; the rule stays.
+        { ...base, itemId: "r-7", type: "rule", rule },
       ],
     });
     // Unknown statuses and kinds pass through (shown as-is).

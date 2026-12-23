@@ -633,7 +633,42 @@
               "min": 10,
               "max": 80
             },
-            "observations": 5
+            "observations": 5,
+            "results": {
+              "worked": 1,
+              "mixed": 0,
+              "failed": 0,
+              "unknown": 2
+            }
+          }
+        },
+        {
+          "itemId": "example-rule",
+          "type": "rule",
+          "kind": "learned_rule",
+          "status": "active",
+          "message": "Örnek not",
+          "count": 1,
+          "firstSeen": "2030-01-02T03:04:05.000Z",
+          "lastSeen": "2030-01-02T04:05:06.000Z",
+          "rule": {
+            "tokens": [
+              "<ad>",
+              "kapat"
+            ],
+            "tool": "ExampleTurnOff",
+            "domains": [
+              "light"
+            ],
+            "observations": 3,
+            "results": {
+              "worked": 2,
+              "mixed": 1,
+              "failed": 3,
+              "unknown": 1
+            },
+            "hitRate": 33,
+            "lowHitRate": true
           }
         }
       ],

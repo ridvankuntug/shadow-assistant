@@ -473,6 +473,15 @@ export interface DevRuleInfo {
   /** Range of the numbers observed for `<sayi>`, if the pattern has one. */
   numberRange?: { min: number; max: number };
   observations: number;
+  /**
+   * T75: how the uses since the last activation turned out. Only on active and
+   * suspended rules; `unknown` uses are not part of the rate.
+   */
+  results?: { worked: number; mixed: number; failed: number; unknown: number };
+  /** T75: percent of the known results that worked; absent while there are too few to say. */
+  hitRate?: number;
+  /** T75: an active rule with a low hit rate: the tab suggests a review. The Core never changes the rule itself. */
+  lowHitRate?: true;
 }
 
 /** One triggering user command of a turn note (T69): clipped copy (≤ 120 characters) and turn start (ISO 8601). */

@@ -42,6 +42,7 @@ import { wakeMessage, type WakeResult } from "./wake.js";
 import { isSwitchRetryOf, RETRY_DOMAIN } from "./switch-retry.js";
 import { runDirectPlan, type DenyReason, type DirectOutcome, type GatedCall, type TargetProvenanceHint } from "./direct.js";
 import { checkTurn, extractPattern, type LearnPolicy, type ObservedCall } from "./learn/extract.js";
+import { emptyResults, hitRate, judgeNextTurn, judgeSilence, LOW_HIT_RATE, OUTCOME_WINDOW_MS, type CallTarget, type RuleResult, type RuleRun } from "./learn/outcome.js";
 import type { LearnedRuleRecord, LearnedRuleStore } from "./learn/store.js";
 import { fingerprintOf, verifyTarget, type ConfirmedName, type ConfirmedNameStore, type NameTarget } from "./confirmed-names.js";
 import { nameKeys, parseLiveContext, type LiveEntity } from "./live-context.js";
@@ -193,6 +194,8 @@ const LEARNED_FAILURES: ReadonlySet<string> = new Set([
 
 /** Model tool calls in one turn from which it counts as `wandering` (docs/08 §T7.w.3). */
 export const DEFAULT_WANDER_CALLS = 5;
+/** Home calls kept per turn to judge the learned rule used before it (T75). */
+const MAX_HOME_TARGETS = 16;
 /** Distinct tool names kept per turn for the `wandering` note (the note keeps at most 5). */
 const MAX_TURN_TOOL_NAMES = 16;
 
@@ -396,7 +399,7 @@ export interface SessionGateWords {
 
 /** What a session needs for pattern learning. */
 export interface SessionLearning {
-  store: Pick<LearnedRuleStore, "observe" | "recordOutcome">;
+  store: Pick<LearnedRuleStore, "observe" | "recordOutcome" | "recordResult">;
   policy: LearnPolicy;
   /** router.yaml `learning.min_observations` (only for the "candidate" log line). */
   minObservations?: number;
@@ -436,6 +439,10 @@ interface ActiveTurn {
   waitedForCompactMs?: number;
   /** Set for a turn the learner may look at (`source: "default"`, learning on). */
   observed?: TurnObservation;
+  /** T75: targets of the turn's non-read home calls (first MAX_HOME_TARGETS), denied ones included. */
+  homeTargets: CallTarget[];
+  /** T75: the learned rule that answered this turn. */
+  learnedDone?: string;
   /** Model tool calls that reached the Core gate in this turn (all attempts; `wandering`). */
   toolCalls: number;
   /** Their distinct tool names (service-relative), bounded by MAX_TURN_TOOL_NAMES. */
@@ -608,6 +615,8 @@ export class Session {
    * failed turn leaves it cleared). Never replaced by a correction phrase.
    */
   private lastCompleted: CompletedTurn | undefined;
+  /** T75: the learned-rule run of `lastCompleted`, until it is judged (docs/08 §Outcome tracking). */
+  private learnedRun: RuleRun | undefined;
   /** Speech streams of turns still being spoken, by turn id (a late `cancel` stops them). */
   private readonly speaking = new Map<string, SpeechStream>();
   /** Work that finishes after a turn's visible end (usage at `settled`, timing); close() waits for it, bounded. */
@@ -716,6 +725,7 @@ export class Session {
   drop(): Promise<void> {
     if (this.closing || this.detachedAt !== undefined) return this.ended;
     if (!this.pending) return this.close("socket_closed");
+    if (this.learnedRun && Date.now() - this.learnedRun.endedAt < OUTCOME_WINDOW_MS) this.learnedRun.unwatched = true;
     this.detachedAt = Date.now();
     this.epoch++;
     this.announced.clear();
@@ -1374,7 +1384,7 @@ export class Session {
     } catch (err) {
       // T28.3: the user's last utterance did not complete, so a following "yanlış anladın" must not flag the turn
       // before it. Only that turn's snapshot: a turn that completed meanwhile (typed) stays flaggable.
-      if (this.lastCompleted === pinned) this.lastCompleted = undefined;
+      this.forgetCompleted(pinned);
       if (abort.signal.aborted || this.closed) return; // cancelled by the client
       const code = err instanceof SpeechServiceError ? err.code : "stt_unavailable";
       this.utteranceFailed(id, code, err instanceof Error ? err.message : "transcription failed", target !== undefined);
@@ -1383,12 +1393,12 @@ export class Session {
       if (this.transcribing.get(id) === abort) this.transcribing.delete(id);
     }
     if (abort.signal.aborted || this.closed) {
-      if (this.lastCompleted === pinned) this.lastCompleted = undefined; // T28.3: as above (cancelled while transcribed)
+      this.forgetCompleted(pinned); // T28.3: as above (cancelled while transcribed)
       return;
     }
     this.emit({ type: "transcript", id, text });
     if (text === "") {
-      if (this.lastCompleted === pinned) this.lastCompleted = undefined; // T28.3: as above (nothing recognized)
+      this.forgetCompleted(pinned); // T28.3: as above (nothing recognized)
       this.utteranceFailed(id, "bad_request", "no speech recognized", target !== undefined, text);
       return;
     }
@@ -1451,6 +1461,21 @@ export class Session {
     return this.deps.limitRetry?.wait({ device: this.info.device, text: turn.utterance.text, retryAt }) === true;
   }
 
+  /** T28.3: the utterance after turn `pinned` was lost, so nothing may flag that turn any more (nor judge its rule, T75). */
+  private forgetCompleted(pinned: CompletedTurn | undefined): void {
+    if (this.lastCompleted !== pinned) return;
+    this.lastCompleted = undefined;
+    this.judgeRun((run) => judgeSilence(run, Date.now()));
+  }
+
+  /** T75: takes the open learned-rule run, if any, and counts its result (off the turn path). */
+  private judgeRun(judge: (run: RuleRun) => RuleResult): void {
+    const run = this.learnedRun;
+    const store = this.deps.learning?.store;
+    this.learnedRun = undefined;
+    if (run && store) this.track(store.recordResult(run.ruleId, judge(run)));
+  }
+
   /** T28.3: `text` is a correction phrase this Core intercepts (`deps.misunderstood` set); else it is an ordinary turn. */
   private isMisunderstood(text: string): boolean {
     return this.deps.misunderstood !== undefined && parseMisunderstood(text);
@@ -1472,6 +1497,7 @@ export class Session {
     if (!store.keepsMisunderstood) {
       reply = MISUNDERSTOOD_REPLIES.devCore;
     } else if (pinned !== undefined && pinned === this.lastCompleted) {
+      this.judgeRun(() => "failed");
       let result: Awaited<ReturnType<typeof store.recordMisunderstood>> = "invalid";
       try {
         result = await store.recordMisunderstood({
@@ -1560,6 +1586,7 @@ export class Session {
       question: isQuestionTurn(text),
       utterance,
       source,
+      homeTargets: [],
     };
     this.turn = turn;
     // T28.3: only the turn that ends next (normally) can be flagged from here on.
@@ -1600,7 +1627,12 @@ export class Session {
     } finally {
       this.broker.cancelAll(id);
       if (this.turn === turn) this.turn = null;
-      if (turn.completed && !turn.abort.signal.aborted && !turn.cancelled) {
+      const completed = turn.completed !== undefined && !turn.abort.signal.aborted && !turn.cancelled;
+      // T75: this turn is the reaction to the learned rule used before it.
+      this.judgeRun((run) =>
+        judgeNextTurn(run, { text, startedAt: turn.startedAt, completed, direct: turn.completed?.tier === 0, targets: turn.homeTargets }),
+      );
+      if (turn.completed && completed) {
         this.lastCompleted = {
           turnId: id,
           text,
@@ -1610,6 +1642,15 @@ export class Session {
           routeSource: turn.completed.routeSource,
           ...(turn.completed.routeRule !== undefined ? { routeRule: turn.completed.routeRule } : {}),
         };
+        if (turn.learnedDone !== undefined) {
+          this.learnedRun = {
+            ruleId: turn.learnedDone,
+            text,
+            endedAt: Date.now(),
+            target: turn.homeTargets.at(-1),
+            unwatched: this.detachedAt !== undefined,
+          };
+        }
       }
       this.finishSpeech(turn);
       this.emitIdle();
@@ -1913,8 +1954,10 @@ export class Session {
     const store = this.deps.learning?.store;
     if (!store) return;
     let p: Promise<unknown> | undefined;
-    if (outcome.kind === "reply" && outcome.status === "done") p = store.recordOutcome(id, "success");
-    else if (outcome.kind === "fallback" && LEARNED_FAILURES.has(outcome.reason)) {
+    if (outcome.kind === "reply" && outcome.status === "done") {
+      turn.learnedDone = id; // judged later, by what the user does next (T75)
+      p = store.recordOutcome(id, "success");
+    } else if (outcome.kind === "fallback" && LEARNED_FAILURES.has(outcome.reason)) {
       const reason = outcome.reason;
       p = store.recordOutcome(id, "failure", reason).then((r) => {
         // The reason is the fallback's enum value (LEARNED_FAILURES), never a message.
@@ -2725,6 +2768,9 @@ export class Session {
   ): Promise<AuthorizeResult> {
     const decision = this.deps.policy.levelFor(toolName, input);
     const { identity } = decision;
+    if (identity.service === LEARNABLE_SERVICE && decision.level !== "read" && turn.homeTargets.length < MAX_HOME_TARGETS) {
+      turn.homeTargets.push(callTarget(input));
+    }
     let level = decision.level;
     let reason = decision.reason;
     if (minLevel && level !== "deny" && LEVEL_RANK[minLevel] > LEVEL_RANK[level]) {
@@ -3040,6 +3086,7 @@ export class Session {
     for (const a of this.transcribing.values()) a.abort();
     // Let the aborted turn write its final records before session_end.
     if (this.turnDone) await this.turnDone.catch(() => {});
+    this.judgeRun((run) => judgeSilence(run, Date.now()));
     // Tails (usage at `settled`, timing) normally end within milliseconds of a cancel; never wait long.
     if (this.tails.size > 0) {
       let timer: NodeJS.Timeout | undefined;
@@ -3072,6 +3119,14 @@ function handoverNotice(answer: string | undefined, wrote: boolean): RaiseInput 
 
 /** Folded comparison form of a name or area (as tier 0 and the write gate compare them). */
 const foldKey = (s: string) => fold(cleanTurkish(s));
+
+/** T75: the device a home call names, folded for comparison. */
+function callTarget(input: Record<string, unknown>): CallTarget {
+  const key = (v: unknown) => (typeof v === "string" && v.trim() !== "" ? foldKey(v) : undefined);
+  const name = key(input["name"]);
+  const area = key(input["area"]);
+  return { ...(name !== undefined ? { name } : {}), ...(area !== undefined ? { area } : {}) };
+}
 
 /**
  * The spoken form of a confirm card (docs/14 Decision 11): short Turkish, no
@@ -3255,6 +3310,19 @@ function toolChangesItem(g: ToolChangeGroup): DevItem {
   };
 }
 
+/** T75: results, rate and review suggestion of a rule in use (or suspended); display only. */
+function ruleResults(r: LearnedRuleRecord): Pick<NonNullable<DevItem["rule"]>, "results" | "hitRate" | "lowHitRate"> {
+  if (r.status !== "active" && r.status !== "suspended") return {};
+  const results = r.results ?? emptyResults();
+  const rate = hitRate(results);
+  return {
+    results: { ...results },
+    ...(rate !== undefined ? { hitRate: rate } : {}),
+    // A suspended rule already asks for a decision.
+    ...(rate !== undefined && rate < LOW_HIT_RATE && r.status === "active" ? { lowHitRate: true as const } : {}),
+  };
+}
+
 function ruleItem(r: LearnedRuleRecord): DevItem {
   return {
     itemId: ruleItemId(r.id),
@@ -3266,7 +3334,7 @@ function ruleItem(r: LearnedRuleRecord): DevItem {
     firstSeen: r.firstSeen,
     lastSeen: r.lastSeen,
     // The rule file has no number range (it is optional in the frame).
-    rule: { tokens: [...r.tokens], tool: r.tool, domains: [...r.domains], observations: r.observations },
+    rule: { tokens: [...r.tokens], tool: r.tool, domains: [...r.domains], observations: r.observations, ...ruleResults(r) },
   };
 }
 

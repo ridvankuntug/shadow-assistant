@@ -222,7 +222,20 @@ const coreToClient: Record<string, ServerFrame> = {
       {
         ...devRule,
         status: "active",
-        rule: { tokens: ["<ad>", "<sayi>"], tool: "ExampleSet", domains: ["light"], numberRange: { min: 10, max: 80 }, observations: 5 },
+        rule: { tokens: ["<ad>", "<sayi>"], tool: "ExampleSet", domains: ["light"], numberRange: { min: 10, max: 80 }, observations: 5, results: { worked: 1, mixed: 0, failed: 0, unknown: 2 } },
+      },
+      {
+        ...devRule,
+        status: "active",
+        rule: {
+          tokens: ["<ad>", "kapat"],
+          tool: "ExampleTurnOff",
+          domains: ["light"],
+          observations: 3,
+          results: { worked: 2, mixed: 1, failed: 3, unknown: 1 },
+          hitRate: 33,
+          lowHitRate: true,
+        },
       },
     ],
     open: 7,

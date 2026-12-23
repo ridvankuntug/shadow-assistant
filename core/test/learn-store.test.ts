@@ -506,3 +506,62 @@ describe("file", () => {
     assert.ok(!/salon|mutfak/i.test(text));
   });
 });
+
+describe("results of uses (T75)", () => {
+  async function active(dir: string) {
+    const h = store(dir);
+    const id = await candidate(h.s, LEVEL);
+    assert.equal((await h.s.activate(id, "phone")).ok, true);
+    return { ...h, id };
+  }
+  const results = async (s: LearnedRuleStore) => (await byTokens(s, LEVEL))?.results;
+
+  test("counts are stored, survive a restart, and never change the rule", async () => {
+    const dir = freshDir();
+    const { s, id } = await active(dir);
+    assert.equal(await results(s), undefined);
+    for (const r of ["worked", "mixed", "failed", "failed", "failed", "failed", "unknown"] as const) await s.recordResult(id, r);
+    const again = store(dir).s;
+    const rule = await byTokens(again, LEVEL);
+    assert.deepEqual(rule?.results, { worked: 1, mixed: 1, failed: 4, unknown: 1 });
+    assert.equal(rule?.status, "active");
+    assert.equal(rule?.consecutiveFailures, 0);
+    assert.equal(again.snapshot().length, 1);
+  });
+
+  test("own fallbacks count as failed (unreadable home: unknown); re-opening starts again", async () => {
+    const { s, id } = await active(freshDir());
+    await s.recordOutcome(id, "failure", "name_not_found");
+    await s.recordOutcome(id, "failure", "live_context_error");
+    await s.recordOutcome(id, "neutral");
+    assert.equal((await s.recordOutcome(id, "failure", "tool_error")).suspended, true);
+    assert.deepEqual(await results(s), { worked: 0, mixed: 0, failed: 2, unknown: 1 });
+    assert.equal((await s.activate(id, "phone")).ok, true);
+    assert.equal(await results(s), undefined);
+  });
+
+  test("removing or rejecting the rule deletes its results; a late result does not bring them back", async () => {
+    const dir = freshDir();
+    const { s, id } = await active(dir);
+    await s.recordResult(id, "worked");
+    assert.equal((await s.remove(id, "phone")).ok, true);
+    await s.recordResult(id, "failed");
+    assert.equal("results" in (disk(dir).rules[0] as LearnedRuleRecord), false);
+
+    const other = await active(freshDir());
+    for (let i = 0; i < 3; i++) await other.s.recordOutcome(other.id, "failure", "tool_error");
+    assert.equal(await other.s.reject(other.id), true);
+    assert.equal(await results(other.s), undefined);
+  });
+
+  test("a file from before T75 loads unchanged; malformed counts are dropped, the rules kept", async () => {
+    const dir = freshDir();
+    const { id } = await active(dir);
+    const file = disk(dir);
+    assert.equal("results" in (file.rules[0] as LearnedRuleRecord), false);
+    assert.equal(store(dir).s !== undefined && (await store(dir).s.list())[0]?.status, "active");
+    writeFileSync(join(dir, LEARNED_RULES_FILE), JSON.stringify({ ...file, rules: [{ ...file.rules[0], results: { worked: "x" } }] }));
+    const { s } = store(dir);
+    assert.deepEqual((await s.list()).map((r) => [r.id, r.status, r.results]), [[id, "active", undefined]]);
+  });
+});

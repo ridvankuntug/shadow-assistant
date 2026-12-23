@@ -34,6 +34,10 @@
  *   overwritten. A failed write keeps the in-memory state and is retried by
  *   the next change.
  *
+ * - `results` (T75) counts how the uses of an active rule turned out since its
+ *   last activation (outcome.ts); it goes when the rule is removed or rejected.
+ *   The counts never change a rule: they only feed the Development tab.
+ *
  * The file holds the literal words of the user's phrasings (never room or
  * device names: those are the `<ad>` slot), tool and domain names, counters
  * and times; `activatedBy` / `removedBy` are device names. It is never logged.
@@ -53,6 +57,7 @@ import {
   type LearnableTool,
 } from "../router-config.js";
 import { signatureOf, type Binding, type Extracted } from "./extract.js";
+import { emptyResults, parseResults, resultOfFailure, type RuleResult, type RuleResults } from "./outcome.js";
 
 export type LearnedStatus = "observing" | "candidate" | "active" | "suspended" | "rejected" | "blocked";
 
@@ -85,6 +90,11 @@ export interface LearnedRuleRecord {
    * every other entry (files written before T7.w.8 have no such field).
    */
   removedBy?: string;
+  /**
+   * Results of the uses since the last activation (T75). Absent until the
+   * first one, on removed rules and in files written before T75.
+   */
+  results?: RuleResults;
 }
 
 export interface LearnedRulesFile {
@@ -256,6 +266,7 @@ export class LearnedRuleStore {
       entry.consecutiveFailures = 0;
       entry.lastFailure = null;
       delete entry.removedBy;
+      delete entry.results; // a re-opened rule is judged from here on
       return { ok: true, rule: structuredClone(entry) };
     });
   }
@@ -275,6 +286,7 @@ export class LearnedRuleStore {
       entry.status = "rejected";
       entry.lastSeen = this.stamp(); // fresh, so prune() does not drop the just-removed rule first
       entry.removedBy = by;
+      delete entry.results;
       const rule = structuredClone(entry);
       this.prune(data);
       return { ok: true, rule };
@@ -291,6 +303,7 @@ export class LearnedRuleStore {
       const entry = data.rules.find((r) => r.id === id);
       if (!entry || (entry.status !== "candidate" && entry.status !== "suspended")) return { result: false, changed: false };
       entry.status = "rejected";
+      delete entry.results;
       this.prune(data);
       return { result: true, changed: true };
     });
@@ -313,12 +326,27 @@ export class LearnedRuleStore {
         entry.consecutiveFailures = 0;
         return { result: { suspended: false }, changed: true };
       }
+      countResult(entry, resultOfFailure(reason));
       entry.consecutiveFailures++;
       entry.lastFailure = reason !== undefined && REASON_RE.test(reason) ? reason : "failed";
       if (entry.consecutiveFailures < this.o.config.learning.maxFailures) return { result: { suspended: false }, changed: true };
       entry.status = "suspended";
       this.o.log?.(`[shadow-core] learned rule ${entry.id} suspended after ${entry.consecutiveFailures} fallbacks in a row`);
       return { result: { suspended: true }, changed: true };
+    });
+  }
+
+  /**
+   * How one successful run turned out for the user (T75, outcome.ts). Only
+   * counted: no status, snapshot or failure count changes. Ignored for a rule
+   * that was removed meanwhile.
+   */
+  recordResult(id: string, result: RuleResult): Promise<void> {
+    return this.change<void>(undefined, (data) => {
+      const entry = data.rules.find((r) => r.id === id);
+      if (!entry || (entry.status !== "active" && entry.status !== "suspended")) return { result: undefined, changed: false };
+      countResult(entry, result);
+      return { result: undefined, changed: true };
     });
   }
 
@@ -487,6 +515,11 @@ export function ruleId(tokens: readonly string[], signature: string): string {
   return `lr-${createHash("sha256").update(JSON.stringify([tokens, signature])).digest("hex").slice(0, 8)}`;
 }
 
+function countResult(entry: LearnedRuleRecord, result: RuleResult): void {
+  entry.results ??= emptyResults();
+  entry.results[result]++;
+}
+
 function summary(r: LearnedRuleRecord): ObserveResult {
   return { id: r.id, status: r.status, observations: r.observations };
 }
@@ -539,6 +572,8 @@ function validateRule(v: unknown): LearnedRuleRecord | undefined {
   if (o.activatedBy !== null && (typeof o.activatedBy !== "string" || !NAME_RE.test(o.activatedBy))) return undefined;
   if (o.lastFailure !== null && (typeof o.lastFailure !== "string" || !REASON_RE.test(o.lastFailure))) return undefined;
   if (o.removedBy !== undefined && (typeof o.removedBy !== "string" || !NAME_RE.test(o.removedBy))) return undefined;
+  // Statistics only: a malformed count is dropped, never a reason to quarantine the rules.
+  const results = parseResults(o.results);
   if (o.status === "active" && (o.activatedAt === null || o.activatedBy === null)) return undefined;
   return {
     id: o.id,
@@ -560,6 +595,7 @@ function validateRule(v: unknown): LearnedRuleRecord | undefined {
     consecutiveFailures: o.consecutiveFailures,
     lastFailure: o.lastFailure as string | null,
     ...(typeof o.removedBy === "string" ? { removedBy: o.removedBy } : {}),
+    ...(results ? { results } : {}),
   };
 }
 

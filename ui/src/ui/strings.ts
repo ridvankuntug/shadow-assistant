@@ -1,7 +1,7 @@
 /** User-facing Turkish strings. */
 import type { Notice, PcPermissionGroupKey, Phase } from "../assistant/state.ts";
 import type { ConnectionStatus } from "../protocol/client.ts";
-import type { DevAction, DevRuleInfo, DeviceNameItem, MemoryWarning, NotificationAction } from "../protocol/types.ts";
+import type { DevAction, DevRuleInfo, DevRuleResults, DeviceNameItem, MemoryWarning, NotificationAction } from "../protocol/types.ts";
 import type { ShellUpdateError } from "../platform/types.ts";
 import type { Quality } from "../scene/quality.ts";
 import type { SttStatus } from "./serviceHealth.ts";
@@ -384,12 +384,26 @@ export function devPatternText(tokens: readonly string[]): string {
   return tokens.map((t) => DEV_SLOT[t] ?? t).join(" ");
 }
 
+/** T75: results of a rule's uses, and the hit rate once the Core has enough of them. */
+function devResultLines(r: DevRuleResults, hitRate: number | undefined): string[] {
+  const known = r.worked + r.mixed + r.failed;
+  if (known + r.unknown === 0) return ["Sonuç: henüz kayıt yok"];
+  return [
+    `Sonuç: ${r.worked} işe yaradı, ${r.mixed} karışık, ${r.failed} olmadı, ${r.unknown} bilinmiyor`,
+    hitRate === undefined ? `İsabet: az veri (bilinen ${known} sonuç), oran için erken` : `İsabet: %${hitRate} (bilinen ${known} sonuç)`,
+  ];
+}
+
+/** T75: shown on an active rule with a low hit rate; the user decides. */
+export const DEV_LOW_HIT_RATE = "Öneri: bu kuralın isabeti düşük. Gözden geçir; istersen kaldır. Sen karar vermeden değişmez.";
+
 /** How far a rule generalizes, shown before "Kuralı ekle". */
 export function devRuleDetails(rule: DevRuleInfo): string[] {
   const lines = [`Eylem: ${devToolText(rule.tool)}`];
   if (rule.domains.length > 0) lines.push(`Cihaz türü: ${devDomainsText(rule.domains)}`);
   if (rule.numberRange) lines.push(`Sayı aralığı: ${rule.numberRange.min}–${rule.numberRange.max}`);
   lines.push(`${rule.observations} kez görüldü`);
+  if (rule.results) lines.push(...devResultLines(rule.results, rule.hitRate));
   return lines;
 }
 

@@ -259,7 +259,14 @@ export type DevRuleInfo = {
   domains: string[];
   numberRange?: { min: number; max: number };
   observations: number;
+  /** T75: how the uses since the last activation turned out (active and suspended rules; absent from older Cores). */
+  results?: DevRuleResults;
+  /** T75: percent of the known results that worked; absent while there are too few. */
+  hitRate?: number;
+  /** T75: the Core suggests a review of this active rule. */
+  lowHitRate?: true;
 };
+export type DevRuleResults = { worked: number; mixed: number; failed: number; unknown: number };
 /**
  * One Development item (display only). `status`: rules `candidate` | `active` |
  * `suspended`, notes `open` | `ignored` | `fixed`; unknown values are shown as-is.
@@ -592,6 +599,13 @@ function toDevRule(v: unknown): DevRuleInfo | null {
     const r = v.numberRange;
     if (!isObj(r) || !num(r, "min") || !num(r, "max")) return null;
     rule.numberRange = { min: r.min as number, max: r.max as number };
+  }
+  // T75, display only: a malformed value is dropped, the rule kept.
+  const n = v.results;
+  if (isObj(n) && isCount(n.worked) && isCount(n.mixed) && isCount(n.failed) && isCount(n.unknown)) {
+    rule.results = { worked: n.worked, mixed: n.mixed, failed: n.failed, unknown: n.unknown };
+    if (isCount(v.hitRate) && v.hitRate <= 100) rule.hitRate = v.hitRate;
+    if (v.lowHitRate === true && rule.hitRate !== undefined) rule.lowHitRate = true;
   }
   return rule;
 }

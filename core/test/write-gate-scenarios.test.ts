@@ -176,7 +176,7 @@ async function harness(o: { confirmTimeoutMs?: number; transcript?: string; cloc
       logger: { info: () => {}, warn: () => {} },
       confirmTimeoutMs: o.confirmTimeoutMs ?? 5_000,
       direct: ha,
-      learning: { store: { observe: async () => undefined, recordOutcome: async () => ({ suspended: false }) } as never, policy: POLICY },
+      learning: { store: { observe: async () => undefined, recordOutcome: async () => ({ suspended: false }), recordResult: async () => {} } as never, policy: POLICY },
       names: store,
       gateWords: { domainWords: ROUTER.learning.keywords, denyNameWords: ROUTER.learning.denyNameWords },
     },

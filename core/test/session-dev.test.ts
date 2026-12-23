@@ -482,6 +482,30 @@ test("an active rule is listed but not counted in open", async () => {
   assert.equal(v.open, 0);
 });
 
+test("T75: a rule in use carries its results; the rate and the review suggestion need 5 known results and change nothing", async () => {
+  const h = await harness();
+  const id = await candidate(h);
+  assert.equal("results" in (ruleOf((await h.list()).items, id)?.rule ?? {}), false, "a candidate was never used");
+  await h.store.activate(id, "phone");
+  const rule = async () => ruleOf((await h.list()).items, id)?.rule;
+  assert.deepEqual((await rule())?.results, { worked: 0, mixed: 0, failed: 0, unknown: 0 });
+  for (const r of ["worked", "worked", "mixed", "failed", "unknown"] as const) await h.store.recordResult(id, r);
+  assert.equal((await rule())?.hitRate, undefined);
+  await h.store.recordResult(id, "failed");
+  const low = await rule();
+  assert.equal(low?.hitRate, 40);
+  assert.equal(low?.lowHitRate, true);
+  const v = await h.list();
+  assert.equal(v.open, 0, "the suggestion does not raise the badge");
+  assert.equal(ruleOf(v.items, id)?.status, "active");
+  assert.equal(h.store.snapshot().length, 1);
+  await h.store.recordResult(id, "worked");
+  for (let i = 0; i < 2; i++) await h.store.recordResult(id, "worked");
+  const ok = await rule();
+  assert.equal(ok?.hitRate, 63);
+  assert.equal(ok?.lowHitRate, undefined);
+});
+
 test("remove_rule from a listed device: active → rejected, leaves the list and the snapshot, the model answers again", async () => {
   const h = await harness({ managers: ["browser"] });
   const id = await activeRule(h);

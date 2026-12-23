@@ -344,6 +344,56 @@ observing ──(N same outcomes)──▶ candidate ──"Kuralı ekle"──�
 - **Activation** is applied (snapshot swapped, `dev` answer sent) only after the
   new `rules.json` is on disk.
 
+### Outcome tracking (T75)
+
+Suspension only sees runs that could not be carried out. Whether a rule that ran
+also did what the user meant is counted per rule, without a model call
+([`learn/outcome.ts`](../core/src/learn/outcome.ts), pure).
+
+**A use** is a run of an `active` rule with a definite end: the call succeeded, or
+the rule's own fallback. Declined, cancelled, read-only and unreachable-service
+runs are not uses (they stay neutral, as for suspension).
+
+**The result of a use**, first match wins. "Window" = 60 s after the answer; "next
+turn" = the next utterance in the same session.
+
+| Result | When |
+|---|---|
+| `failed` (olmadı) | the rule's own fallback (name not found or ambiguous, target refused, tool error); or the correction phrase ("yanlış anladın", T28.3) marked this turn. The phrase counts as long as the turn is the last completed one, also after the window |
+| `mixed` (karışık) | the call succeeded, but inside the window the next turn has the same words, acts on the same device (tier 0 or model), or starts with an objection ("hayır", "yanlış", "öyle değil", "onu / o / bunu değil"). Indirect: the user may simply have changed their mind |
+| `worked` (işe yaradı) | the call succeeded and the window passed with the client connected and none of the above; or the next turn inside the window was another command answered without a model on another device |
+| `unknown` (bilinmiyor) | everything else: the session closed or lost its connection inside the window; the next utterance inside it was not recognized, was cancelled or failed; a model turn that did not touch the device (it may be a remark: "neden açılmadı?"); a home call without a device name; an own fallback because the live context could not be read |
+
+`worked` means "no objection seen", not proof. A use is judged when the next turn
+ends or the session closes, so the last use may be missing from the list for a
+while, and a Core crash loses it. Limits: a repeat on another client or after the
+session closed is not seen; two intended uses of one device in a row (40 %, then
+60 %) count as `mixed`.
+
+**Storage.** Optional `results: { worked, mixed, failed, unknown }` on the rule's
+entry in `rules.json` (version stays 1). Four counters: no command text, device
+name or time is stored; the words and the device of the last use are in the
+session's memory only until it is judged. An older file loads unchanged and
+counting starts at zero; malformed counts are dropped, never a reason to
+quarantine the rules; an older Core ignores the field and drops it at its next
+write. "Kaldır" and "Yok say" delete the counts with the rule; "Yeniden aç" starts
+them again.
+
+**Hit rate and suggestion.** Rate = `worked` / (`worked` + `mixed` + `failed`), in
+percent; `unknown` is shown but not counted. Under 5 known results the tab says
+there is too little data and shows no rate. An active rule under 60 % gets a
+suggestion to review it. The suggestion changes nothing: the rule keeps running
+until the user presses the existing "Kaldır" (`CORE_DEV_DEVICES`), and it does not
+raise the badge, since it cannot be dismissed.
+
+**T37.** The record, the rate and the UI lines hold nothing specific to Home
+Assistant, so PC rules can use them with their own target comparison.
+
+**Kullanıcı kararı (reversible defaults, 2026-12-23):** (a) silence for the whole
+window counts as `worked`; (b) `mixed` lowers the rate like `failed`; (c) window
+60 s, at least 5 results, limit 60 % (constants in `outcome.ts`); (d) the
+suggestion does not count in the badge.
+
 ### Safety: allow list, default deny
 
 Four independent layers; every one must allow. They are checked at learn time,
@@ -455,6 +505,7 @@ is unaffected). Read-modify-write serialized on one promise chain.
   `observing` counts restart (they were counted under another normalization);
   `active` rules stay, since their round trip is re-checked by the next
   observation of the same phrasing.
+- `results` (T75, optional): see [Outcome tracking](#outcome-tracking-t75).
 - `activatedBy` is the device name from the token (never the token); a
   re-opened rule gets the re-opening device. `removedBy` (T7.w.8) is the device
   that removed an active rule; the field is absent on every other entry, so files
@@ -471,6 +522,7 @@ is unaffected). Read-modify-write serialized on one promise chain.
 | Unit | Kind | Responsibility |
 |---|---|---|
 | `core/src/learn/extract.ts` (new) | pure | eligibility, steps 1-5, safety layers 1-3, signature; returns tokens or a reject reason |
+| `core/src/learn/outcome.ts` (T75) | pure | result of one use, hit rate, parsing of the stored counts |
 | `core/src/learn/store.ts` (new) | I/O | `rules.json`, lifecycle, counters, caps, load-time re-validation, active snapshot |
 | `router-config.ts` | pure | `learning` schema and ceilings; compile learned rules with `compilePattern()`; matcher shared with static rules |
 | `router.ts` | pure | `TieredRouter` tries the active snapshot after static rules; `RouteDecision.source` |
@@ -703,7 +755,8 @@ pattern), opened from Settings and from a badge, shown only when `dev` is in
 `features`. Rule candidates first: the pattern with slots as "‹cihaz›" / "‹sayı›",
 the action as a Turkish label ("parlaklık ayarla"), the domains, the number range
 and the observation count, so the user sees how far the rule generalizes before
-pressing "Kuralı ekle". With `canManage`, an active rule offers "Kaldır" and a
+pressing "Kuralı ekle"; an active or suspended rule also shows its results and
+hit rate (T75). With `canManage`, an active rule offers "Kaldır" and a
 suspended rule "Yeniden aç" (T7.w.8); like "Kuralı ekle", both ask first. Then
 notes by kind with their count. No sound, no
 `adapter.notify`. `App.tsx` opens the panel for the URL hash `#dev` (used by the
@@ -1585,3 +1638,5 @@ T7.w.7 has no task (deferred).
 - 2026-12-12: T28.3 design written (software-architect, after a Codex review of the
   same code): `misunderstood` turn note from a fixed correction phrase, `input` and
   `cause` fields, own group in the Development tab. Not implemented.
+- 2026-12-23: T75 built: results of learned-rule uses (`outcome.ts`, `results` in `rules.json`),
+  hit rate and review suggestion in the Development tab. Not checked live.

@@ -8,6 +8,7 @@ import {
   DEV_EMPTY,
   DEV_INPUT_LABEL,
   DEV_INTRO,
+  DEV_LOW_HIT_RATE,
   DEV_MISUNDERSTOOD_HEADING,
   DEV_RULES_HEADING,
   DEV_TITLE,
@@ -38,9 +39,9 @@ type Props = {
   onClose: () => void;
 };
 
-/** Rule order: what needs a decision first (candidates, then suspended rules). */
+/** Rule order: what needs a decision first (candidates, suspended rules, then active ones with a low hit rate). */
 const RULE_ORDER: Record<string, number> = { candidate: 0, suspended: 1 };
-const ruleRank = (i: DevItem) => RULE_ORDER[i.status] ?? 2;
+const ruleRank = (i: DevItem) => RULE_ORDER[i.status] ?? (i.rule?.lowHitRate ? 2 : 3);
 
 /** Sub-list order of the misunderstood section. */
 const CAUSES: readonly DevCause[] = ["unknown", "stt", "understanding"];
@@ -198,6 +199,7 @@ export function DevPanel({ dev, causeEnabled, connected, onRefresh, onAction, on
                   </ul>
                 )}
                 {r.message && <p>{r.message}</p>}
+                {r.rule?.lowHitRate && <p>{DEV_LOW_HIT_RATE}</p>}
                 {actionButtons(r)}
               </li>
             ))}

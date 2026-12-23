@@ -176,7 +176,7 @@ function harness(
   const agent = new MockAgent();
   const log = new ConversationLog(dir);
   const learning: SessionLearning | undefined = o.learning
-    ? { store: { observe: async () => undefined, recordOutcome: async () => ({ suspended: false }) } as never, policy: learnPolicy(config, services) }
+    ? { store: { observe: async () => undefined, recordOutcome: async () => ({ suspended: false }), recordResult: async () => {} } as never, policy: learnPolicy(config, services) }
     : undefined;
   const session = new Session(
     {
