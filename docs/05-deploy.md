@@ -1936,6 +1936,19 @@ What a run does (`journalctl -u 'shadow-backup@*'`):
   `failed` with its stage. While the Core runs with `CORE_REHEARSAL` on, it
   raises no backup notification; the PC's development Core reads the same file
   from the mirror (section 7.4 of docs/13) and may raise it there.
+- Warnings (T19.8): a finished run also writes `"warnings": [codes]`, `[]` when
+  there are none. The Core shows them as one item, "Yedekleme uyarısı", again
+  only when the set of codes changes (docs/09 (a)). The text is in the journal.
+
+  | Code | Meaning | What to do |
+  | --- | --- | --- |
+  | `rclone_deprecation` | rclone says that something this setup uses goes away, e.g. its shared Google Drive `client_id` ("is being retired and will stop working during 2026") | Read the line in the journal. For the `client_id`: make your own (rclone.org/drive, "Making your own client_id"), set it in the PC's rclone config, reconnect the remote, then `set-secret rclone-conf --replace` |
+  | `undecryptable_remote` | Files in the remote folder that these passwords do not open | Look for foreign files in the Drive folder; if `list` misses archives you expect, check the two passwords |
+  | `daily_not_plain` | The daily summaries are left out: the folder is a link, or not a folder | Make `<companion>/Assistant/daily` a plain folder |
+  | `daily_bad_setting` | The daily summaries are left out: `SHADOW_VAULT_DIR` is not absolute, or `SHADOW_ASSISTANT_DIR` is not a relative folder without `..` | Correct `core.env` |
+
+  Not warnings (journal only): `SHADOW_VAULT_DIR` or `SHADOW_ASSISTANT_DIR`
+  unset (switched off), and no daily folder yet.
 - Until `/etc/credstore/shadow-backup.rclone.conf` exists, the timer's runs
   are **skipped** (`ConditionPathExists=`): no status, no notification,
   nothing in `systemctl --failed`. With the config but without both passwords
@@ -1969,6 +1982,21 @@ What a run does (`journalctl -u 'shadow-backup@*'`):
    the Core's account, enables the timer and lists the missing secrets. Safe
    to run again (after an update of these files: run it again; the Core
    updater does not install them).
+
+   **[USER ACTION] Updating the script** (e.g. to T19.8), from the repo on the
+   PC; secrets, settings and archives stay as they are:
+
+   ```sh
+   ssh <pi> "mkdir -p -m 0700 core-install"
+   scp -r deploy/linux <pi>:core-install/
+   ssh -t <pi> "sudo bash core-install/linux/setup-backup.sh install"
+   ssh -t <pi> "sudo /usr/local/lib/shadow-assistant/setup-backup run"
+   ssh -t <pi> "sudo /usr/local/lib/shadow-assistant/setup-backup check"   # status.json: ... warnings=none or the codes
+   ssh <pi> "rm -r core-install"
+   ```
+
+   The order of the Core and the script does not matter: an older Core ignores
+   `warnings`, a newer Core takes a missing list as "no warnings".
 
 3. **[USER ACTION]** The secrets, from the PC. Nothing is printed, nothing
    goes on a command line. `<pi>` is the Pi's SSH address; `-t` lets `sudo`

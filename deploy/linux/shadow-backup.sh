@@ -65,9 +65,12 @@
 # running|ok|failed, stage?: setup|archive|upload|prune, lastSuccessAt}, ISO
 # 8601 UTC, written atomically (status.json.tmp + rename) at the start and the
 # end of a run. Additive: "reason": "not_configured" on a setup failure caused
-# by missing or unusable secrets / remotes. No error text (journalctl -u
-# 'shadow-backup@*'). Not written when the data folder is missing. A run
-# stopped by SIGTERM (TimeoutStartSec, systemctl stop) ends as failed.
+# by missing or unusable secrets / remotes; "warnings": [codes] on ok and
+# failed (T19.8), the codes of WARNING_CODES below seen by this run, [] when
+# none (on failed: only what was seen until then). No error text, paths or file
+# names (journalctl -u 'shadow-backup@*'). Not written when the data folder is
+# missing. A run stopped by SIGTERM (TimeoutStartSec, systemctl stop) ends as
+# failed.
 #
 # This file holds no user names, addresses, remote names of a real setup or secrets.
 
@@ -137,6 +140,38 @@ resolve_dirs() {
   base="${base%%:*}"
   RUNTIME="$(mktemp -d "$base/shadow-backup.XXXXXX")" || die "cannot create a temporary folder in $base"
   trap cleanup_work EXIT
+  WARN_FILE="$RUNTIME/warnings"
+  RCLONE_LOG="$RUNTIME/rclone.log"
+}
+
+# ---------------------------------------------------------------- warnings
+# The codes status.json can hold (T19.8); the Core has one sentence for each
+# (backup-producer.ts, BACKUP_WARNINGS_TR). Not warnings, journal only: no daily
+# summaries because the vault or the companion folder is not set (switched off)
+# or the folder does not exist yet (normal until the Core writes the first one).
+#   rclone_deprecation    rclone says that something this setup uses goes away
+#   undecryptable_remote  files on the remote that these passwords do not open
+#   daily_not_plain       the daily folder is a link or not a folder: left out
+#   daily_bad_setting     SHADOW_VAULT_DIR / SHADOW_ASSISTANT_DIR unusable: left out
+readonly WARNING_CODES=(rclone_deprecation undecryptable_remote daily_not_plain daily_bad_setting)
+# rclone's words for it: "... is deprecated", and for the shared Google client_id
+# "... is being retired and will stop working during 2026" (rclone 1.75).
+readonly DEPRECATION_RE='deprecat|being retired|will stop working'
+WARN_FILE=""     # codes noted so far, one per line: a file, because some come from subshells
+RCLONE_LOG=""    # what rclone wrote to stderr in this run
+WARNINGS=""      # the JSON list items for write_status
+
+# Never fails: a warning must not break a backup.
+note_warning() { { printf '%s\n' "$1" >> "$WARN_FILE"; } 2>/dev/null || true; }
+
+# Sets WARNINGS. Only the fixed words of WARNING_CODES get in, each once.
+collect_warnings() {
+  local code list=""
+  if grep -qiE -- "$DEPRECATION_RE" "$RCLONE_LOG" 2>/dev/null; then note_warning rclone_deprecation; fi
+  for code in "${WARNING_CODES[@]}"; do
+    if grep -qxF -- "$code" "$WARN_FILE" 2>/dev/null; then list+="${list:+, }\"$code\""; fi
+  done
+  WARNINGS="$list"
 }
 
 # Remote settings; a bad value is a setup failure.
@@ -166,8 +201,12 @@ daily_dir() {
   vault="$(trim "${SHADOW_VAULT_DIR:-}")"
   comp="$(trim "${SHADOW_ASSISTANT_DIR:-}")"
   if [[ -z "$comp" ]]; then log "daily summaries: not in this backup (SHADOW_ASSISTANT_DIR is not set)" >&2; return 1; fi
-  if [[ "$vault" != /* ]]; then log "daily summaries: not in this backup (SHADOW_VAULT_DIR is not an absolute path)" >&2; return 1; fi
+  if [[ "$vault" != /* ]]; then
+    [[ -z "$vault" ]] || note_warning daily_bad_setting
+    log "daily summaries: not in this backup (SHADOW_VAULT_DIR is not an absolute path)" >&2; return 1
+  fi
   if [[ "$comp" == /* || "$comp" == *\\* || "$comp" =~ ^[A-Za-z]: ]]; then
+    note_warning daily_bad_setting
     log "daily summaries: not in this backup (SHADOW_ASSISTANT_DIR must be a forward-slash folder relative to SHADOW_VAULT_DIR without '..')" >&2; return 1
   fi
   local segs=()
@@ -175,6 +214,7 @@ daily_dir() {
   for seg in "${segs[@]}"; do
     [[ -n "$seg" ]] || continue
     if [[ "$seg" == . || "$seg" == .. ]]; then
+      note_warning daily_bad_setting
       log "daily summaries: not in this backup (SHADOW_ASSISTANT_DIR must be a forward-slash folder relative to SHADOW_VAULT_DIR without '..')" >&2; return 1
     fi
     out="$out/$seg"
@@ -188,6 +228,7 @@ daily_dir() {
   real="$(realpath -e -- "$d" 2>/dev/null || true)"
   expect="$(realpath -e -- "$vault" 2>/dev/null || true)$out/Assistant/daily"
   if [[ ! -d "$d" || -L "$d" || "$real" != "$expect" ]]; then
+    note_warning daily_not_plain
     log "WARNING: daily summaries: $d is not a plain folder (a link on the way?); not followed, not in this backup" >&2; return 1
   fi
   printf '%s' "$d"
@@ -234,6 +275,7 @@ write_status() {
     text+=", \"stage\": \"$STAGE\""
     [[ -z "$REASON" ]] || text+=", \"reason\": \"$REASON\""
   fi
+  [[ "$result" == running ]] || text+=", \"warnings\": [$WARNINGS]"
   text+=", \"lastSuccessAt\": $(json_str_or_null "$LAST_SUCCESS")}"
   # Checked step by step: callers use "write_status || ...", where set -e is
   # off, and a failed write must never replace the last good file.
@@ -252,6 +294,13 @@ rcl() {
     if [[ ${#CRYPT_ENV[@]} -gt 0 ]]; then export "${CRYPT_ENV[@]}"; fi
     exec "$RCLONE" --config "$CONF" --cache-dir "$RUNTIME/rclone-cache" "$@"
   )
+}
+
+# rcl for the long commands: rclone's stderr goes to the journal as it comes and
+# is also kept for collect_warnings. The exit status is rclone's (pipefail); tee
+# never counts, so a full /tmp does not fail the backup.
+rcl_logged() {
+  { rcl "$@" 2>&1 >&3 3>&- | { tee -a -- "$RCLONE_LOG" 2>/dev/null || true; } >&2; } 3>&1
 }
 
 # Sets CONF and CRYPT_ENV. Returns 1 (REASON=not_configured) when a secret or
@@ -316,7 +365,9 @@ remote_names() {
   local out errf n
   errf="$RUNTIME/lsf.err"
   out="$(rcl lsf "$CRYPT_REMOTE:" --files-only --include "$PREFIX*$SUFFIX" --include "$PC_PREFIX*$SUFFIX" 2>"$errf")" || { cat -- "$errf" >&2; rm -f -- "$errf"; return 1; }
+  { cat -- "$errf" >> "$RCLONE_LOG"; } 2>/dev/null || true
   n="$(grep -ci 'decrypt' "$errf" || true)"
+  [[ "$n" == 0 ]] || note_warning undecryptable_remote
   [[ "$n" == 0 ]] || log "WARNING: $n file(s) on the remote could not be decrypted: other crypt passwords, or files not written by this crypt remote" >&2
   rm -f -- "$errf"
   grep -E "$NAME_RE" <<<"$out" | sort || true
@@ -338,6 +389,7 @@ cleanup_work() {
 finish() {
   local rc=$?
   trap - EXIT TERM INT
+  collect_warnings || true   # before cleanup_work removes its files
   cleanup_work
   if [[ -n "$STATUS_FILE" ]]; then
     if [[ $rc -eq 0 ]]; then
@@ -401,7 +453,7 @@ cmd_run() {
   rm -rf -- "$WORK"; WORK=""
 
   STAGE="upload"
-  rcl copy "$archive" "$CRYPT_REMOTE:" || { err "rclone copy failed"; exit 1; }
+  rcl_logged copy "$archive" "$CRYPT_REMOTE:" || { err "rclone copy failed"; exit 1; }
   if ! remote_names | grep -qxF -- "$name"; then err "upload finished but $name is not listed on $CRYPT_REMOTE:"; exit 1; fi
   log "uploaded: $name"
 
@@ -409,7 +461,7 @@ cmd_run() {
   if (( DAYS > 0 )); then
     # --min-age is relative to now, so the archive just uploaded never matches;
     # only this script's archives (the PC's are left to the PC).
-    rcl delete "$CRYPT_REMOTE:" --min-age "${DAYS}d" --include "$PREFIX*$SUFFIX" || { err "rclone delete failed"; exit 1; }
+    rcl_logged delete "$CRYPT_REMOTE:" --min-age "${DAYS}d" --include "$PREFIX*$SUFFIX" || { err "rclone delete failed"; exit 1; }
     log "remote pruned: archives older than $DAYS days"
   fi
   local old f

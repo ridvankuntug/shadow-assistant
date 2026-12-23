@@ -4,16 +4,19 @@
  * raise / resolve and keeps the items (for startup adoption).
  */
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import {
   BACKUP_KEY_FAILED,
   BACKUP_KEY_STALE,
+  BACKUP_KEY_WARNING,
   BACKUP_STALE_MS,
+  BACKUP_STATUS_MAX_BYTES,
   BACKUP_STUCK_MS,
   BACKUP_URGENT_MS,
+  BACKUP_WARNINGS_TR,
   BackupProducer,
   backupStatusPath,
   parseBackupStatus,
@@ -482,4 +485,200 @@ test("missing file: its path is logged once (info) until the file exists again (
   assert.equal(missingLines().length, 2);
   assert.deepEqual(warns, []);
   await producer.close();
+});
+
+// T19.8: `backup:warning`.
+
+const warningsOf = (c: FakeCenter) => c.raises.filter((r) => r.key === BACKUP_KEY_WARNING);
+const text = (code: string) => BACKUP_WARNINGS_TR.get(code)!;
+/** The next Core start: a new producer with the same files and inbox. */
+function restart(h: ReturnType<typeof setup>, warningsFile?: string) {
+  const logs: string[] = [];
+  const producer = new BackupProducer({
+    statusFile: h.file,
+    notifications: h.center,
+    logger: { info: () => {}, warn: (m) => logs.push(m) },
+    now: () => T0,
+    ...(warningsFile ? { warningsFile } : {}),
+  });
+  return { producer, logs };
+}
+
+test("warnings: one normal item, a sentence per code; the same set in any order or run is not told again", async () => {
+  const h = setup();
+  h.write({ ...ok("r1", T0), warnings: ["undecryptable_remote", "rclone_deprecation"] });
+  await h.check();
+  assert.equal(h.center.raises.length, 1);
+  const r = h.center.raises[0]!;
+  assert.equal(r.key, BACKUP_KEY_WARNING);
+  assert.equal(r.urgency, "normal");
+  assert.equal(r.title, "Yedekleme uyarısı");
+  assert.equal(r.body, `${text("rclone_deprecation")} ${text("undecryptable_remote")} Ayrıntı yedekleme günlüğünde.`);
+  assert.equal(r.spoken, "Yedekleme 2 uyarı verdi.");
+  h.write({ ...ok("r2", T0), warnings: ["rclone_deprecation", "undecryptable_remote", "rclone_deprecation"] });
+  await h.check();
+  // Also not when the user deleted the item.
+  h.center.items.clear();
+  h.write({ ...ok("r3", T0), warnings: ["rclone_deprecation", "undecryptable_remote"] });
+  await h.check();
+  assert.equal(h.center.raises.length, 1);
+  // Another set, larger or smaller: told once.
+  h.write({ ...ok("r4", T0), warnings: ["undecryptable_remote"] });
+  await h.check();
+  await h.check();
+  assert.equal(h.center.raises.length, 2);
+  assert.equal(h.center.raises[1]!.renotify, true);
+  assert.equal(h.center.raises[1]!.spoken, "Yedekleme bir uyarı verdi.");
+});
+
+test("warnings: a clean run resolves the item, also an older script's without the field; the same code later is told again", async () => {
+  const h = setup();
+  for (const clean of [{ warnings: [] }, {}]) {
+    h.center.raises.length = h.center.resolves.length = 0;
+    h.write({ ...ok("r1", T0), warnings: ["daily_not_plain"] });
+    await h.check();
+    h.write({ ...ok("r2", T0), ...clean });
+    await h.check();
+    assert.equal(h.center.raises.length, 1);
+    assert.deepEqual(h.center.resolves, [BACKUP_KEY_WARNING]);
+    assert.equal(h.center.items.size, 0);
+  }
+});
+
+test("warnings: running and failed runs clear nothing; a failed run adds what is new, after backup:failed", async () => {
+  const h = setup();
+  h.write({ ...ok("r1", T0), warnings: ["daily_not_plain"] });
+  await h.check();
+  h.write(running("r2", T0, T0));
+  await h.check();
+  h.write({ ...failed("r2", T0, T0, "setup"), warnings: [] });
+  await h.check();
+  h.write(failed("r3", T0, T0));
+  await h.check();
+  assert.equal(warningsOf(h.center).length, 1);
+  assert.deepEqual(h.center.resolves, []);
+  h.center.raises.length = 0;
+  h.write({ ...failed("r4", T0, T0), warnings: ["rclone_deprecation"] });
+  await h.check();
+  assert.deepEqual(h.center.raises.map((r) => r.key), [BACKUP_KEY_FAILED, BACKUP_KEY_WARNING]);
+  assert.ok(h.center.raises[1]!.body!.includes(text("daily_not_plain")));
+  assert.ok(h.center.raises[1]!.body!.includes(text("rclone_deprecation")));
+  // The next good run decides the set again.
+  h.write({ ...ok("r5", T0), warnings: ["rclone_deprecation"] });
+  await h.check();
+  assert.equal(warningsOf(h.center).length, 2);
+  assert.ok(!h.center.items.get(`backup|${BACKUP_KEY_WARNING}`)!.body.includes(text("daily_not_plain")));
+  assert.deepEqual(h.center.resolves, [BACKUP_KEY_FAILED]);
+});
+
+test("warnings: a Core restart repeats nothing, also after the user deleted the item; a change while down is seen", async () => {
+  const h = setup();
+  const file = join(base, `d${n}`, "notifications", "backup-warnings.json");
+  h.write({ ...ok("r1", T0), warnings: ["daily_bad_setting"] });
+  await restart(h, file).producer.checkNow();
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { version: 1, codes: ["daily_bad_setting"] });
+  await restart(h, file).producer.checkNow();
+  h.center.items.clear();
+  await restart(h, file).producer.checkNow();
+  assert.equal(h.center.raises.length, 1);
+  h.write({ ...ok("r2", T0), warnings: ["daily_bad_setting", "undecryptable_remote"] });
+  await restart(h, file).producer.checkNow();
+  assert.equal(h.center.raises.length, 2);
+  // Cleared while the Core was down: resolved, and the file says so.
+  h.write({ ...ok("r3", T0), warnings: [] });
+  await restart(h, file).producer.checkNow();
+  assert.deepEqual(h.center.resolves, [BACKUP_KEY_WARNING]);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).codes, []);
+});
+
+test("warnings: without a usable state file the open item says what was told", async () => {
+  const h = setup();
+  const file = join(base, `d${n}`, "backup-warnings.json");
+  h.write({ ...ok("r1", T0), warnings: ["daily_not_plain"] });
+  await h.check();
+  writeFileSync(file, "{ not json");
+  const second = restart(h, file);
+  await second.producer.checkNow();
+  assert.equal(h.center.raises.length, 1);
+  assert.equal(second.logs.length, 1);
+  // A state file that cannot be written: logged once, told once.
+  const noFile = restart(h, h.file + "/x/y.json");
+  h.write({ ...ok("r2", T0), warnings: ["undecryptable_remote"] });
+  await noFile.producer.checkNow();
+  await noFile.producer.checkNow();
+  assert.equal(h.center.raises.length, 2);
+  assert.equal(noFile.logs.filter((m) => m.includes("not written")).length, 1);
+});
+
+test("warnings: the inbox unavailable is retried; a removed status file resolves; suppressed counts as told", async () => {
+  const h = setup();
+  h.write({ ...ok("r1", T0), warnings: ["daily_not_plain"] });
+  await h.check();
+  h.center.unavailable = true;
+  h.write({ ...ok("r2", T0), warnings: ["undecryptable_remote"] });
+  await h.check();
+  h.center.unavailable = false;
+  await h.check();
+  assert.equal(h.center.raises.length, 2);
+  unlinkSync(h.file);
+  h.center.unavailable = true;
+  await h.check();
+  h.center.unavailable = false;
+  await h.check();
+  assert.deepEqual(h.center.resolves, [BACKUP_KEY_WARNING]);
+
+  const s = setup();
+  let raises = 0;
+  const p = new BackupProducer({
+    statusFile: s.file,
+    notifications: {
+      raise: async () => (raises++, { ok: false, reason: "suppressed" }),
+      resolve: (src, key) => s.center.resolve(src, key),
+      list: () => s.center.list(),
+      suppressed: async () => [{ source: "backup", key: BACKUP_KEY_WARNING }],
+    },
+    logger: { info: () => {}, warn: () => {} },
+    now: () => T0,
+  });
+  s.write({ ...ok("r1", T0), warnings: ["daily_not_plain"] });
+  await p.checkNow();
+  await p.checkNow();
+  assert.equal(raises, 1);
+  s.write(ok("r2", T0));
+  await p.checkNow();
+  assert.deepEqual(s.center.resolves, [BACKUP_KEY_WARNING]);
+});
+
+test("warnings: untrusted input never reaches a text, breaks nothing and hides no failure", async () => {
+  const h = setup();
+  const evil = ["<b>/home/x</b>", "constructor", "__proto__", 7, null, ["daily_not_plain"], { a: 1 }];
+  h.write({ ...ok("r1", T0), warnings: [...evil, "daily_not_plain"] });
+  await h.check();
+  const body = `${text("daily_not_plain")} ${text("unknown")} Ayrıntı yedekleme günlüğünde.`;
+  assert.equal(h.center.raises[0]!.body, body);
+  // Other unknown codes and a very long list: the same set.
+  h.write({ ...ok("r2", T0), warnings: ["daily_not_plain", ...Array.from({ length: 10_000 }, (_, i) => `x${i}`)] });
+  await h.check();
+  // Not a list: nothing changes, the result still counts.
+  for (const bad of ["daily_bad_setting", 5, null, { length: 1 }, true]) {
+    h.write({ ...ok("r3", T0), warnings: bad });
+    await h.check();
+  }
+  assert.equal(h.center.raises.length, 1);
+  assert.deepEqual(h.center.resolves, []);
+  h.write({ ...failed("r4", T0, T0), warnings: "x" });
+  await h.check();
+  assert.deepEqual(h.center.raises.map((r) => r.key), [BACKUP_KEY_WARNING, BACKUP_KEY_FAILED]);
+  // A file no script writes: invalid, logged once.
+  h.write({ ...ok("r5", T0), warnings: ["y".repeat(BACKUP_STATUS_MAX_BYTES)] });
+  await h.check();
+  await h.check();
+  assert.equal(h.warns.length, 1);
+  assert.equal(h.center.raises.length, 2);
+});
+
+test("warnings: every code of shadow-backup.sh has its own sentence, and no other", () => {
+  const script = readFileSync(new URL("../../deploy/linux/shadow-backup.sh", import.meta.url), "utf8");
+  const codes = /^readonly WARNING_CODES=\(([^)]*)\)$/m.exec(script)?.[1]?.split(" ");
+  assert.deepEqual([...BACKUP_WARNINGS_TR.keys()], [...(codes ?? []), "unknown"]);
 });

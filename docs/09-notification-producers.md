@@ -129,6 +129,24 @@ Not in role dev or rehearsal.
   `startedAt` seen since the Core started, or the `createdAt` of an open backup item
   adopted at startup. `backup:stale` needs no reference then (a failed or stuck run
   already shows `backup:failed`).
+- **Warnings (T19.8): `backup:warning`, normal, "Yedekleme uyarısı".** The Pi's
+  `shadow-backup.sh` adds `warnings: [codes]` to a finished run (codes and what to do:
+  docs/05 section 7 "Backups on the Pi"); the Core has one Turkish sentence per code
+  (`BACKUP_WARNINGS_TR`; a test compares it with the script's `WARNING_CODES`).
+  - Raised (`renotify`) only when the set of codes differs from the set last told; order,
+    repeats and the run do not matter, and an item the user deleted does not come back for
+    the same set.
+  - A good run decides the set: `[]`, or no `warnings` field (older script, PC script),
+    resolves the item. If the same warning comes back later it is told again.
+  - A failed run may have stopped before it could look: it takes nothing away and only adds
+    codes not told yet. `backup:failed` stays the main message and is raised first.
+  - `running` or stuck, and a `warnings` that is not a list: nothing changes.
+  - The set last told is kept in `<SHADOW_DATA_DIR>/notifications/backup-warnings.json`
+    (codes only), so a Core restart repeats nothing, unlike the other items here. Without a
+    usable file the sentences in the open item say what was told.
+  - The status file is untrusted: unknown codes and entries of another type all count as one
+    code, `unknown`, with a fixed sentence; nothing of the file reaches a text. A file over
+    256 KB is invalid.
 
 ### (b) Core services down / back
 
@@ -619,6 +637,7 @@ resolves (and clears) them. Tests in `core/test/notification-suppressions.test.t
 
 - T7.w.11.1 — Backup status file: `backup-data.ps1` writes `backup/status.json` (start/end, stage, lastSuccessAt; setup inside `try`; `-WhatIf` none; excluded from the archive); docs/05 note.
 - T7.w.11.2 — Backup producer in the Core: 60 s read, `backup:failed` / `backup:stale` rules, 72 h urgent, resolve on success; tests. Implemented: [`backup-producer.ts`](../core/src/backup-producer.ts), wired in `index.ts` (started with the health monitor, closed in the shutdown chain); tests in `core/test/backup-producer.test.ts`.
+- T19.8 — Backup warnings: codes in `status.json`, `backup:warning` (see *(a)*). Implemented: `shadow-backup.sh`, `backup-producer.ts`; tests in `deploy/linux/tests/shadow-backup.test.sh` and `core/test/backup-producer.test.ts`.
 - T7.w.11.3 — Service producer on `HealthMonitor` (shown status, after its 2-check hysteresis): 90 s down / 60 s back, flap guard, loading 180 s, startup adoption, vault/memory health; HA urgent after 30 min down; tests. Implemented: [`service-producer.ts`](../core/src/service-producer.ts), wired in `index.ts` (started after the health monitor, closed in the shutdown chain); tests in `core/test/service-producer.test.ts`.
 - T7.w.11.4 — Pending speech for urgent items on attach (NotificationCenter) + docs/02 wording; tests. Implemented.
 - T7.w.11.5 — HA alerts client: WebSocket auth, persistent-notification subscription, reconnect with backoff, `ha:access`; tests with a local `ws` server. Implemented: [`ha-client.ts`](../core/src/ha-client.ts) + [`ha-producer.ts`](../core/src/ha-producer.ts), wired in `index.ts` (started after the service producer, closed in the shutdown chain); tests in `core/test/ha-producer.test.ts` (see *(c)*, defaults approved by the user, 2026-11-22).

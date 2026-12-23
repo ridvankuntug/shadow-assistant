@@ -6,8 +6,8 @@
  *   {version: 1, runId, startedAt, finishedAt?, result: running|ok|failed,
  *    stage?: setup|archive|upload|prune, lastSuccessAt}   (ISO 8601 UTC,
  *    lastSuccessAt null until the first success)
- * once per interval (default 60 s; `stat` first, the file is parsed again only
- * when its mtime or size changed) and keeps two keyed items of source `backup`:
+ * (the Pi's `shadow-backup.sh` the same, plus `warnings`, below) once per interval (default 60 s; `stat` first, the file is parsed again only
+ * when its mtime or size changed) and keeps keyed items of source `backup`:
  *
  * - `backup:failed` (normal): `result: failed`, or `running` for longer than
  *   2 h 15 min (the task's 2 h limit + margin: "takıldı"). Each new failed
@@ -52,17 +52,35 @@
  * the rounds; an unreadable suppression list is logged once and re-read every
  * round (its keys are adopted once it can be read), the rounds run meanwhile.
  *
+ * Warnings (T19.8): `warnings: [codes]` of a finished run (`shadow-backup.sh`; the PC script writes
+ * none) is a third item, `backup:warning` (normal), one sentence per code (BACKUP_WARNINGS_TR).
+ * - Raised (`renotify`) only when the set of codes differs from the set last told, also over an
+ *   item the user deleted; the same set is never told twice, whatever the order or the run.
+ * - `ok` decides the set: no codes, or no `warnings` field (an older script), resolves the item.
+ * - `failed`: the run may have stopped before it could look, so nothing is taken away; codes not
+ *   told yet are added. `backup:failed` stays the main message and is raised first.
+ * - `running` (stuck or not) and a `warnings` that is not a list change nothing.
+ * - The set last told is kept in `<state dir>/notifications/backup-warnings.json` (codes only), so a
+ *   Core restart repeats nothing, not even an item the user deleted. Without that file (first
+ *   start, a failed write) the sentences in the open item say what was told.
+ * - Unknown codes and entries of another type all count as one code, `unknown`, with a fixed
+ *   sentence: nothing of the file reaches a text.
+ *
  * Texts are Turkish; they never hold remote names, paths or error text (the
  * script does not write the error either, only the stage).
  */
 import { stat, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { readJsonOrQuarantine, writeFileAtomic } from "./atomic-file.js";
 import type { NotificationItem, NotificationUrgency, RaiseInput, RaiseResult } from "./notifications.js";
 import type { Logger } from "./session.js";
 
 export const BACKUP_SOURCE = "backup";
 export const BACKUP_KEY_FAILED = "backup:failed";
 export const BACKUP_KEY_STALE = "backup:stale";
+export const BACKUP_KEY_WARNING = "backup:warning";
+/** In the notifications folder of the state dir: the warning codes last told. */
+export const BACKUP_WARNINGS_FILE = "backup-warnings.json";
 export const BACKUP_STATUS_DIR = "backup";
 export const BACKUP_STATUS_FILE = "status.json";
 
@@ -74,6 +92,25 @@ export const BACKUP_STUCK_MS = 2 * HOUR + 15 * 60_000;
 export const BACKUP_STALE_MS = 26 * HOUR;
 /** No success for longer than this → the open item becomes urgent. */
 export const BACKUP_URGENT_MS = 72 * HOUR;
+
+/** A larger status file is invalid: the scripts write a few hundred bytes. */
+export const BACKUP_STATUS_MAX_BYTES = 256 * 1024;
+
+const UNKNOWN_WARNING = "unknown";
+/**
+ * One sentence per code of `WARNING_CODES` in deploy/linux/shadow-backup.sh, in the order they are
+ * shown. A Map: a code from the file must not find a property of Object.
+ */
+export const BACKUP_WARNINGS_TR: ReadonlyMap<string, string> = new Map([
+  [
+    "rclone_deprecation",
+    "rclone, kullandığın bir ayarın ya da ortak Google Drive kimliğinin (client_id) kaldırılacağını bildirdi; değiştirilmezse yedekleme ileride durabilir.",
+  ],
+  ["undecryptable_remote", "Uzak yedek klasöründe şu anki şifrelerle açılamayan dosyalar var."],
+  ["daily_not_plain", "Günlük özetler yedeğe girmedi: özet klasörü düz bir klasör değil (bağlantı olabilir)."],
+  ["daily_bad_setting", "Günlük özetler yedeğe girmedi: vault ya da asistan klasörü ayarı geçersiz."],
+  [UNKNOWN_WARNING, "Yedekleme, bu Core sürümünün tanımadığı bir uyarı verdi."],
+]);
 
 /** `<data dir>/backup/status.json`, the file backup-data.ps1 writes. */
 export function backupStatusPath(dataDir: string): string {
@@ -96,6 +133,8 @@ export interface BackupProducerOptions {
   statusFile: string;
   notifications: BackupNotificationPort;
   logger: Logger;
+  /** Where the warning codes last told are kept (BACKUP_WARNINGS_FILE); absent = in memory only. */
+  warningsFile?: string;
   now?: () => number;
   intervalMs?: number;
 }
@@ -110,7 +149,17 @@ export interface BackupStatus {
   result: BackupResult;
   stage: string | undefined;
   lastSuccessAt: number | null;
+  /** Known codes (see BACKUP_WARNINGS_TR), each once, in its order; undefined without the field, "invalid" when it is not a list. */
+  warnings: readonly string[] | "invalid" | undefined;
 }
+
+/** The set of codes in a list from a file; anything not known becomes `unknown`. */
+function warningCodes(list: readonly unknown[]): string[] {
+  const seen = new Set<unknown>(list.map((c) => (typeof c === "string" && BACKUP_WARNINGS_TR.has(c) ? c : UNKNOWN_WARNING)));
+  return [...BACKUP_WARNINGS_TR.keys()].filter((c) => seen.has(c));
+}
+
+const sameCodes = (a: readonly string[], b: readonly string[]) => a.join() === b.join();
 
 /** Parses the status file text; undefined when it is not valid JSON of the version 1 shape. */
 export function parseBackupStatus(text: string): BackupStatus | undefined {
@@ -142,7 +191,9 @@ export function parseBackupStatus(text: string): BackupStatus | undefined {
   // An `ok` run is itself a success (the script writes lastSuccessAt = finishedAt).
   if (o.result === "ok" && lastSuccessAt === null) lastSuccessAt = finishedAt ?? startedAt;
   const stage = typeof o.stage === "string" && o.stage !== "" ? o.stage : undefined;
-  return { runId: o.runId, startedAt, finishedAt, result: o.result, stage, lastSuccessAt };
+  // A bad list never makes the file invalid: the result matters more.
+  const warnings = o.warnings === undefined ? undefined : Array.isArray(o.warnings) ? warningCodes(o.warnings) : "invalid";
+  return { runId: o.runId, startedAt, finishedAt, result: o.result, stage, lastSuccessAt, warnings };
 }
 
 function time(v: unknown): number | undefined {
@@ -162,6 +213,7 @@ const URGENT_NOTE = "3 günden uzun süredir başarılı yedek yok.";
 /** The same at the end of a spoken sentence. */
 const URGENT_SPOKEN = ", 3 günden uzun süredir başarılı yedek yok";
 const LOG_NOTE = "Ayrıntı yedekleme günlüğünde.";
+const WARNING_TITLE = "Yedekleme uyarısı";
 
 /** What one key should show now. */
 interface Desired {
@@ -212,6 +264,13 @@ export class BackupProducer {
   /** The suppressed keys were read and adopted (T7.w.11.7); until then re-read every round. */
   private suppressedAdopted = false;
   private loggedSuppressedFailure = false;
+  /** The warning codes last told, in canonical order; undefined = nothing known (no state file, no item). */
+  private toldWarnings: readonly string[] | undefined;
+  /** An item or a suppression of `backup:warning` may exist: its end must be resolved. */
+  private warningOpen = false;
+  /** `toldWarnings` is not in the state file yet; written again every round until it is. */
+  private warningsUnsaved = false;
+  private loggedWarningsUnsaved = false;
   private running: Promise<void> | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private started = false;
@@ -273,11 +332,99 @@ export class BackupProducer {
     if (read === "missing") {
       await this.apply(BACKUP_KEY_FAILED, "none");
       await this.apply(BACKUP_KEY_STALE, "none");
+      await this.applyWarnings([]);
       return;
     }
     const { failed, stale } = this.evaluate(read, this.now());
     await this.apply(BACKUP_KEY_FAILED, failed);
     await this.apply(BACKUP_KEY_STALE, stale);
+    await this.applyWarnings(this.wantedWarnings(read));
+  }
+
+  /** The codes that should be shown after this status; undefined = change nothing. */
+  private wantedWarnings(s: BackupStatus): readonly string[] | undefined {
+    if (s.result === "running" || s.warnings === "invalid") return undefined;
+    if (s.result === "ok") return s.warnings ?? [];
+    // failed: only additions.
+    if (!s.warnings?.length) return undefined;
+    return warningCodes([...(this.toldWarnings ?? []), ...s.warnings]);
+  }
+
+  /** Brings `backup:warning` to `codes`; a failed store call leaves the state as it was (retried next round). */
+  private async applyWarnings(codes: readonly string[] | undefined): Promise<void> {
+    if (codes !== undefined) await this.showWarnings(codes);
+    if (this.warningsUnsaved) await this.saveWarnings();
+  }
+
+  private async showWarnings(codes: readonly string[]): Promise<void> {
+    if (codes.length === 0) {
+      if (this.warningOpen) {
+        try {
+          await this.o.notifications.resolve(BACKUP_SOURCE, BACKUP_KEY_WARNING);
+        } catch {
+          return; // inbox unreadable: retried next round
+        }
+        this.warningOpen = false;
+        this.o.logger.info(`[shadow-core] backup producer: ${BACKUP_KEY_WARNING} resolved`);
+      }
+      this.told(codes);
+      return;
+    }
+    if (this.toldWarnings && sameCodes(this.toldWarnings, codes)) return;
+    const r = await this.o.notifications.raise({
+      source: BACKUP_SOURCE,
+      key: BACKUP_KEY_WARNING,
+      urgency: "normal",
+      title: WARNING_TITLE,
+      body: [...codes.map((c) => BACKUP_WARNINGS_TR.get(c)), LOG_NOTE].join(" "),
+      spoken: codes.length === 1 ? "Yedekleme bir uyarı verdi." : `Yedekleme ${codes.length} uyarı verdi.`,
+      renotify: true,
+    });
+    if (!r.ok && r.reason !== "suppressed") {
+      if (r.reason !== "unavailable") this.o.logger.warn(`[shadow-core] backup producer: ${BACKUP_KEY_WARNING} raise refused (${r.reason})`);
+      return;
+    }
+    this.warningOpen = true;
+    this.told(codes);
+    this.o.logger.info(`[shadow-core] backup producer: ${BACKUP_KEY_WARNING} ${r.ok ? "raised" : "suppressed by the user"} (${codes.join(", ")})`);
+  }
+
+  private told(codes: readonly string[]): void {
+    // No state file yet and nothing to tell (the PC, an older script): none is made.
+    if (this.toldWarnings ? !sameCodes(this.toldWarnings, codes) : codes.length > 0) this.warningsUnsaved = true;
+    this.toldWarnings = codes;
+  }
+
+  private async saveWarnings(): Promise<void> {
+    if (!this.o.warningsFile) return;
+    try {
+      await writeFileAtomic(this.o.warningsFile, `${JSON.stringify({ version: 1, codes: this.toldWarnings ?? [] })}\n`);
+      this.warningsUnsaved = false;
+      this.loggedWarningsUnsaved = false;
+    } catch {
+      if (this.loggedWarningsUnsaved) return;
+      this.loggedWarningsUnsaved = true;
+      this.o.logger.warn(`[shadow-core] backup producer: ${BACKUP_WARNINGS_FILE} not written; retried every round`);
+    }
+  }
+
+  /** The codes told before this start; undefined when there is no usable file. */
+  private async loadWarnings(): Promise<readonly string[] | undefined> {
+    if (!this.o.warningsFile) return undefined;
+    const drop = () => this.o.logger.warn(`[shadow-core] backup producer: ${BACKUP_WARNINGS_FILE} unusable; the open item decides what was told`);
+    try {
+      return await readJsonOrQuarantine(
+        this.o.warningsFile,
+        (v) => {
+          const o = v as { version?: unknown; codes?: unknown } | null;
+          return o?.version === 1 && Array.isArray(o.codes) ? warningCodes(o.codes) : undefined;
+        },
+        { onQuarantine: drop },
+      );
+    } catch {
+      drop();
+      return undefined;
+    }
   }
 
   /** Startup reconcile: the store's `backup` items count as raised. False when the inbox could not be read (retried next round). */
@@ -292,8 +439,14 @@ export class BackupProducer {
       }
       return false;
     }
+    let inItem: string[] | undefined;
     for (const item of items) {
       if (item.source !== BACKUP_SOURCE) continue;
+      if (item.key === BACKUP_KEY_WARNING) {
+        this.warningOpen = true;
+        inItem = [...BACKUP_WARNINGS_TR].filter(([, text]) => item.body.includes(text)).map(([code]) => code);
+        continue;
+      }
       if (item.key !== BACKUP_KEY_FAILED && item.key !== BACKUP_KEY_STALE) continue;
       const updatedAt = Date.parse(item.updatedAt);
       this.open.set(item.key, {
@@ -306,6 +459,7 @@ export class BackupProducer {
       const createdAt = Date.parse(item.createdAt);
       if (Number.isFinite(createdAt)) this.firstNoSuccess = min(this.firstNoSuccess, createdAt);
     }
+    this.toldWarnings = (await this.loadWarnings()) ?? inItem;
     this.adopted = true;
     return true;
   }
@@ -328,6 +482,7 @@ export class BackupProducer {
       return;
     }
     for (const s of suppressed) {
+      if (s.source === BACKUP_SOURCE && s.key === BACKUP_KEY_WARNING) this.warningOpen = true;
       if (s.source !== BACKUP_SOURCE || (s.key !== BACKUP_KEY_FAILED && s.key !== BACKUP_KEY_STALE) || this.open.has(s.key)) continue;
       this.open.set(s.key, { urgency: "normal", title: "", body: "", runId: undefined, updatedAt: 0 });
     }
@@ -349,6 +504,7 @@ export class BackupProducer {
     }
     this.loggedMissing = false;
     const c = this.cached;
+    if (size > BACKUP_STATUS_MAX_BYTES) return this.bad("too large");
     if (!c || c.mtimeMs !== mtimeMs || c.size !== size) {
       let text: string;
       try {
@@ -378,7 +534,7 @@ export class BackupProducer {
     return "missing";
   }
 
-  private bad(why: "invalid" | "unreadable" | "not a file"): "bad" {
+  private bad(why: "invalid" | "unreadable" | "not a file" | "too large"): "bad" {
     if (!this.loggedBad) {
       this.loggedBad = true;
       this.o.logger.warn(`[shadow-core] backup producer: status file ${why}; ignored until it changes`);

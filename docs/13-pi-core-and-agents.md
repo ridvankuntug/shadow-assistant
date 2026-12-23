@@ -1499,6 +1499,12 @@ steps in docs/05 section 7 "Backups on the Pi". Choices:
 - *Status.* The PC's shape plus the additive `"reason": "not_configured"`;
   SIGTERM (the 2 h limit) ends a run as `failed` with its stage (the PC leaves
   `running`, which the Core reports as stuck after 2 h 15 min).
+- *Warnings (T19.8).* What the script only wrote to the journal is also a fixed
+  code in `"warnings"` of `status.json` (never text, paths or names): rclone's
+  deprecation notices, files that cannot be decrypted, daily summaries left out
+  because of a link or a bad setting. The Core raises one item, `backup:warning`
+  (rules: docs/09 (a); codes: docs/05 section 7). Noting a warning never fails
+  a backup.
 - Not covered by the Core updater (`deploy-files`), like `setup-vault.sh`:
   a change of these files needs `setup-backup.sh install` again.
 
@@ -1582,7 +1588,8 @@ direction:
   - `dev/sessions/devices.json` (continuity)
   - `dev/agent/` (Agent SDK working folder)
   - `dev/device-state/<device>.json`
-  - `dev/notifications/notifications.json`, `suppressed.json`, `ha-urgency.json`
+  - `dev/notifications/notifications.json`, `suppressed.json`, `ha-urgency.json`,
+    `backup-warnings.json`
   - `dev/fast-path/rules.json` (learned rules), `dev/device-names/names.json`,
     `dev/pc/permissions.json`
   - `dev/dropped-writes.jsonl` (M7)

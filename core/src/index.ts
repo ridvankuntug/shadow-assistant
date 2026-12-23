@@ -22,7 +22,7 @@ import { DEV_NOTIFICATION_SOURCE, DevRole, devWriteHandlers, loadDevRoleConfig, 
 import { ClaudeSdkProvider, isUsageLimitText, RestartBackoff } from "./device-agent.js";
 import { DEVICE_SERVICE_NAME, DeviceStateStore, deviceStateService, isUsableDeviceName } from "./device-state.js";
 import { continuityPort, DeviceRegistry } from "./device-registry.js";
-import { BackupProducer, backupStatusPath } from "./backup-producer.js";
+import { BACKUP_WARNINGS_FILE, BackupProducer, backupStatusPath } from "./backup-producer.js";
 import { DecisionProducer } from "./decision-producer.js";
 import { ClaudeLoginMonitor, credentialsFile, fileCheckOff } from "./claude-login.js";
 import { ServiceProducer } from "./service-producer.js";
@@ -692,10 +692,11 @@ export async function main(): Promise<void> {
   // quarantined (the Core starts with no confirmed names); the log carries ids and counts only.
   const confirmedNames = new ConfirmedNameStore({ dir: join(layout.stateDir, CONFIRMED_NAMES_DIR), log: (m) => logger.warn(m) });
   await confirmedNames.load();
-  // Backup producer (docs/09 (a)): reads <data dir>/backup/status.json written by backup-data.ps1.
+  // Backup producer (docs/09 (a)): reads <data dir>/backup/status.json written by the backup script.
   // Startup adoption reads the store directly (the center's list drops the dedupe key).
   const backupProducer = new BackupProducer({
     statusFile: backupStatusPath(cfg.dataDir),
+    warningsFile: join(layout.stateDir, NOTIFICATIONS_DIR, BACKUP_WARNINGS_FILE),
     notifications: {
       raise: (input) => notificationCenter.raise(input),
       resolve: (source, key) => notificationCenter.resolve(source, key),

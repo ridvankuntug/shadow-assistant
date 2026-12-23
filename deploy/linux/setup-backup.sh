@@ -30,7 +30,7 @@
 #                                  without echo on a terminal, else one line from stdin.
 #                An existing one is changed only with --replace.
 #   check        which secrets exist (yes/no, never contents), the drop-in, the
-#                timer, the last status.json (result, stage, times).
+#                timer, the last status.json (result, stage, times, warnings).
 #   run, list, restore, restore-test
 #                start that instance of shadow-backup@.service now, wait for it
 #                and print its journal lines (shadow-backup.sh describes them).
@@ -322,8 +322,8 @@ check_main() {
   if [[ -f "$DATA_DIR/backup/status.json" ]]; then
     printf '  status.json     %s\n' "$(/usr/bin/node -e '
       try { let t = require("fs").readFileSync(process.argv[1], "utf8"); if (t.charCodeAt(0) === 0xfeff) t = t.slice(1); const o = JSON.parse(t);
-        const keys = ["result", "stage", "reason", "startedAt", "finishedAt", "lastSuccessAt"];
-        process.stdout.write(keys.filter((k) => o[k] !== undefined).map((k) => `${k}=${o[k]}`).join(" "));
+        const keys = ["result", "stage", "reason", "startedAt", "finishedAt", "lastSuccessAt", "warnings"];
+        process.stdout.write(keys.filter((k) => o[k] !== undefined).map((k) => `${k}=${Array.isArray(o[k]) ? o[k].join(",") || "none" : o[k]}`).join(" "));
       } catch { process.stdout.write("unreadable"); }' "$DATA_DIR/backup/status.json")"
   else
     printf '  status.json     none (%s/backup/status.json)\n' "$DATA_DIR"

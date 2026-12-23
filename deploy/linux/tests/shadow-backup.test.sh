@@ -399,6 +399,93 @@ runb run
 check '[[ $RC -eq 0 ]] && ! find "$STATE/archives" -name "*.partial" | grep -q .' "stale .partial removed after a good run"
 check '[[ "$(find "$STATE/archives" -name "*.tar.gz" | wc -l)" == 1 ]]' "one real archive"
 
+# --- 19. warnings (T19.8): fixed codes in status.json, the text only in the journal
+# warnings_json: the list as JSON, "<absent>" without the field.
+warnings_json() { node -e 'const o = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.stdout.write("warnings" in o ? JSON.stringify(o.warnings) : "<absent>");' "$D/backup/status.json" 2>&1; }
+# rclone with $NOTICE on stderr of every copy, then the shell line $AFTER_NOTICE.
+cat > "$W/noisy-rclone" <<'EOF'
+#!/bin/bash
+if [[ " $* " == *" copy "* ]]; then printf '%s\n' "$NOTICE" >&2; eval "${AFTER_NOTICE:-}"; fi
+exec rclone "$@"
+EOF
+chmod +x "$W/noisy-rclone"
+NOTICE="2026/12/01 03:30:00 NOTICE: gdrive: This remote uses rclone's shared drive client_id, which is being retired and will stop working during 2026."
+
+scenario "warnings: none"
+runb run
+check '[[ $RC -eq 0 && "$(warnings_json)" == "[]" ]]' "a clean run writes an empty list"
+EXTRA=(SHADOW_ASSISTANT_DIR="$C")
+runb run
+check '[[ $RC -eq 0 && "$(warnings_json)" == "[]" ]]' "no daily folder yet is not a warning"
+EXTRA=(SHADOW_ASSISTANT_DIR="$C" SHADOW_VAULT_DIR=)
+runb run
+check '[[ $RC -eq 0 && "$(warnings_json)" == "[]" ]]' "no vault is not a warning"
+
+scenario "warnings: rclone deprecation"
+EXTRA=(SHADOW_BACKUP_RCLONE="$W/noisy-rclone" NOTICE="$NOTICE")
+runb run
+check '[[ $RC -eq 0 && "$(status_field result)" == ok ]]' "the backup is ok"
+check '[[ "$(warnings_json)" == "[\"rclone_deprecation\"]" ]]' "code for a client_id being retired"
+check 'has "shared drive client_id"' "rclone's text is in the journal"
+check '! grep -qi "client_id\|gdrive" "$D/backup/status.json"' "and not in status.json"
+EXTRA=(SHADOW_BACKUP_RCLONE="$W/noisy-rclone" NOTICE="NOTICE: this option is Deprecated")
+runb run
+check '[[ "$(warnings_json)" == "[\"rclone_deprecation\"]" ]]' "code for the word deprecated"
+EXTRA=(SHADOW_BACKUP_RCLONE="$W/noisy-rclone" NOTICE="NOTICE: something else")
+runb run
+check '[[ "$(warnings_json)" == "[]" ]]' "another notice is no warning; the next clean run clears the list"
+
+scenario "warnings: files that cannot be decrypted, and several codes"
+printf 'x' > "$REMOTE/foreign.bin"
+runb run
+check '[[ $RC -eq 0 && "$(warnings_json)" == "[\"undecryptable_remote\"]" ]]' "undecryptable_remote"
+check 'has "could not be decrypted"' "still in the journal"
+mkdir -p "$W/elsewhere19" "$V/$C/Assistant"
+ln -s "$W/elsewhere19" "$V/$C/Assistant/daily"
+EXTRA=(SHADOW_ASSISTANT_DIR="$C" SHADOW_BACKUP_RCLONE="$W/noisy-rclone" NOTICE="$NOTICE")
+runb run
+check '[[ $RC -eq 0 && "$(warnings_json)" == "[\"rclone_deprecation\",\"undecryptable_remote\",\"daily_not_plain\"]" ]]' "all three, a linked daily folder included"
+runb list
+check '[[ "$(status_field result)" == ok ]] && [[ "$(warnings_json)" == *daily_not_plain* ]]' "list leaves status.json alone"
+
+scenario "warnings: bad daily settings"
+for bad in "SHADOW_ASSISTANT_DIR=../x" "SHADOW_ASSISTANT_DIR=/abs" 'SHADOW_ASSISTANT_DIR=a\b'; do
+  EXTRA=("$bad")
+  runb run
+  check '[[ $RC -eq 0 && "$(warnings_json)" == "[\"daily_bad_setting\"]" ]]' "daily_bad_setting for $bad"
+done
+EXTRA=(SHADOW_ASSISTANT_DIR="$C" SHADOW_VAULT_DIR=relative/vault)
+runb run
+check '[[ $RC -eq 0 && "$(warnings_json)" == "[\"daily_bad_setting\"]" ]]' "daily_bad_setting for a relative vault"
+
+scenario "warnings: a failed run keeps what it saw"
+EXTRA=(SHADOW_ASSISTANT_DIR=../x SHADOW_BACKUP_RCLONE="$W/noisy-rclone" NOTICE="$NOTICE" AFTER_NOTICE="exit 7")
+runb run
+check '[[ $RC -ne 0 && "$(status_field result)" == failed && "$(status_field stage)" == upload ]]' "rclone's exit status still fails the run"
+check '[[ "$(warnings_json)" == "[\"rclone_deprecation\",\"daily_bad_setting\"]" ]]' "with the codes"
+rm -f "$CRED"/*
+runb run
+check '[[ "$(status_field reason)" == not_configured && "$(warnings_json)" == "[]" ]]' "failed in setup: an empty list"
+
+scenario "warnings: their files cannot be written"
+EXTRA=(SHADOW_BACKUP_RCLONE="$W/noisy-rclone" NOTICE="$NOTICE" AFTER_NOTICE="cd $RUNTIME/shadow-backup.* && rm -f rclone.log warnings && mkdir rclone.log warnings && echo blocked >&2; cd /")
+printf 'x' > "$REMOTE/foreign.bin"
+runb run
+check '[[ $RC -eq 0 && "$(status_field result)" == ok && "$(warnings_json)" == "[]" ]] && has "blocked"' "the backup is not affected"
+
+scenario "warnings: stopped by SIGTERM"
+EXTRA=(SHADOW_BACKUP_RCLONE="$W/noisy-rclone" NOTICE="$NOTICE" AFTER_NOTICE="sleep 30")
+setsid bash -c 'exec "$@"' _ env -i PATH="$PATH" HOME="$W/home" STATE_DIRECTORY="$STATE" RUNTIME_DIRECTORY="$RUNTIME" \
+  CREDENTIALS_DIRECTORY="$CRED" SHADOW_DATA_DIR="$D" SHADOW_BACKUP_DRIVE_PATH="$REMOTE" "${EXTRA[@]}" bash "$B" run > "$W/out" 2>&1 &
+BPID=$!
+for _ in $(seq 1 50); do has "being retired" && break; sleep 0.2; done
+check '[[ "$(status_field result)" == running && "$(warnings_json)" == "<absent>" ]]' "rclone's text comes at once; no list while running"
+kill -TERM -- "-$BPID" 2>/dev/null
+wait "$BPID"; RC=$?
+check '[[ $RC -ne 0 && "$(status_field result)" == failed && "$(status_field stage)" == upload ]]' "failed, stage upload"
+check '[[ "$(warnings_json)" == "[\"rclone_deprecation\"]" && ! -e "$D/backup/status.json.tmp" ]]' "valid status with the code"
+check '[[ -z "$(ls -A "$RUNTIME")" ]]' "no temporary folder left behind"
+
 # --- 17. usage
 scenario "usage"
 runb bogus
