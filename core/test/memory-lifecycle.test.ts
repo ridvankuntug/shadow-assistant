@@ -144,20 +144,33 @@ test("extraction: every N model turns, after idle time, never after a new turn s
   m.close();
 });
 
-test("an idle pass that came too soon is tried again while the device stays idle, not after a new turn", async () => {
+test("an idle pass that came too soon is tried again while the device stays idle, not after a new turn", async (t) => {
+  // The test moves the clock, so a slow machine cannot change what is counted.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const idle = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  };
   const extractor = new FakeExtractor();
   const m = new DeviceMaintenance({ extractor, provider: provider(), summaryModel: "h", compactAtTokens: 0, idleExtractMs: 10 });
   const tooSoon = { status: "skipped", reason: "too_soon" } as const;
   extractor.answers = [tooSoon, tooSoon];
   m.turnEnded("phone");
-  await wait(120);
+  await idle(9);
+  assert.equal(extractor.runs.length, 0, "not before the idle time");
+  await idle(1);
+  for (const n of [1, 2, 3]) {
+    assert.equal(extractor.runs.length, n);
+    await idle(10);
+  }
+  for (let i = 0; i < 10; i++) await idle(10);
   assert.equal(extractor.runs.length, 3, "until it is not too soon any more, then no further one");
 
   extractor.runs = [];
   extractor.answers = [tooSoon];
   extractor.hook = async () => m.turnStarted("phone");
   m.turnEnded("phone");
-  await wait(60);
+  for (let i = 0; i < 10; i++) await idle(10);
   assert.equal(extractor.runs.length, 1);
   m.close();
 });

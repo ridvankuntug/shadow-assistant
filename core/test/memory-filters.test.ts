@@ -299,11 +299,14 @@ test("an address that a number or secret falls into is hidden whole; no secret p
   hides("Parola=Gizli12@example.com!x", `Parola=${REDACTED}`, { secret: 1 }, ["Gizli12", "example", "!x"]);
   // An IBAN as the local part.
   hides("TR330006100519786457841326@example.com", REDACTED, { personal_number: 2 }, ["TR33", "1326", "example"]);
-  // Many addresses and hidden ranges stay fast (the merge is linear after sorting).
+  // Many addresses and hidden ranges stay fast (the merge is linear after sorting). CPU time of this
+  // process, not the clock: on a busy machine the clock also counts the time spent waiting for a core.
   for (const input of [`${"a://u:".repeat(20000)}p@h.example.com`, "x+05321234567@ab.example.com 4111111111111111 ".repeat(5000), "4111111111111111 ".repeat(200000)]) {
-    const t0 = Date.now();
+    const before = process.cpuUsage();
     redactForExtraction(input);
-    assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms for ${input.slice(0, 8)}…`);
+    const { user, system } = process.cpuUsage(before);
+    const ms = (user + system) / 1000;
+    assert.ok(ms < 2000, `took ${ms} ms of CPU for ${input.slice(0, 8)}…`);
   }
 });
 

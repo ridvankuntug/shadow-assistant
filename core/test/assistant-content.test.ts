@@ -461,11 +461,16 @@ test("producer: concurrent runs are joined; timer schedules after a run; close s
   content.start();
   content.start();
   assert.deepEqual(sets, [5]);
+  // The timer's run is over (joined here), then the event loop once: whatever follows a run has happened.
+  const runOver = async () => {
+    await content.run();
+    await new Promise((res) => setImmediate(res));
+  };
   (fns[0] as () => void)();
-  await new Promise((res) => setTimeout(res, 20));
+  await runOver();
   assert.deepEqual(sets, [5, 900_000]);
   await content.close();
   (fns[1] as () => void)();
-  await new Promise((res) => setTimeout(res, 20));
+  await runOver();
   assert.deepEqual(sets, [5, 900_000], "no new timer after close");
 });
