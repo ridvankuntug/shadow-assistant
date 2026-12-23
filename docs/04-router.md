@@ -117,6 +117,9 @@ the name back as the user said it ("yatak odası").
 | `light-on` / `light-off` | "<ad> ışığını / ışığı / lambasını / ışıklarını aç · yak · açar mısın · yakabilir misin · yakmayı dener misin", "… kapat · söndür · kapatır mısın · söndürür müsün"; also verb first ("yak salonun ışığını") and name last ("ışığı kapat oturma odasının") | `intent__HassTurnOn` / `Off` |
 | `light-level` | "<ad> ışığını %50 yap", "<ad> ışığın seviyesini yüzde 30'a ayarla", "ışığın seviyesini %50 yap <ad>" (yap · ayarla · getir, polite forms too) | `light__HassLightSet` (`brightness`, lights only) |
 | `device-on` / `device-off` | "<ad>'ı aç", "<ad>u kapat", "<ad>i çalıştır", "<ad> durdur" | `intent__HassTurnOn` / `Off` |
+| `clock-time` | "(şu an) saat kaç (oldu)", "saat şu an kaç", "(bana) saati söyle · söyler misin" | none: the Core's clock (`shadow-clock` `clock`, `ask: time`) |
+| `clock-weekday` | "(bugün) günlerden ne", "bugün hangi gün", "hangi gündeyiz" | none (`ask: weekday`) |
+| `clock-date` | "(bugün) ayın kaçı", "bugün tarih ne · kaç", "tarih ne", "bugünün tarihi (ne)", "hangi tarihteyiz" | none (`ask: date`) |
 | `weather-now` | "hava nasıl", "hava durumu", "dışarısı nasıl", "dışarısı / dışarıda / hava kaç derece" | `shadow-weather` `weather` (`when: now`) |
 | `weather-today` / `weather-tomorrow` | "bugün / yarın hava nasıl (olacak)", "bugünkü / yarınki hava durumu" | `shadow-weather` `weather` (`when: today` / `tomorrow`) |
 | `weather-rain-today` / `weather-rain-tomorrow` | "bugün / yarın yağmur var mı · yağacak mı · yağar mı", "bugün / yarın yağış var mı · olacak mı", "yağmur yağacak mı" / "yağmur var mı" / "yağış var mı · olacak mı" (= bugün) | `shadow-weather` `weather` (`rain: true`) |
@@ -374,6 +377,33 @@ The PC tools give the Turkish text beside the model text
 the same gate; declined → `direct.messages.declined`); free-text commands
 (searches, YouTube, series) stay with the model. PC rules are never learned
 (T37).
+
+## Clock rules (T89)
+
+The clock rules name `service: shadow-clock`, `tool: clock` and `ask` (`time` |
+`weekday` | `date`, required; allowed on no other rule). They take no other
+tier-0 key and no `<ad>`, `<sayi>` or `<hedef>` (startup error). Nothing is
+called: the session answers from the Core's own clock
+([`core/src/clock.ts`](../core/src/clock.ts)), always in Europe/Istanbul,
+whatever the host's zone, and never rounded. So there is no permission level,
+no tool frame, and the rules work without Home Assistant and in read-only mode.
+`shadow-clock` is a reserved service name and is not offered to the model.
+
+| `ask` | Shown | Spoken |
+|---|---|---|
+| `time` | "Saat 14:46." | "Saat on dört kırk altı." |
+| `weekday` | "Bugün günlerden çarşamba." | the same |
+| `date` | "Bugün 23 Aralık 2026 Çarşamba." | the same (the voice reads the numbers) |
+
+Go to the model: "saat kaçta …", another city ("Londra'da saat kaç"), another day
+("yarın günlerden ne"), and anything said around the question ("saat kaç oldu, maç
+başladı mı"). Clock rules are never learned.
+
+The spoken form (`speakClockTimes`) applies to every text the Core sends to
+speech, a model's answer too: a two-digit `HH:MM` becomes words. `09:00` →
+"dokuz", `13:05` → "on üç sıfır beş", `00:05` → "gece on iki sıfır beş"; a suffix is
+joined (`15:30'da` → "on beş otuzda"). Times with seconds, ranges
+(`09:00-17:30`) and `00:00` with a suffix are left to the voice.
 
 ## Weather rules (T43.2, docs/16 D6)
 

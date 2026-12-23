@@ -1232,7 +1232,8 @@ back to the default voice (omit `voice`) when this happens.
 
 ## Pronunciation lexicon
 
-Before synthesis the Core passes `speak.text` through a pronunciation lexicon,
+Before synthesis the Core writes clock times as words (`14:46` → "on dört kırk altı", see
+[04 §Clock rules](04-router.md#clock-rules-t89)) and passes the text through a pronunciation lexicon,
 so the Turkish voices say e.g. "Shadow" as "Şadov". Only the text sent to
 tts-svc changes; the client's displayed text, transcripts and conversation
 records keep the original. The lexicon is the repo-root `pronunciations.yaml`
