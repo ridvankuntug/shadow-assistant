@@ -55,6 +55,9 @@ class ShadowBridgeTest {
         )
         // T64.7: Back.
         assertTrue("setBackLayers" in jsMethods && "onBackLayers" in callbacks)
+        // T88: the page's start reason and the tapped notification.
+        assertTrue("getPageStart" in jsMethods && "getOpenedNotification" in jsMethods && "clearOpenedNotification" in jsMethods)
+        assertTrue("pageStart" in callbacks && "openedItem" in callbacks && "onOpenedItemShown" in callbacks)
         val names = methods.map { it.name }.toSet()
         assertEquals(emptySet<String>(), callbacks.filter { it in names && it !in allowed }.toSet())
     }

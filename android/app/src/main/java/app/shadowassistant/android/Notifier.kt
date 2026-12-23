@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 
 /**
@@ -21,7 +22,7 @@ import android.os.Build
  *
  * Every inbox item is its own notification (tag from the item id), so two
  * items show as two and raising one again replaces only that one. Tapping
- * brings the app back; dismissing only removes the system notification and
+ * brings the app back, an item's also with its id ([NotificationIntents]); dismissing only removes the system notification and
  * never touches the item (there is no delete intent). Without the
  * notification permission (Android 13+) every call is ignored.
  */
@@ -45,19 +46,23 @@ class Notifier(private val context: Context) {
 
     /** A confirmation request (replaces the previous one). */
     fun notify(title: String, body: String) {
-        val notification = build(CHANNEL, title, body)?.setCategory(Notification.CATEGORY_REMINDER)?.build() ?: return
+        val open = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val notification = build(CHANNEL, title, body, open)?.setCategory(Notification.CATEGORY_REMINDER)?.build() ?: return
         manager.notify(NOTIFICATION_ID, notification)
     }
 
     /** An inbox item, on the quiet or ([urgent]) the urgent channel, keyed by [itemId]. */
     fun notifyItem(itemId: String, title: String, body: String, urgent: Boolean) {
-        val builder = build(itemChannel(urgent), title, body) ?: return
+        val open = Intent(NotificationIntents.ACTION_OPEN_ITEM, Uri.fromParts(NotificationIntents.SCHEME, itemId, null))
+            .setClassName(context, NotificationIntents.ENTRY)
+            .addFlags(NotificationIntents.FLAGS)
+        val builder = build(itemChannel(urgent), title, body, open) ?: return
         if (urgent) builder.setCategory(Notification.CATEGORY_REMINDER)
         manager.notify(itemTag(itemId), ITEM_NOTIFICATION_ID, builder.build())
     }
 
     /** The common builder, or null without the notification permission. */
-    private fun build(channel: String, title: String, body: String): Notification.Builder? {
+    private fun build(channel: String, title: String, body: String, tap: Intent): Notification.Builder? {
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -66,7 +71,7 @@ class Notifier(private val context: Context) {
         val open = PendingIntent.getActivity(
             context,
             0,
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            tap,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return Notification.Builder(context, channel)

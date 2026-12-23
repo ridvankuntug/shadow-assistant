@@ -78,6 +78,12 @@ object BridgeJs {
     const val UPDATE_STATE = "updateState"
 
     /**
+     * Event `notificationOpened` (T88.4), payload `{}`: an inbox notification was tapped; the page
+     * reads which one with `getOpenedNotification()`.
+     */
+    const val NOTIFICATION_OPENED = "notificationOpened"
+
+    /**
      * Event `back` (T64.7), payload `{}`: Android's Back while the page reported an open layer
      * (`setBackLayers(true)`); the page closes its top layer. Carries nothing.
      */

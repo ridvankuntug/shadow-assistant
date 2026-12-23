@@ -48,6 +48,10 @@ class ShadowBridge(
     // on the calling (JavaBridge) thread, [onBackLayers] gets it back on the main thread.
     private val pageGeneration: () -> Int,
     private val onBackLayers: (Boolean, Int) -> Unit,
+    // T88, both read on the calling (JavaBridge) thread; named unlike the bridge methods.
+    private val pageStart: () -> String,
+    private val openedItem: () -> String,
+    private val onOpenedItemShown: (String) -> Unit,
 ) {
     @JavascriptInterface
     fun getInfo(): String = if (trusted()) info else "{}"
@@ -236,6 +240,26 @@ class ShadowBridge(
         if (!trusted()) return
         val generation = pageGeneration()
         main.post { onBackLayers(hasLayers, generation) }
+    }
+
+    /** Why this page was loaded, one of [PageStart]'s words (T88.2; optional for the page). */
+    @JavascriptInterface
+    fun getPageStart(): String = if (trusted()) pageStart() else ""
+
+    /**
+     * The inbox item whose notification was tapped (T88.4, event `notificationOpened`; optional for
+     * the page, with [clearOpenedNotification]); "" when none. Kept until the page clears it, so a
+     * page that is only loading, or is loaded again, still finds it.
+     */
+    @JavascriptInterface
+    fun getOpenedNotification(): String = if (trusted()) openedItem() else ""
+
+    /** The page has shown item [id]; another one tapped meanwhile stays. */
+    @JavascriptInterface
+    fun clearOpenedNotification(id: String?) {
+        if (!trusted()) return
+        val itemId = Notifier.validItemId(id) ?: return
+        main.post { onOpenedItemShown(itemId) }
     }
 
     @JavascriptInterface

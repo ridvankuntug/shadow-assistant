@@ -84,6 +84,13 @@
             android:exported="false"
             android:targetActivity=".MainActivity" />
 
+        <!-- MainActivity's entry for a tapped inbox notification (T88.4), not exported: only the
+             notification's PendingIntent can name an item (NotificationIntents). -->
+        <activity-alias
+            android:name=".NotificationActivity"
+            android:exported="false"
+            android:targetActivity=".MainActivity" />
+
         <!-- The launcher shortcut's trampoline: no view, finishes at once. Own task affinity,
              because the launcher starts shortcuts with CLEAR_TASK, which must not clear
              MainActivity's task (the open conversation). -->

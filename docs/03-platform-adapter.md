@@ -81,6 +81,12 @@ interface PlatformAdapter {
       report(hasLayers: boolean): void;      // setBackLayers()
       onBack(listener: () => void): () => void; // the `back` event
     };
+    openedNotification?: {                   // T88.4: the tapped inbox notification; absent = a tap only opens the app
+      current(): string | null;              // getOpenedNotification(); the item id, null = none
+      onOpen(listener: () => void): () => void; // the `notificationOpened` event
+      clear(id: string): void;               // clearOpenedNotification(id)
+    };
+    pageStart?: PageStart;                   // T88.2: getPageStart(); sent with the page's first `hello`
   };
 }
 
@@ -249,6 +255,9 @@ never block the bridge thread for long.
 | `updateOpenInstallSettings()` | void | sync | "Ayarları aç" while the "install unknown apps" access is missing (T64.6): Android's page for this app (a fixed target). On the return with access granted the shell continues the download itself; if the page cannot be opened, the state becomes `needInstallAccessManual`. Optional (see `updateCheck`). |
 | `updateCancel()` | void | sync | "Vazgeç" / "Kapat" (T64.6), and Back on the update screen (T64.7): closes the update screen (state `idle`). While a step runs (checking, downloading, installing: no button then, only Back) it only hides the screen: the step goes on in the shell (also across a recreation of its activity, which takes the step over instead of checking again), its progress is not sent, and the screen comes back (a new `updateState`) once the step ends — its result, an error or Android's install confirmation — or with `openUpdates()`. Optional (see `updateCheck`). |
 | `setBackLayers(hasLayers: Boolean)` | void | sync | Whether the page has an open layer (T64.7, §4.6): sent on each change and once when the page starts. Only a boolean. While it is `true` Android's Back comes to the page as the event `back`; otherwise the shell keeps Android's own Back. Optional; missing = Android's Back as before. |
+| `getOpenedNotification()` | String | sync | The inbox item id (as given to `notifyItem`) of the last tapped notification the page has not cleared yet; `""` when none (T88.4). The shell keeps it across a page load and a recreation of its activity. Optional, only together with `clearOpenedNotification`; missing = a tap only opens the app, as before. |
+| `clearOpenedNotification(id: String)` | void | sync | The page has shown that item (T88.4). Another one tapped meanwhile stays. Optional (see `getOpenedNotification`). |
+| `getPageStart()` | String | sync | Why this page was loaded (T88.2): `cold`, `recreated` (the activity was built again), `renderer_gone`, `address_home` / `address_away` (the Core address in use changed to that one), `policy` (same address, another page policy), `permission` (local network permission granted) or `retry` (native panel). Never an address. The page sends it with its first `hello` (docs/02 `pageStart`). Optional. |
 | `getItem(key: String): String?` | string or null | sync | Persistent storage (see storage keys). Store `shadow.deviceToken` encrypted (e.g. Android Keystore-backed). |
 | `setItem(key: String, value: String)` | void | sync | |
 | `removeItem(key: String)` | void | sync | |
@@ -312,7 +321,17 @@ window.__shadowAndroidEvent(name, payload)   // payload: JSON string or object
 
 | `updateState` | `{"state":"idle"}` (no screen), `checking`, `{"state":"upToDate","installed":"0.1.57"}`, `{"state":"available","version":"0.1.58","installed":"0.1.57"}`, `needInstallAccess`, `needInstallAccessManual`, `{"state":"downloading","percent":42}`, `installing`, `waiting`, `done`, `aborted`, `busy`, `{"state":"failed","error":"<kind>","retry":"check"\|"install","status":-1}` | each change of the shell's update flow (T64.6), and again after a new page load while the screen is open (also a request that came before the page loaded: the launcher shortcut on a cold start, an install result after process death). `error`: `network`, `noRelease`, `badRelease`, `blocked`, `tooLarge`, `hash`, `package`, `notNewer`, `signer`, `generic`, `conflict`, `storage`, `install` (with the installer's `status`); `retry` only where "Tekrar dene" applies. The page draws the texts of the former native UpdateActivity. Only what the screen shows: never a URL, digest, file path or token. |
 
+| `notificationOpened` | `{}` | an inbox notification was tapped while the page runs (T88.4), and after a page load while one is not cleared yet. The page reads it with `getOpenedNotification()`. |
 | `back` | `{}` | Android's Back key/gesture while the page last reported `setBackLayers(true)` (T64.7, §4.6). The page closes its top layer. Carries nothing. |
+
+**Notification entry (T88.4).** The `PendingIntent` of an inbox item's notification targets the
+non-exported `<activity-alias>` `.NotificationActivity` of MainActivity with
+`action.OPEN_NOTIFICATION` and the item id in the data URI (`shadow-item:<id>`, so every item has its
+own `PendingIntent`). No text is in it, and no other app can send it: MainActivity reads an item id
+only through that alias. Warm: `onNewIntent`; cold: `onCreate`, unless the activity is restored or
+comes from Recents. The page waits for the inbox list, then opens the answer of an item with `turnId`
+(docs/02 *Conversation restore*), the inbox for any other item, and the history for an answer that
+cannot be found. A confirmation's notification still only opens the app.
 
 **Update entry (T64.6).** The launcher shortcut starts `UpdateShortcutActivity`: no view, its own
 task affinity (the launcher's CLEAR_TASK must not clear the conversation), it starts

@@ -114,6 +114,14 @@ class MainActivity : Activity() {
      */
     private var uiDeferred = false
 
+    /** Why the current page was loaded ([PageStart], T88.2); read on the bridge thread. */
+    @Volatile
+    private var pageStart: String = PageStart.COLD
+
+    /** The tapped inbox notification's item the page has not shown yet (T88.4), "" = none; read on the bridge thread. */
+    @Volatile
+    private var openedItem: String = ""
+
     /** The permission request was answered without it: the page shows its local network screen. */
     private var localNetworkExplained = false
 
@@ -178,7 +186,14 @@ class MainActivity : Activity() {
         // granted; until the request is answered the shell does not check the Core.
         uiDeferred = localNetworkMissing()
         if (startup.isNotEmpty()) requestPermissions(startup.toTypedArray(), REQ_STARTUP)
-        loadUi()
+        // Before the page loads: it asks for the tapped item when it starts.
+        openedItem = savedInstanceState?.getString(KEY_OPENED_ITEM)
+            ?: tappedItem(
+                intent,
+                handled = savedInstanceState != null || (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0,
+            ).orEmpty()
+        loadUi(PageStart.created(restored = savedInstanceState != null, rendererGone = rendererGone))
+        rendererGone = false
         startUpdateScreen(savedInstanceState)
     }
 
@@ -214,9 +229,24 @@ class MainActivity : Activity() {
             state.getParcelable(KEY_UPDATE_STATUS)
         }
 
-    /** The shortcut (through [UpdateShortcutActivity]) or an install result while this runs (T64.6). */
+    private fun tappedItem(intent: Intent?, handled: Boolean = false): String? =
+        NotificationIntents.itemId(intent?.action, intent?.component?.className, intent?.data?.schemeSpecificPart, handled)
+
+    /** Tells the page about a tapped notification it has not shown yet (T88.4). */
+    private fun sendOpenedItem() {
+        if (pageLoad.loaded && openedItem.isNotEmpty()) sendEvent(BridgeJs.NOTIFICATION_OPENED, JSONObject())
+    }
+
+    /**
+     * The shortcut (through [UpdateShortcutActivity]), an install result (T64.6) or a tapped inbox
+     * notification (T88.4) while this runs.
+     */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        tappedItem(intent)?.let {
+            openedItem = it
+            sendOpenedItem()
+        }
         when (UpdateIntents.route(intent.action, intent.component?.className)) {
             UpdateIntents.Route.SHOW -> update.open()
             UpdateIntents.Route.STATUS -> update.handleStatus(intent)
@@ -226,6 +256,7 @@ class MainActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        if (openedItem.isNotEmpty()) outState.putString(KEY_OPENED_ITEM, openedItem)
         val status = update.lastStatus
         if (status != null) {
             outState.putParcelable(KEY_UPDATE_STATUS, status)
@@ -320,7 +351,7 @@ class MainActivity : Activity() {
         if (!localNetworkMissing()) {
             uiDeferred = false
             localNetworkExplained = false
-            loadUi()
+            loadUi(PageStart.PERMISSION)
         } else if (explain) {
             localNetworkExplained = true
             checkCore()
@@ -406,6 +437,8 @@ class MainActivity : Activity() {
                     // A new page knows no update screen: an open one (also a request that came
                     // before the page loaded, e.g. the shortcut on a cold start) is sent again.
                     if (update.screen != UpdateView.Idle) sendUpdateState()
+                    // Tapped after the page had started and before it listened.
+                    sendOpenedItem()
                     checkCore()
                 }
             }
@@ -428,6 +461,7 @@ class MainActivity : Activity() {
                 // The WebView is unusable now; start over with a fresh activity.
                 Log.w(TAG, "WebView renderer gone (crash=${detail.didCrash()})")
                 trustedPage = false
+                rendererGone = true
                 recreate()
                 return true
             }
@@ -481,6 +515,9 @@ class MainActivity : Activity() {
                     syncBackCallback()
                 }
             },
+            pageStart = { pageStart },
+            openedItem = { openedItem },
+            onOpenedItemShown = { id -> if (openedItem == id) openedItem = "" },
         )
         // Injected before the first load so selectAdapter() finds it (docs/03 §2).
         webView.addJavascriptInterface(bridge, "ShadowAndroid")
@@ -505,7 +542,10 @@ class MainActivity : Activity() {
         false
     }
 
-    private fun loadUi() {
+    /** [why]: one of [PageStart]'s words. */
+    private fun loadUi(why: String) {
+        pageStart = why
+        Log.i(TAG, "page load: $why")
         hideError()
         pageLoad.reset()
         pageBackLayers = false
@@ -528,8 +568,9 @@ class MainActivity : Activity() {
      * (another address was selected, or the addresses changed). True if reloaded.
      */
     private fun reloadIfStale(): Boolean {
-        if (storage.get(BridgeStorage.CORE_URL_KEY) == loadedCoreUrl && currentPolicy() == loadedPolicy) return false
-        loadUi()
+        val active = storage.get(BridgeStorage.CORE_URL_KEY)
+        if (active == loadedCoreUrl && currentPolicy() == loadedPolicy) return false
+        loadUi(PageStart.reload(active = active, loaded = loadedCoreUrl, home = storage.homeCoreUrl()))
         return true
     }
 
@@ -580,7 +621,7 @@ class MainActivity : Activity() {
         shownError = kind
         errorTitle.text = getString(title)
         errorMessage.text = getString(message)
-        retryButton.setOnClickListener { loadUi() }
+        retryButton.setOnClickListener { loadUi(PageStart.RETRY) }
         errorPanel.visibility = View.VISIBLE
         syncBackCallback()
         // Focus only moves when a panel first appears.
@@ -692,5 +733,9 @@ class MainActivity : Activity() {
         const val KEY_UPDATE_STATUS = "updateStatus"
         const val KEY_UPDATE_OPEN = "updateOpen"
         const val KEY_UPDATE_HIDDEN = "updateHidden"
+        const val KEY_OPENED_ITEM = "openedItem"
+
+        /** The WebView's renderer is gone and this process builds the activity again (T88.2). */
+        var rendererGone = false
     }
 }

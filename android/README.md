@@ -208,6 +208,11 @@ and **Ayarları aç** (the app's settings page); granting it there and coming
 back loads the UI without restarting the app. Older Android versions do not
 have this permission and are unaffected.
 
+**Tapped inbox notification (T88.4).** It opens the item it belongs to: the
+whole answer for "Yanıt hazır, geçmişe bak", the inbox for anything else, also
+when the app was closed. The intent carries only the item's id and goes through
+a non-exported alias ([docs/03 §4.3](../docs/03-platform-adapter.md)).
+
 **Buds case battery (T11).** Shadow does not read the Galaxy Buds case
 itself; [Buds Case Widget](https://github.com/ridvankuntug/BudsCaseWidget)
 (v0.2.0+) does and shares the last value (read-only provider + change
