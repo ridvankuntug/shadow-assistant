@@ -1386,20 +1386,24 @@ Core does it (`pc/permission-retry.ts`, session.ts `takePcRetry`):
 
 - **What is kept.** The PC flow tells the turn's gate which call it refused because
   the row is off or missing (`ToolCallOrigin.pcRefused`: tool, arguments, row id,
-  label), for tier 0 and for the model alike. The session keeps the one of its last
+  label), for tier 0 and for the model alike; a later successful run of the same row
+  and tool in that turn settles it (`pcRan`). The session keeps the one of its last
   turn, in memory only, so it belongs to that device and conversation. A turn
   with several different refused calls keeps none.
 - **What runs it.** The whole utterance says only that the permission was given
   ("izin verdim", "izni açtım", "tamam, izin verdim tekrar dene"); not a
   question, not with a target or another command in it. It must be the user's
   **next** words and come within **5 minutes** (`PC_RETRY_WINDOW_MS`) of the refused
-  turn's end. Anything else said in between drops it.
+  turn's end. Anything else said in between drops it. Words spoken before the refusal
+  and transcribed after it go to the model.
 - **How.** As a tier-0 plan (rule `pc-permission-retry`) through the same flow and
   gate: the row is looked up again, `confirm` actions ask again, and the call must
   resolve to the refused row (`expectRowId`). Still off: "Steam izni hâlâ kapalı
   görünüyor; komutu çalıştırmadım. …"; once it is on, saying it again works.
 - **Once.** After the retry (also a declined one) the same words get "O komutu az
-  önce yeniden denedim. Bir daha istersen komutu söyle." and run nothing.
+  önce yeniden denedim. Bir daha istersen komutu söyle." and run nothing. A retry that
+  never reached the gate (cancelled first, the PC off) does not count: the refusal
+  stays for the rest of its 5 minutes.
 - **Otherwise the words go to the model** (nothing refused, too late, several
   refusals, a named target); the refusal text above lets it call the tool again.
 

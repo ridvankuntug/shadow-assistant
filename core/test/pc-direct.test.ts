@@ -22,7 +22,7 @@ import { GAMES_USER_TEXT, type GameInventorySource } from "../src/pc/games.js";
 import { SITES_USER_TEXT } from "../src/pc/sites.js";
 import { claimPcTarget, PC_DIRECT_TEXT, pcPlanCall, runPcDirectPlan, type PcCallReport, type PcRowTarget } from "../src/pc/direct.js";
 import { PcPermissionStore, pcPermissionView, type PcTargetRef } from "../src/pc/permissions.js";
-import { parsePermissionGranted, PC_RETRY_TEXT, PC_RETRY_WINDOW_MS } from "../src/pc/permission-retry.js";
+import { afterRetry, parsePermissionGranted, PC_RETRY_TEXT, PC_RETRY_WINDOW_MS } from "../src/pc/permission-retry.js";
 import { PC_SERVICE, pcToolAvailability } from "../src/pc/tool-availability.js";
 import { pcService, PC_USER_TEXT, type PcCommandChannel } from "../src/pc/tools.js";
 import { WAKE_SERVICE, WAKE_TOOL, WAKE_USER_TEXT, wakeService, wakeToolAvailability } from "../src/pc/wake-tool.js";
@@ -351,7 +351,7 @@ const GAMES: GameInventorySource = {
 const WOW: PcTargetRef = { action: "play_game", kind: "battlenet", id: "WoW", label: "World of Warcraft Retail", alias: "wow" };
 
 async function harness(
-  o: { on?: PcTargetRef[]; off?: PcTargetRef[]; state?: "full" | "off"; approve?: boolean; apps?: AppInventorySource; games?: GameInventorySource; locked?: boolean } = {},
+  o: { on?: PcTargetRef[]; off?: PcTargetRef[]; state?: "full" | "off"; approve?: boolean; apps?: AppInventorySource; games?: GameInventorySource; locked?: boolean; stt?: () => Promise<{ text: string }> } = {},
 ) {
   const dir = join(base, `d${++counter}`);
   mkdirSync(dir, { recursive: true });
@@ -384,7 +384,7 @@ async function harness(
       agent,
       policy: new PermissionPolicy([...HA, pc.def]),
       router,
-      stt: { transcribe: async () => ({ text: "" }) },
+      stt: { transcribe: o.stt ?? (async () => ({ text: "" })) },
       tts: { synthesize: async () => ({ mime: "audio/wav", data: Buffer.from("RIFF") }), voices: async () => ({ default: "v", voices: ["v"] }) },
       log: new ConversationLog(dir),
       logger: { info: () => {}, warn: () => {} },
@@ -421,7 +421,7 @@ async function harness(
     assert.ok(row, label);
     assert.ok((await store.setEnabled(MANAGER, row.rowId, true)).ok);
   };
-  return { store, channel, actions, agent, frames, say, session, modelCalls, allowRow };
+  return { store, channel, actions, agent, frames, say, session, modelCalls, allowRow, tracker, gateway };
 }
 
 const rowOf = async (store: PcPermissionStore, label: string) => (await store.list()).rows.find((r) => r.label === label);
@@ -696,6 +696,86 @@ test("T87: the retry reaches only the refused row; another session has nothing t
   assert.deepEqual(h.channel.sent, []);
   const other = await harness({ on: [STEAM] });
   assert.equal(await other.say("izin verdim"), "model");
+});
+
+test("T87: a refused call that ran later in the same turn is not run again by 'izin verdim'; another refusal stays", async () => {
+  const both = async (other: boolean) => {
+    const h = await harness({ on: [] });
+    h.agent.act = async (req) => {
+      const call = (tool: string, args: Record<string, unknown>) => h.gateway.call(PC_SERVICE, tool, args, req.canUseTool, { signal: new AbortController().signal });
+      if (other) await call("pc_lock", {});
+      await call("pc_open_app", { app: "steam" });
+      await h.allowRow("Steam");
+      await call("pc_open_app", { app: "Steam" });
+    };
+    await h.say("Steam açılsın");
+    assert.equal(h.channel.sent.length, 1);
+    return h;
+  };
+  const one = await both(false);
+  assert.equal(await one.say("izin verdim"), "model");
+  assert.equal(one.channel.sent.length, 1);
+  const two = await both(true);
+  await two.allowRow("Ekranı kilitle");
+  assert.equal(await two.say("izin verdim"), "Bilgisayar kilitlendi.", "the one refusal that is left");
+});
+
+test("T87: a retry that never reached the gate (PC off) does not count as tried; the window is not extended", async (t) => {
+  const h = await harness({ off: [STEAM] });
+  await h.say("Steam'i aç");
+  await h.allowRow("Steam");
+  const full = { session: "active", tray: true, pc: { locked: false, fullscreen: false, gameMode: false } } as const;
+  h.tracker.disconnected();
+  assert.equal(await h.say("izin verdim"), PC_DIRECT_TEXT.state("off"));
+  h.tracker.report(full);
+  assert.equal(await h.say("izin verdim"), "Steam bilgisayarda açıldı.");
+  assert.equal(await h.say("izin verdim"), PC_RETRY_TEXT.already);
+  assert.equal(h.channel.sent.length, 1);
+
+  const late = await harness({ off: [STEAM] });
+  await late.say("Steam'i aç");
+  await late.allowRow("Steam");
+  late.tracker.disconnected();
+  const start = Date.now();
+  let now = start + PC_RETRY_WINDOW_MS - 10_000;
+  t.mock.method(Date, "now", () => now);
+  assert.equal(await late.say("izin verdim"), PC_DIRECT_TEXT.state("off"));
+  now = start + PC_RETRY_WINDOW_MS + 10_000;
+  late.tracker.report(full);
+  assert.equal(await late.say("izin verdim"), "model");
+  assert.deepEqual(late.channel.sent, []);
+});
+
+test("T87: afterRetry: cancelled before the gate keeps the refusal, the retried tool ends it, other tools leave nothing", () => {
+  const retry = { call: { tool: "pc_open_app", args: { app: "Steam" }, rowId: "p-1", label: "Steam" }, at: 5 };
+  assert.equal(afterRetry(retry, new Set(), 9), retry);
+  assert.deepEqual(afterRetry(retry, new Set(["pc_open_app"]), 9), { at: 9 });
+  assert.equal(afterRetry(retry, new Set(["pc_play_game"]), 9), undefined);
+  assert.deepEqual(afterRetry({ at: 5 }, new Set(), 9), { at: 9 });
+});
+
+test("T87: 'izin verdim' spoken before the refusal and transcribed after it goes to the model", async () => {
+  let heard!: (r: { text: string }) => void;
+  const h = await harness({ off: [STEAM], stt: () => new Promise((resolve) => (heard = resolve)) });
+  const audio = { type: "audio", mime: "audio/wav", data: Buffer.from("RIFF").toString("base64") } as const;
+  const early = h.session.handle({ ...audio, id: "a1" });
+  await new Promise((r) => setTimeout(r, 10));
+  await h.say("Steam'i aç");
+  await h.allowRow("Steam");
+  heard({ text: "izin verdim" });
+  await early;
+  assert.equal(h.agent.calls, 1);
+  assert.deepEqual(h.channel.sent, []);
+  // Spoken after a refusal it runs.
+  await h.store.setEnabled(MANAGER, (await rowOf(h.store, "Steam"))?.rowId ?? "", false);
+  await h.say("Steam'i aç");
+  await h.allowRow("Steam");
+  const next = h.session.handle({ ...audio, id: "a2" });
+  await new Promise((r) => setTimeout(r, 10));
+  heard({ text: "izin verdim" });
+  await next;
+  assert.equal(h.channel.sent.length, 1);
+  assert.equal(h.agent.calls, 1);
 });
 
 // ------------------------------------------------------------------ T36.1: waking end to end

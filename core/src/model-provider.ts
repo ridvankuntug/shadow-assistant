@@ -57,6 +57,8 @@ export interface ToolCallOrigin {
   replied?: () => Promise<"delivered" | "cancelled">;
   /** Told of a PC call the permission list refused (T87, pc/permission-retry.ts); synchronous, never throws. */
   pcRefused?: (call: PcRefusedCall) => void;
+  /** Told of a PC call that ran successfully (T87): it settles an earlier refusal of the same row and tool; as `pcRefused`. */
+  pcRan?: (call: Pick<PcRefusedCall, "tool" | "rowId">) => void;
   /** The caller waits for the real outcome however long it takes (a UI button, T91), not for a quick answer. */
   awaitOutcome?: true;
 }

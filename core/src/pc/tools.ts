@@ -666,8 +666,14 @@ export function pcTools(
           void record(ctx, "unavailable", prepared.ref, prepared.confirm);
           return { text: PC_TOOLS_TEXT.noChannel, isError: true, user: userText(PC_USER_TEXT.noChannel, "error") };
         }
+        // T87: this row's command went through, so an earlier refusal of it in this turn is settled.
+        const ran = (result: LocalToolResult): LocalToolResult => {
+          const row = result.isError ? undefined : o.permissions.lookup(prepared.ref);
+          if (row && "rowId" in row) ctx.origin.pcRan?.({ tool: spec.name, rowId: row.rowId });
+          return result;
+        };
         if (spec.run) {
-          return spec.run(ctx, {
+          const result = await spec.run(ctx, {
             // Read again: the channel may have been replaced between the answer and a later request.
             request: async (timeoutMs) => {
               const r = await (o.channel() ?? channel)
@@ -679,6 +685,7 @@ export function pcTools(
             allowed: () => o.permissions.lookup(prepared.ref).state === "on",
             record: (decision) => void record(ctx, decision, prepared.ref, prepared.confirm),
           });
+          return ran(result);
         }
         // Power: logged (written, not just queued) before it is sent; its completion cannot be observed (docs/11 D4).
         if (power) {
@@ -706,7 +713,7 @@ export function pcTools(
         const decision = pcAnswerDecision(r);
         // A power action that went through, or whose PC dropped the channel while going down, is already logged.
         if (!power || (decision !== "done" && r.code !== "interrupted")) void record(ctx, decision, prepared.ref, prepared.confirm);
-        const result = pcResponseText(spec, r, prepared.params, prepared.ref.label);
+        const result = ran(pcResponseText(spec, r, prepared.params, prepared.ref.label));
         // docs/11 D8 (T31.1): opened while the PC is (still) locked; the user only sees it after unlocking.
         if (spec.opensWindow && decision === "done" && !result.isError && desktop()?.locked === true) {
           const locked = (text: string) => `${text} ${PC_USER_TEXT.openedWhileLocked}`;

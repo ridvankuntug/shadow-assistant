@@ -37,7 +37,7 @@ import type { JobSetCode } from "./jobs/store.js";
 import type { PcPermissionStore } from "./pc/permissions.js";
 import { PC_DIRECT_TEXT, runPcDirectPlan, type PcCallReport } from "./pc/direct.js";
 import { PC_GAME_MODE_OFF_TOOL } from "./pc/game-mode.js";
-import { parsePermissionGranted, PC_RETRY_RULE, PC_RETRY_TEXT, PC_RETRY_WINDOW_MS, refusalToRetry, type PcRetry } from "./pc/permission-retry.js";
+import { afterRetry, parsePermissionGranted, PC_RETRY_RULE, PC_RETRY_TEXT, PC_RETRY_WINDOW_MS, refusalToRetry, settleRefused, type PcRetry } from "./pc/permission-retry.js";
 import { PC_SERVICE, pcToolVisible } from "./pc/tool-availability.js";
 import { WAKE_SERVICE, WAKE_TOOL } from "./pc/wake-tool.js";
 import { WEATHER_SERVICE, WEATHER_TOOL, runWeatherDirectPlan } from "./weather-tool.js";
@@ -491,7 +491,7 @@ interface ActiveTurn {
   toolCalls: number;
   /** Their distinct tool names (service-relative), bounded by MAX_TURN_TOOL_NAMES. */
   toolNames: Set<string>;
-  /** T87: PC calls of this turn (tier 0 or model) refused by the permission list. */
+  /** T87: PC calls of this turn (tier 0 or model) refused by the permission list and not run since. */
   pcRefused?: PcRefusedCall[];
   /** Services whose tools the model called, refused calls included (T85, `noteUnknownName`). */
   services: Set<string>;
@@ -1954,10 +1954,10 @@ export class Session {
       if (this.turn === turn) this.turn = null;
       const completed = turn.completed !== undefined && !turn.abort.signal.aborted && !turn.cancelled;
       this.noteUnknownName(turn, completed);
-      // T87: what "izin verdim" right after this turn runs again; after a retry that was not refused, nothing.
+      // T87: what "izin verdim" right after this turn runs again (`afterRetry` for a retry that was not refused).
       const refused = refusalToRetry(turn.pcRefused ?? []);
       if (refused) this.pcRetry = { call: refused, at: Date.now() };
-      else if (retry && !turn.pcRefused) this.pcRetry = { at: Date.now() };
+      else if (retry && !turn.pcRefused) this.pcRetry = afterRetry(retry, turn.toolNames, Date.now());
       // T75: this turn is the reaction to the learned rule used before the user spoke. One used since then
       // (typed during the transcription) got no reaction that can be told: it is not counted.
       this.judgeRun(heard.run, (run) =>
@@ -2003,6 +2003,8 @@ export class Session {
   /** T87: what `text` runs again: the last turn's refused PC call, if it says the permission was given, soon enough. */
   private takePcRetry(text: string, heardAt: number): PcRetry | undefined {
     const retry = this.pcRetry;
+    // Spoken before the refusal (transcribed while that turn ran): not about it.
+    if (retry?.call && heardAt < retry.at) return undefined;
     if (!retry || heardAt - retry.at > PC_RETRY_WINDOW_MS || !this.deps.pcDirect || !parsePermissionGranted(text)) return undefined;
     return retry;
   }
@@ -3109,6 +3111,7 @@ export class Session {
       ...(tier !== undefined ? { tier } : {}),
       replied: () => this.replied(turn),
       pcRefused: (call) => void (turn.pcRefused ??= []).push(call),
+      pcRan: (call) => void (turn.pcRefused = settleRefused(turn.pcRefused, call)),
     };
     const gate = async (toolName: string, input: Record<string, unknown>, opts: GateCallOptions): Promise<PermissionDecision> => {
       this.countToolCall(turn, toolName);

@@ -10,6 +10,9 @@
  *
  * Kept in memory only, per session (so per device). Dropped by any other words of the user, after
  * PC_RETRY_WINDOW_MS, and by the retry itself: after it the same words get a fixed answer, not a second run.
+ * A retry that never reached the gate (cancelled first, the PC off) was none: the refusal stays, its window unchanged.
+ * Words spoken before the refusal (transcribed meanwhile) are not about it. A refused call that ran later in the
+ * same turn is no refusal any more (`settleRefused`).
  * A turn that was refused for several targets keeps none; the model has them in its conversation.
  */
 import type { PcRefusedCall } from "../model-provider.js";
@@ -44,6 +47,22 @@ const GRANTED = new RegExp(
 /** Whether `text` only says that the permission was given ("izin verdim", "tamam izni açtım, tekrar dene"); a question does not. */
 export function parsePermissionGranted(text: string): boolean {
   return !text.includes("?") && GRANTED.test(fold(cleanTurkish(text)));
+}
+
+/** A turn's refusals once `ran` went through: those of its row and tool are gone (undefined when none is left). */
+export function settleRefused(refused: readonly PcRefusedCall[] | undefined, ran: Pick<PcRefusedCall, "tool" | "rowId">): PcRefusedCall[] | undefined {
+  const left = refused?.filter((c) => c.rowId !== ran.rowId || c.tool !== ran.tool);
+  return left?.length ? left : undefined;
+}
+
+/**
+ * What a retry turn that was not refused leaves: the refusal itself when no call of the turn reached the gate
+ * (`tools` empty), "already retried" when the retried tool did, and nothing when the model only called other tools.
+ */
+export function afterRetry(retry: PcRetry, tools: ReadonlySet<string>, now: number): PcRetry | undefined {
+  if (!retry.call) return { at: now };
+  if (tools.size === 0) return retry;
+  return tools.has(retry.call.tool) ? { at: now } : undefined;
 }
 
 /** The refused call a turn leaves behind; undefined when there was none or several different ones. */
