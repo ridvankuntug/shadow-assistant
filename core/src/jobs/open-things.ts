@@ -2,9 +2,10 @@
  * What is open in the home (docs/19 D9): a pure sort of Home Assistant's live context into lights
  * and doors / windows / locks. Used by both jobs.
  *
- * Nothing is called closed on a guess. A state this file does not know, a light or door that is
+ * Nothing is called closed on a guess. A state this file does not know, a door that is
  * unavailable, a sensor without its kind (`device_class`), a cover without it that is not closed,
- * and an entry of the list that could not be read are `unread`. Whether the
+ * and an entry of the list that could not be read are `unread`. An unavailable light is ignored (its
+ * wall switch is off), but when no light at all can be read that is said (`lightsUnread`). Whether the
  * installed Home Assistant sends raw states and `device_class` here is not verified (docs/19).
  */
 import { clipText } from "../ha-producer.js";
@@ -38,6 +39,8 @@ const SHADE_WORDS = ["perde", "jaluzi", "panjur", "tente", "curtain", "blind", "
 const STOR = /^stor(?:u|un|unu|una|unda|undan|a|da|dan|lar.*)?\d*$/;
 
 type State = "open" | "closed" | "unread";
+/** An empty state is not one of these: Home Assistant did not say "unavailable", the field is missing. */
+const UNAVAILABLE = new Set(["unavailable", "unknown"]);
 
 // Closed is only what has arrived there: a door still closing or a lock still locking may stop half way.
 const COVER_STATES: Record<string, State> = { open: "open", opening: "open", closed: "closed", closing: "open" };
@@ -65,6 +68,8 @@ export interface OpenThings {
   /** How many of each group are visible at all. */
   lightCount: number;
   doorCount: number;
+  /** There are lights and every one is unavailable: nothing is known about them. No reason for a card by itself. */
+  lightsUnread: boolean;
 }
 
 /** One line of plain text: names are written in Home Assistant, by whoever set it up. */
@@ -96,8 +101,9 @@ function deviceClass(e: LiveEntity): string | undefined {
 
 export function sortOpenThings(entities: readonly LiveEntity[], lightWords: readonly string[]): OpenThings {
   const lightSet = new Set(lightWords.map((w) => fold(cleanTurkish(w))));
-  const out: OpenThings = { lights: [], doors: [], unread: [], lightCount: 0, doorCount: 0 };
+  const out: OpenThings = { lights: [], doors: [], unread: [], lightCount: 0, doorCount: 0, lightsUnread: false };
   let untyped = false;
+  let lightsAway = 0;
   for (const e of entities) {
     const domain = e.domain.trim().toLowerCase();
     const name = cleanName(e.names[0] ?? "");
@@ -105,6 +111,10 @@ export function sortOpenThings(entities: readonly LiveEntity[], lightWords: read
     const isLight = domain === "light" || (domain === "switch" && e.names.some((n) => words(n).some((w) => lightSet.has(w))));
     if (isLight) {
       out.lightCount++;
+      if (UNAVAILABLE.has(state)) {
+        lightsAway++; // its wall switch is off
+        continue;
+      }
       const s = stateIn(ON_OFF, state);
       if (s === "open") out.lights.push(name);
       else if (s === "unread") out.unread.push(name);
@@ -118,6 +128,7 @@ export function sortOpenThings(entities: readonly LiveEntity[], lightWords: read
     else if (door === "unread") out.unread.push(name);
   }
   if (untyped) out.unread.push(UNTYPED);
+  out.lightsUnread = lightsAway > 0 && lightsAway === out.lightCount;
   return out;
 }
 
@@ -155,6 +166,6 @@ export function openSummary(t: OpenThings): string {
 /** "12 ışık, 3 kapı/pencere; 1 açık": also tells the user when no door is visible to the Core. */
 export function countNote(t: OpenThings): string {
   const open = t.lights.length + t.doors.length;
-  const parts = [open > 0 ? `${open} açık` : "", t.unread.length > 0 ? `${t.unread.length} okunamadı` : ""].filter(Boolean);
+  const parts = [open > 0 ? `${open} açık` : "", t.unread.length > 0 ? `${t.unread.length} okunamadı` : "", t.lightsUnread ? "ışıklar okunamadı" : ""].filter(Boolean);
   return `${t.lightCount} ışık, ${t.doorCount} kapı/pencere; ${parts.join(", ") || "hepsi kapalı"}`;
 }

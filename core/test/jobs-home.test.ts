@@ -27,14 +27,14 @@ const sort = (...e: string[]) => {
   return { lights: t.lights, doors: t.doors, unread: t.unread, counts: [t.lightCount - 1, t.doorCount] };
 };
 
-test("lights: on is open, unavailable is unread, never closed; a switch only with a light word; an unknown state is unread", () => {
+test("lights: on is open, unavailable is ignored; a switch only with a light word; an unknown state is unread", () => {
   assert.deepEqual(sort("A|light|on", "B|light|off", "C|light|unavailable", "D|light|unknown", "Hol Işığı|switch|on", "Priz|switch|on", "E|light|dimmed"), {
     lights: ["A", "Hol Işığı"],
     doors: [],
-    unread: ["C", "D", "E"],
+    unread: ["E"],
     counts: [6, 0],
   });
-  // No `state` at all, or an empty one.
+  // No `state` at all, or an empty one: not "unavailable", the field is missing.
   assert.deepEqual(sort("A|light|-", "B|light|").unread, ["A", "B"]);
   assert.equal(readOpenThings(home("Hol Işığı|switch|on", "A|light|off"), []).lightCount, 1, "CORE_ROUTER=off: `light` only");
 });
@@ -138,16 +138,20 @@ test("evening: all closed is no card; the note shows that no door is visible", a
   assert.deepEqual(await evening({ home: home("B|light|off") }), { kind: "clear", note: "1 ışık, 0 kapı/pencere; hepsi kapalı" });
 });
 
-test("evening: an unavailable light is said, also when every light is and no door is visible; never 'hepsi kapalı'", async () => {
-  assert.deepEqual(await evening({ home: home("A|light|unavailable", "B|light|unknown") }), {
-    kind: "card",
-    title: "Akşam kontrolü: 2 şey okunamadı",
-    body: "Saat 23:00 itibarıyla:\nOkunamadı: A, B.",
-    spoken: "Akşam kontrolünde 2 şey okunamadı.",
-    note: "2 ışık, 0 kapı/pencere; 2 okunamadı",
-  });
-  const one = await evening({ home: home("A|light|off", "B|light|unavailable", "Kapı|binary_sensor|off|door") });
-  assert.deepEqual([one.kind, one.note], ["card", "2 ışık, 1 kapı/pencere; 1 okunamadı"]);
+test("evening: no light can be read: said once, without names, never 'hepsi kapalı' and never a card by itself", async () => {
+  const away = ["A|light|unavailable", "B|light|unknown"];
+  assert.deepEqual(await evening({ home: home(...away) }), { kind: "clear", note: "2 ışık, 0 kapı/pencere; ışıklar okunamadı" });
+  assert.deepEqual(await evening({ home: home(...away, "Kapı|binary_sensor|off|door") }), { kind: "clear", note: "2 ışık, 1 kapı/pencere; ışıklar okunamadı" });
+  const card = await evening({ home: home(...away, "Kapı|binary_sensor|on|door", "Kilit|lock|unavailable") });
+  assert.ok(card.kind === "card");
+  assert.deepEqual([card.title, card.body, card.note], [
+    "Akşam kontrolü: 1 şey açık, 1 şey okunamadı",
+    "Saat 23:00 itibarıyla:\nAçık kapı ve pencereler: Kapı.\nOkunamadı: Kilit.\nIşıklar okunamadı.",
+    "2 ışık, 2 kapı/pencere; 1 açık, 1 okunamadı, ışıklar okunamadı",
+  ]);
+  // One light that can be read is enough: the others are bulbs behind a wall switch.
+  assert.deepEqual(await evening({ home: home("A|light|off", "B|light|unavailable") }), { kind: "clear", note: "2 ışık, 0 kapı/pencere; hepsi kapalı" });
+  assert.deepEqual(await morning({ home: home(...away) }), { kind: "clear", note: "hava kurulu değil; 2 ışık, 0 kapı/pencere; ışıklar okunamadı" });
 });
 
 test("evening: a home that cannot be read is a failure, never `clear`", async () => {
