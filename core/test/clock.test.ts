@@ -65,13 +65,68 @@ describe("speakClockTimes", () => {
     ["15:30'da ve 09:00’da", "on beş otuzda ve dokuzda"],
     ["14:24'e kadar", "on dört yirmi dörde kadar"],
     ["09:00 ile 17:30 arası", "dokuz ile on yedi otuz arası"],
+    // The suffix fits the last spoken word, however it is written.
+    ["15:00'te", "on beşte"],
+    ["14:00'DA", "on dörtte"],
+    ["14:00'daki toplantı", "on dörtteki toplantı"],
+    ["12:20'den 16:40'a", "on iki yirmiden on altı kırka"],
+    ["10:06'ya, 10:50'yi, 10:10'un", "on sıfır altıya, on elliyi, on onun"],
+    // "gece" is said once.
+    ["Gece saat 00:30'da", "Gece saat on iki otuzda"],
+    ["Bu gece saat 00:05", "Bu gece saat on iki sıfır beş"],
+    ["Bu gece alarm saat 00:30'da.", "Bu gece alarm saat on iki otuzda."],
+    ["İyi geceler. Saat 00:30.", "İyi geceler. Saat gece on iki otuz."],
+    ["Bu gece 00:30'da", "Bu gece on iki otuzda"],
+    ["Şu an saat tam 00:00.", "Şu an saat tam gece on iki."],
   ];
   for (const [text, spoken] of cases) test(`${text} → ${spoken}`, () => assert.equal(speakClockTimes(text), spoken));
 
   test("anything that is not a lone clock time is unchanged", () => {
-    for (const text of ["14:46:10", "24:00", "12:60", "3:2", "112:30", "14:305", "UTC+03:00", "09:00-17:30", "00:00'da", "Bugün 23 Aralık 2026 Çarşamba.", "21.5 derece", ""]) {
+    for (const text of ["14:46:10", "24:00", "12:60", "3:2", "112:30", "14:305", "UTC+03:00", "09:00-17:30", "00:00'da", "14:00'lük", "Videonun 00:45 anında", "Süre 00:30 kaldı",
+      "12:34:AB:CD:EF:01", "AB:CD:12:34:EF:01", "12:34::1", "Bugün 23 Aralık 2026 Çarşamba.", "21.5 derece", ""]) {
       assert.equal(speakClockTimes(text), text);
     }
+  });
+});
+
+describe("speakClockTimes: a suffix on each full hour", () => {
+  // Locative, ablative, dative, accusative, genitive.
+  const hours: [string, string, string, string, string][] = [
+    ["gece on ikide", "gece on ikiden", "gece on ikiye", "gece on ikiyi", "gece on ikinin"],
+    ["birde", "birden", "bire", "biri", "birin"],
+    ["ikide", "ikiden", "ikiye", "ikiyi", "ikinin"],
+    ["üçte", "üçten", "üçe", "üçü", "üçün"],
+    ["dörtte", "dörtten", "dörde", "dördü", "dördün"],
+    ["beşte", "beşten", "beşe", "beşi", "beşin"],
+    ["altıda", "altıdan", "altıya", "altıyı", "altının"],
+    ["yedide", "yediden", "yediye", "yediyi", "yedinin"],
+    ["sekizde", "sekizden", "sekize", "sekizi", "sekizin"],
+    ["dokuzda", "dokuzdan", "dokuza", "dokuzu", "dokuzun"],
+    ["onda", "ondan", "ona", "onu", "onun"],
+    ["on birde", "on birden", "on bire", "on biri", "on birin"],
+    ["on ikide", "on ikiden", "on ikiye", "on ikiyi", "on ikinin"],
+    ["on üçte", "on üçten", "on üçe", "on üçü", "on üçün"],
+    ["on dörtte", "on dörtten", "on dörde", "on dördü", "on dördün"],
+    ["on beşte", "on beşten", "on beşe", "on beşi", "on beşin"],
+    ["on altıda", "on altıdan", "on altıya", "on altıyı", "on altının"],
+    ["on yedide", "on yediden", "on yediye", "on yediyi", "on yedinin"],
+    ["on sekizde", "on sekizden", "on sekize", "on sekizi", "on sekizin"],
+    ["on dokuzda", "on dokuzdan", "on dokuza", "on dokuzu", "on dokuzun"],
+    ["yirmide", "yirmiden", "yirmiye", "yirmiyi", "yirminin"],
+    ["yirmi birde", "yirmi birden", "yirmi bire", "yirmi biri", "yirmi birin"],
+    ["yirmi ikide", "yirmi ikiden", "yirmi ikiye", "yirmi ikiyi", "yirmi ikinin"],
+    ["yirmi üçte", "yirmi üçten", "yirmi üçe", "yirmi üçü", "yirmi üçün"],
+  ];
+  // As written for "sıfır", and in another harmony.
+  const written = [["da", "te"], ["dan", "ten"], ["a", "ye"], ["ı", "yi"], ["ın", "nin"]];
+  assert.equal(hours.length, 24);
+  hours.forEach((forms, hour) => {
+    const time = `${String(hour).padStart(2, "0")}:00`;
+    test(time, () => {
+      forms.forEach((form, i) => {
+        for (const suffix of written[i]!) assert.equal(speakClockTimes(`Saat ${time}'${suffix}`), `Saat ${form}`);
+      });
+    });
   });
 });
 

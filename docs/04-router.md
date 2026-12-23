@@ -401,9 +401,13 @@ başladı mı"). Clock rules are never learned.
 
 The spoken form (`speakClockTimes`) applies to every text the Core sends to
 speech, a model's answer too: a two-digit `HH:MM` becomes words. `09:00` →
-"dokuz", `13:05` → "on üç sıfır beş", `00:05` → "gece on iki sıfır beş"; a suffix is
-joined (`15:30'da` → "on beş otuzda"). Times with seconds, ranges
-(`09:00-17:30`) and `00:00` with a suffix are left to the voice.
+"dokuz", `13:05` → "on üç sıfır beş". A case suffix is made to fit the last spoken
+word (`15:30'da` → "on beş otuzda", `14:00'da` → "on dörtte"). `00:05` becomes
+"gece on iki sıfır beş" only after "saat" ("gece" is not repeated if the sentence
+already has it) or "gece"; elsewhere it may be a duration ("Videonun 00:45
+anında"). That, other suffixes, times with seconds, ranges (`09:00-17:30`) and
+longer `:` values (a hardware address) are left to the voice. Known limit: a
+two-digit score (`set 11:00`) is read as a time ("on bir").
 
 ## Weather rules (T43.2, docs/16 D6)
 
