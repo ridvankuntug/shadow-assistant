@@ -79,7 +79,7 @@ public sealed class GameModeTests : IDisposable
     // --- controller ---
 
     [Fact]
-    public async Task Turning_on_stops_whisper_and_saves()
+    public async Task Turning_on_stops_the_speech_services_and_saves()
     {
         var runner = new FakeRunner(0);
         var gm = new GameModeController(runner, Store(), _log.Add);
@@ -89,7 +89,7 @@ public sealed class GameModeTests : IDisposable
 
         Assert.True(r.Ok);
         Assert.True(gm.On);
-        Assert.Equal(["stop whisper-svc"], runner.Commands);
+        Assert.Equal(["stop whisper-svc tts-svc"], runner.Commands);
         Assert.True(Store().Load(_log.Add).GameMode);
     }
 
@@ -105,7 +105,7 @@ public sealed class GameModeTests : IDisposable
 
         Assert.True(r.Ok);
         Assert.False(gm.On);
-        Assert.Equal(["up -d whisper-svc"], runner.Commands);
+        Assert.Equal(["up -d whisper-svc tts-svc"], runner.Commands);
         Assert.False(Store().Load(_log.Add).GameMode);
     }
 
@@ -174,7 +174,7 @@ public sealed class GameModeTests : IDisposable
     }
 
     [Fact]
-    public async Task Reapply_at_start_stops_whisper_only_when_game_mode_is_saved_on()
+    public async Task Reapply_at_start_stops_the_services_only_when_game_mode_is_saved_on()
     {
         var off = new FakeRunner();
         Assert.True(await new GameModeController(off, Store(), _log.Add).ReapplyAsync());
@@ -183,7 +183,7 @@ public sealed class GameModeTests : IDisposable
         Store().TrySave(new TrayState(true), _log.Add);
         var on = new FakeRunner(0);
         Assert.True(await new GameModeController(on, Store(), _log.Add).ReapplyAsync());
-        Assert.Equal(["stop whisper-svc"], on.Commands);
+        Assert.Equal(["stop whisper-svc tts-svc"], on.Commands);
     }
 
     [Fact]

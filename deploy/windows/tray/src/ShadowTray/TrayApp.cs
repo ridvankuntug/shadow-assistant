@@ -184,9 +184,9 @@ public sealed class TrayApp : ApplicationContext
 
         if (_gameMode.On)
         {
-            // Saved on: say so instead of silently keeping whisper-svc down, and
-            // stop it again in case it was started meanwhile (see ReapplyAsync).
-            _notify.ShowBalloonTip(5000, "Shadow Assistant", "Oyun modu açık: whisper-svc kapalı tutuluyor. Kapatmak için menü → Oyun modunu kapat.", ToolTipIcon.Info);
+            // Saved on: say so instead of silently keeping the speech services down, and
+            // stop them again in case one was started meanwhile (see ReapplyAsync).
+            _notify.ShowBalloonTip(5000, "Shadow Assistant", "Oyun modu açık: konuşma servisleri kapalı tutuluyor. Kapatmak için menü → Oyun modunu kapat.", ToolTipIcon.Info);
             _ = RunDockerExclusive(() => Task.Run(_gameMode.ReapplyAsync));
         }
 
@@ -742,8 +742,8 @@ public sealed class TrayApp : ApplicationContext
 
     /// <summary>Menu text for the game mode item: the action a click performs.</summary>
     internal static string GameModeMenuText(bool on) => on
-        ? "Oyun modunu kapat (whisper-svc yeniden başlar)"
-        : "Oyun modunu aç (whisper-svc durur, GPU boşalır)";
+        ? "Oyun modunu kapat (konuşma servisleri yeniden başlar)"
+        : "Oyun modunu aç (konuşma servisleri durur, GPU boşalır)";
 
     /// <summary>Used when settings are incomplete: StartProblems already reports why.</summary>
     private sealed class MissingLauncher : ICoreLauncher

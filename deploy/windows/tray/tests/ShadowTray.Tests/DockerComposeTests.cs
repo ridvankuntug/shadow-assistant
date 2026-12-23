@@ -25,14 +25,14 @@ public class DockerComposeTests
         var env = Path.GetTempFileName();
         try
         {
-            Assert.Equal(["compose", "--env-file", env, "stop", "whisper-svc"], DockerCompose.Arguments(GameModeController.StopCommand, env));
-            Assert.Equal(["compose", "--env-file", env, "up", "-d", "whisper-svc"], DockerCompose.Arguments(GameModeController.StartCommand, env));
+            Assert.Equal(["compose", "--env-file", env, "stop", "whisper-svc", "tts-svc"], DockerCompose.Arguments(GameModeController.StopCommand, env));
+            Assert.Equal(["compose", "--env-file", env, "up", "-d", "whisper-svc", "tts-svc"], DockerCompose.Arguments(GameModeController.StartCommand, env));
         }
         finally
         {
             File.Delete(env);
         }
-        Assert.Equal(["compose", "stop", "whisper-svc"], DockerCompose.Arguments(GameModeController.StopCommand, null));
+        Assert.Equal(["compose", "stop", "whisper-svc", "tts-svc"], DockerCompose.Arguments(GameModeController.StopCommand, null));
     }
 
     [Fact]

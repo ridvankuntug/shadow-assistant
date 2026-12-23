@@ -113,8 +113,8 @@ public sealed record TrayInput
 ///   yellow - Pi link up, a service the Core reports is not ok, or no <c>core_status</c> yet;
 ///   green  - Pi link up and every service the Core reports is ok.
 ///
-/// Game mode (<see cref="GameModeController"/>): whisper-svc is stopped on purpose, so it is never a
-/// problem; its line reads "oyun modu", the tooltip starts with "Shadow Assistant (oyun modu): " and
+/// Game mode (<see cref="GameModeController"/>): whisper-svc and tts-svc are stopped on purpose, so they are never a
+/// problem; their lines read "oyun modu", the tooltip starts with "Shadow Assistant (oyun modu): " and
 /// the icon has a pause mark. The colour is decided by everything else as usual.
 ///
 /// O5 (docs/13 §3.3): without the service or the Pi link the PC functions are unavailable and the
@@ -169,7 +169,7 @@ public static class TrayStatusEvaluator
         else
         {
             foreach (var name in DefaultServices)
-                lines.Add($"{name}: {(i.GameMode && name == GameModeController.Service ? GameModeText : "bilinmiyor")}");
+                lines.Add($"{name}: {(i.GameMode && GameModeController.Services.Contains(name) ? GameModeText : "bilinmiyor")}");
         }
         if (counts is { Stale: true }) lines.Add(StaleLine);
         if (!connected) lines.Add(PcUnavailableLine);
@@ -208,7 +208,9 @@ public static class TrayStatusEvaluator
             var problems = ProblemSummary(services, i.GameMode);
             colour = problems is null ? TrayColour.Green : TrayColour.Yellow;
             summary = problems
-                      ?? (i.GameMode && services.Any(IsHeldByGameMode) ? GameModeController.Service + " kapalı, gerisi çalışıyor" : "her şey çalışıyor");
+                      ?? (i.GameMode && services.Where(IsHeldByGameMode).Select(s => s.Name).ToList() is { Count: > 0 } held
+                          ? string.Join(", ", held) + " kapalı, gerisi çalışıyor"
+                          : "her şey çalışıyor");
         }
 
         if (pipeUp && versionNotices.Count > 0) summary += "; sürüm uyarısı";
@@ -307,13 +309,13 @@ public static class TrayStatusEvaluator
         return bad.Count == 0 ? null : "sorun: " + string.Join(", ", bad.Select(b => $"{b.Name} {ServiceText(b, gameMode)}"));
     }
 
-    /// <summary>The game-mode service, enabled and not ok: stopped by game mode, not broken.</summary>
+    /// <summary>A game-mode service, enabled and not ok: stopped by game mode, not broken.</summary>
     private static bool IsHeldByGameMode(ServiceHealth s) =>
-        s.Name == GameModeController.Service && s.Enabled && s.Status != "ok" && s.Status != "disabled";
+        GameModeController.Services.Contains(s.Name) && s.Enabled && s.Status != "ok" && s.Status != "disabled";
 
     /// <summary>
     /// An enabled service that is not ok makes the icon yellow; disabled ones
-    /// never do, and neither does whisper-svc stopped by game mode.
+    /// never do, and neither do the services stopped by game mode.
     /// </summary>
     public static bool IsProblem(ServiceHealth s, bool gameMode = false) =>
         s.Enabled && s.Status != "ok" && s.Status != "disabled" && !(gameMode && IsHeldByGameMode(s));
@@ -322,14 +324,14 @@ public static class TrayStatusEvaluator
     /// Turkish status, with the Core's detail code in brackets when it sent one: "kapalı (timeout)".
     /// Known codes get a Turkish label: ok + idle (whisper-svc unloaded its
     /// model from the GPU and loads it again on the next request) is
-    /// "hazır (boşta, model kaldırıldı)". In game mode whisper-svc reads
-    /// "oyun modu" when not ok, and "…; oyun modu açık" if it runs anyway.
+    /// "hazır (boşta, model kaldırıldı)". In game mode whisper-svc and tts-svc
+    /// read "oyun modu" when not ok, and "…; oyun modu açık" if they run anyway.
     /// </summary>
     public static string ServiceText(ServiceHealth s, bool gameMode = false)
     {
         if (gameMode && IsHeldByGameMode(s)) return GameModeText;
         var text = BaseServiceText(s);
-        return gameMode && s.Name == GameModeController.Service && s.Enabled && s.Status == "ok" ? text + "; oyun modu açık" : text;
+        return gameMode && GameModeController.Services.Contains(s.Name) && s.Enabled && s.Status == "ok" ? text + "; oyun modu açık" : text;
     }
 
     private static string BaseServiceText(ServiceHealth s)

@@ -80,9 +80,8 @@ five female Supertonic 3 voices `tr_TR-f1-supertonic` … `tr_TR-f5-supertonic`
 (OpenRAIL-M). The others are downloaded into the `tts-voices` volume on first use
 (~63 MB per Piper voice, ~400 MB once for all Supertonic voices).
 The first request for a new Piper voice may answer `tts_unavailable` while it
-downloads (`TTS_VOICE_LOAD_WAIT_S`, default 20 s). Until the Supertonic model is
-there, a Supertonic voice (also its "Dene" sample) is spoken by the default Piper
-voice, so fetch it first. To fetch them ahead of time,
+downloads (`TTS_VOICE_LOAD_WAIT_S`, default 20 s); a Supertonic voice answers so
+until its model is there (minutes), so fetch it first. To fetch them ahead of time,
 from `deploy/`:
 
 ```powershell
@@ -116,17 +115,19 @@ hint). `0` keeps the model loaded. After a failed reload `/health` returns
 
 ### Oyun modu (tray)
 
-Tray menu → *Oyun modunu aç* stops the whisper-svc container (the item then
+Tray menu → *Oyun modunu aç* stops the whisper-svc and tts-svc containers (the item then
 reads *Oyun modunu kapat*)
-(`docker compose --env-file ..\.env stop whisper-svc` in `deploy\`) to free the
-GPU; unchecking runs `docker compose --env-file ..\.env up -d whisper-svc`.
+(`docker compose --env-file ..\.env stop whisper-svc tts-svc` in `deploy\`) to free
+the GPU, CPU and memory; unchecking runs
+`docker compose --env-file ..\.env up -d whisper-svc tts-svc`.
 While on, the tray icon shows a pause mark, the tooltip starts with
-"(oyun modu)", and whisper-svc reads "oyun modu" instead of turning the icon
+"(oyun modu)", and both services read "oyun modu" instead of turning the icon
 yellow. The setting survives restarts
 (`%LOCALAPPDATA%\ShadowAssistant\tray-state.json`); a tray started with game
-mode on says so (balloon) and stops whisper-svc again. If a docker command
+mode on says so (balloon) and stops them again. If a docker command
 fails, the check does not move (see `core.log`). The web UI disables the mic
-with a note while whisper-svc is down; typing still works.
+with a note while whisper-svc is down; typing still works. Replies are text only,
+except on the phone, which reads them with Android's own voice.
 
 ### Redeploy after this change
 

@@ -66,7 +66,7 @@ controls.
   ([`UiServer.cs`](../deploy/windows/tray/src/ShadowTray/UiServer.cs): `localhost`
   only, loopback `AllowedHosts`, GET/HEAD only). Game mode
   ([`GameMode.cs`](../deploy/windows/tray/src/ShadowTray/GameMode.cs)) stops
-  whisper-svc; state in `%LOCALAPPDATA%\ShadowAssistant\tray-state.json`.
+  whisper-svc and tts-svc; state in `%LOCALAPPDATA%\ShadowAssistant\tray-state.json`.
 - **Gateway.** Every model tool goes through the Core MCP gateway
   ([`mcp-gateway.ts`](../core/src/mcp-gateway.ts)). For a local tool it validates
   the arguments (line ~454), runs the **gate** (line ~474: read / write /
@@ -748,7 +748,7 @@ rule in Development enables a phrasing, **never a permission row**. Design (T37)
 | Locked | `pc_volume` (Core Audio does not need the desktop), `pc_lock` (no-op), `pc_sleep` / `pc_shutdown` / `pc_restart` (with confirm), closing apps, reads; **opening apps, sites, searches (T31.1, user decision 2026-12-11) and games (T33, user decision 2026-12-12): tried anyway** on the signed-in user's desktop, the lock stays; `done` → "‹açtım› / ‹başlattım›. Bilgisayar kilitli; kilidi açınca görürsün." (**verify**, see "Not verified") | None since T77.2: `pc_media` (SMTC, not keys) runs while locked too (**verify**, T77.3); a failure while locked answers `locked` ("Bilgisayar kilitli; komut çalıştırılmadı."). The earlier key-based refusal is gone. |
 | Fullscreen (D3D full screen or "busy") | volume, media, lock, power, reads | Window-opening actions **ask first** (Q3): "Oyun tam ekranda; açarsam öne gelir. Açayım mı?" through the normal confirmation. |
 | No session (no `pc-svc` connected) | Nothing on the PC: "Bilgisayarda oturum açık değil"; home devices and chat work, **typed only** (no Docker, so no whisper-svc) | Every PC action; no row added |
-| Game mode (whisper-svc stopped) | Everything, by **typing** on the phone or PC | Voice from any client (no speech-to-text; existing behaviour). |
+| Game mode (whisper-svc and tts-svc stopped) | Everything, by **typing** on the phone or PC | Voice from any client (no speech-to-text; existing behaviour). Core speech too (T59, user decision 2026-12-23): replies are text only, the phone reads them with Android's own voice. |
 
 - Shadow never unlocks the PC and never touches the secure desktop.
 - **Opening while locked (T31.1, user decision 2026-12-11: "Kalsın, hatta kilitli

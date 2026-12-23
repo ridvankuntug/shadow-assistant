@@ -298,19 +298,29 @@ public class TrayStatusTests
         Assert.Equal(TrayColour.Green, s.Colour);
         Assert.True(s.GameMode);
         Assert.Equal("Shadow Assistant (oyun modu): whisper-svc kapalı, gerisi çalışıyor", s.Tooltip);
-        Assert.Equal(["home-assistant: çalışıyor", "whisper-svc: oyun modu", "tts-svc: çalışıyor"], s.Lines.Skip(2));
+        Assert.Equal(["home-assistant: çalışıyor", "whisper-svc: oyun modu", "tts-svc: çalışıyor; oyun modu açık"], s.Lines.Skip(2));
         Assert.Equal(TrayColour.Yellow, Eval(Connected(), core).Colour);
     }
 
     [Fact]
-    public void Game_mode_still_reports_other_problems_and_running_whisper()
+    public void Game_mode_holds_both_speech_services()
     {
-        var bad = Eval(Connected(), Core(("whisper-svc", "down"), ("tts-svc", "down")), gameMode: true);
+        var s = Eval(Connected(), Core(("home-assistant", "ok"), ("whisper-svc", "down"), ("tts-svc", "down")), gameMode: true);
+        Assert.Equal(TrayColour.Green, s.Colour);
+        Assert.Equal("Shadow Assistant (oyun modu): whisper-svc, tts-svc kapalı, gerisi çalışıyor", s.Tooltip);
+        Assert.Equal(["home-assistant: çalışıyor", "whisper-svc: oyun modu", "tts-svc: oyun modu"], s.Lines.Skip(2));
+    }
+
+    [Fact]
+    public void Game_mode_still_reports_other_problems_and_running_services()
+    {
+        var bad = Eval(Connected(), Core(("home-assistant", "down"), ("whisper-svc", "down"), ("tts-svc", "down")), gameMode: true);
         Assert.Equal(TrayColour.Yellow, bad.Colour);
-        Assert.Equal("Shadow Assistant (oyun modu): sorun: tts-svc kapalı", bad.Tooltip);
+        Assert.Equal("Shadow Assistant (oyun modu): sorun: home-assistant kapalı", bad.Tooltip);
 
         var ok = Eval(Connected(), AllOk, gameMode: true);
         Assert.Contains("whisper-svc: çalışıyor; oyun modu açık", ok.Lines);
+        Assert.Contains("tts-svc: oyun modu", Eval(AgentPipeStatus.Down("x"), gameMode: true).Lines);
         Assert.Contains("whisper-svc: oyun modu", Eval(AgentPipeStatus.Down("x"), gameMode: true).Lines);
     }
 

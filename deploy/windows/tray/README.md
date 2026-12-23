@@ -97,19 +97,19 @@ Menu (right click):
   `core.log`). Disabled when docker.exe is not found (PATH, else Docker
   Desktop's default folder).
 - **Oyun modunu aç / Oyun modunu kapat** (the label names the action a click
-  performs): frees the GPU for a game. On runs
-  `docker compose --env-file ..\.env stop whisper-svc`, off runs
-  `... up -d whisper-svc` (`up -d`, not `start`: it also recreates the
-  container if `down` removed it meanwhile, and does nothing to a running
+  performs): frees the GPU, CPU and memory for a game. On runs
+  `docker compose --env-file ..\.env stop whisper-svc tts-svc`, off runs
+  `... up -d whisper-svc tts-svc` (`up -d`, not `start`: it also recreates a
+  container that `down` removed meanwhile, and does nothing to a running
   one). One docker command at a time. The check only moves when docker
   succeeded; on failure a balloon says so (details in `core.log`) and nothing
-  changes. While game mode is on, whisper-svc being down is expected: its line
-  reads "whisper-svc: oyun modu" and it never turns the icon yellow. The change
+  changes. While game mode is on, both being down is expected: their lines
+  read "whisper-svc: oyun modu" and "tts-svc: oyun modu" and they never turn the icon yellow. The change
   is reported to the service at once (`tray_state.pc.gameMode`).
   The setting is kept in `%LOCALAPPDATA%\ShadowAssistant\tray-state.json`
   (`{"gameMode": true}`; missing or unreadable = off, logged). A tray started
   with game mode on shows a balloon, the pause mark and the menu check, and
-  runs `stop whisper-svc` once more in case the container was started in
+  runs the stop command once more in case a container was started in
   between. Turning game mode off without docker.exe only clears the setting.
 - **Logları aç**: the log folder (`core.log`, `backup.log`).
 - **Çıkış**: turns the development switch off (if on), stops the development Core
