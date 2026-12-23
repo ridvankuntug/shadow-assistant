@@ -60,7 +60,7 @@ public sealed class AgentFramesTests
 
     [Theory]
     [InlineData("""{"type":"future_frame","version":"0.2.61"}""", "future_frame")]
-    [InlineData("""{"type":"http_request","requestId":"h-1"}""", "http_request")]
+    [InlineData("""{"type":"teleport","requestId":"h-1"}""", "teleport")]
     public void Other_types_are_ignored(string json, string type)
     {
         Assert.Equal(type, Assert.IsType<AgentInbound.Ignored>(AgentFrames.Parse(json)).Type);

@@ -33,6 +33,11 @@ public interface IAgentSocket : IDisposable
     Task ConnectAsync(Uri uri, CancellationToken ct);
     Task SendTextAsync(string text, CancellationToken ct);
     Task<AgentReceive> ReceiveAsync(CancellationToken ct);
+    /// <summary>
+    /// Bytes read so far of the message the current (or last) <see cref="ReceiveAsync"/> is
+    /// about. Read from another thread: it tells a large frame still arriving from a dead peer.
+    /// </summary>
+    long MessageBytes { get; }
     /// <summary>Sends our close frame; the peer's close arrives through <see cref="ReceiveAsync"/>.</summary>
     Task CloseOutputAsync(int code, string reason, CancellationToken ct);
     /// <summary>Ends the connection at once; a pending receive completes with an exception.</summary>
@@ -49,6 +54,9 @@ public sealed class ClientAgentSocket : IAgentSocket
 {
     private readonly ClientWebSocket _ws = new();
     private readonly byte[] _buffer = new byte[16 * 1024];
+    private long _messageBytes;
+
+    public long MessageBytes => Interlocked.Read(ref _messageBytes);
 
     public ClientAgentSocket()
     {
@@ -76,6 +84,7 @@ public sealed class ClientAgentSocket : IAgentSocket
 
     public async Task<AgentReceive> ReceiveAsync(CancellationToken ct)
     {
+        Interlocked.Exchange(ref _messageBytes, 0);
         using var message = new MemoryStream();
         while (true)
         {
@@ -84,6 +93,7 @@ public sealed class ClientAgentSocket : IAgentSocket
                 return new AgentReceive(AgentReceiveKind.Closed, CloseCode: (int?)r.CloseStatus ?? 1005, CloseReason: r.CloseStatusDescription);
             if (message.Length + r.Count > AgentFrames.MaxFrameBytes) return new AgentReceive(AgentReceiveKind.TooLarge);
             message.Write(_buffer, 0, r.Count);
+            Interlocked.Add(ref _messageBytes, r.Count);
             if (!r.EndOfMessage) continue;
             return r.MessageType == WebSocketMessageType.Binary
                 ? new AgentReceive(AgentReceiveKind.Binary)

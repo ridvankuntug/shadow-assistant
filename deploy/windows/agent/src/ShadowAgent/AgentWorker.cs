@@ -172,6 +172,10 @@ public sealed class AgentWorker(
             power = new PowerController(pc.Power, time, loggers.CreateLogger("ShadowAgent.Power"), audit, stoppingToken);
             router = new CommandRouter(tray!, pc.Console, power, new RequestMemory(time), loggers.CreateLogger("ShadowAgent.Commands"), audit);
         }
+        if (config.Settings.SpeechProblem is { } speechProblem) _log.LogWarning("{Problem}", speechProblem);
+        using var speech = new SpeechForwarder(config.Settings.Speech, time, loggers.CreateLogger("ShadowAgent.Speech"));
+        // docs/13 §1.3: `voice` tells the Core that this service has the forwarder (an older one has not).
+        string[] always = speech.Enabled ? ["power", "voice"] : ["power"];
         var link = new AgentLink(
             new AgentLinkOptions
             {
@@ -179,9 +183,10 @@ public sealed class AgentWorker(
                 Token = config.Token!,
                 Version = AgentVersion.Current,
                 // docs/13 §1.3: power always (the service runs it), desktop while a tray is attached.
-                Capabilities = state is null ? () => [] : () => state.Current.Tray ? ["power", "desktop"] : ["power"],
+                Capabilities = state is null ? () => [] : () => state.Current.Tray ? [.. always, "desktop"] : always,
                 State = state is null ? () => AgentStateReport.NoSession : () => state.Current,
                 Requests = router is null ? null : router.HandleAsync,
+                Http = speech.SendAsync,
             },
             sockets, time, Random.Shared.NextDouble, loggers.CreateLogger("ShadowAgent.Link"), audit);
         if (power is not null) power.SayBye = link.ByeAsync;

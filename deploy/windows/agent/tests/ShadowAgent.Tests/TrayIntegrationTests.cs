@@ -179,7 +179,7 @@ public sealed class TrayIntegrationTests : IAsyncDisposable
     {
         var s = await StartAsync();
         var hello = Frames(s, "agent_hello").Single();
-        Assert.Equal(["power"], hello.GetProperty("capabilities").EnumerateArray().Select(c => c.GetString()));
+        Assert.Equal(["power", "voice"], hello.GetProperty("capabilities").EnumerateArray().Select(c => c.GetString()));
         Assert.True(IsState(hello.GetProperty("state"), "active", false));
 
         var tray = await AttachAsync();

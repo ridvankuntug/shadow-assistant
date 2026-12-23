@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Text;
 using Shadow.Pipe;
 using ShadowAgent;
 
@@ -48,6 +49,34 @@ public sealed class CoreIntegrationTests
         await run.WaitAsync(TimeSpan.FromSeconds(10));
         await core.WaitForAsync("agent disconnected (bye: stopping)");
         await core.WaitForAsync("PC off");
+        AssertNoToken(log, audit, core);
+    }
+
+    [CoreFact]
+    public async Task Speech_goes_through_the_forwarder_both_ways_with_the_largest_bodies()
+    {
+        // 25 MB in, 24 MB back, over the real channel on both ends (docs/13 §5.2). The voice list goes on
+        // to a local HTTP server; the large bodies do not, their size is the channel's matter.
+        const int audio = 25 * 1024 * 1024, wav = 24 * 1024 * 1024;
+        await using var tts = new FakeHttp((_, _, _) => Task.FromResult(new FakeHttp.Reply(200, "application/json", """{"status":"ok","voice":"tr_TR-dfki-medium"}"""u8.ToArray())));
+        await using var core = await CoreHarness.StartAsync(pingMs: 200, pongTimeoutMs: 2000, speechBytes: audio);
+        var speechLog = new ListLogger();
+        using var speech = new SpeechForwarder(new Dictionary<string, Uri> { ["tts-svc"] = tts.Base }, TimeProvider.System, speechLog);
+        var (link, log, audit, stop, run) = StartLink(core.Port, Token, http: (r, ct) => r.Path switch
+        {
+            "/transcribe?language=tr" => Task.FromResult(new HttpForwardReply(200, "application/json", Encoding.UTF8.GetBytes($$"""{"text":"{{r.Body!.Length}} bayt"}"""))),
+            "/synthesize" => Task.FromResult(new HttpForwardReply(200, "audio/wav", new byte[wav])),
+            _ => speech.SendAsync(r, ct),
+        });
+
+        await Wait.UntilAsync(() => core.Lines.Any(l => l.StartsWith("SPEECH ")), "speech result", 60_000);
+        Assert.Equal($$"""SPEECH {"text":"{{audio}} bayt","mime":"audio/wav","bytes":{{wav}},"voices":["tr_TR-dfki-medium"]}""", core.Lines.First(l => l.StartsWith("SPEECH ")));
+        Assert.Equal(LinkPi.Connected, link.Status.Pi);
+        Assert.DoesNotContain(core.Lines, l => l.Contains("agent disconnected"));
+        Assert.Contains(speechLog.Lines, l => l.Contains("tts-svc /health: 200 (0 bytes in,"));
+
+        stop.Cancel();
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
         AssertNoToken(log, audit, core);
     }
 
@@ -107,13 +136,14 @@ public sealed class CoreIntegrationTests
         AssertNoToken(log, audit, dev);
     }
 
-    private static (AgentLink, ListLogger, ListAudit, CancellationTokenSource, Task) StartLink(int port, string token, int protocol = AgentFrames.Protocol)
+    private static (AgentLink, ListLogger, ListAudit, CancellationTokenSource, Task) StartLink(int port, string token, int protocol = AgentFrames.Protocol,
+        Func<HttpForwardRequest, CancellationToken, Task<HttpForwardReply>>? http = null)
     {
         Assert.True(AgentToken.TryCreate(token, out var t, out _));
         var log = new ListLogger();
         var audit = new ListAudit();
         var link = new AgentLink(
-            new AgentLinkOptions { Endpoint = new Uri($"ws://127.0.0.1:{port}/agent"), Token = t!, Version = "0.2.57", AgentProtocol = protocol },
+            new AgentLinkOptions { Endpoint = new Uri($"ws://127.0.0.1:{port}/agent"), Token = t!, Version = "0.2.57", AgentProtocol = protocol, Http = http, Capabilities = () => http is null ? [] : ["voice"] },
             new ClientAgentSocketFactory(), TimeProvider.System, Random.Shared.NextDouble, log, audit);
         var stop = new CancellationTokenSource();
         return (link, log, audit, stop, Task.Run(() => link.RunAsync(stop.Token)));
@@ -171,7 +201,7 @@ internal sealed class CoreHarness : IAsyncDisposable
         return null;
     }
 
-    public static async Task<CoreHarness> StartAsync(int pingMs = 5_000, int pongTimeoutMs = 15_000)
+    public static async Task<CoreHarness> StartAsync(int pingMs = 5_000, int pongTimeoutMs = 15_000, int speechBytes = 0)
     {
         // Reached only when not skipped: unavailable here means SHADOW_REQUIRE_CORE_IT=1.
         if (Unavailable() is { } why)
@@ -192,6 +222,7 @@ internal sealed class CoreHarness : IAsyncDisposable
         psi.Environment["CORE_AGENT_TOKEN"] = AgentLinkTests.TokenValue;
         psi.Environment["HARNESS_PING_MS"] = pingMs.ToString();
         psi.Environment["HARNESS_PONG_TIMEOUT_MS"] = pongTimeoutMs.ToString();
+        psi.Environment["HARNESS_SPEECH_BYTES"] = speechBytes.ToString();
         var process = Process.Start(psi) ?? throw new InvalidOperationException("node did not start");
         var harness = new CoreHarness(process);
         process.OutputDataReceived += (_, e) => { if (e.Data is not null) harness._lines.Enqueue(e.Data); };

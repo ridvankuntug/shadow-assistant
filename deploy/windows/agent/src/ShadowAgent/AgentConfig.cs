@@ -22,13 +22,22 @@ public sealed record AgentPaths(string DataRoot)
 }
 
 /// <summary>
-/// Contents of <c>agent.json</c> this release uses: the Pi's LAN address and Core port, and the
-/// optional port of the development Core (T14.7).
+/// Contents of <c>agent.json</c> this release uses: the Pi's LAN address and Core port, the
+/// optional port of the development Core (T14.7) and the optional speech service addresses (T15.2).
 /// </summary>
 /// <param name="DevPort">The development Core's port on loopback; null: no development switch.</param>
 /// <param name="DevProblem">Why a present <c>dev</c> section was not usable (safe to log); null otherwise.</param>
 public sealed record AgentSettings(IPAddress PiHost, int PiPort, int? DevPort = null, string? DevProblem = null)
 {
+    /// <summary>
+    /// Where the speech services answer on this PC, by service name (docs/13 §5.2). Without a
+    /// <c>speech</c> section: <see cref="SpeechForwarder.DefaultBases"/>, so an update needs no new setting.
+    /// </summary>
+    public IReadOnlyDictionary<string, Uri> Speech { get; init; } = SpeechForwarder.DefaultBases;
+
+    /// <summary>Why entries of a present <c>speech</c> section were not usable (safe to log); null otherwise.</summary>
+    public string? SpeechProblem { get; init; }
+
     /// <summary><c>ws://&lt;pi-lan-ip&gt;:&lt;core-port&gt;/agent</c> (docs/13 §1.1).</summary>
     public Uri AgentUri => new($"ws://{PiHost}:{PiPort}/agent");
 
@@ -94,7 +103,9 @@ public static class AgentConfigLoader
     /// <c>dev</c> is optional (T14.7): only a port, the host is always loopback. A bad <c>dev</c>
     /// section does not make the file unusable (the Pi link matters more than the development
     /// switch); it is reported in <see cref="AgentSettings.DevProblem"/> and the switch stays off.
-    /// Unknown fields are ignored (later releases add the speech allow-list, tray path).
+    /// <c>speech</c> is optional (T15.2): <c>{"whisper-svc":"http://127.0.0.1:8701"}</c> moves a
+    /// speech service to another loopback address. A bad entry turns that one service off
+    /// (<see cref="AgentSettings.SpeechProblem"/>), never the file. Unknown fields are ignored.
     /// </summary>
     public static AgentSettings? ParseSettings(ReadOnlySpan<byte> json, string file, out string? problem)
     {
@@ -140,7 +151,8 @@ public static class AgentConfigLoader
                     devProblem = $"{file}: \"dev.port\" must be an integer 1-65535; the development switch is off";
             }
             problem = null;
-            return new AgentSettings(host, port, devPort, devProblem);
+            var speech = ParseSpeech(root, file, out var speechProblem);
+            return new AgentSettings(host, port, devPort, devProblem) { Speech = speech, SpeechProblem = speechProblem };
         }
         catch (JsonException)
         {
@@ -154,6 +166,31 @@ public static class AgentConfigLoader
             problem = $"{file}: a string is not valid UTF-16";
             return null;
         }
+    }
+
+    /// <summary>The defaults with the <c>speech</c> section's addresses over them; an unusable one removes its service.</summary>
+    private static IReadOnlyDictionary<string, Uri> ParseSpeech(JsonElement root, string file, out string? problem)
+    {
+        problem = null;
+        if (!root.TryGetProperty("speech", out var speech)) return SpeechForwarder.DefaultBases;
+        var bases = new Dictionary<string, Uri>(SpeechForwarder.DefaultBases, StringComparer.Ordinal);
+        if (speech.ValueKind != JsonValueKind.Object)
+        {
+            problem = $"{file}: \"speech\" must be an object; speech forwarding is off";
+            return new Dictionary<string, Uri>();
+        }
+        foreach (var name in SpeechForwarder.DefaultBases.Keys)
+        {
+            if (!speech.TryGetProperty(name, out var el)) continue;
+            if (el.ValueKind == JsonValueKind.String && SpeechForwarder.LoopbackBase(el.GetString()!) is { } uri)
+            {
+                bases[name] = uri;
+                continue;
+            }
+            bases.Remove(name);
+            problem = $"{(problem is null ? "" : problem + "; ")}{file}: \"speech.{name}\" must be http://<loopback-ip>:<port>; {name} is not forwarded";
+        }
+        return bases;
     }
 
     public static AgentToken? LoadToken(string file, out string? problem)

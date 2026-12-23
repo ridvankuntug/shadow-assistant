@@ -65,6 +65,12 @@ public sealed class AgentLinkOptions
     /// <c>rejected</c>).
     /// </summary>
     public Func<AgentInbound, CancellationToken, Task<PcReply>>? Requests { get; init; }
+    /// <summary>
+    /// Runs one <c>http_request</c> (docs/13 §5.2, <see cref="SpeechForwarder.SendAsync"/>) off the
+    /// receive loop. The token is cancelled by <c>http_cancel</c> and when the session ends. Null:
+    /// every request is answered <c>not_allowed</c>.
+    /// </summary>
+    public Func<HttpForwardRequest, CancellationToken, Task<HttpForwardReply>>? Http { get; init; }
     /// <summary>After a planned goodbye for a power action (<see cref="AgentLink.ByeAsync"/>), wait this long before connecting again.</summary>
     public TimeSpan AfterGoodbye { get; init; } = TimeSpan.FromSeconds(30);
 
@@ -123,6 +129,19 @@ public sealed class AgentLink
     /// <summary><c>agent_welcome.warnings</c> entry for another <c>X.Y</c> base (docs/13 §1.3, M3).</summary>
     public const string VersionBaseWarning = "version_base";
 
+    /// <summary>
+    /// docs/13 §5.2: running <c>http_request</c>s; one more is answered <c>busy</c>. Enough for two
+    /// health checks and a few sentences or utterances at once, and a bound for the bodies in memory.
+    /// </summary>
+    public const int MaxHttpRequests = 8;
+    /// <summary>
+    /// Slowest link a large frame is given time for (1 MiB/s, the Core's AGENT_BULK_BYTES_PER_MS): a
+    /// send of N bytes, and every send waiting behind it, may take N / this longer.
+    /// </summary>
+    internal const int BulkBytesPerSecond = 1024 * 1024;
+    /// <summary>A frame of this size can hold up the pings behind it, so its arrival counts for the ping watchdog.</summary>
+    internal const int BulkFrameBytes = 64 * 1024;
+
     private enum EndKind
     {
         Stopped,
@@ -174,6 +193,13 @@ public sealed class AgentLink
             link.MirrorRequestAsync(socket, id => AgentFrames.MirrorGet(id, root, path, offset), ct);
     }
 
+    /// <summary>One running <c>http_request</c> of <see cref="Socket"/>.</summary>
+    private sealed class HttpRun(IAgentSocket socket)
+    {
+        public IAgentSocket Socket { get; } = socket;
+        public CancellationTokenSource Cancel { get; } = new();
+    }
+
     private readonly record struct SessionEnd(EndKind Kind, string Why, TimeSpan ConnectedFor = default);
 
     private readonly AgentLinkOptions _opts;
@@ -219,6 +245,12 @@ public sealed class AgentLink
     // Mirror requests waiting for the Core's answer, by requestId (docs/13 §7.4).
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, MirrorWait> _mirrorWaits = new(StringComparer.Ordinal);
     private long _mirrorSeq;
+    // Running http_requests by requestId (docs/13 §5.2); guarded by _gate.
+    private readonly Dictionary<string, HttpRun> _http = new(StringComparer.Ordinal);
+    // One http_response at a time goes for the send gate, so a pong waits behind at most one body.
+    private readonly SemaphoreSlim _bulk = new(1, 1);
+    // Timestamp until which the http_response being sent may take (SendLimit); 0: none. Interlocked.
+    private long _bulkUntil;
 
     public AgentLink(AgentLinkOptions opts, IAgentSocketFactory sockets, TimeProvider time, Func<double> random, ILogger log, IAuditLog audit)
     {
@@ -454,7 +486,7 @@ public sealed class AgentLink
                 // compared with exactly what the hello carried, and goes out after it.
                 var state = _opts.State();
                 var hello = AgentFrames.Hello(_opts.Token, _opts.Version, _opts.Capabilities(), state, _opts.AgentProtocol);
-                using (var cts = new CancellationTokenSource(_opts.SendTimeout, _time))
+                using (var cts = SendLimit())
                     await socket.SendTextAsync(hello, cts.Token).ConfigureAwait(false);
                 _stateSent = state;
                 lock (_gate)
@@ -489,6 +521,8 @@ public sealed class AgentLink
         var connectedAt = DateTimeOffset.MinValue;
         // One deadline for the welcome and then for each ping (docs/13 §1.4).
         var deadline = _time.GetUtcNow() + (devLeft is { } welcomeLeft && welcomeLeft < _opts.PingTimeout ? welcomeLeft : _opts.PingTimeout);
+        // MessageBytes when the watchdog last ran out during the frame being received.
+        long arrived = 0;
         Task<AgentReceive>? receive = null;
         SessionEnd End(EndKind kind, string why) =>
             new(kind, why, welcomed ? _time.GetUtcNow() - connectedAt : TimeSpan.Zero);
@@ -570,6 +604,15 @@ public sealed class AgentLink
                 }
                 if (first == timer)
                 {
+                    // docs/13 §5.2: pings cannot pass a speech body. While a large frame is still
+                    // arriving the Core is there; small frames never hold the watchdog off.
+                    var bytes = socket.MessageBytes;
+                    if (welcomed && bytes - arrived >= BulkFrameBytes)
+                    {
+                        arrived = bytes;
+                        deadline = _time.GetUtcNow() + _opts.PingTimeout;
+                        continue;
+                    }
                     socket.Abort();
                     return welcomed
                         ? End(EndKind.Dropped, $"no ping for {_opts.PingTimeout.TotalSeconds:0} s")
@@ -587,6 +630,7 @@ public sealed class AgentLink
                     return End(Lost(), $"socket error: {Describe(e)}");
                 }
                 receive = null;
+                arrived = 0;
 
                 switch (r.Kind)
                 {
@@ -614,6 +658,8 @@ public sealed class AgentLink
                 }
 
                 var inbound = AgentFrames.Parse(r.Text ?? "");
+                // The pings that waited behind a large frame come right after it.
+                if (welcomed && r.Text is { Length: >= BulkFrameBytes }) deadline = _time.GetUtcNow() + _opts.PingTimeout;
                 switch (inbound)
                 {
                     case AgentInbound.Welcome w when !welcomed:
@@ -714,6 +760,15 @@ public sealed class AgentLink
                     case AgentInbound.PcRequest or AgentInbound.PcRejected:
                         _log.LogWarning("pc_request before agent_welcome dropped");
                         break;
+                    case AgentInbound.HttpRequest or AgentInbound.HttpRejected when welcomed:
+                        StartHttp(socket, inbound);
+                        break;
+                    case AgentInbound.HttpRequest or AgentInbound.HttpRejected:
+                        _log.LogWarning("http_request before agent_welcome dropped");
+                        break;
+                    case AgentInbound.HttpCancel cancel:
+                        CancelHttp(socket, cancel.RequestId);
+                        break;
                     case AgentInbound.Invalid bad when bad.Reason.StartsWith("pc_request:", StringComparison.Ordinal):
                         // No usable requestId: there is nobody to answer (docs/13 §8.5).
                         _log.LogWarning("unreadable pc_request from the Core dropped: {Reason}", bad.Reason);
@@ -752,6 +807,8 @@ public sealed class AgentLink
                 }
             }
             sessionEnded.TrySetResult();
+            // Nobody waits for the answers any more: the local requests end now (docs/13 §1.5, §5.2).
+            CancelHttp(socket, null);
             // A mirror round on this session ends now, also while it waits for the tray (docs/13 §7.4).
             if (mirrorScope is not null)
             {
@@ -821,7 +878,7 @@ public sealed class AgentLink
     /// <summary>One send under the send gate, bounded by <see cref="AgentLinkOptions.SendTimeout"/> (waiting for the gate included).</summary>
     private async Task SendGatedAsync(IAgentSocket socket, string text)
     {
-        using var cts = new CancellationTokenSource(_opts.SendTimeout, _time);
+        using var cts = SendLimit();
         await _send.WaitAsync(cts.Token).ConfigureAwait(false);
         try
         {
@@ -831,6 +888,21 @@ public sealed class AgentLink
         {
             _send.Release();
         }
+    }
+
+    /// <summary>
+    /// The bound of one send, waiting for the send gate included: <see cref="AgentLinkOptions.SendTimeout"/>,
+    /// plus what a large <c>http_response</c> on its way out may still need.
+    /// </summary>
+    private CancellationTokenSource SendLimit()
+    {
+        var limit = _opts.SendTimeout;
+        if (Interlocked.Read(ref _bulkUntil) is not 0 and var until)
+        {
+            var left = _time.GetElapsedTime(_time.GetTimestamp(), until);
+            if (left > TimeSpan.Zero) limit += left;
+        }
+        return new CancellationTokenSource(limit, _time);
     }
 
     private async Task TryCloseAsync(IAgentSocket socket, int code, string reason)
@@ -865,7 +937,7 @@ public sealed class AgentLink
         IAgentSocket? socket = null;
         try
         {
-            using var cts = new CancellationTokenSource(_opts.SendTimeout, _time);
+            using var cts = SendLimit();
             // The gate first, then the session: a hello being sent right now holds the gate, so
             // a change during it is compared with what the hello carried once it is out, never lost.
             await _send.WaitAsync(cts.Token).ConfigureAwait(false);
@@ -933,7 +1005,7 @@ public sealed class AgentLink
         }
         try
         {
-            using var cts = new CancellationTokenSource(_opts.SendTimeout, _time);
+            using var cts = SendLimit();
             await _send.WaitAsync(cts.Token).ConfigureAwait(false);
             try
             {
@@ -1105,7 +1177,7 @@ public sealed class AgentLink
         {
             try
             {
-                using var cts = new CancellationTokenSource(_opts.SendTimeout, _time);
+                using var cts = SendLimit();
                 await _send.WaitAsync(cts.Token).ConfigureAwait(false);
                 try
                 {
@@ -1185,7 +1257,7 @@ public sealed class AgentLink
     {
         try
         {
-            using var cts = new CancellationTokenSource(_opts.SendTimeout, _time);
+            using var cts = SendLimit();
             await _send.WaitAsync(cts.Token).ConfigureAwait(false);
             try
             {
@@ -1209,6 +1281,127 @@ public sealed class AgentLink
         {
             _log.LogWarning("pc_response {RequestId} not sent ({Error}); dropping the session", reply.RequestId, Describe(e));
             socket.Abort();
+        }
+    }
+
+    /// <summary>Runs one <c>http_request</c> off the receive loop (docs/13 §5.2); the answer goes out only on the session it came in on.</summary>
+    private void StartHttp(IAgentSocket socket, AgentInbound frame)
+    {
+        if (frame is AgentInbound.HttpRejected bad)
+        {
+            _log.LogWarning("http_request {RequestId} answered {Error}: {Reason}", bad.RequestId, bad.Code, bad.Reason);
+            _audit.Write(AuditEvent.FrameRejected, $"http_request rejected (requestId {bad.RequestId}): {bad.Reason}.");
+            _ = SendHttpAsync(socket, bad.RequestId, HttpForwardReply.Fail(bad.Code), CancellationToken.None);
+            return;
+        }
+        var request = ((AgentInbound.HttpRequest)frame).Request;
+        var run = new HttpRun(socket);
+        bool busy;
+        lock (_gate)
+        {
+            busy = _http.Count >= MaxHttpRequests;
+            if (!busy && !_http.TryAdd(request.RequestId, run))
+            {
+                // The Core never reuses an id; answering would end the request that runs under it.
+                _log.LogWarning("http_request {RequestId} is already running; dropped", request.RequestId);
+                return;
+            }
+        }
+        if (busy)
+        {
+            _log.LogWarning("http_request {RequestId} answered busy: {Max} are running", request.RequestId, MaxHttpRequests);
+            _ = SendHttpAsync(socket, request.RequestId, HttpForwardReply.Fail(HttpForwardErrors.Busy), CancellationToken.None);
+            return;
+        }
+        var token = run.Cancel.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                HttpForwardReply reply;
+                try
+                {
+                    reply = _opts.Http is { } http
+                        ? await http(request, token).ConfigureAwait(false)
+                        : HttpForwardReply.Fail(HttpForwardErrors.NotAllowed);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    return; // http_cancel or the end of the session: no answer
+                }
+                catch (Exception e)
+                {
+                    // The type only: a message could quote the request.
+                    _log.LogError("http_request {RequestId} failed in the service: {Error}", request.RequestId, e.GetType().Name);
+                    reply = HttpForwardReply.Fail(HttpForwardErrors.Unreachable);
+                }
+                if (reply.Error == HttpForwardErrors.NotAllowed)
+                    _audit.Write(AuditEvent.FrameRejected, $"http_request rejected (requestId {request.RequestId}): not on the allow-list.");
+                await SendHttpAsync(socket, request.RequestId, reply, token).ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (_gate) _http.Remove(request.RequestId);
+            }
+        });
+    }
+
+    /// <summary>Ends the running request <paramref name="requestId"/> of this session, or all of them (null).</summary>
+    private void CancelHttp(IAgentSocket socket, string? requestId)
+    {
+        List<HttpRun> runs;
+        lock (_gate)
+        {
+            runs = _http.Where(r => ReferenceEquals(r.Value.Socket, socket) && (requestId is null || r.Key == requestId))
+                .Select(r => r.Value).ToList();
+        }
+        foreach (var run in runs) run.Cancel.Cancel();
+    }
+
+    /// <summary>
+    /// Sends one <c>http_response</c>. <paramref name="cancel"/> drops an answer that has not started
+    /// to go out; a frame on its way is never cut (that would end the session).
+    /// </summary>
+    private async Task SendHttpAsync(IAgentSocket socket, string requestId, HttpForwardReply reply, CancellationToken cancel)
+    {
+        try
+        {
+            await _bulk.WaitAsync(cancel).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        try
+        {
+            var text = AgentFrames.HttpResponse(requestId, reply);
+            var needs = TimeSpan.FromSeconds((double)text.Length / BulkBytesPerSecond);
+            // Set before the gate: whoever queues behind this frame gets the same allowance.
+            Interlocked.Exchange(ref _bulkUntil, _time.GetTimestamp() + (long)(needs.TotalSeconds * _time.TimestampFrequency));
+            using var cts = SendLimit();
+            await _send.WaitAsync(cts.Token).ConfigureAwait(false);
+            try
+            {
+                lock (_gate)
+                {
+                    if (!ReferenceEquals(_live, socket) || cancel.IsCancellationRequested) return;
+                }
+                await socket.SendTextAsync(text, cts.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _send.Release();
+            }
+        }
+        catch (Exception e)
+        {
+            _log.LogWarning("http_response {RequestId} not sent ({Error}); dropping the session", requestId, Describe(e));
+            socket.Abort();
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _bulkUntil, 0);
+            _bulk.Release();
         }
     }
 

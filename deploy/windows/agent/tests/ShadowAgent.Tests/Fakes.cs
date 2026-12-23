@@ -139,6 +139,8 @@ internal sealed class FakeSocket : IAgentSocket
     public bool Aborted => _abort.IsCancellationRequested;
     public bool Disposed { get; private set; }
     public TimeProvider? Time { get; set; }
+    /// <summary>Bytes of a frame that is still arriving (<see cref="IAgentSocket.MessageBytes"/>).</summary>
+    public long MessageBytes { get; set; }
 
     public Task ConnectAsync(Uri uri, CancellationToken ct)
     {
@@ -158,11 +160,21 @@ internal sealed class FakeSocket : IAgentSocket
     public Task SendTextAsync(string text, CancellationToken ct)
     {
         if (Aborted) throw new WebSocketException("aborted");
+        if (HoldSend?.Invoke(text) is { } slow) return SendSlowlyAsync(slow, text, ct);
         if (HoldFirstSend is { } hold && Interlocked.Increment(ref _sends) == 1)
             return HoldThenRecordAsync(hold, text);
         Sent.Enqueue(text);
         OnSent?.Invoke(this, text);
         return Task.CompletedTask;
+    }
+
+    /// <summary>A task to wait for before the given frame counts as sent (a body on a slow link); null: sent at once.</summary>
+    public Func<string, Task?>? HoldSend { get; set; }
+
+    private async Task SendSlowlyAsync(Task slow, string text, CancellationToken ct)
+    {
+        await slow.WaitAsync(ct).ConfigureAwait(false);
+        Sent.Enqueue(text);
     }
 
     private async Task HoldThenRecordAsync(Task hold, string text)

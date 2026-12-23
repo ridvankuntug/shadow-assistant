@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Shadow.Pipe;
@@ -69,6 +70,15 @@ public abstract record AgentInbound
 
     /// <summary>A <c>mirror_list</c> / <c>mirror_chunk</c> with a usable <c>requestId</c> that failed its schema: the request fails.</summary>
     public sealed record MirrorInvalid(string RequestId, string Reason) : AgentInbound;
+
+    /// <summary><c>http_request</c> (docs/13 §5.2) that matches its schema; the allow-list is <see cref="SpeechForwarder"/>'s.</summary>
+    public sealed record HttpRequest(HttpForwardRequest Request) : AgentInbound;
+
+    /// <summary>An <c>http_request</c> with a usable <c>requestId</c> that is not usable: answered with <see cref="Code"/>, nothing is sent.</summary>
+    public sealed record HttpRejected(string RequestId, string Code, string Reason) : AgentInbound;
+
+    /// <summary><c>http_cancel</c>: ends the running request with this id, no answer.</summary>
+    public sealed record HttpCancel(string RequestId) : AgentInbound;
 
     /// <summary>
     /// <c>core_status</c> (docs/13 §1.8): the tray's icon and counts, already in the pipe's shape
@@ -152,6 +162,21 @@ public static class AgentFrames
             w.WritePropertyName("data");
             data.WriteTo(w);
         }
+    });
+
+    /// <summary><c>http_response</c> (docs/13 §5.2): status, Content-Type and body, or the error alone.</summary>
+    public static string HttpResponse(string requestId, HttpForwardReply reply) => Write(w =>
+    {
+        w.WriteString("type", "http_response");
+        w.WriteString("requestId", requestId);
+        if (reply.Error is { } error)
+        {
+            w.WriteString("error", error);
+            return;
+        }
+        w.WriteNumber("status", reply.Status);
+        if (reply.ContentType is { } contentType) w.WriteString("contentType", contentType);
+        w.WriteBase64String("body", reply.Body);
     });
 
     /// <summary><c>mirror_list_request</c> (docs/13 §7.4).</summary>
@@ -255,6 +280,12 @@ public static class AgentFrames
                     return ShortString(o, "requestId", 128) is { Length: > 0 } ackId
                         ? new AgentInbound.ModeAck(ackId)
                         : new AgentInbound.Invalid("agent_mode_ack: invalid requestId");
+                case "http_request":
+                    return ParseHttpRequest(o);
+                case "http_cancel":
+                    return ShortString(o, "requestId", MaxRequestIdChars) is { Length: > 0 } cancelId
+                        ? new AgentInbound.HttpCancel(cancelId)
+                        : new AgentInbound.Invalid("http_cancel: invalid requestId");
                 case "core_status":
                     try
                     {
@@ -292,6 +323,35 @@ public static class AgentFrames
             // The message is not logged: it can quote the frame.
             return new AgentInbound.Invalid("frame has a string that is not valid UTF-16");
         }
+    }
+
+    /// <summary>
+    /// <c>http_request</c> (docs/13 §5.2, §8.5). Without a usable <c>requestId</c> there is nobody to
+    /// answer (<see cref="AgentInbound.Invalid"/>); any other bad field is answered <c>not_allowed</c>,
+    /// a body above the limit <c>too_large</c>.
+    /// </summary>
+    private static AgentInbound ParseHttpRequest(JsonElement o)
+    {
+        if (ShortString(o, "requestId", MaxRequestIdChars) is not { Length: > 0 } id || !id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+            return new AgentInbound.Invalid("http_request: invalid requestId");
+        AgentInbound Bad(string reason) => new AgentInbound.HttpRejected(id, HttpForwardErrors.NotAllowed, $"http_request: {reason}");
+
+        if (ShortString(o, "service") is not { } service) return Bad("service must be a short string");
+        if (ShortString(o, "method") is not { } method) return Bad("method must be a short string");
+        if (ShortString(o, "path", MaxMessageChars) is not { } path) return Bad("path must be a short string");
+        if (!o.TryGetProperty("timeoutMs", out var t) || !t.TryGetInt32Safe(out var timeoutMs) || timeoutMs < 1) return Bad("timeoutMs must be a positive integer");
+        MediaTypeHeaderValue? contentType = null;
+        if (o.TryGetProperty("contentType", out _) &&
+            !(ShortString(o, "contentType", SpeechForwarder.MaxContentTypeChars) is { } ct && MediaTypeHeaderValue.TryParse(ct, out contentType)))
+            return Bad("contentType is not a media type");
+        byte[]? body = null;
+        if (o.TryGetProperty("body", out var b))
+        {
+            if (b.ValueKind != JsonValueKind.String || !b.TryGetBytesFromBase64(out body)) return Bad("body is not base64");
+            if (body.Length > SpeechForwarder.MaxBodyBytes)
+                return new AgentInbound.HttpRejected(id, HttpForwardErrors.TooLarge, $"http_request: body is more than {SpeechForwarder.MaxBodyBytes} bytes");
+        }
+        return new AgentInbound.HttpRequest(new HttpForwardRequest(id, service, method, path, contentType, body, TimeSpan.FromMilliseconds(timeoutMs)));
     }
 
     /// <summary>A mirror frame field that does not match the schema; the message never quotes a value.</summary>

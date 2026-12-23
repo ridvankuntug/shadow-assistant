@@ -6,17 +6,21 @@
  *
  * Run from core/ (so `tsx` and `ws` resolve from core/node_modules):
  *   CORE_AGENT_TOKEN=<32+ chars> node --import tsx ../deploy/windows/agent/tests/core-harness/agent-core.mts
- * Optional: HARNESS_PING_MS / HARNESS_PONG_TIMEOUT_MS (default 5000 / 15000).
+ * Optional: HARNESS_PING_MS / HARNESS_PONG_TIMEOUT_MS (default 5000 / 15000);
+ * HARNESS_SPEECH_BYTES: once an agent is connected, transcribe that many bytes, speak and list the
+ * voices through `agent://` (docs/13 §5.2) and print `SPEECH <json>`.
  *
  * stdout, one line each: `LISTENING <port>`, `PC <state>` on every PC state change, and the
  * Core's own log lines prefixed `LOG `. The token is never printed (the Core does not log it).
  * Ends on stdin close or SIGTERM.
  */
 import { AgentChannel, loadAgentConfig } from "../../../../../core/src/agent-channel.js";
+import { agentAwareFetch } from "../../../../../core/src/agent-fetch.js";
 import { loadDeviceTokens } from "../../../../../core/src/auth.js";
 import { PcStateTracker } from "../../../../../core/src/pc-state.js";
 import { createCoreServer } from "../../../../../core/src/server.js";
 import type { Session } from "../../../../../core/src/session.js";
+import { PiperTtsClient, WhisperClient } from "../../../../../core/src/speech.js";
 
 const cfg = loadAgentConfig({ CORE_AGENT_TOKEN: process.env.CORE_AGENT_TOKEN, CORE_AGENT_SOURCE: "127.0.0.1" });
 if (!cfg.config) {
@@ -40,6 +44,20 @@ const agent = new AgentChannel({
   pingIntervalMs: ms("HARNESS_PING_MS", 5_000),
   pongTimeoutMs: ms("HARNESS_PONG_TIMEOUT_MS", 15_000),
 });
+const speechBytes = Number(process.env.HARNESS_SPEECH_BYTES ?? 0);
+if (speechBytes > 0) {
+  const fetchFn = agentAwareFetch(() => agent);
+  const speech = async () => {
+    const { text } = await new WhisperClient("agent://whisper-svc", undefined, undefined, fetchFn).transcribe(Buffer.alloc(speechBytes, 7), "audio/webm;codecs=opus");
+    const tts = new PiperTtsClient("agent://tts-svc", undefined, fetchFn);
+    const { mime, data } = await tts.synthesize("Merhaba");
+    return { text, mime, bytes: data.length, voices: (await tts.voices()).voices };
+  };
+  const stopWaiting = state.subscribe(() => {
+    stopWaiting();
+    speech().then((r) => out(`SPEECH ${JSON.stringify(r)}`), (e: unknown) => out(`SPEECH failed ${String(e)}`));
+  });
+}
 const server = createCoreServer({
   // A device token is required by the server; nothing in the test uses /ws.
   tokens: loadDeviceTokens({ DEVICE_TOKEN_HARNESS: "harness-device-token-0123456789" }),
