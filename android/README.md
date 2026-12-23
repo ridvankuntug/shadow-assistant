@@ -46,6 +46,7 @@ role (opens from the assist gesture / power key).
 | `AppStorage.kt` | Opens the stores (shared by the activity and the background job) |
 | `Updater.kt`, `UpdateController.kt`, `UpdateFlow.kt`, `UpdateShortcutActivity.kt` | In-app update from GitHub Releases: checks (`UpdateRules`), download, `PackageInstaller`; the flow without a view (the page draws the screen, event `updateState`, T64.6) and the launcher shortcut's trampoline |
 | `assist/AssistServices.kt` | `VoiceInteractionService` + session + recognition stub |
+| `src/debug/` (`t8/`) | **Debug builds only:** the T8 measurement screen for the Android `SpeechRecognizer`, with its own launcher icon ([docs/17](../docs/17-voice-measurements.md#using-the-test-screen)); tests in `src/testDebug/` |
 | `src/main/nsc/network_security_config.xml` | Template of the network security config: cleartext permitted in base-config (no ranges in NSC); the gate is in code |
 
 ## Build

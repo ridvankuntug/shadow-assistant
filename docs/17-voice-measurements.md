@@ -1,7 +1,7 @@
 # 17 - Voice measurements: speech services before sign-in, and the Android recognizer
 
 Status: measurement plan (T7.1 and T8.1 in the vault plan). The measurements
-themselves (T7.2-T7.4, T8.2-T8.3) have not started; the decisions (T7.5, T8.4)
+themselves (T7.2-T7.4, T8.2-T8.3) have not started (the T8 test screen is built); the decisions (T7.5, T8.4)
 are taken with the user after the measurements. Builds on whisper-svc
 ([`services/whisper-svc/README.md`](../services/whisper-svc/README.md)), tts-svc
 ([`services/tts-svc/README.md`](../services/tts-svc/README.md)), the router
@@ -378,24 +378,73 @@ the local table when filling it in (e.g. a known alias).
 
 ## T8 - Measurement steps
 
-### Recognizer harness: needs a decision first
+### Recognizer harness: a debug-only test screen (option A)
 
-The Android app has **no `SpeechRecognizer` client today**: speech-to-text runs on
+**Decided 2026-12-12: A; built as described in "Using the test screen" below.** The
+background of the decision: the Android app had no `SpeechRecognizer` client; speech-to-text runs on
 the Core (whisper), and the app's `ShadowRecognitionService`
 (`android/app/src/main/java/app/shadowassistant/android/assist/AssistServices.kt`)
-refuses every recognition request. T8.2 therefore needs a way to run the
+refuses every recognition request. T8.2 therefore needed a way to run the
 Android recognizer:
 
 - **A (suggested): a small debug-only test screen** in the Android app using
   `SpeechRecognizer.createSpeechRecognizer` with
   `RecognizerIntent.EXTRA_LANGUAGE = "tr-TR"`, logging the timestamps of
-  `onEndOfSpeech` and `onResults`, and sending the top result to the Core as a
-  typed turn. For the offline run, `EXTRA_PREFER_OFFLINE = true` (or the
-  on-device recognizer, API 31+). This is a separate code task and needs the
-  user's approval.
+  `onEndOfSpeech` and `onResults`. (The first draft also sent the top result to the
+  Core as a typed turn; the built screen does **not**: the user pastes the text into
+  Shadow, see below.) For the offline run, `EXTRA_PREFER_OFFLINE = true` (or the
+  on-device recognizer, API 31+).
 - **B (no code): Gboard voice typing** into Shadow's text box, then send. Close
   to the system recognizer but not the same API path; latency can only be timed
   from a screen recording. Results would be marked "approximate".
+
+### Using the test screen
+
+Code: `android/app/src/debug/` (`t8/RecognizerTestActivity.kt`, `t8/RecognizerLog.kt`).
+It exists **only in debug builds**; a release APK has neither the screen nor its
+manifest entries. The recognized text is shown and stored on the phone only: it is
+not sent to the assistant and runs no action. (With online recognition the *audio*
+goes to the chosen recognition service's provider, e.g. Google, as with any app that
+uses it.)
+
+1. **Install** a debug build ([`android/README.md`](../android/README.md), "Build" and
+   "Install"). It is signed with another key than the release app, so the release app
+   must be uninstalled first; that deletes its token and settings, and the token has
+   to be entered again (and once more when going back).
+2. **Fill in the placeholders outside the app.** Copy the table of T8.1 to a file in
+   `<measure-dir>` (not in the repo), write the real names and reference sentences
+   there and read the commands from it. The screen shows only the command number
+   and the pass, and holds no names.
+3. Open the second launcher icon, **"Shadow T8 testi"**; allow the microphone at
+   the first "Dinle", then tap "Dinle" again.
+4. **Tanıyıcı**: keep one choice for the whole measurement. The list leaves out Shadow's
+   own service (it refuses every request) and puts Google's services first; "Cihaz
+   üstü (sistem)" is the on-device recognizer and appears only if the phone has one.
+   If the first choice only gives errors, try the next.
+5. Per utterance: check "Komut N · Tur P", tap **Dinle**, speak after "Konuşun" appears.
+   The screen shows the text, the other candidates and the latency, or the error
+   code. **Sonraki** goes to the next command (after #30 to pass 2). Speaking a command
+   again adds another row; decide beforehand which one counts (suggested: the first).
+6. For the action part: **Metni kopyala**, then paste the text into Shadow and send it
+   as a text turn, exactly as recognized. This can also be done afterwards from the
+   exported file.
+7. **Offline record**: airplane mode on, Wi-Fi off; tick "Çevrimdışı tanımayı tercih et"
+   (or choose "Cihaz üstü (sistem)"), go back to #1 and speak #1-#10.
+8. **Get the results**: "Kayıtları dosyaya aktar" opens the system file dialog; choose a
+   folder on the phone (e.g. Downloads) and copy `t8-android.tsv` over USB to
+   `<measure-dir>/t8/`. It can hold real names: not into the repo or the vault.
+9. When T8.4 is decided, tap "Kayıtları sil" and delete the exported file too.
+   Uninstalling the app also deletes the stored rows, so export first.
+
+Columns of the file (tab-separated, one row per utterance): `at` (UTC) | `command` |
+`pass` | `recognizer` (`on-device` or the service) | `prefer_offline` | `online` (the
+phone had a working connection at the start) | `outcome` (`result`, `error`, `cancelled`) |
+`error` (code and name) | `text` | `alternatives` | `end_of_speech_ms` | `finished_ms`
+(both after the start of listening) | `latency_ms`. `latency_ms` is empty for errors and
+when the recognizer reported no end of speech; count those utterances separately.
+Cancelling, or leaving the screen while it listens, also adds a row. The other columns
+of the local sheet below (`normalized`, `exact`, device names, `tier`, `tools`, action)
+are filled in by hand.
 
 ### Preparation
 

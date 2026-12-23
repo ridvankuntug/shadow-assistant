@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only (src/debug is never merged into release): the T8 measurement screen for the
+     Android recognizer (docs/17, "T8 - Measurement steps"). No permission of its own; the
+     microphone permission is the app's. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Package visibility: list the installed speech recognition services. -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
+
+    <application>
+        <!-- Own launcher icon and own task, so it never disturbs MainActivity's task. -->
+        <activity
+            android:name=".t8.RecognizerTestActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density"
+            android:exported="true"
+            android:label="@string/t8_title"
+            android:launchMode="singleTask"
+            android:taskAffinity="app.shadowassistant.android.t8">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

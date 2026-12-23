@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="t8_title">Shadow T8 testi</string>
+    <string name="t8_intro">Tanınan metin asistana gönderilmez; kayıt bu telefonda kalır.</string>
+    <string name="t8_position">Komut %1$d · Tur %2$d</string>
+    <string name="t8_previous">Önceki</string>
+    <string name="t8_next">Sonraki</string>
+    <string name="t8_recognizer">Tanıyıcı</string>
+    <string name="t8_on_device">Cihaz üstü (sistem)</string>
+    <string name="t8_prefer_offline">Çevrimdışı tanımayı tercih et</string>
+    <string name="t8_start">Dinle</string>
+    <string name="t8_cancel">İptal</string>
+    <string name="t8_copy">Metni kopyala</string>
+    <string name="t8_export">Kayıtları dosyaya aktar</string>
+    <string name="t8_delete">Kayıtları sil</string>
+    <string name="t8_delete_confirm">Bu telefondaki tüm T8 kayıtları silinsin mi?</string>
+    <string name="t8_rows">Kayıt sayısı: %1$d</string>
+    <string name="t8_idle">Hazır</string>
+    <string name="t8_starting">Başlatılıyor…</string>
+    <string name="t8_speak">Konuşun</string>
+    <string name="t8_processing">Konuşma bitti, sonuç bekleniyor…</string>
+    <string name="t8_result">Metin: %1$s\nDiğer seçenekler: %2$s\nGecikme: %3$s</string>
+    <string name="t8_latency">%1$d ms</string>
+    <string name="t8_none">yok</string>
+    <string name="t8_error">Hata: %1$s</string>
+    <string name="t8_cancelled">İptal edildi (kaydedildi)</string>
+    <string name="t8_no_mic">Mikrofon izni yok. Uygulama ayarlarından izin verin.</string>
+    <string name="t8_no_recognizer">Bu telefonda kullanılabilir konuşma tanıyıcı bulunamadı.</string>
+    <string name="t8_start_failed">Tanıyıcı başlatılamadı; kayıt eklenmedi.</string>
+    <string name="t8_exported">Dosya kaydedildi.</string>
+    <string name="t8_file_failed">Kayıt dosyası okunamadı ya da yazılamadı.</string>
+</resources>

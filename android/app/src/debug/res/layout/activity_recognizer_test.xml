@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- RecognizerTestActivity (debug builds only). The root is padded with the system bar insets. -->
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/t8_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/t8_intro"
+            android:textColor="@color/ui_muted" />
+
+        <TextView
+            android:id="@+id/t8_position"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:textColor="@color/ui_text"
+            android:textSize="24sp" />
+
+        <Button
+            android:id="@+id/t8_previous"
+            style="@style/Widget.Shadow.Button"
+            android:layout_marginTop="8dp"
+            android:text="@string/t8_previous" />
+
+        <Button
+            android:id="@+id/t8_next"
+            style="@style/Widget.Shadow.Button"
+            android:layout_marginTop="8dp"
+            android:text="@string/t8_next" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:labelFor="@id/t8_recognizer"
+            android:text="@string/t8_recognizer"
+            android:textColor="@color/ui_muted" />
+
+        <Spinner
+            android:id="@+id/t8_recognizer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp" />
+
+        <CheckBox
+            android:id="@+id/t8_prefer_offline"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:text="@string/t8_prefer_offline"
+            android:textColor="@color/ui_text" />
+
+        <Button
+            android:id="@+id/t8_listen"
+            style="@style/Widget.Shadow.Button.Primary"
+            android:layout_marginTop="8dp"
+            android:text="@string/t8_start" />
+
+        <TextView
+            android:id="@+id/t8_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginVertical="16dp"
+            android:accessibilityLiveRegion="polite"
+            android:text="@string/t8_idle"
+            android:textColor="@color/ui_text"
+            android:textSize="18sp" />
+
+        <Button
+            android:id="@+id/t8_copy"
+            style="@style/Widget.Shadow.Button"
+            android:layout_marginTop="8dp"
+            android:text="@string/t8_copy" />
+
+        <TextView
+            android:id="@+id/t8_rows"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:textColor="@color/ui_muted" />
+
+        <Button
+            android:id="@+id/t8_export"
+            style="@style/Widget.Shadow.Button"
+            android:layout_marginTop="8dp"
+            android:text="@string/t8_export" />
+
+        <Button
+            android:id="@+id/t8_delete"
+            style="@style/Widget.Shadow.Button"
+            android:layout_marginTop="8dp"
+            android:text="@string/t8_delete" />
+    </LinearLayout>
+</ScrollView>
