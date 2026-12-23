@@ -700,6 +700,13 @@ export const JOBS_TITLE = "Zamanlanmış işler";
 export const JOBS_INTRO = "Günde bir kez, belirlenen saatte çalışır; yalnız bilgi verir, evde bir şey değiştirmez.";
 export const JOBS_CANNOT_MANAGE = "Bu cihaz zamanlanmış işleri değiştiremez. Çekirdekte CORE_DEV_DEVICES ayarına bu cihazın adı eklenmeli.";
 
+/** Office days of a job (T84.1); the index + 1 is the weekday of the protocol. */
+export const WEEKDAYS = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"] as const;
+export const JOB_OFFICE_DAYS = "Ofis günleri";
+export const JOB_OFFICE_TIME = "Ofis günü saati";
+export const JOB_OTHER_TIME = "Diğer günlerin saati";
+export const JOB_NO_OFFICE_DAY = "Ofis günü işaretli değil: her gün diğer günlerin saatinde çalışır.";
+
 /** A whole `HH:MM`, as the Core takes it. */
 export const isJobTime = (time: string): boolean => /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
 

@@ -15,6 +15,7 @@ export function morningSummary(o: { lightWords: readonly string[] }): ReadJobDef
     title: "Sabah özeti",
     hint: "Günün hava durumunu ve evde açık kalanları bildirimlere yazar.",
     defaultTime: "09:00",
+    officeTime: "07:45",
     timeoutMs: 60_000,
     reads: { weather: { service: WEATHER_SERVICE, tool: WEATHER_TOOL, args: { when: "today" } }, home: LIVE_CONTEXT_READ },
     async run(read) {

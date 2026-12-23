@@ -123,8 +123,13 @@ export type PcPermissionDeleteMessage = { type: "pc_permission_delete"; id: stri
 export type PcPermissionsSeenMessage = { type: "pc_permissions_seen"; id: string };
 /** Asks for the scheduled jobs (Core feature `jobs`, docs/02 §Scheduled jobs). */
 export type JobsListMessage = { type: "jobs_list"; id: string };
-/** Sets one job's switch and time (`HH:MM`), both explicit; only a device in the Core's CORE_DEV_DEVICES may (else `not_allowed`). */
-export type JobSetMessage = { type: "job_set"; id: string; jobId: string; enabled: boolean; time: string };
+/**
+ * Sets one job's switch and time (`HH:MM`), both explicit; only a device in the Core's CORE_DEV_DEVICES may (else `not_allowed`).
+ * `office` only for a job whose item has it; absent = the office days stay as they are.
+ */
+export type JobSetMessage = { type: "job_set"; id: string; jobId: string; enabled: boolean; time: string; office?: JobOfficeDays };
+/** A job's second time, for the marked weekdays: 1 = Monday ... 7 = Sunday; none = the job's `time` every day (T84.1). */
+export type JobOfficeDays = { time: string; days: number[] };
 /** Asks for the confirmed device names (Core feature `names`, docs/02 §Device names). */
 export type NamesListMessage = { type: "names_list"; id: string };
 /** Deletes confirmed device names (1-200 ids); answered by a fresh `names` frame. */
@@ -475,6 +480,8 @@ export type JobItem = {
   hint: string;
   enabled: boolean;
   time: string;
+  /** Present = the Core takes office days for this job (not from a Core before T84.1). */
+  office?: JobOfficeDays;
   last?: { day: string; outcome: string; note?: string };
 };
 /** Answer to `jobs_list` / `job_set` (only to the requesting socket). */
@@ -924,7 +931,7 @@ function toDeviceNameItem(v: unknown): DeviceNameItem | null {
   };
 }
 
-/** A valid scheduled job with only the known fields, or null. A malformed `last` is dropped, the job stays. */
+/** A valid scheduled job with only the known fields, or null. A malformed `last` or `office` is dropped, the job stays. */
 /** The valid messages, with only a known `state`. */
 function toConversationItems(v: unknown[]): ConversationItem[] {
   return v.filter(isHistoryItem).map((i) => {
@@ -943,6 +950,10 @@ function toJobItem(v: unknown): JobItem | null {
     enabled: v.enabled as boolean,
     time: v.time as string,
   };
+  const o = v.office;
+  if (isObj(o) && str(o, "time") && Array.isArray(o.days) && o.days.every((d) => Number.isInteger(d) && d >= 1 && d <= 7)) {
+    job.office = { time: o.time as string, days: [...new Set(o.days as number[])] };
+  }
   const l = v.last;
   if (isObj(l) && str(l, "day") && str(l, "outcome")) {
     job.last = { day: (l.day as string).slice(0, 10), outcome: (l.outcome as string).slice(0, 32), ...(str(l, "note") ? { note: (l.note as string).slice(0, 200) } : {}) };

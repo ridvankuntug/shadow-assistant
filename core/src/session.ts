@@ -33,6 +33,7 @@ import {
 } from "./dev-notes.js";
 import type { DeviceRegistry } from "./device-registry.js";
 import type { JobRunner } from "./jobs/runner.js";
+import { jobTimesText, type OfficeDays } from "./jobs/schedule.js";
 import type { JobSetCode } from "./jobs/store.js";
 import type { PcPermissionStore } from "./pc/permissions.js";
 import { PC_DIRECT_TEXT, runPcDirectPlan, type PcCallReport } from "./pc/direct.js";
@@ -1233,7 +1234,7 @@ export class Session {
         await this.handleJobs(frame.id);
         return;
       case "job_set":
-        await this.handleJobs(frame.id, { jobId: frame.jobId, enabled: frame.enabled, time: frame.time });
+        await this.handleJobs(frame.id, { jobId: frame.jobId, enabled: frame.enabled, time: frame.time, ...(frame.office ? { office: frame.office } : {}) });
         return;
       case "names_list":
         await this.handleNames(frame.id);
@@ -1463,7 +1464,7 @@ export class Session {
    * only, or an `error` with the request id. The device is the one from the token
    * (`info.device`); the store checks it against CORE_DEV_DEVICES itself.
    */
-  private async handleJobs(id: string, change?: { jobId: string; enabled: boolean; time: string }): Promise<void> {
+  private async handleJobs(id: string, change?: { jobId: string; enabled: boolean; time: string; office?: OfficeDays }): Promise<void> {
     const jobs = this.deps.jobs;
     if (!jobs) {
       this.error("bad_request", "scheduled jobs are disabled", id);
@@ -1471,12 +1472,12 @@ export class Session {
     }
     try {
       if (change) {
-        const r = await jobs.set(this.info.device, change.jobId, change.enabled, change.time);
+        const r = await jobs.set(this.info.device, change.jobId, change.enabled, change.time, change.office);
         if (!r.ok) {
           this.error(r.code, JOB_SET_MESSAGES[r.code], id);
           return;
         }
-        if (r.changed) this.deps.logger.info(`[shadow-core] job ${change.jobId}: ${change.enabled ? "on" : "off"}, ${change.time}, by device ${this.info.device}`);
+        if (r.changed) this.deps.logger.info(`[shadow-core] job ${change.jobId}: ${change.enabled ? "on" : "off"}, ${jobTimesText(jobs.list().find((j) => j.jobId === change.jobId) ?? change)}, by device ${this.info.device}`);
       }
       if (!jobs.available) {
         this.error("internal", "the scheduled jobs could not be read", id);

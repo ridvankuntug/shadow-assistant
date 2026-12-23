@@ -74,6 +74,22 @@ test("job_set from a listed device is stored and answered with the fresh list; a
   assert.equal((JSON.parse(readFileSync(join(t.dir, "jobs.json"), "utf8")) as { jobs: Record<string, { enabled: boolean }> }).jobs["evening-check"]?.enabled, true);
 });
 
+test("office days (T84.1): listed for the morning summary only, set by job_set, kept by one without them", async () => {
+  const t = await setup();
+  const office = { time: "07:45", days: [1, 3, 5] };
+  const set = { type: "job_set", id: "j3", jobId: "morning-summary", enabled: true, time: "09:00" };
+  const listed = async (frame: Record<string, unknown>) => {
+    const f = await t.ask(frame);
+    assert.ok(f.type === "jobs", JSON.stringify(f));
+    return f.items.map((i) => [i.time, i.office]);
+  };
+  assert.deepEqual(await listed(list), [["09:00", { time: "07:45", days: [] }], ["23:00", undefined]]);
+  assert.deepEqual((await listed({ ...set, office }))[0], ["09:00", office]);
+  assert.deepEqual((await listed({ ...set, time: "10:00" }))[0], ["10:00", office]);
+  const refused = await t.ask({ ...on, office });
+  assert.equal(refused.type === "error" && refused.code, "bad_request");
+});
+
 test("refusals: another device, nobody listed, an unknown job, no jobs on this Core, a file that cannot be used", async () => {
   const cases: Array<[Parameters<typeof setup>[0], Record<string, unknown>, string]> = [
     [{ device: "phone" }, on, "not_allowed"],
@@ -103,7 +119,7 @@ test("an unwritable file: internal, nothing changed", async () => {
 test("a malformed job_set is refused by the parser", () => {
   const ok = (f: Record<string, unknown>) => parseClientFrame(JSON.stringify(f)).ok;
   assert.equal(ok(on), true);
-  for (const bad of [{ time: "24:00" }, { time: "9:00" }, { time: undefined }, { enabled: "on" }, { jobId: "" }, { jobId: "../x" }, { id: "" }]) assert.equal(ok({ ...on, ...bad }), false, JSON.stringify(bad));
+  for (const bad of [{ time: "24:00" }, { time: "9:00" }, { time: undefined }, { enabled: "on" }, { jobId: "" }, { jobId: "../x" }, { id: "" }, { office: null }, { office: { time: "7:45", days: [] } }, { office: { time: "07:45", days: [0] } }, { office: { time: "07:45", days: [1, 1] } }, { office: { time: "07:45" } }]) assert.equal(ok({ ...on, ...bad }), false, JSON.stringify(bad));
   assert.equal(ok({ type: "jobs_list" }), false);
 });
 

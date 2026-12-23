@@ -838,7 +838,7 @@ export default function App({ adapter, controller }: Props) {
               <JobsSection
                 jobs={state.jobs}
                 connected={connected}
-                onSet={(jobId, enabled, time) => controller.setJob(jobId, enabled, time)}
+                onSet={(jobId, enabled, time, office) => controller.setJob(jobId, enabled, time, office)}
                 onRetry={() => controller.requestJobs()}
               />
             )

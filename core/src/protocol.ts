@@ -281,8 +281,8 @@ export interface JobsListFrame {
 
 /**
  * Sets the switch and the time of one scheduled job; answered by a fresh `jobs` frame or `error`.
- * Only from a device in CORE_DEV_DEVICES (else `not_allowed`). Both values are explicit, so a
- * repeat is harmless.
+ * Only from a device in CORE_DEV_DEVICES (else `not_allowed`). The values are explicit, so a
+ * repeat is harmless. Without `office` the job's office days stay as they are.
  */
 export interface JobSetFrame {
   type: "job_set";
@@ -290,8 +290,16 @@ export interface JobSetFrame {
   /** `items[].jobId` of a `jobs` frame. */
   jobId: string;
   enabled: boolean;
-  /** `HH:MM` (00:00-23:59), the Core host's local time. */
+  /** `HH:MM` (00:00-23:59), the Core host's local time. On a job with office days: the time of the other days. */
   time: string;
+  /** Only for a job whose `jobs` item has `office` (else `bad_request`). */
+  office?: JobOfficeDays;
+}
+
+/** The second time of a job, for the marked weekdays (T84.1). `days`: 1 = Monday ... 7 = Sunday, each at most once; none = `time` every day. */
+export interface JobOfficeDays {
+  time: string;
+  days: number[];
 }
 
 /** Asks for the confirmed device names (feature `names`, docs/14 Decision 8); answered by `names` or `error`. */
@@ -823,6 +831,8 @@ export interface JobInfo {
   enabled: boolean;
   /** `HH:MM`, the Core host's local time. */
   time: string;
+  /** Present = this job can have office days and `job_set` takes them (T84.1); no day marked = `time` every day. */
+  office?: JobOfficeDays;
   /** Absent while it never ran. `day`: local day `YYYY-MM-DD`; `note`: fixed words and numbers, no device name. */
   last?: { day: string; outcome: JobRunOutcome; note?: string };
 }
@@ -997,6 +1007,12 @@ const PC_ROW_ID_RE = /^p-[0-9a-f]{16}$/;
 /** `job_set.jobId`, and `job_set.time` (as core/src/jobs/schedule.ts isJobTime; this file imports nothing). */
 const JOB_ID_RE = /^[a-z][a-z0-9-]{0,63}$/;
 const JOB_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** `job_set.office` (as core/src/jobs/schedule.ts isOfficeDays). */
+function isOfficeDays(v: unknown): v is JobOfficeDays {
+  if (!isObj(v) || typeof v.time !== "string" || !JOB_TIME_RE.test(v.time) || !Array.isArray(v.days)) return false;
+  return new Set(v.days).size === v.days.length && v.days.every((d) => Number.isInteger(d) && d >= 1 && d <= 7);
+}
 
 function isObj(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -1186,7 +1202,18 @@ export function parseClientFrame(raw: string): ParseResult {
       if (typeof data.jobId !== "string" || !JOB_ID_RE.test(data.jobId)) return bad("job_set.jobId must be a job id");
       if (typeof data.enabled !== "boolean") return bad("job_set.enabled must be a boolean");
       if (typeof data.time !== "string" || !JOB_TIME_RE.test(data.time)) return bad("job_set.time must be HH:MM");
-      return { ok: true, frame: { type: "job_set", id: data.id, jobId: data.jobId, enabled: data.enabled, time: data.time } };
+      if (data.office !== undefined && !isOfficeDays(data.office)) return bad("job_set.office must be {time: HH:MM, days: weekdays 1-7}");
+      return {
+        ok: true,
+        frame: {
+          type: "job_set",
+          id: data.id,
+          jobId: data.jobId,
+          enabled: data.enabled,
+          time: data.time,
+          ...(data.office ? { office: { time: data.office.time, days: data.office.days } } : {}),
+        },
+      };
     case "names_list":
       if (!isId(data.id)) return bad("names_list.id must be a non-empty string");
       return { ok: true, frame: { type: "names_list", id: data.id } };

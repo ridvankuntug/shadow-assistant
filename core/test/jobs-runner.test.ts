@@ -478,6 +478,155 @@ test("the timer checks every 30 seconds; close stops the run, which the next sta
   await next.runner.close();
 });
 
+// ---------------------------------------------------------------- office days (T84.1); 2026-12-22 is a Tuesday
+
+const morning = (run?: ReadJobDef["run"]): ReadJobDef => ({ ...job("morning-summary", run, "09:00"), officeTime: "07:45" });
+const setOffice = (h: Harness, days: number[], o: { time?: string; office?: string; enabled?: boolean } = {}) =>
+  h.runner.set("desk", "morning-summary", o.enabled ?? true, o.time ?? "09:00", { time: o.office ?? "07:45", days });
+const savedMorning = (o: Record<string, unknown> = {}) => ({ version: 1, jobs: { "morning-summary": { enabled: true, time: "09:00", since: "2026-01-01T00:00:00.000Z", ...o } } });
+const morningOnDisk = (h: Harness) => (JSON.parse(readFileSync(h.store.file, "utf8")) as { jobs: Record<string, Record<string, unknown>> }).jobs["morning-summary"];
+const runAt = async (h: Harness, ...times: Date[]) => {
+  for (const now of times) {
+    h.now = now;
+    await h.runner.check();
+  }
+  return h.raised.length;
+};
+
+test("a record from before office days runs at its one time every day; neither loading, running nor an old client's save adds `office`", async () => {
+  const dir = dirWith(savedMorning());
+  const before = readFileSync(fileOf(dir), "utf8");
+  const h = await harness([morning()], { dir, now: at(6, 0) });
+  assert.equal(readFileSync(fileOf(dir), "utf8"), before);
+  assert.deepEqual(h.runner.list()[0]?.office, { time: "07:45", days: [] });
+  for (let d = 0; d < 7; d++) assert.equal(await runAt(h, at(7, 45, d), at(8, 59, d), at(9, 0, d), at(9, 30, d)), d + 1);
+  await h.on("morning-summary", "08:30");
+  assert.deepEqual([morningOnDisk(h)?.time, "office" in (morningOnDisk(h) ?? {})], ["08:30", false]);
+});
+
+test("office days: 07:45 on the marked days, 09:00 on the others, once a day, also after a restart", async () => {
+  const dir = newDir();
+  const h = await harness([morning()], { dir, now: at(6, 0) });
+  assert.deepEqual(await setOffice(h, [5, 2, 4]), { ok: true, changed: true });
+  assert.deepEqual(morningOnDisk(h)?.office, { time: "07:45", days: [2, 4, 5] });
+  assert.equal(await runAt(h, at(7, 45), at(8, 0), at(9, 0), at(9, 30)), 1); // Tuesday
+  assert.equal(await runAt(h, at(7, 45, 1), at(8, 59, 1)), 1); // Wednesday
+  assert.equal(await runAt(h, at(9, 0, 1), at(9, 1, 1)), 2);
+
+  // Restarts on Thursday, an office day: late within the 60 minutes, once; a later one does nothing.
+  for (const [now, count] of [[at(8, 20, 2), 1], [at(8, 30, 2), 0], [at(9, 0, 2), 0]] as const) {
+    const next = await harness([morning()], { dir, now });
+    await next.runner.check();
+    assert.equal(next.raised.length, count, now.toISOString());
+  }
+  // Friday: up again after the 60 minutes of 07:45. The day is skipped, also at 09:00.
+  assert.equal(await runAt(await harness([morning()], { dir, now: at(8, 45, 3) }), at(8, 45, 3), at(9, 0, 3), at(9, 30, 3)), 0);
+});
+
+test("days or times changed after the run: not a second time that day", async () => {
+  for (const change of [(h: Harness) => setOffice(h, []), (h: Harness) => setOffice(h, [2], { office: "08:30" }), (h: Harness) => setOffice(h, [], { time: "08:10" })]) {
+    const h = await harness([morning()], { now: at(6, 0) });
+    await setOffice(h, [2]);
+    assert.equal(await runAt(h, at(7, 45)), 1);
+    h.now = at(8, 0);
+    assert.deepEqual(await change(h), { ok: true, changed: true });
+    assert.equal(await runAt(h, at(8, 0), at(8, 10), at(8, 30), at(9, 0), at(9, 30)), 1);
+  }
+});
+
+test("days changed before the run: today moves to its new time; one already past starts the next such day", async () => {
+  const unmarked = await harness([morning()], { now: at(6, 0) });
+  await setOffice(unmarked, [2]);
+  unmarked.now = at(7, 30);
+  await setOffice(unmarked, []);
+  assert.equal(await runAt(unmarked, at(7, 45), at(8, 59)), 0);
+  assert.equal(await runAt(unmarked, at(9, 0)), 1);
+
+  const marked = await harness([morning()], { now: at(6, 0) });
+  await setOffice(marked, []);
+  await marked.on("morning-summary", "09:00");
+  marked.now = at(8, 0);
+  await setOffice(marked, [2]);
+  assert.equal(await runAt(marked, at(8, 0), at(9, 0), at(9, 30)), 0);
+  assert.equal(await runAt(marked, at(9, 0, 1), at(7, 45, 7)), 2);
+
+  // Taken back at once: today is at 09:00 again.
+  const back = await harness([morning()], { now: at(6, 0) });
+  await back.on("morning-summary", "09:00");
+  back.now = at(8, 0);
+  await setOffice(back, [2]);
+  await setOffice(back, []);
+  assert.equal(await runAt(back, at(8, 1), at(9, 0)), 1);
+});
+
+test("a change of other weekdays just after today's time does not lose today's run", async () => {
+  const h = await harness([morning()], { now: at(6, 0) });
+  await setOffice(h, [2]);
+  const { since } = h.store.get("morning-summary");
+  h.now = new Date(2026, 11, 22, 7, 45, 10); // due, not looked at yet
+  await setOffice(h, [2, 4]);
+  await setOffice(h, [2, 4], { time: "09:30" });
+  assert.equal(h.store.get("morning-summary").since, since);
+  assert.equal(await runAt(h, at(7, 46), at(9, 30)), 1);
+
+  // Yesterday marked shortly after midnight does not start yesterday's run.
+  const night = await harness([morning()], { now: at(0, 10) });
+  await setOffice(night, [], { office: "23:30" });
+  night.now = at(0, 10, 1);
+  await setOffice(night, [2], { office: "23:30" });
+  assert.equal(await runAt(night, at(0, 11, 1)), 0);
+});
+
+test("a client from before office days changes the switch and the other days' time, never the marks", async () => {
+  const h = await harness([morning()], { now: at(6, 0) });
+  await setOffice(h, [2, 4]);
+  await h.runner.set("desk", "morning-summary", false, "09:00");
+  await h.on("morning-summary", "10:00");
+  assert.deepEqual(h.runner.list().map((j) => [j.enabled, j.time, j.office]), [[true, "10:00", { time: "07:45", days: [2, 4] }]]);
+  assert.deepEqual(morningOnDisk(h)?.office, { time: "07:45", days: [2, 4] });
+  assert.equal(await runAt(h, at(7, 45), at(10, 0)), 1);
+  assert.equal(await runAt(h, at(7, 45, 1), at(10, 0, 1)), 2);
+});
+
+test("office days: a repeat changes nothing, a job with one time refuses them, a failed write keeps the old ones", async () => {
+  let broken = false;
+  const fs = realFs({ open: (p, f, m) => (broken ? Promise.reject(fail("ENOSPC")) : fsp.open(p, f, m)) });
+  const h = await harness([morning(), job("evening-check")], { fs, now: at(6, 0) });
+  await setOffice(h, [2, 4]);
+  assert.deepEqual(await setOffice(h, [4, 2]), { ok: true, changed: false });
+  const office = { time: "07:45", days: [1] };
+  assert.deepEqual(await h.runner.set("phone", "morning-summary", true, "09:00", office), { ok: false, code: "not_allowed" });
+  assert.deepEqual(await h.runner.set("desk", "evening-check", true, "23:00", office), { ok: false, code: "bad_request" });
+  assert.deepEqual(await setOffice(h, [8]), { ok: false, code: "bad_request" });
+  broken = true;
+  assert.deepEqual(await setOffice(h, [1]), { ok: false, code: "internal" });
+  assert.deepEqual(h.runner.list().map((j) => j.office), [{ time: "07:45", days: [2, 4] }, undefined]);
+});
+
+test("the stored office days: read back, malformed ones make the file corrupt, ignored on a job with one time", async () => {
+  const office = { time: "07:45", days: [2] };
+  const h = await harness([morning()], { dir: dirWith(savedMorning({ office })), now: at(7, 45) });
+  await h.runner.check();
+  assert.deepEqual([h.raised.length, h.runner.list()[0]?.office], [1, office]);
+  for (const bad of [null, { time: "07:45" }, { time: "7:45", days: [2] }, { time: "07:45", days: [9] }]) {
+    const dir = dirWith(savedMorning({ office: bad }));
+    const c = await harness([morning()], { dir, now: at(9, 0) });
+    await c.runner.check();
+    assert.deepEqual([c.reads.length, c.logs.length, readdirSync(dir).filter((f) => f.includes(".corrupt-")).length], [0, 1, 1]);
+  }
+  const one = await harness([job("evening-check")], { dir: dirWith(saved({ office: { time: "07:45", days: [2] } })), now: at(7, 45) });
+  assert.equal(await runAt(one, at(7, 45), at(23, 0)), 1);
+});
+
+test("an office-day run cut by a crash is reported within the 60 minutes of that day's own time", async () => {
+  const last = { day: "2026-12-22", startedAt: at(7, 45).toISOString(), outcome: "started" };
+  for (const [now, cards] of [[at(8, 44), 1], [at(9, 10), 0]] as const) {
+    const h = await harness([morning()], { dir: dirWith(savedMorning({ office: { time: "07:45", days: [2] }, last })), now });
+    assert.equal(await runAt(h, now, at(9, 30)), cards);
+    assert.deepEqual([h.reads.length, h.outcome("morning-summary")], [0, "interrupted"]);
+  }
+});
+
 // ---------------------------------------------------------------- model jobs
 
 const modelDef: ModelJobDef = {

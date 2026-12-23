@@ -556,7 +556,7 @@ variants of one message type (variants are counted together; today only
 | `{"type":"pc_permission_delete","id":"p4","rowId":"p-3f9a1c2e5b7d0a11"}` | Delete one PC permission row ("Kaldır"; feature `pc_permissions_delete`, T39; only devices in `CORE_PC_PERMISSION_DEVICES`). See *PC permissions*. |
 | `{"type":"pc_permissions_seen","id":"p3"}` | Mark every PC permission row seen (feature `pc_permissions`). See *PC permissions*. |
 | `{"type":"jobs_list","id":"j1"}` | Ask for the scheduled jobs (feature `jobs`). See *Scheduled jobs*. |
-| `{"type":"job_set","id":"j2","jobId":"evening-check","enabled":true,"time":"23:00"}` | Set one job's switch and time (feature `jobs`; only `CORE_DEV_DEVICES`). See *Scheduled jobs*. |
+| `{"type":"job_set","id":"j2","jobId":"evening-check","enabled":true,"time":"23:00"}` | Set one job's switch and time (feature `jobs`; only `CORE_DEV_DEVICES`); optional `office` for its office days. See *Scheduled jobs*. |
 | `{"type":"names_list","id":"n1"}` | Ask for the confirmed device names (feature `names`). See *Device names*. |
 | `{"type":"names_delete","id":"n2","ids":["n-3f9a1c"]}` | Delete confirmed device names (feature `names`). See *Device names*. |
 | `{"type":"pc_game_mode_off","id":"g1"}` | Turn game mode on the PC off (feature `pc_game_mode`); answered by `pc_game_mode_result`. See *PC state*. |
@@ -1182,7 +1182,9 @@ and put one card into the inbox (source `job`). Every job is off by default.
 ```json
 {"type":"jobs","id":"j1","canManage":true,
  "items":[{"jobId":"evening-check","title":"Akşam kontrolü","hint":"…","enabled":true,"time":"23:00",
-           "last"?:{"day":"2026-12-22","outcome":"done","note"?:"12 ışık, 3 kapı/pencere; 1 açık"}}]}
+           "last"?:{"day":"2026-12-22","outcome":"done","note"?:"12 ışık, 3 kapı/pencere; 1 açık"}},
+          {"jobId":"morning-summary","title":"Sabah özeti","hint":"…","enabled":true,"time":"09:00",
+           "office"?:{"time":"07:45","days":[1,3,5]}}]}
 ```
 
 | Field | Meaning |
@@ -1191,12 +1193,16 @@ and put one card into the inbox (source `job`). Every job is off by default.
 | `jobId` | Send it back as `job_set.jobId`. |
 | `title`, `hint` | Turkish texts of the Core; clients show them as they are, so a new job needs no new client. |
 | `enabled`, `time` | The switch and the time (`HH:MM`, the Core host's local time). |
+| `office` | Office days (T84.1): on the weekdays in `days` (1 = Monday … 7 = Sunday, each at most once) the job runs at `office.time` instead of `time`; no day = `time` every day. Present only for a job that can have them, also while none is marked; absent = one time (also every job of an older Core). |
 | `last` | The last run; absent while it never ran. `day`: local day of the run. `note`: fixed words and numbers, no device name. |
 | `last.outcome` | `started` (running), `done` (card), `clear` (nothing to say, no card), `failed`, `timeout`, `interrupted` (the Core stopped during the run), `cancelled` (switched off during the run), `suppressed` (the card is hidden by "Tekrar gösterme"), `skipped` (usage limit, model jobs only). Clients show an unknown value without a text. |
 
 - `jobs_list` is open to every authenticated device. `job_set` sets both values
   (explicit, a repeat changes nothing); each change is logged with the device.
   Both are answered with a fresh `jobs` frame to the requesting socket only.
+- `job_set.office` `{time, days}` is optional and replaces the office days as a whole. **Absent =
+  they stay as they are**, so a client that does not know them changes only the switch and
+  `time`, the time of the other days. For a job without `office` in its item, or malformed → `bad_request`.
 - Switching off stops a run in progress and removes the job's card. Switching on,
   or a new time, counts from now: a time already past starts the next day.
 - Errors (with `id`): device not in `CORE_DEV_DEVICES` → `not_allowed`, checked

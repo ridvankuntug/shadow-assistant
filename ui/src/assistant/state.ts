@@ -14,6 +14,7 @@ import type {
   CoreFeature,
   DeviceNameItem,
   JobItem,
+  JobOfficeDays,
   DevAction,
   DevItem,
   HistoryItem,
@@ -570,6 +571,11 @@ export function canStartConversation(s: AssistantState): boolean {
 /** The memory panel may be offered: connected to a Core with the `memory` feature. */
 export function memoryAvailable(s: AssistantState): boolean {
   return s.connection.status === "connected" && hasFeature(s, "memory");
+}
+
+/** The same office time and the same marked days, in any order. */
+export function sameOfficeDays(a: JobOfficeDays, b: JobOfficeDays): boolean {
+  return a.time === b.time && a.days.length === b.days.length && a.days.every((d) => b.days.includes(d));
 }
 
 /** The settings may show "Zamanlanmış işler": connected to a Core with the `jobs` feature. */

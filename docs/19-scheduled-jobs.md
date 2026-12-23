@@ -1,6 +1,7 @@
 # 19 - Scheduled jobs and one card per topic
 
 Status: T72.2, T72.3 and T76 a, b built (2026-12-23), every job off by default; T72.4 / T76.3 (live check) open.
+T84.1 (office days for the morning summary, [D16](#d16-office-days-t841)) built (2026-12-24), not installed.
 Builds on the notification store and producers ([`08`](08-learning-fast-path.md#t7w5-notification-store),
 [`09`](09-notification-producers.md)), the usage-limit run of T73
 ([`04`](04-router.md#waiting-for-the-usage-limit)), the external text rule
@@ -54,6 +55,7 @@ interface ReadJobDef {                          // the model kind: "Model jobs" 
   id: "morning-summary" | "evening-check";      // also the notification key
   title: string; hint: string;                  // Turkish, sent to the settings page
   defaultTime: string;                          // "HH:MM", Core host local time
+  officeTime?: string;                          // set = the job can have office days (D16)
   timeoutMs: number;                            // 60_000 for both
   reads: Record<string, { service: string; tool: string; args: Record<string, unknown> }>;
   run(read: (name: string) => Promise<string>, ctx: { now: Date; signal: AbortSignal }): Promise<JobResult>;
@@ -89,7 +91,7 @@ One check every 30 s (`setInterval`, unref'd) compares the wall clock; there is 
 long timer. So sleep, a clock set by NTP after boot and a changed setting need no
 special code.
 
-- An **occurrence** is a local day plus the job's time:
+- An **occurrence** is a local day plus the job's time on that weekday (D16):
   `new Date(year, month, day, hh, mm)`. Its identity is the local day.
 - It runs when the job is on, `due <= now < due + 60 min`, `due >= since` and
   `last.day` is not that day. The check looks at today's and yesterday's occurrence, so
@@ -101,6 +103,7 @@ special code.
   one; the day key prevents a second run. A changed host zone needs a Core restart.
 - **Switched on or time changed:** `since` = now. Switching on at 23:20 a job of 23:00
   does not start it at once. A new time on a day that already ran waits for the next day.
+  A change that leaves today's time alone leaves `since` alone (D16).
 - Jobs run one after another. Not started in role dev or with `CORE_REHEARSAL` (they
   would double the cards of the live Core); the feature is then not listed either.
 
@@ -143,7 +146,7 @@ kontrolü yapılamadı", "Ev durumu okunamadı."), because a missing card would 
 evening check at the next all-closed evening, both when switched off. The settings
 page then says "Kart gizli".
 
-### D8. Morning summary (`morning-summary`, 09:00)
+### D8. Morning summary (`morning-summary`, 09:00; on office days 07:45)
 
 Two reads, each part on its own line; a part that fails says so, both failed = failed card.
 
@@ -239,8 +242,8 @@ of `reads` + `run`); no built-in job is of this kind.
 | Direction | Frame | Fields |
 |---|---|---|
 | client → Core | `jobs_list` | `id` |
-| client → Core | `job_set` | `id`, `jobId`, `enabled` (boolean), `time` (`HH:MM`); explicit values, a repeat is harmless |
-| Core → client | `jobs` | `id`, `canManage`, `items[]`: `jobId`, `title`, `hint`, `enabled`, `time`, `last?: {day, outcome, note?}` |
+| client → Core | `job_set` | `id`, `jobId`, `enabled` (boolean), `time` (`HH:MM`), `office?` (D16); explicit values, a repeat is harmless |
+| Core → client | `jobs` | `id`, `canManage`, `items[]`: `jobId`, `title`, `hint`, `enabled`, `time`, `office?` (D16), `last?: {day, outcome, note?}` |
 
 - Listing: every device. `job_set`: only `CORE_DEV_DEVICES`, else `not_allowed`; unknown
   job → `unknown_item`; bad time → `bad_request`; not written → `internal`, nothing changed.
@@ -253,6 +256,54 @@ of `reads` + `run`); no built-in job is of this kind.
   "Bu cihaz zamanlanmış işleri değiştiremez." Rows wrap; no overflow at 360 px.
 - Titles come from the Core, so a new job needs no new APK.
 - **Everything is off** until a listed device switches it on. No setting in `.env`.
+
+### D16. Office days (T84.1)
+
+The morning summary has two times: one for the weekdays marked as office days, one for the
+others. The days are marked by hand; a week that differs is a change of the marks. Not here:
+one-off changes ("only this Thursday"), a calendar, two times for the evening check.
+
+```json
+"morning-summary":{"enabled":true,"time":"09:00","office":{"time":"07:45","days":[1,3,5]},"since":"…"}
+```
+
+- `time` stays what it was and is the time of the **other** days. `office.days`: 1 = Monday …
+  7 = Sunday. No `office`, or no day in it = `time` every day.
+- **Old records** are not rewritten: `office` appears in the file only when a client sets it.
+  Until then the page shows no day marked and the default 07:45.
+- **Once a day:** a day has one occurrence, at one of the two times, and its identity is still
+  the local day. So nothing changes in D5. The 60 minutes after midnight belong to the weekday
+  of the occurrence. Missed by more than 60 minutes on an office day = skipped, also at 09:00.
+- **Changed on the same day:** after the run, nothing more that day. Before it, today moves to its
+  new time. Is that already past (today marked at 08:00 with 07:45), there is no summary today:
+  the rule of D4 for a new time. Unmarked again before 09:00, today is at 09:00 again.
+- `since` moves only with the switch or when today's time changes. Otherwise marking Thursday on a
+  Tuesday, in the seconds between 07:45 and the next look at the clock, would lose Tuesday's summary.
+- **Older client, this Core:** it shows and saves `time` only. `job_set` without `office` keeps the
+  marks and the office time; the switch works for both. It does not show that office days exist.
+- **This UI, older Core:** no `office` in the item, so the row looks as before and `office` is
+  not sent. The UI also sends `office` only when it was changed, so a switch pressed on one device
+  does not take back marks just set on another.
+- **Rollback to an older Core:** it loads the file (no quarantine), ignores `office` and runs at
+  `time` every day. Its next write (a run, or a change on the page) **drops `office`**: after
+  upgrading again the days have to be marked again. Until such a write they are still there.
+  Checked with the store of the commit before T84.1. A file of its own would survive this, but a
+  change of both times would then be two writes; seven checkmarks are not worth that.
+- A malformed `office` makes the file corrupt, as any other field (D5).
+- UI: seven boxes in one line at 360 px (Pzt … Paz), "Ofis günü saati", "Diğer günlerin saati", one
+  "Kaydet" for all of it (or the switch, which sends the edit along, as with the time).
+
+**Quiet hours.** A 07:45 card falls into the default quiet hours (00:00-09:00). They only stop
+speech and nothing here changes them:
+
+- The card is stored and sent to every connected client at 07:45, as at any other time.
+- It is not spoken, but not because of the hour: only urgent items are spoken (`NotificationCenter`
+  in `core/src/session.ts`), and a job's card is `normal` (`JobRunner.raise`).
+- Phone: a system notification on the channel "Bildirimler", without sound or vibration
+  (`Notifier.kt`), at any hour. The app has no background connection (`MainActivity.onPause` pauses
+  the WebView, no push), so with the app closed or in the background it usually appears when the
+  app is next opened (`catchUp` in `ui/src/assistant/controller.ts`), not at 07:45.
+- Browser: only the inbox badge.
 
 ## Decisions: one card per topic (T76)
 
@@ -342,6 +393,10 @@ Each default is reversible; building goes ahead with it.
    Assist in Home Assistant also hides it from the assistant.
 10. **A sensor without a kind is reported** every evening (D9), so that a door is never
    taken for closed. Alternative: ignore it when its name does not sound like a door.
+11. **Office days** (D16, T84.1): 07:45 is only the first value offered. Today marked after its office
+   time has passed = no summary today. Alternative: run it at once within the 60 minutes.
+12. **A 07:45 card makes no sound** and usually shows on the phone when the app is opened (D16).
+   Alternative: a push or a sound, which would be a task of its own.
 
 Nothing here is irreversible, so nothing is held back. Switching the jobs on is the
 user's own step (T72.4).
@@ -384,6 +439,11 @@ Boxes: `[ ]` not started, `[~]` started, `[x]` done. Order: T76 a, then T72.2, T
   `core/src/session.ts` (`onView`), `core/src/index.ts`, `core/src/rehearsal.ts`, docs/08, docs/09
 - [ ] **T72.4 / T76.3 — Live check** with the user: the two items of *Not verified*, one
   evening with a window open, one all closed, a Core restart after the run, 360 px on the phone
+- **T84.1 — Office days** — Durum: Tamamlandı (not installed)
+  - [x] Core: `jobs/schedule.ts`, `store.ts`, `runner.ts`, `types.ts`, `morning.ts`, `protocol.ts`, `session.ts`, `index.ts`
+  - [x] UI: `JobsSection.tsx`, `strings.ts`, `index.css`, `controller.ts`, `state.ts`, `protocol/types.ts`; `scripts/mock-core.mjs`
+  - [x] docs/02, `protocol/examples.json`; 360 px checked in a headless browser with the mock Core
+  - [ ] Live check with the user: one office day, one other day
 
 No new `LocalTool`. If the inventory test of docs/18 asks for an entry for the model job
 kind, add it.
@@ -415,5 +475,8 @@ kind, add it.
   reads `spoken`, without it title + body; `dev_notify` does not carry it.
 - **suggestions card:** new, fewer, same count but another item, none; deleted card not
   recreated by a decrease; no quoted text in it; not in role dev or rehearsal.
+- **office days:** every weekday at its own time only; across midnight; both DST Sundays; restart within
+  and after the 60 minutes; marks and times changed before and after the run, and just after today's
+  time; an old record and an old client's save; malformed, repeated, refused on the evening check.
 - **UI:** section hidden without the feature, disabled without `canManage`; 360 px
   by hand (T72.4).

@@ -81,6 +81,7 @@ const clientToCore: Record<string, ClientFrame> = {
   jobs_list: { type: "jobs_list", id: "j1" },
   "job_set: on": { type: "job_set", id: "j2", jobId: "example-job", enabled: true, time: "23:00" },
   "job_set: off": { type: "job_set", id: "j2", jobId: "example-job", enabled: false, time: "23:00" },
+  "job_set: office days": { type: "job_set", id: "j2", jobId: "example-job", enabled: true, time: "09:00", office: { time: "07:45", days: [1, 3, 5] } },
   names_list: { type: "names_list", id: "n1" },
   names_delete: { type: "names_delete", id: "n2", ids: ["n-0a1b2c", "n-3d4e5f"] },
   pc_wake: { type: "pc_wake", id: "w1" },
@@ -361,6 +362,7 @@ const coreToClient: Record<string, ServerFrame> = {
     items: [
       { jobId: "example-job", title: "Örnek iş", hint: "Örnek açıklama", enabled: true, time: "23:00", last: { day: "2026-01-02", outcome: "done", note: "2 ışık" } },
       { jobId: "example-off", title: "Örnek kapalı iş", hint: "Örnek açıklama", enabled: false, time: "09:00" },
+      { jobId: "example-office", title: "Örnek iki saatli iş", hint: "Örnek açıklama", enabled: true, time: "09:00", office: { time: "07:45", days: [1, 3, 5] } },
     ],
   },
   ...each(JOB_OUTCOMES, (outcome) => ({

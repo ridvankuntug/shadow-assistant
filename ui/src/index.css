@@ -877,6 +877,44 @@ input {
 .job-time:disabled {
   opacity: 0.6;
 }
+/* Office days (T84.1): seven equal columns, the name under its box, so the week is one line at 360 px. */
+.job-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.job-days legend {
+  padding: 0;
+}
+.job-days label {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-xs);
+  min-height: var(--touch);
+  font-size: var(--font-sm);
+}
+.job-days input {
+  width: 22px;
+  height: 22px;
+  min-height: 22px;
+  margin: 0;
+  accent-color: var(--interface);
+}
+.job-days:disabled {
+  opacity: 0.6;
+}
+.job-when {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
 /* İzinler (T35.1): "yeni" after the label of a row not yet seen; text, no animation. */
 .permission-new {
   flex: none;

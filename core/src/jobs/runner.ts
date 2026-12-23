@@ -13,7 +13,7 @@ import { untilAborted } from "../mcp-direct.js";
 import type { RaiseInput, RaiseResult } from "../notifications.js";
 import type { ReadOnlyTurnResult } from "../read-only-turn.js";
 import { timedRun } from "../timed-run.js";
-import { dueOccurrence, inWindow, occurrenceOfDay } from "./schedule.js";
+import { dueOccurrence, inWindow, occurrenceOfDay, type OfficeDays } from "./schedule.js";
 import type { JobLast, JobSetResult, JobState, JobStore } from "./store.js";
 import { JobFailure, type JobDef, type JobId, type JobOutcome, type JobRead, type JobResult, type ModelJobDef } from "./types.js";
 
@@ -36,6 +36,8 @@ export interface JobView {
   hint: string;
   enabled: boolean;
   time: string;
+  /** Only for a job that can have office days. */
+  office?: { time: string; days: number[] };
   last?: Pick<JobLast, "day" | "outcome" | "note">;
 }
 
@@ -120,13 +122,14 @@ export class JobRunner {
     return this.o.defs.map((d) => {
       const s = this.o.store.get(d.id);
       const last = s.last && { day: s.last.day, outcome: s.last.outcome, ...(s.last.note ? { note: s.last.note } : {}) };
-      return { jobId: d.id, title: d.title, hint: d.hint, enabled: s.enabled, time: s.time, ...(last ? { last } : {}) };
+      const office = this.o.store.officeOf(d.id);
+      return { jobId: d.id, title: d.title, hint: d.hint, enabled: s.enabled, time: s.time, ...(office ? { office: { time: office.time, days: [...office.days] } } : {}), ...(last ? { last } : {}) };
     });
   }
 
   /** The settings page's change; the store checks the device. Switched off: the run in progress and the card go. */
-  async set(device: string, jobId: string, enabled: boolean, time: string): Promise<JobSetResult> {
-    const r = await this.o.store.set(device, jobId, enabled, time);
+  async set(device: string, jobId: string, enabled: boolean, time: string, office?: OfficeDays): Promise<JobSetResult> {
+    const r = await this.o.store.set(device, jobId, enabled, time, office);
     if (!r.ok || !r.changed) return r;
     const id = jobId as JobId;
     if (enabled) this.toResolve.delete(id);
@@ -160,7 +163,7 @@ export class JobRunner {
       if (this.closed) return;
       const state = this.o.store.get(def.id);
       if (!this.o.store.available || !state.enabled) continue;
-      const due = dueOccurrence({ time: state.time, since: state.since, ...(state.last ? { lastDay: state.last.day } : {}) }, this.now());
+      const due = dueOccurrence({ ...state, ...(state.last ? { lastDay: state.last.day } : {}) }, this.now());
       if (due) await this.runOne(def, state, due.day);
     }
   }
@@ -168,9 +171,9 @@ export class JobRunner {
   /** A run cut by a crash or a restart: said once, only while that day's occurrence could still have run. */
   private async reportCut(id: JobId): Promise<void> {
     const def = this.o.defs.find((d) => d.id === id);
-    const { enabled, time, last } = this.o.store.get(id);
-    const occurrence = last && occurrenceOfDay(time, last.day);
-    if (def && enabled && occurrence && inWindow(occurrence, this.now())) await this.raiseFailed(def, JOB_TEXT.interrupted);
+    const state = this.o.store.get(id);
+    const occurrence = state.last && occurrenceOfDay(state, state.last.day);
+    if (def && state.enabled && occurrence && inWindow(occurrence, this.now())) await this.raiseFailed(def, JOB_TEXT.interrupted);
   }
 
   private async runOne(def: JobDef, state: JobState, day: string): Promise<void> {

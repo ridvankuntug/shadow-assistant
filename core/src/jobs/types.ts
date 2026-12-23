@@ -26,6 +26,8 @@ interface JobBase {
   hint: string;
   /** `HH:MM`, Core host local time. */
   defaultTime: string;
+  /** The job can have a second time for office days (T84.1); this is the one offered first. Absent = one time only. */
+  officeTime?: string;
   timeoutMs: number;
 }
 

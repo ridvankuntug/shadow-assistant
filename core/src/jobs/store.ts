@@ -9,12 +9,15 @@
  *   unreadable file, or a corrupt one that could not be moved, is left alone: every job is off and
  *   the store is not `available` until the Core restarts.
  * - **Who may change:** `set()` checks the device itself (CORE_DEV_DEVICES; empty = nobody).
+ * - **Office days (T84.1):** `office` is written only once the user set it; a record without it has
+ *   one time, as before. A Core from before T84.1 loads such a file, ignores `office` and drops it
+ *   with its next write (docs/19 D16).
  *
  * The file holds ids, times, outcomes and notes (fixed words and numbers); no device or entity name.
  */
 import { join } from "node:path";
 import { readJsonOrQuarantine, writeFileAtomic, type AtomicFs } from "../atomic-file.js";
-import { isJobTime } from "./schedule.js";
+import { dueOccurrence, isJobTime, isOfficeDays, occurrenceOn, type JobTimes, type OfficeDays } from "./schedule.js";
 import { JOB_OUTCOMES, type JobDef, type JobId, type JobOutcome } from "./types.js";
 
 export const JOBS_DIR = "jobs";
@@ -31,9 +34,8 @@ export interface JobLast {
 }
 
 /** Never changed in place: a new object for every change, so a held one can be compared. */
-export interface JobState {
+export interface JobState extends JobTimes {
   readonly enabled: boolean;
-  readonly time: string;
   /** ISO: an occurrence before this does not run. */
   readonly since: string;
   readonly last?: Readonly<JobLast>;
@@ -45,7 +47,7 @@ export type JobSetResult = { ok: true; changed: boolean } | { ok: false; code: J
 export interface JobStoreOptions {
   /** `<state dir>/jobs`. */
   dir: string;
-  defs: ReadonlyArray<Pick<JobDef, "id" | "defaultTime">>;
+  defs: ReadonlyArray<Pick<JobDef, "id" | "defaultTime" | "officeTime">>;
   /** CORE_DEV_DEVICES. */
   managers: readonly string[];
   now?: () => Date;
@@ -77,7 +79,7 @@ export class JobStore {
   load(): Promise<JobId[]> {
     return this.serial(async () => {
       let leftInPlace = false;
-      let saved: Map<string, JobState> | undefined;
+      let saved: Map<string, LoadedState> | undefined;
       try {
         saved = await readJsonOrQuarantine(this.file, validateFile, {
           ...this.io(),
@@ -96,6 +98,7 @@ export class JobStore {
       for (const id of this.states.keys()) {
         const s = saved?.get(id);
         if (!s) continue;
+        if (s.office && !this.officeOf(id)) delete s.office; // this job has one time
         if (s.last?.outcome === "started") {
           cut.push(id);
           this.states.set(id, { ...s, last: { ...s.last, outcome: "interrupted" } });
@@ -110,21 +113,34 @@ export class JobStore {
     return this.states.get(id) as JobState;
   }
 
+  /** The office days of a job that can have them: the stored ones, else none marked. */
+  officeOf(id: JobId): OfficeDays | undefined {
+    const time = this.o.defs.find((d) => d.id === id)?.officeTime;
+    return time === undefined ? undefined : (this.states.get(id)?.office ?? { time, days: [] });
+  }
+
   canManage(device: string): boolean {
     return this.o.managers.includes(device);
   }
 
-  /** One switch and time as the settings page sends them (explicit values: a repeat changes nothing). */
-  set(device: string, jobId: string, enabled: boolean, time: string): Promise<JobSetResult> {
+  /**
+   * One switch and time as the settings page sends them (explicit values: a repeat changes nothing).
+   * Without `office` (a client from before T84.1, or no change of it) the office days stay as they are.
+   */
+  set(device: string, jobId: string, enabled: boolean, time: string, office?: OfficeDays): Promise<JobSetResult> {
     return this.serial<JobSetResult>(async () => {
       if (!this.canManage(device)) return { ok: false, code: "not_allowed" };
       const id = jobId as JobId;
       const old = this.states.get(id);
       if (!old) return { ok: false, code: "unknown_item" };
-      if (!isJobTime(time)) return { ok: false, code: "bad_request" };
+      const oldOffice = this.officeOf(id);
+      if (!isJobTime(time) || (office && (!oldOffice || !isOfficeDays(office)))) return { ok: false, code: "bad_request" };
       if (!this.readable) return { ok: false, code: "internal" };
-      if (old.enabled === enabled && old.time === time) return { ok: true, changed: false };
-      this.states.set(id, { ...old, enabled, time, since: this.now().toISOString() });
+      const sameOffice = !office || (office.time === oldOffice?.time && isSameDays(office.days, oldOffice.days));
+      if (old.enabled === enabled && old.time === time && sameOffice) return { ok: true, changed: false };
+      const next: JobState = { ...old, enabled, time, ...(sameOffice ? {} : { office: { time: office.time, days: [...office.days].sort() } }) };
+      const now = this.now();
+      this.states.set(id, old.enabled !== enabled || movesToday(old, next, now) ? { ...next, since: now.toISOString() } : next);
       try {
         await this.write();
       } catch (err) {
@@ -190,12 +206,29 @@ const errName = (err: unknown): string => (err as NodeJS.ErrnoException)?.code ?
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isDate = (v: unknown): v is string => typeof v === "string" && Number.isFinite(Date.parse(v));
 
+const isSameDays = (a: readonly number[], b: readonly number[]): boolean => a.length === b.length && a.every((d) => b.includes(d));
+
+/**
+ * Whether a change touches the occurrence of today, or makes yesterday's due (its 60 minutes may cross
+ * midnight): then `since` moves, so a time already past does not start at once. A change of other
+ * weekdays leaves `since`, so today's run that is just due is not lost.
+ */
+function movesToday(old: JobState, next: JobState, now: Date): boolean {
+  const due = (s: JobState) => dueOccurrence({ ...s, ...(s.last ? { lastDay: s.last.day } : {}) }, now)?.day;
+  return occurrenceOn(old, now)?.due !== occurrenceOn(next, now)?.due || due(old) !== due(next);
+}
+
+/** A record just read; `load()` still takes `office` off a job that has one time. */
+type LoadedState = JobState & { office?: OfficeDays };
+
 /** Strict: a record that cannot be trusted (a lost `last` could run a day twice) makes the file corrupt. */
-function validateFile(v: unknown): Map<string, JobState> | undefined {
+function validateFile(v: unknown): Map<string, LoadedState> | undefined {
   if (!isRecord(v) || v.version !== 1 || !isRecord(v.jobs)) return undefined;
-  const out = new Map<string, JobState>();
+  const out = new Map<string, LoadedState>();
   for (const [id, s] of Object.entries(v.jobs)) {
     if (!isRecord(s) || typeof s.enabled !== "boolean" || !isJobTime(s.time) || !isDate(s.since)) return undefined;
+    if (s.office !== undefined && !isOfficeDays(s.office)) return undefined;
+    const office = s.office && { time: s.office.time, days: [...s.office.days].sort() };
     let last: JobLast | undefined;
     if (s.last !== undefined) {
       const l = s.last;
@@ -209,7 +242,7 @@ function validateFile(v: unknown): Map<string, JobState> | undefined {
         ...(typeof l.note === "string" ? { note: l.note.slice(0, MAX_NOTE_CHARS) } : {}),
       };
     }
-    out.set(id, { enabled: s.enabled, time: s.time, since: s.since, ...(last ? { last } : {}) });
+    out.set(id, { enabled: s.enabled, time: s.time, ...(office ? { office } : {}), since: s.since, ...(last ? { last } : {}) });
   }
   return out;
 }

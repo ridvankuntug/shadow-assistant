@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { initialState, jobsAvailable, reducer, type AssistantState, type JobsView } from "../assistant/state.ts";
 import { parseServerMessage, type JobItem, type ServerMessage } from "../protocol/types.ts";
 import { JobsSection } from "./JobsSection.tsx";
-import { isJobTime, jobLastText, jobsErrorText, JOBS_CANNOT_MANAGE, notificationSourceText } from "./strings.ts";
+import { isJobTime, jobLastText, jobsErrorText, JOB_NO_OFFICE_DAY, JOBS_CANNOT_MANAGE, notificationSourceText } from "./strings.ts";
 
 const job = (o: Partial<JobItem> = {}): JobItem => ({ jobId: "evening-check", title: "Akşam kontrolü", hint: "Açıklama", enabled: false, time: "23:00", ...o });
 const view = (o: Partial<JobsView> = {}): JobsView => ({ ...initialState.jobs, status: "ready", items: [job()], canManage: true, ...o });
@@ -19,6 +19,17 @@ describe("parseServerMessage: jobs", () => {
     const raw = { type: "jobs", id: "j1", canManage: true, items: [{ ...job(), last, x: 1 }, { ...job(), last: { day: 5 } }, { ...job(), enabled: 1 }, { ...job(), jobId: "" }, "junk"] };
     expect(parseServerMessage(JSON.stringify(raw))).toEqual({ type: "jobs", id: "j1", canManage: true, items: [job({ last }), job()] });
     for (const broken of [{ ...raw, id: 1 }, { ...raw, canManage: "yes" }, { ...raw, items: {} }]) expect(parseServerMessage(JSON.stringify(broken))).toBeNull();
+  });
+
+  it("office days (T84.1): kept when valid; malformed, or from an older Core, the job has one time", () => {
+    const parse = (office: unknown) => {
+      const m = parseServerMessage(JSON.stringify({ type: "jobs", id: "j1", canManage: true, items: [{ ...job(), office }] }));
+      return m?.type === "jobs" ? m.items : null;
+    };
+    const office = { time: "07:45", days: [1, 3, 5] };
+    expect(parse({ ...office, x: 1 })).toEqual([job({ office })]);
+    expect(parse({ time: "07:45", days: [] })).toEqual([job({ office: { time: "07:45", days: [] } })]);
+    for (const bad of [undefined, null, "x", { time: "07:45" }, { days: [1] }, { time: "07:45", days: [0] }, { time: "07:45", days: ["1"] }]) expect(parse(bad)).toEqual([job()]);
   });
 });
 
@@ -84,6 +95,22 @@ describe("JobsSection", () => {
     }
     // The change being sent is shown at once.
     expect(html(view({ status: "loading", acting: { jobId: "evening-check", enabled: true } }))).toContain('checked=""');
+  });
+
+  it("office days: a box per weekday and two times; a job without them looks as before", () => {
+    const office = { time: "07:45", days: [1, 3, 5] };
+    const out = html(view({ items: [job({ jobId: "m", title: "Sabah özeti", time: "09:00", office })] }));
+    expect(out.match(/type="checkbox"/g)).toHaveLength(8);
+    expect(out.match(/checked=""/g)).toHaveLength(3);
+    expect(out).toMatch(/checked=""\/><span>Çar<\/span>/);
+    expect(out).toContain('aria-label="Sabah özeti: Ofis günü saati"');
+    expect(out).toContain('value="07:45"');
+    expect(out).toContain('aria-label="Sabah özeti: Diğer günlerin saati"');
+    expect(out).toContain('value="09:00"');
+    expect(out).not.toContain(JOB_NO_OFFICE_DAY);
+    expect(out).not.toContain("Kaydet");
+    expect(html(view({ items: [job({ office: { time: "07:45", days: [] } })] }))).toContain(JOB_NO_OFFICE_DAY);
+    expect(html(view())).not.toContain("Ofis");
   });
 
   it("an error is shown under the kept jobs, with a retry", () => {

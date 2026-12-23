@@ -36,6 +36,7 @@ import { runModelJob } from "./jobs/model.js";
 import { morningSummary } from "./jobs/morning.js";
 import { createJobReader } from "./jobs/reader.js";
 import { JobRunner } from "./jobs/runner.js";
+import { jobTimesText } from "./jobs/schedule.js";
 import { JOBS_DIR, JobStore } from "./jobs/store.js";
 import type { JobDef } from "./jobs/types.js";
 import { LimitRetryQueue } from "./limit-retry.js";
@@ -1091,7 +1092,7 @@ export async function main(): Promise<void> {
   );
   jobs?.start();
   logger.info(
-    `[shadow-core] scheduled jobs: ${jobs ? (jobs.available ? jobs.list().map((j) => `${j.jobId} ${j.enabled ? j.time : "off"}`).join(", ") : "off (file could not be read)") : "not run in role dev or rehearsal"}`,
+    `[shadow-core] scheduled jobs: ${jobs ? (jobs.available ? jobs.list().map((j) => `${j.jobId} ${j.enabled ? jobTimesText(j) : "off"}`).join(", ") : "off (file could not be read)") : "not run in role dev or rehearsal"}`,
   );
   // List the remote services once now, so the first session gets their tools and instructions.
   void gateway.warm();

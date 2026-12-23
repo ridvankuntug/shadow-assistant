@@ -18,6 +18,7 @@
 //               MOCK_NOTIFICATIONS=0 (no `notifications` feature; notifications_list/notification_action get bad_request),
 //               MOCK_NAMES=0 (no `names` feature; names_list/names_delete get bad_request),
 //               MOCK_JOBS=0 (no `jobs` feature; jobs_list/job_set get bad_request),
+//               MOCK_JOBS_OFFICE=0 (behave like a Core before T84.1: no office days),
 //               MOCK_JOBS_MANAGE=0 (canManage false: switches disabled, job_set gets not_allowed),
 //               MOCK_PC=off|no_session|full|dev (feature `pc_status` and that `pc` frame after welcome; T22.2),
 //               MOCK_GAME_MODE=1|fail (with MOCK_PC=full: game mode on; "Oyun modunu kapat" works or fails; T91).
@@ -473,7 +474,7 @@ function handleNames(ctx, msg) {
 // ---------------------------------------------------------- scheduled jobs
 // docs/02 *Scheduled jobs*, feature `jobs`; shared across connections, kept until the mock restarts.
 const jobsStore = [
-  { jobId: "morning-summary", title: "Sabah özeti", hint: "Günün hava durumunu ve evde açık kalanları bildirimlere yazar.", enabled: false, time: "09:00" },
+  { jobId: "morning-summary", title: "Sabah özeti", hint: "Günün hava durumunu ve evde açık kalanları bildirimlere yazar.", enabled: false, time: "09:00", ...(process.env.MOCK_JOBS_OFFICE === "0" ? {} : { office: { time: "07:45", days: [] } }) },
   {
     jobId: "evening-check",
     title: "Akşam kontrolü",
@@ -492,7 +493,7 @@ function handleJobs(ctx, msg) {
     if (!JOBS_MANAGE) return sendError(ctx.ws, "not_allowed", "this device may not change scheduled jobs", msg.id);
     const job = jobsStore.find((j) => j.jobId === msg.jobId);
     if (!job) return sendError(ctx.ws, "unknown_item", "unknown scheduled job", msg.id);
-    Object.assign(job, { enabled: msg.enabled, time: msg.time });
+    Object.assign(job, { enabled: msg.enabled, time: msg.time, ...(msg.office && job.office ? { office: msg.office } : {}) });
   }
   later(ctx, 200, () => send(ctx.ws, { type: "jobs", id: msg.id, canManage: JOBS_MANAGE, items: jobsStore }));
 }

@@ -2911,4 +2911,22 @@ describe("scheduled jobs in the settings (docs/19 D11, feature jobs)", () => {
     t.controller.closeJobs();
     expect(t.controller.getState().jobs).toMatchObject({ status: "ready", requestId: null });
   });
+
+  it("office days are sent only when they changed, and never to a Core that did not list them (T84.1)", () => {
+    const office = { time: "07:45", days: [1, 3] };
+    const answer = (id: string, o?: typeof office): ServerMessage => ({ type: "jobs", id, canManage: true, items: [{ ...item, ...(o ? { office: o } : {}) }] });
+    const t = setup(undefined, ["jobs"]);
+    t.controller.requestJobs();
+    t.receive(answer("t1", office));
+    expect(t.controller.setJob("evening-check", false, "23:00", { time: "07:45", days: [3, 1] })).toBe(false);
+    expect(t.controller.setJob("evening-check", true, "23:00", office)).toBe(true);
+    t.receive(answer("t2", office));
+    expect(t.controller.setJob("evening-check", false, "23:00", { time: "07:45", days: [1, 4] })).toBe(true);
+    t.receive(answer("t3"));
+    expect(t.controller.setJob("evening-check", false, "23:00", office)).toBe(false);
+    expect(t.sent.slice(1)).toEqual([
+      { type: "job_set", id: "t2", jobId: "evening-check", enabled: true, time: "23:00" },
+      { type: "job_set", id: "t3", jobId: "evening-check", enabled: false, time: "23:00", office: { time: "07:45", days: [1, 4] } },
+    ]);
+  });
 });

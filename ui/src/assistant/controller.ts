@@ -10,6 +10,7 @@ import { CoreClient, type CoreClientOptions, type StatusEvent } from "../protoco
 import type {
   ClientMessage,
   DevAction,
+  JobOfficeDays,
   NotificationAction,
   NotificationInfo,
   NotificationMessage,
@@ -36,6 +37,7 @@ import {
   isCancelled,
   memoryAvailable,
   jobsAvailable,
+  sameOfficeDays,
   namesAvailable,
   notificationsAvailable,
   notificationsUnavailable,
@@ -809,12 +811,15 @@ export class AssistantController {
   /**
    * One job's switch and time, set in the settings (`job_set`, both explicit). Only for a listed
    * job, a change, and a device that may (`canManage`); the Core checks the device again.
+   * `office` is sent only when it changed: absent, the Core keeps its own (also one just set on another device).
    */
-  setJob(jobId: string, enabled: boolean, time: string): boolean {
+  setJob(jobId: string, enabled: boolean, time: string, office?: JobOfficeDays): boolean {
     const j = this.state.jobs;
     const job = j.items?.find((i) => i.jobId === jobId);
-    if (!job || !j.canManage || (job.enabled === enabled && job.time === time)) return false;
-    return this.sendJobs((id) => ({ type: "job_set", id, jobId, enabled, time }), { jobId, enabled });
+    if (!job || !j.canManage) return false;
+    const newOffice = office && job.office && !sameOfficeDays(office, job.office) ? office : undefined;
+    if (job.enabled === enabled && job.time === time && !newOffice) return false;
+    return this.sendJobs((id) => ({ type: "job_set", id, jobId, enabled, time, ...(newOffice ? { office: newOffice } : {}) }), { jobId, enabled });
   }
 
   /** The settings were closed: as closeNames, the request in flight is abandoned. */
