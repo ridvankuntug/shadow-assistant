@@ -28,7 +28,7 @@ import { pcService, PC_USER_TEXT, type PcCommandChannel } from "../src/pc/tools.
 import { WAKE_SERVICE, WAKE_TOOL, WAKE_USER_TEXT, wakeService, wakeToolAvailability } from "../src/pc/wake-tool.js";
 import { PermissionPolicy } from "../src/permissions.js";
 import type { ServerFrame } from "../src/protocol.js";
-import { compilePattern, loadRouterFile, matchRules, parseRouterConfig, RouterConfigError, type DirectPlan } from "../src/router-config.js";
+import { compilePattern, loadRouterFile, matchRules, parseRouterConfig, RouterConfigError, type DirectPlan, type PcTargetClaim } from "../src/router-config.js";
 import { TieredRouter } from "../src/router.js";
 import { parseServices } from "../src/services.js";
 import { Session } from "../src/session.js";
@@ -105,7 +105,7 @@ test("T33: a game row is claimed for pc_play_game, and before an app row of the 
 
 // ------------------------------------------------------------------ router.yaml rules
 
-const claim = (s: string) => claimPcTarget(s, ROWS);
+const claim: PcTargetClaim = (s, purpose) => claimPcTarget(s, ROWS, purpose);
 const route = (text: string, withClaim = true) =>
   new TieredRouter({ config: cfg, models: { 1: "m1", 2: "m2", 3: "m3" }, ...(withClaim ? { pc: { claim } } : {}) }).route({ text, source: "text", device: "d" });
 
@@ -882,4 +882,36 @@ test("T68.3 tier 0: 'bilgisayarı aç' waits for the agent channel: 'açıldı' 
     assert.equal(h.agent.calls, 0, "no model call");
     assert.ok(h.frames.some((f) => f.type === "tool" && f.status === "done"), "the tool frame is closed");
   }
+});
+
+// ------------------------------------------------------------------ T92 "‹hedef›'i öne getir"
+
+test("T92: 'öne getir' claims a focus_app row only, in its natural forms", () => {
+  const FOCUS: PcRowTarget = { rowId: "p-00000000000000f1", action: "focus_app", kind: "app", id: "chrome", label: "Google Chrome", aliases: ["chrome"] };
+  const rows = [...ROWS, FOCUS];
+  const r = (text: string, list = rows) =>
+    new TieredRouter({ config: cfg, models: { 1: "m1", 2: "m2", 3: "m3" }, pc: { claim: (s, p) => claimPcTarget(s, list, p) } }).route({ text, source: "text", device: "d" });
+  const forms = [
+    "Chrome'u öne getir",
+    "chromeu öne getirir misin",
+    "Google Chrome'u ön plana getir",
+    "chrome'u ön plana al",
+    "chrome penceresini öne getir",
+    "bilgisayarda chrome'u öne al",
+    "bilgisayardaki chrome penceresini öne getir",
+    "lütfen Chrome'u öne çıkar",
+  ];
+  for (const text of forms) {
+    const d = r(text);
+    assert.equal(d.rule, "pc-focus", text);
+    assert.equal(d.direct?.pcTarget?.tool, "pc_focus_app", text);
+    assert.equal(d.direct?.pcTarget?.rowId, FOCUS.rowId, text);
+  }
+  assert.deepEqual(pcPlanCall(r("Google Chrome'u öne getir").direct!), { tool: "pc_focus_app", args: { app: "Google Chrome" }, expectRowId: FOCUS.rowId });
+  // Only an open_app row (Steam): the model resolves it and adds the row, as with the first "aç".
+  assert.notEqual(r("Steam'i öne getir").tier, 0);
+  // And a focus row never opens anything.
+  assert.notEqual(r("Chrome'u aç").rule, "pc-open");
+  assert.notEqual(r("chrome önde mi").tier, 0);
+  assert.notEqual(r("Chrome'u öne getirme").tier, 0);
 });

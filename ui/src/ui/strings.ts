@@ -571,6 +571,7 @@ export const PC_PERMISSIONS_TITLE = "İzinler";
 /** The verb shown after the target ("Steam · aç"). The Core sends only the target name, so no case suffix is ever built. */
 const PC_ACTION_VERB: Record<string, string> = {
   open_app: "aç",
+  focus_app: "öne getir",
   close_app: "kapat",
   force_close_app: "zorla kapat",
   open_site: "aç",

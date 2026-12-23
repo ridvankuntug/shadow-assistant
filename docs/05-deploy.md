@@ -488,7 +488,7 @@ The archive is downloaded, decrypted and unpacked into the (new or empty)
 destination folder as `.shadow-assistant\`. The live data folder is never
 overwritten: stop the Core, copy the files you need, start the Core again.
 
-PC permission list (`pc/permissions.json`, docs/11 D3/D9): an older copy
+PC permission list (`pc/permissions.json`, `pc/permissions-focus.json`, docs/11 D3/D9): an older copy
 brings back the switches as they were then, so a row switched off since that
 backup can be on again. After restoring it, open "İzinler" and switch off
 what should stay off. The same holds for the Pi's restore (section 7).

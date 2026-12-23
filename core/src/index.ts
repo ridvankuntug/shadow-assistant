@@ -70,7 +70,7 @@ import { wakeService, wakeToolAvailability, type WakeNotice } from "./pc/wake-to
 import { weatherService } from "./weather-tool.js";
 import { webSearchRunner, webSearchService, webSearchSettings, webSearchSystemPrompt } from "./web-search.js";
 import { loadWakeConfig, WakeClient } from "./wake.js";
-import { checkRouterServices } from "./router-config.js";
+import { checkRouterServices, type PcTargetClaim } from "./router-config.js";
 import { rehearsalFeatures, startNotificationProducers } from "./rehearsal.js";
 import { prefixLines, roleFeatures, roleLogPrefix, roleNotificationTitlePrefix, urgentSpeechEnabled } from "./role.js";
 import { PassthroughRouter, TieredRouter, type Router, type TieredRouterOptions } from "./router.js";
@@ -314,9 +314,9 @@ export async function main(): Promise<void> {
   const pcWatchContext = () => (pcToolVisible("pc_watch", pcState.state) ? watchServicesBlock(pcWatchView) : undefined);
   // T36 (docs/11 D7): a tier-0 "‹hedef› aç" claims only a target that already has a row (on or off). Read only
   // (`targets()` returns a copy); a failure only means "not claimed", the router goes on.
-  const pcTargetClaim = (spoken: string) => {
+  const pcTargetClaim: PcTargetClaim = (spoken, purpose) => {
     try {
-      return claimPcTarget(spoken, pcPermissions.targets());
+      return claimPcTarget(spoken, pcPermissions.targets(), purpose);
     } catch {
       return undefined;
     }

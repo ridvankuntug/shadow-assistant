@@ -1,11 +1,12 @@
 /**
  * Apps on the PC (docs/11 D5 "Apps", D2; vault plan T31, old T17.5).
  *
- * Three `shadow-pc` tools, each a `PcToolSpec` of the shared flow (`tools.ts`, T30):
+ * Four `shadow-pc` tools, each a `PcToolSpec` of the shared flow (`tools.ts`, T30):
  *
  * | Tool                 | Level   | Row (docs/11 D3)                  | Opens a window (D8) |
  * |----------------------|---------|-----------------------------------|---------------------|
  * | `pc_open_app`        | write   | `open_app · app:<id>`             | yes                 |
+ * | `pc_focus_app` (T92) | write   | `focus_app · app:<id>`            | yes (brings one forward) |
  * | `pc_close_app`       | write   | `close_app · app:<id>`            | no                  |
  * | `pc_force_close_app` | confirm | `force_close_app · app:<id>`      | no                  |
  *
@@ -48,6 +49,7 @@ import { z } from "zod";
 import { EXTERNAL_SOURCES, externalText } from "../external-text.js";
 import { cleanTurkish, fold, stemCandidates } from "../turkish.js";
 import type { PcAction } from "./permissions.js";
+import { windowPlace, type PcWindowPlace } from "./window-place.js";
 import type { PcCommandChannel, PcResolution, PcToolSpec } from "./tools.js";
 
 // ------------------------------------------------------------------ inventory entries
@@ -418,10 +420,11 @@ export const APPS_TEXT = {
  */
 export type GameNameCheck = (spoken: string) => Promise<string | undefined>;
 
-type AppAction = Extract<PcAction, "open_app" | "close_app" | "force_close_app">;
+type AppAction = Extract<PcAction, "open_app" | "focus_app" | "close_app" | "force_close_app">;
 
 const SUMMARY: Record<AppAction, (name: string) => string> = {
   open_app: (n) => `${n} açılsın mı?`,
+  focus_app: (n) => `${n} öne getirilsin mi?`,
   close_app: (n) => `${n} kapatılsın mı?`,
   force_close_app: (n) => `${n} zorla kapatılsın mı? Kaydedilmemiş değişiklikler kaybolabilir.`,
 };
@@ -429,7 +432,8 @@ const SUMMARY: Record<AppAction, (name: string) => string> = {
 /** The target of an app tool (docs/11 D4 "resolve target", D5 "Apps"). */
 export async function resolveApp(action: AppAction, spoken: string, source: AppInventorySource, isGame?: GameNameCheck): Promise<PcResolution> {
   if (spokenAppForms(spoken).length === 0) return { ok: false, decision: "not_found", text: APPS_TEXT.noName };
-  const purpose = action === "open_app" ? "open" : "close";
+  // Bringing a window forward (T92) takes what opening takes, the file explorer included.
+  const purpose = action === "open_app" || action === "focus_app" ? "open" : "close";
   if (purpose === "open" && isGame) {
     // No user text: tier 0 hands this to the model, which calls pc_play_game.
     const game = await isGame(spoken);
@@ -490,7 +494,17 @@ const ASK_BACK =
 /** `close` / `force_close` of an app that is not running; names the app that was picked (T86.2). */
 const NOT_RUNNING = (app: string) => `${app} şu an açık değil; bir şey yapılmadı.`;
 
-/** The three app tools of `shadow-pc` (table at the top). */
+/** `pc_focus_app` on a PC whose service or tray is older than T92. */
+export const FOCUS_UPDATE_TEXT = "Bilgisayardaki Shadow uygulaması güncellenmeli; pencereyi öne getirmeyi henüz bilmiyor.";
+
+/** The `done` of `pc_open_app` by where the window is (T92); an older tray does not say. */
+function openedText(app: string, place: PcWindowPlace | undefined): string {
+  if (place === "behind") return `${app} bilgisayarda açıldı ama penceresi arkada kaldı; görev çubuğundaki düğmesi yanıp sönüyor.`;
+  if (place === "unknown") return `${app} için aç komutu gönderildi; penceresi henüz görünmedi.`;
+  return `${app} bilgisayarda açıldı.`;
+}
+
+/** The four app tools of `shadow-pc` (table at the top). */
 export function appToolSpecs(source: AppInventorySource, isGame?: GameNameCheck): PcToolSpec[] {
   return [
     {
@@ -502,11 +516,40 @@ export function appToolSpecs(source: AppInventorySource, isGame?: GameNameCheck)
         "Kullanıcının Windows bilgisayarında yüklü bir uygulamayı açar (Başlat menüsündeki uygulamalar). 'Bilgisayarda Steam'i aç', " +
         `'Discord'u başlat', 'hesap makinesini aç' için. Web siteleri için değil. ${ASK_BACK} Açıldıysa 'açtım' de. ${NAME_IT} ${NOT_HA_APPS}`,
       done: "Uygulamayı bilgisayarda açtım.",
-      named: (app) => ({ done: `${app} bilgisayarda açıldı.`, codes: { not_found: `${app} bilgisayarda artık bulunamadı; açılmadı.` } }),
+      named: (app, data) => ({ done: openedText(app, windowPlace(data)), codes: { not_found: `${app} bilgisayarda artık bulunamadı; açılmadı.` } }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       shape: { app: APP_ARG },
       opensWindow: true,
       resolve: (args) => resolveApp("open_app", String(args.app ?? ""), source, isGame),
+    },
+    {
+      name: "pc_focus_app",
+      action: "focus_app",
+      label: "Uygulama",
+      level: "write",
+      description:
+        "Kullanıcının Windows bilgisayarında zaten açık olan bir uygulamanın penceresini öne getirir. 'Chrome'u öne getir', " +
+        "'Steam'i ön plana al' için. Yeni bir şey açmaz: uygulama açık değilse bunu söyle ve açmak isteyip istemediğini sor. " +
+        `Bir sekmeyi ya da siteyi seçemez. ${ASK_BACK} Yalnız sistem 'öne getirildi' derse öne geldi de. ${NAME_IT} ${NOT_HA_APPS}`,
+      done: "Uygulamanın penceresi öne getirildi.",
+      named: (app, data) => ({
+        done: `${app} öne getirildi.`,
+        codes: {
+          not_found: NOT_RUNNING(app),
+          failed:
+            windowPlace(data) === "behind"
+              ? `${app} açık ama öne getirilemedi; pencere arkada, görev çubuğundaki düğmesi yanıp sönüyor.`
+              : `${app} öne getirilemedi; açık bir penceresi görünmüyor.`,
+          // An older service or tray does not know the command.
+          rejected: FOCUS_UPDATE_TEXT,
+          unsupported: FOCUS_UPDATE_TEXT,
+        },
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+      shape: { app: APP_ARG },
+      opensWindow: true,
+      fullscreenAsk: (app) => `Oyun tam ekranda; ${app} penceresini öne getirirsem oyunun önüne geçer. Getireyim mi?`,
+      resolve: (args) => resolveApp("focus_app", String(args.app ?? ""), source),
     },
     {
       name: "pc_close_app",

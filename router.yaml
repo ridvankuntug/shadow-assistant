@@ -75,6 +75,8 @@ groups:
   lock: [kilitle, kilitler misin, kilitleyebilir misin, kilitleyin, kilitlesene, kilitlemeyi dener misin]
   sleep: [uyut, uyutur musun, uyutabilir misin, uyutun, uyutsana, uyku moduna al, uyku moduna alır mısın, uyku moduna alabilir misin, uykuya al, uykuya alır mısın, uykuya alabilir misin]
   restart: [yeniden başlat, yeniden başlatır mısın, yeniden başlatabilir misin, yeniden başlatın, tekrar başlat, resetle, resetler misin, resetleyebilir misin]
+  # "öne getir" (docs/11 T92).
+  to-front: [öne getir, öne getirir misin, öne getirebilir misin, öne getirin, öne getirsene, öne al, öne alır mısın, öne alabilir misin, öne çıkar, öne çıkarır mısın, ön plana getir, ön plana getirir misin, ön plana getirebilir misin, ön plana al, ön plana alır mısın, ön plana çıkar, ön plana çıkarır mısın]
   launch: [başlat, başlatır mısın, başlatabilir misin, başlatın, başlatsana]
   # PC media and volume (docs/11 T77). A media word is required for play:
   # a bare "devam et" is a chat continuation, never a rule.
@@ -368,6 +370,15 @@ rules:
       - "{bilgisayarda|bilgisayarı|} {oyun modundan} {çık|çıkar mısın|çıkalım|çıkar}"
     service: shadow-pc
     tool: pc_game_mode_off
+
+  # "Chrome'u öne getir" (T92): the window of an app that is already open. As
+  # with pc-open, only a target that already has a row (its own "öne getir" row).
+  - id: pc-focus
+    tier: 0
+    patterns:
+      - "{bilgisayarda|bilgisayardaki|pcde|pc de|} <hedef> {penceresini|ekranını|} {@to-front}"
+    service: shadow-pc
+    tool: pc_focus
 
   # "Steam'i aç", "bilgisayarda YouTube'u aç": only a target that already has a
   # row (the first request goes to the model, which resolves it and adds the

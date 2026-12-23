@@ -203,7 +203,8 @@ must not be able to lower a level). The **row** is the permission-list key
 |---|---|---|---|---|
 | `pc_find` | `query` (≤ 64 chars), `kind?` (`app`\|`game`\|`site`) | read | none | Candidates (names only, ≤ 5) for asking back; never creates rows. |
 | `pc_status` | – | read | none | Is the PC on (agent connected) or off/asleep, last seen, agent version, locked / fullscreen / game mode. Lives in `shadow-wake` (T68.1), not `shadow-pc`: it stays visible while the PC is off. |
-| `pc_open_app` | `app` (name) | write | `open_app · app:<id>` | Through `ShellLauncher` (`shell:AppsFolder\<id>`). |
+| `pc_open_app` | `app` (name) | write | `open_app · app:<id>` | Through `ShellLauncher` (`shell:AppsFolder\<id>`); its window is then brought to the front ([T92](#t92-windows-to-the-front-as-built-2026-12-23)). |
+| `pc_focus_app` | `app` | write | `focus_app · app:<id>` | T92: the window of an app that is already open, to the front. Opens nothing. |
 | `pc_close_app` | `app` | write | `close_app · app:<id>` | Graceful `WM_CLOSE` to the app's top-level windows; Win32 apps with a known exe only. |
 | `pc_force_close_app` | `app` | **confirm** | `force_close_app · app:<id>` | Terminates the app's processes. Separate row from `close_app`. |
 | `pc_open_site` | `site` (name or host) | write | `open_site · site:<host>` | Opens `https://<host>/` only; see D5. |
@@ -219,7 +220,8 @@ must not be able to lower a level). The **row** is the permission-list key
 | `pc_restart` | – | **confirm** | `restart · system:restart` | "Bilgisayar yeniden başlatılsın mı?" + the same unsaved-work sentence. Power and lock come back with the service at boot; desktop actions after sign-in. |
 | `pc_play_game` | `game` (name) | write | `play_game · <launcher>:<id>` | Launcher URI / command per D5. T33: `pc_request.target` `steam:<appid>` / `battlenet:<code>`; tried while locked like apps (D8; 2026-12-12, before: refused). |
 
-Out of v1 (on purpose): typing text into windows, window management, file
+Out of v1 (on purpose): typing text into windows, window management (except
+bringing an app's window to the front, T92), file
 access, clipboard, arbitrary URLs with paths, killing system processes, any
 "run" or "command" tool. A missing capability shows up as a Development
 `missing_capability` note as today.
@@ -298,6 +300,10 @@ written through:
   still reads `permissions.json` as it is. A row the user switched off (or
   removed) never comes back on by itself. If that file cannot be read, the rows
   start **off**.
+- **Newer actions (T92):** `focus_app` rows are ordinary rows (off until switched
+  on) but are kept in `pc/permissions-focus.json`: an older Core would move
+  `permissions.json` aside over an action it does not know and refuse every PC
+  command. If that file cannot be read, only "öne getir" is refused.
 - Backup: the nightly backup already covers `<SHADOW_DATA_DIR>`. A restore can
   bring back a switch the user had turned off since; the restore section of
   docs/05 gets one line: "after a restore, check the İzinler page".
@@ -729,6 +735,7 @@ to a model (as `declined` today).
 | `pc-lock` | "ekranı kilitle", "bilgisayarı kilitle" | `pc_lock` |
 | `pc-power` | "bilgisayarı uyut / kapat / yeniden başlat" | `pc_sleep` / `pc_shutdown` / `pc_restart` (confirm as always) |
 | `pc-wake` | "bilgisayarı / PC'yi aç", "bilgisayarı açar mısın" | `pc_wake` (service `shadow-wake`, T36.1) |
+| `pc-focus` (T92) | "‹hedef›'i öne getir / öne al / ön plana al / öne çıkar", "‹hedef› penceresini öne getir" | `pc_focus_app` |
 | `pc-open` | "‹hedef› aç / başlat / çalıştır" | `pc_open_app` / `pc_play_game` / `pc_open_site` |
 
 - `‹hedef›` is a new slot: it matches only a target that **already has a row**
@@ -774,6 +781,12 @@ rule in Development enables a phrasing, **never a permission row**. Design (T37)
 | No session (no `pc-svc` connected) | Nothing on the PC: "Bilgisayarda oturum açık değil"; home devices and chat work, **typed only** (no Docker, so no whisper-svc) | Every PC action; no row added |
 | Game mode (whisper-svc and tts-svc stopped) | Everything, by **typing** on the phone or PC, and the "Oyun modunu kapat" button (T91) | Voice from any client (no speech-to-text; existing behaviour). Core speech too (T59, user decision 2026-12-23): replies are text only, the phone reads them with Android's own voice. |
 
+- **Corrected by T92:** "açarsam öne gelir" was assumed, not guaranteed: Windows'
+  foreground lock normally keeps a window opened by the tray behind the one the
+  user last used. The tray now brings it forward and checks; when that fails the
+  answer says so. The question stays, and `pc_focus_app` asks it in its own words
+  ("Oyun tam ekranda; ‹hedef› penceresini öne getirirsem oyunun önüne geçer.
+  Getireyim mi?"). While locked `pc_focus_app` answers `locked`.
 - Shadow never unlocks the PC and never touches the secure desktop.
 - **Opening while locked (T31.1, user decision 2026-12-11: "Kalsın, hatta kilitli
   iken açabiliyorsak açabilelim"):** the Core does not refuse a window-opening
@@ -1389,6 +1402,60 @@ phrases; a visible button turns game mode off.
 - **Tier 0:** `pc-game-mode-on` / `pc-game-mode-off` (docs/04).
 - Live check open (T91.4).
 
+## T92 Windows to the front (as built, 2026-12-23)
+
+**Problem.** Shadow said "açtım" and the window stayed behind. Nothing looked at
+the window after the open.
+
+**Experiment** (a background process, windows of our own; before every trial the
+window in front had just received a key press, so the lock was in force; pass =
+10 of 10, set in advance):
+
+| Method | Newly opened app | Running app, behind |
+|---|---|---|
+| Baseline: open through explorer.exe / `SetForegroundWindow` alone | 0/10 | 0/10 |
+| `SetForegroundWindow` with the input attached to the front window's thread | 10/10 | 8/10 (form) |
+| Minimize and restore | 10/10 | 10/10 (form) |
+| **Chosen:** the three in this order, checked after each | **10/10** | **10/10** (app), 10/10 (form) |
+
+The tray's own class gave 10/10 for a new, a running and a minimized app. This confirms the
+foreground lock as the cause as far as it can be shown without changing the
+setting: `SetForegroundWindow` was refused every time, and the same call passes
+once the input is attached. `ForegroundLockTimeout` was
+2147483647 ms on the test PC (it never runs out), so waiting does not help. A
+simulated key or mouse event was not needed and is not used: it could reach the
+user's window. No Windows setting is changed.
+
+- **Tray** (`WindowFront.cs`): before the open it notes the windows and the one
+  in front. Then a new window of the target is brought forward; when none comes
+  within 1 s, the app was already running and its topmost window is taken (a
+  browser opens the page there). "In front" is read back from Windows, and again
+  150 ms later. If no step helps, the taskbar button flashes.
+- **Which window:** the app's id on the window, then the app's exe, then a helper
+  exe in a subfolder of the app (Steam's `steamwebhelper.exe`; not
+  `steamapps`), or for a launcher stub (Discord) an exe with the app's name.
+  Never a window of another app in the list. Sites and searches: the default
+  browser, without installed web apps.
+- **Slow apps:** the answer waits at most until about 5.5 s after the start of the
+  command (the service waits 9 s). The tray then watches up to 20 s after the
+  open and still brings the window forward, unless the user went to another window, the PC was locked, a
+  full-screen app started or a newer command came.
+- **Wire** (additive): `data.window` `front` | `behind` | `unknown` on the `done`
+  of `pc_open_app`, `pc_open_site` and the searches; absent while locked. New
+  action `pc_focus_app` (target = app id): `done` only with the window in front;
+  `failed` with `window: "behind"`; `failed` alone (runs, no window); `not_found`
+  (not running); `locked`.
+- **Texts:** "Steam bilgisayarda açıldı." (in front), "… açıldı ama penceresi
+  arkada kaldı; görev çubuğundaki düğmesi yanıp sönüyor.", "Steam için aç komutu
+  gönderildi; penceresi henüz görünmedi."; "Steam öne getirildi."
+- **Versions:** an older tray sends no `data.window`: the texts are the old ones.
+  An older service or tray answers `pc_focus_app` with `rejected`: "Bilgisayardaki
+  Shadow uygulaması güncellenmeli…". An older Core ignores `data.window` and
+  the new permission file.
+- **Not covered:** games (`pc_play_game` is unchanged), a chosen browser tab,
+  windows of programs run as administrator (Windows refuses; the answer is
+  "arkada"), leaving full screen.
+
 ## T87 "İzin verdim" runs the refused command once (as built, 2026-12-23)
 
 After "bu komut izinli değil" the user switches the row on and says "izin
@@ -1718,3 +1785,6 @@ Core does it (`pc/permission-retry.ts`, session.ts `takePcRetry`):
   session → the short `no_media` answer, nothing opened. Live check with T77.3.
 - 2026-12-23: T91 built (see "T91 Game mode from Shadow"): tray, service, Core and
   UI. Needs the new tray and service; with older ones the Core says so.
+- 2026-12-23: T92 built (see "T92 Windows to the front"): tray, service and Core.
+  "Öne getir" needs the new tray and service; an old one gets the "güncellenmeli"
+  answer. Live check with the installed tray open.

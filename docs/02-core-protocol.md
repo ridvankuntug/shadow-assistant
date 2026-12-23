@@ -1118,7 +1118,7 @@ Display plus one switch (and "Kaldır"), never a push or a sound.
 | Field | Meaning |
 |---|---|
 | `rowId` | `p-` + 16 hex digits (deterministic for action + target); send it back as `pc_permission_set.rowId`. |
-| `action` | `open_app`, `close_app`, `force_close_app`, `open_site`, `web_search`, `media_search`, `volume`, `media`, `lock`, `sleep`, `shutdown`, `restart`, `play_game`. Clients show unknown values as-is. |
+| `action` | `open_app`, `focus_app` (T92), `close_app`, `force_close_app`, `open_site`, `web_search`, `media_search`, `volume`, `media`, `lock`, `sleep`, `shutdown`, `restart`, `play_game`. Clients show unknown values as-is. |
 | `kind` | Target kind: `app`, `steam`, `epic`, `battlenet`, `site`, `search`, `system`. |
 | `group` | The page heading (T35.1), computed by the Core from the target: `power` (lock, sleep, shut down, restart), `apps`, `games` (Steam / Epic / Battle.net), `sites`, `search` (web, YouTube, YouTube Music), `watch` (Prime Video, HBO Max, Anizium), `audio` (volume, media keys). Additive: older Cores do not send it (clients then guess from `kind` / `action`); clients show an unknown value under a generic heading. |
 | `label` | The target's display name (`Steam`, `youtube.com`, `Ses düzeyi`); the client adds the verb of `action` ("Steam · aç"). |

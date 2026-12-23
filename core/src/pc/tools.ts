@@ -16,7 +16,7 @@
  * | `pc_sleep`    | confirm (Q1: asks every time)   | `sleep · system:sleep`      |
  * | `pc_shutdown` | confirm                         | `shutdown · system:shutdown`|
  * | `pc_restart`  | confirm                         | `restart · system:restart`  |
- * | `pc_open_app`, `pc_close_app` | write; `pc_force_close_app` confirm (asks every time) | `apps.ts` (T31) |
+ * | `pc_open_app`, `pc_focus_app` (T92), `pc_close_app` | write; `pc_force_close_app` confirm (asks every time) | `apps.ts` (T31) |
  * | `pc_open_site`, `pc_web_search`, `pc_youtube`, `pc_watch` | write | `sites.ts` (T32, T35) |
  * | `pc_play_game` | write | `games.ts` (T33) |
  * | `pc_media`, `pc_volume` | write; `pc_volume` `up` / `down` ask (`PcResolution.confirm`) | `media.ts` (T77) |
@@ -102,6 +102,7 @@ import { gameForAppName, gameToolSpecs, NO_GAME_INVENTORY, PcGameInventory, type
 import { gameModeToolSpecs, PcGameMode, type PcGameModeOptions } from "./game-mode.js";
 import { siteToolSpecs, type SiteResolveOptions } from "./sites.js";
 import { PC_MEDIA_TOOL_SPECS } from "./media.js";
+import { NOT_IN_FRONT_NOTE, windowPlace } from "./window-place.js";
 import { PC_LOCK_TOOL, PC_NO_FALLBACK, PC_NOT_HA, PC_POWER_TOOLS, PC_SERVICE, PC_TOOL_MESSAGES } from "./tool-availability.js";
 
 /** What the tools need of the agent channel (`AgentChannel.request`). */
@@ -221,9 +222,9 @@ export interface PcToolSpec {
   userCodes?: Partial<Record<Exclude<PcResponseCode, "done" | "already_locked">, string>>;
   /**
    * T86.2 (apps): the `done` text and answer-code texts with the resolved target's display name, Turkish only;
-   * they come before `done`, `codes` and `userCodes`, so the user hears which app was picked.
+   * they come before `done`, `codes` and `userCodes`, so the user hears which app was picked. `data`: the answer's (T92, the window).
    */
-  named?(target: string): { done: string; codes: Partial<Record<Exclude<PcResponseCode, "done" | "already_locked">, string>> };
+  named?(target: string, data?: unknown): { done: string; codes: Partial<Record<Exclude<PcResponseCode, "done" | "already_locked">, string>> };
   annotations: Record<string, unknown>;
   /** Arguments (zod); none when absent. */
   shape?: z.ZodRawShape;
@@ -233,6 +234,8 @@ export interface PcToolSpec {
    * (`PC_OPEN_WHILE_LOCKED`; refused when that is off).
    */
   opensWindow?: boolean;
+  /** The D8 question of a tool that opens nothing (T92, `pc_focus_app`); absent = `PC_TOOLS_TEXT.fullscreenAsk`. */
+  fullscreenAsk?(target: string): string;
   /**
    * Target resolution (docs/11 D4 "resolve target"; T31 apps, T32 sites).
    * Absent: the fixed system row of `action` with `label`. May be async (DNS).
@@ -445,10 +448,13 @@ function isPrepared(v: unknown): v is PcPrepared {
  * `params`: what was sent (`spec.doneText`, T77). `target`: the resolved target's display name (`spec.named`, T86.2).
  */
 export function pcResponseText(spec: PcToolSpec, r: PcResponse, params?: Record<string, unknown>, target?: string): LocalToolResult {
+  // T92: opened, but not seen in front; the model must not leave that out.
+  const place = windowPlace(r.data);
+  const note = place === "behind" || place === "unknown" ? ` ${NOT_IN_FRONT_NOTE}` : "";
   if (spec.named && target !== undefined) {
-    const user = spec.named(target);
-    const model = spec.named(externalText(EXTERNAL_SOURCES.pc, target)); // the name comes from the PC
-    if (r.code === "done" && r.ok) return { text: model.done, isError: false, user: userText(user.done, "done") };
+    const user = spec.named(target, r.data);
+    const model = spec.named(externalText(EXTERNAL_SOURCES.pc, target), r.data); // the name comes from the PC
+    if (r.code === "done" && r.ok) return { text: `${model.done}${note}`, isError: false, user: userText(user.done, "done") };
     if (r.code !== "done" && r.code !== "already_locked") {
       const said = user.codes[r.code];
       if (said !== undefined) return { text: `${model.codes[r.code]} ${NO_FALLBACK}`, isError: true, user: userText(said, "error") };
@@ -456,7 +462,7 @@ export function pcResponseText(spec: PcToolSpec, r: PcResponse, params?: Record<
   }
   if (r.code === "done" && r.ok) {
     const done = spec.doneText ? spec.doneText(r.data, params) : spec.done;
-    return { text: done, isError: false, user: userText(done, "done") };
+    return { text: `${done}${note}`, isError: false, user: userText(done, "done") };
   }
   if (r.code === "already_locked" && r.ok && spec.name === PC_LOCK_TOOL) {
     return { text: PC_TOOLS_TEXT.alreadyLocked, isError: false, user: userText(PC_TOOLS_TEXT.alreadyLocked, "done") };
@@ -636,7 +642,7 @@ export function pcTools(
           ...(res.target !== undefined ? { target: res.target } : {}),
           ...(res.params !== undefined ? { params: res.params } : {}),
         };
-        const summary = fullscreen ? PC_TOOLS_TEXT.fullscreenAsk(res.ref.label) : res.summary;
+        const summary = fullscreen ? (spec.fullscreenAsk ?? PC_TOOLS_TEXT.fullscreenAsk)(res.ref.label) : res.summary;
         return { plan: { data: prepared, ...(summary !== undefined ? { summary } : {}), ...(fullscreen || res.confirm === true ? { confirm: true } : {}) } };
       },
       notRun(_args, ctx, reason: LocalNotRunReason) {

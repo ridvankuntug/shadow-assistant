@@ -221,6 +221,7 @@ describe("pcPermissionSections (T35.1)", () => {
 describe("İzinler texts and the ⋮ count", () => {
   it("label is ‹target› · ‹verb›; unknown actions shown as-is", () => {
     expect(pcPermissionLabel("Steam", "open_app")).toBe("Steam · aç");
+    expect(pcPermissionLabel("Steam", "focus_app")).toBe("Steam · öne getir");
     expect(pcPermissionLabel("Ses düzeyi", "volume")).toBe("Ses düzeyi · değiştir");
     expect(pcPermissionLabel("Bilgisayar", "shutdown")).toBe("Bilgisayar · kapat");
     expect(pcPermissionLabel("YouTube Music", "media_search")).toBe("YouTube Music · ara");

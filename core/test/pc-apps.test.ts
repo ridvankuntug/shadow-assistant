@@ -9,11 +9,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import type { PcRequest, PcResponse } from "../src/agent-channel.js";
-import { McpGateway, type GatewayGate } from "../src/mcp-gateway.js";
+import { McpGateway, userTextOf, type GatewayGate } from "../src/mcp-gateway.js";
 import type { GateCallOptions, PermissionDecision, ToolCallOrigin } from "../src/model-provider.js";
 import { PcStateTracker, type AgentStateReport } from "../src/pc-state.js";
 import type { PcActionRecord } from "../src/pc/action-log.js";
 import {
+  FOCUS_UPDATE_TEXT,
   APP_INVENTORY_MIN_REFRESH_MS,
   APP_INVENTORY_TTL_MS,
   APPS_TEXT,
@@ -29,6 +30,7 @@ import {
 import { PcPermissionStore, pcPermissionView } from "../src/pc/permissions.js";
 import { externalText } from "../src/external-text.js";
 import { PC_SERVICE, pcToolAvailability } from "../src/pc/tool-availability.js";
+import { NOT_IN_FRONT_NOTE } from "../src/pc/window-place.js";
 import { PC_TOOLS_TEXT, PC_USER_TEXT, pcTools, type PcCommandChannel } from "../src/pc/tools.js";
 
 const base = mkdtempSync(join(tmpdir(), "shadow-pc-apps-test-"));
@@ -480,4 +482,74 @@ test("a new agent connection that replaces the old one while the PC stays `full`
   s.channel.connectedAt = 2;
   await s.call("pc_open_app", { app: "steam" });
   assert.equal(s.channel.listCalls, 2, "replaced connection: listed again");
+});
+
+// ------------------------------------------------------------------ T92: windows to the front
+
+test("T92: opening says where the window is; an older tray (no data) and a strange value keep the old text", async () => {
+  const s = await setup();
+  await s.allow("pc_open_app", { app: "steam" });
+  const said = async (data?: unknown) => {
+    s.channel.run = { ok: true, code: "done", ...(data !== undefined ? { data } : {}) };
+    const r = await s.call("pc_open_app", { app: "steam" });
+    assert.notEqual(r.isError, true);
+    return { user: userTextOf(r)?.text ?? "", model: textOf(r) };
+  };
+  for (const data of [undefined, { window: "front" }, { window: "sideways" }, [], null]) {
+    const r = await said(data);
+    assert.equal(r.user, "Steam bilgisayarda açıldı.");
+    assert.equal(r.model, `${named("Steam")} bilgisayarda açıldı.`);
+  }
+  const behind = await said({ window: "behind" });
+  assert.equal(behind.user, "Steam bilgisayarda açıldı ama penceresi arkada kaldı; görev çubuğundaki düğmesi yanıp sönüyor.");
+  assert.ok(behind.model.endsWith(NOT_IN_FRONT_NOTE));
+  const unknown = await said({ window: "unknown" });
+  assert.equal(unknown.user, "Steam için aç komutu gönderildi; penceresi henüz görünmedi.");
+  assert.ok(unknown.model.endsWith(NOT_IN_FRONT_NOTE));
+});
+
+test("T92: a search page that stayed behind is said so too", async () => {
+  const s = await setup();
+  await s.call("pc_web_search", { query: "hava" }); // refused; the row is added off
+  await s.store.setEnabled(MANAGER, (await s.store.list()).rows[0]!.rowId, true);
+  s.channel.run = { ok: true, code: "done", data: { window: "behind" } };
+  assert.equal(
+    userTextOf(await s.call("pc_web_search", { query: "hava" }))?.text,
+    "Arama sayfasını bilgisayarda açtım ama tarayıcı arkada kaldı; görev çubuğundaki düğmesi yanıp sönüyor.",
+  );
+  s.channel.run = { ok: true, code: "done" };
+  assert.equal(userTextOf(await s.call("pc_web_search", { query: "hava" }))?.text, "Arama sayfasını bilgisayarda açtım.");
+});
+
+test("T92 pc_focus_app: its own row, off first (an open_app grant does not carry over), then one request; each answer has its text", async () => {
+  const s = await setup();
+  await s.allow("pc_open_app", { app: "steam" });
+  const row = await s.allow("pc_focus_app", { app: "Steam'i" });
+  assert.deepEqual([row.action, row.group, row.enabled], ["focus_app", "apps", false]);
+  const say = async (run: Omit<PcResponse, "requestId">) => {
+    s.channel.run = run;
+    return userTextOf(await s.call("pc_focus_app", { app: "steam" }))?.text;
+  };
+  assert.equal(await say({ ok: true, code: "done", data: { window: "front" } }), "Steam öne getirildi.");
+  assert.deepEqual(s.runs(), [{ op: "run", action: "pc_focus_app", target: STEAM.id }]);
+  assert.equal(await say({ ok: false, code: "failed", data: { window: "behind" } }), "Steam açık ama öne getirilemedi; pencere arkada, görev çubuğundaki düğmesi yanıp sönüyor.");
+  assert.equal(await say({ ok: false, code: "failed" }), "Steam öne getirilemedi; açık bir penceresi görünmüyor.");
+  assert.equal(await say({ ok: false, code: "not_found" }), "Steam şu an açık değil; bir şey yapılmadı.");
+  assert.equal(await say({ ok: false, code: "locked" }), PC_USER_TEXT.codes.locked);
+  // An older service refuses the unknown action, an older tray behind a new service too.
+  assert.equal(await say({ ok: false, code: "rejected" }), FOCUS_UPDATE_TEXT);
+  assert.equal(await say({ ok: false, code: "unsupported" }), FOCUS_UPDATE_TEXT);
+  assert.deepEqual(s.sink.records.map((r) => r.decision), ["done", "failed", "failed", "not_found", "locked", "failed", "failed"]);
+});
+
+test("T92 pc_focus_app: D8 asks before it covers a fullscreen game, with its own words; a Store app and the explorer are fine", async () => {
+  const s = await setup({ state: report({ fullscreen: true }) });
+  await s.allow("pc_focus_app", { app: "steam" });
+  s.channel.run = { ok: true, code: "done", data: { window: "front" } };
+  await s.call("pc_focus_app", { app: "steam" });
+  assert.equal(s.asked[0]?.opts.confirm, true);
+  assert.equal(s.asked[0]?.opts.summary, "Oyun tam ekranda; Steam penceresini öne getirirsem oyunun önüne geçer. Getireyim mi?");
+  const plain = await setup();
+  for (const app of ["hesap makinesi", "dosya gezgini"]) await plain.allow("pc_focus_app", { app });
+  assert.equal(textOf(await plain.call("pc_focus_app", { app: "komut istemi" })), APPS_TEXT.denied);
 });

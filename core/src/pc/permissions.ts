@@ -38,6 +38,11 @@
  *   chose is not known, and until the user changes one of them a refusal is only counted in memory
  *   (the file may be sound and only locked). With the main list unavailable they are unavailable too.
  *
+ * - **Newer actions** (T92, `focus_app`): ordinary rows, off until the user switches them, kept in
+ *   `<SHADOW_DATA_DIR>/pc/permissions-focus.json` for the same reason: an older Core must still read
+ *   `permissions.json`. When that file cannot be read or is corrupt, only these actions are unavailable
+ *   (refused, nothing written to it) until the Core restarts with it restored; the other rows work.
+ *
  * The file holds action, target kind / id / label, the spoken aliases that
  * resolved to the target, the switch and counters. No device token, no
  * sentence; the device name of the last switch (`changedBy`) is a config name.
@@ -53,6 +58,8 @@ export const PC_DIR = "pc";
 export const PC_PERMISSIONS_FILE = "permissions.json";
 /** The default-on rows (T91; header). */
 export const PC_PERMISSION_DEFAULTS_FILE = "permissions-defaults.json";
+/** The rows of the actions an older Core does not know (T92; header). */
+export const PC_PERMISSION_MORE_FILE = "permissions-focus.json";
 /** Hard limit on rows (docs/11 D3 "Store"). */
 export const MAX_PC_PERMISSION_ROWS = 300;
 /** Spoken aliases kept per row, newest last. */
@@ -80,11 +87,18 @@ export const PC_ACTIONS = [
   "play_game",
   "game_mode_on",
   "game_mode_off",
+  "focus_app",
 ] as const;
 export type PcAction = (typeof PC_ACTIONS)[number];
 
 export const PC_TARGET_KINDS = ["app", "steam", "epic", "battlenet", "site", "search", "system"] as const;
 export type PcTargetKind = (typeof PC_TARGET_KINDS)[number];
+
+/**
+ * Actions newer than the list of `permissions.json` (T92; header "Newer actions"): their rows are kept in
+ * `PC_PERMISSION_MORE_FILE`. An action added later belongs here too, in a file of its own unless this one is unreleased.
+ */
+const MORE_ACTIONS: ReadonlySet<PcAction> = new Set<PcAction>(["focus_app"]);
 
 /** Actions that ask every time, even with the switch on (decision 5, Q1). */
 export const RISKY_PC_ACTIONS: ReadonlySet<PcAction> = new Set<PcAction>(["force_close_app", "sleep", "shutdown", "restart"]);
@@ -122,6 +136,7 @@ export function pcPermissionGroup(action: PcAction, kind: PcTargetKind, id: stri
 /** Which target kinds (and, for fixed targets, which ids) each action may have. */
 const ACTION_TARGETS: Record<PcAction, { kinds: readonly PcTargetKind[]; ids?: readonly string[] }> = {
   open_app: { kinds: ["app"] },
+  focus_app: { kinds: ["app"] },
   close_app: { kinds: ["app"] },
   force_close_app: { kinds: ["app"] },
   open_site: { kinds: ["site"] },
@@ -322,6 +337,9 @@ export class PcPermissionStore {
   private readonly now: () => number;
   private readonly maxRows: number;
   private readonly defaultsFile: string;
+  private readonly moreFile: string;
+  /** False when `PC_PERMISSION_MORE_FILE` could not be read (header "Newer actions"). */
+  private moreAvailable = true;
   /** Row id -> target of the default-on rows. */
   private readonly defaults = new Map<string, { ref: PcTargetRef; id: string }>();
   /** The default-on rows in memory are what the file says; false after it could not be read, until the user's change is written. */
@@ -339,6 +357,7 @@ export class PcPermissionStore {
     this.now = o.now ?? Date.now;
     this.maxRows = o.maxRows ?? MAX_PC_PERMISSION_ROWS;
     this.defaultsFile = join(o.dir, PC_PERMISSION_DEFAULTS_FILE);
+    this.moreFile = join(o.dir, PC_PERMISSION_MORE_FILE);
     for (const ref of o.defaultOn ?? []) {
       const key = rowKey(ref);
       if (key) this.defaults.set(key.rowId, { ref, id: key.id });
@@ -381,10 +400,31 @@ export class PcPermissionStore {
         return;
       }
       const main = data?.rows ?? [];
-      this.rows = [...main, ...(await this.loadDefaults()).filter((d) => !main.some((r) => r.id === d.id))];
+      const others = [...(await this.loadMore()), ...(await this.loadDefaults())];
+      this.rows = [...main, ...others.filter((d) => !main.some((r) => r.id === d.id))];
       this.state = "available";
       this.publish();
     });
+  }
+
+  /** The rows of the newer actions (header); never throws. */
+  private async loadMore(): Promise<PcPermissionRow[]> {
+    let data: PcPermissionFile | undefined;
+    try {
+      data = await readJsonOrQuarantine(this.moreFile, validateMore, {
+        fs: this.o.fs,
+        retryDelaysMs: this.o.retryDelaysMs,
+        now: this.now,
+        onQuarantine: () => (this.moreAvailable = false),
+      });
+      if (data === undefined && this.moreAvailable) this.moreAvailable = !(await this.hasQuarantinedCopy(PC_PERMISSION_MORE_FILE));
+    } catch {
+      this.moreAvailable = false;
+    }
+    if (!this.moreAvailable) {
+      this.o.log?.(`[shadow-core] pc permissions ${PC_PERMISSION_MORE_FILE} could not be read: ${[...MORE_ACTIONS].join(", ")} refused until the Core restarts (restore the file by hand)`);
+    }
+    return data?.rows ?? [];
   }
 
   /** The default-on rows (header); never throws. A row seen for the first time is written at once (best effort). */
@@ -547,7 +587,7 @@ export class PcPermissionStore {
    * `unavailable` (the store failed to load: treat as not allowed).
    */
   lookup(ref: Omit<PcTargetRef, "label" | "alias">): PcLookup {
-    if (!this.rows) return { state: "unavailable" };
+    if (!this.rows || (MORE_ACTIONS.has(ref.action) && !this.moreAvailable)) return { state: "unavailable" };
     const key = rowKey(ref);
     if (!key) return { state: "invalid" };
     const row = this.rows.find((r) => r.id === key.rowId);
@@ -562,7 +602,7 @@ export class PcPermissionStore {
    */
   recordRefusal(ref: PcTargetRef): Promise<PcRefusalResult> {
     return this.serial(async (): Promise<PcRefusalResult> => {
-      if (!this.rows) return { ok: false, reason: "unavailable" };
+      if (!this.rows || (MORE_ACTIONS.has(ref.action) && !this.moreAvailable)) return { ok: false, reason: "unavailable" };
       const key = rowKey(ref);
       const label = ref.label.trim();
       if (!key || label === "" || label.length > MAX_LABEL_CHARS) return { ok: false, reason: "invalid" };
@@ -608,23 +648,25 @@ export class PcPermissionStore {
   }
 
   /**
-   * Writes `next`; only after success it becomes the in-memory list. Two files (header): only the one
-   * whose rows changed is written. When both did (`markAllSeen`) and the second write fails, the first
-   * part stands, in memory as on disk, and the answer is still false.
+   * Writes `next`; only after success it becomes the in-memory list. Three files (header): only those
+   * whose rows changed are written. When several did (`markAllSeen`) and a later write fails, the earlier
+   * parts stand, in memory as on disk, and the answer is still false.
    */
   private async commit(next: PcPermissionRow[]): Promise<boolean> {
-    for (const isDefault of [true, false]) {
-      const inPart = (r: PcPermissionRow) => this.defaults.has(r.id) === isDefault;
+    const partOf = (r: PcPermissionRow) => (this.defaults.has(r.id) ? "defaults" : MORE_ACTIONS.has(r.action) ? "more" : "main");
+    for (const part of ["defaults", "more", "main"] as const) {
+      const isDefault = part === "defaults";
+      const inPart = (r: PcPermissionRow) => partOf(r) === part;
       const cur = this.rows ?? [];
       const before = cur.filter(inPart);
       const after = next.filter(inPart);
       if (before.length === after.length && before.every((r, i) => r === after[i])) continue;
       const ok = isDefault
         ? await this.write(this.defaultsFile, this.defaultsOf(after))
-        : await this.write(this.file, { version: 1, rows: after });
+        : await this.write(part === "more" ? this.moreFile : this.file, { version: 1, rows: after });
       if (!ok) return false;
       if (isDefault) this.defaultsTrusted = true;
-      this.rows = isDefault ? [...cur.filter((r) => !inPart(r)), ...after] : [...after, ...cur.filter((r) => !inPart(r))];
+      this.rows = part === "main" ? [...after, ...cur.filter((r) => !inPart(r))] : [...cur.filter((r) => !inPart(r)), ...after];
       this.publish();
     }
     return true;
@@ -750,6 +792,12 @@ function validateFile(v: unknown): PcPermissionFile | undefined {
     rows.push(row);
   }
   return { version: 1, rows };
+}
+
+/** As strict as `validateFile`; only rows of the newer actions. */
+function validateMore(v: unknown): PcPermissionFile | undefined {
+  const file = validateFile(v);
+  return file?.rows.every((r) => MORE_ACTIONS.has(r.action)) ? file : undefined;
 }
 
 /** As strict as `validateFile`; a default-on row may never have been asked for (`requests` 0). */

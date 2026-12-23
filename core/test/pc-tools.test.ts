@@ -99,6 +99,7 @@ test("the tools are the actions the PC runs today (T62.1 lock + power, T31 apps,
       "pc_shutdown",
       "pc_restart",
       "pc_open_app",
+      "pc_focus_app",
       "pc_close_app",
       "pc_force_close_app",
       "pc_open_site",
@@ -118,14 +119,14 @@ test("the tools are the actions the PC runs today (T62.1 lock + power, T31 apps,
   );
   assert.deepEqual(
     PC_TOOL_SPECS.filter((s) => s.level === "write").map((s) => s.name),
-    [PC_LOCK_TOOL, "pc_open_app", "pc_close_app", "pc_open_site", "pc_web_search", "pc_youtube", "pc_watch", "pc_play_game", "pc_media", "pc_volume", "pc_game_mode_on", "pc_game_mode_off"],
+    [PC_LOCK_TOOL, "pc_open_app", "pc_focus_app", "pc_close_app", "pc_open_site", "pc_web_search", "pc_youtube", "pc_watch", "pc_play_game", "pc_media", "pc_volume", "pc_game_mode_on", "pc_game_mode_off"],
   );
   const actions: Record<string, string> = { pc_web_search: "web_search", pc_youtube: "media_search", pc_watch: "media_search" };
   for (const s of PC_TOOL_SPECS) {
     assert.match(s.description, /Home Assistant'taki 'Bilgisayar'/, `${s.name} tells the model not to use the HA device`);
     assert.equal(s.action, actions[s.name] ?? s.name.slice(3), "the row action (docs/11 D2)");
     // docs/11 D8: exactly the window-opening tools have a lock rule (tried while locked, T31.1; games too since T33 2026-12-12).
-    assert.equal(s.opensWindow === true, ["pc_open_app", "pc_open_site", "pc_web_search", "pc_youtube", "pc_watch", "pc_play_game"].includes(s.name), s.name);
+    assert.equal(s.opensWindow === true, ["pc_open_app", "pc_focus_app", "pc_open_site", "pc_web_search", "pc_youtube", "pc_watch", "pc_play_game"].includes(s.name), s.name);
   }
 });
 

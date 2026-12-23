@@ -48,7 +48,7 @@ import type { DirectOutcome } from "../direct.js";
 import { userTextOf, type GatewayToolResult } from "../mcp-gateway.js";
 import type { PermissionDecision } from "../model-provider.js";
 import type { PcStateName } from "../pc-state.js";
-import { PC_OPEN_RULE_TOOL, type DirectPlan, type PcOpenTarget } from "../router-config.js";
+import { PC_FOCUS_RULE_TOOL, PC_OPEN_RULE_TOOL, type DirectPlan, type PcOpenTarget, type PcTargetPurpose } from "../router-config.js";
 import { cleanTurkish, fold } from "../turkish.js";
 import { APPS_USER_TEXT, spokenAppForms } from "./apps.js";
 import { siteArgForRow } from "./sites.js";
@@ -83,7 +83,7 @@ export interface PcDirectDeps {
 /** The tool and arguments of a PC plan; undefined when a `pc_open` plan has no claimed target. */
 export function pcPlanCall(plan: DirectPlan): { tool: string; args: Record<string, unknown>; expectRowId?: string } | undefined {
   if (plan.pcRetry) return { tool: plan.pcRetry.tool, args: { ...plan.pcRetry.args }, expectRowId: plan.pcRetry.rowId };
-  if (plan.tool === PC_OPEN_RULE_TOOL) {
+  if (plan.tool === PC_OPEN_RULE_TOOL || plan.tool === PC_FOCUS_RULE_TOOL) {
     return plan.pcTarget ? { tool: plan.pcTarget.tool, args: { ...plan.pcTarget.args }, expectRowId: plan.pcTarget.rowId } : undefined;
   }
   // T77: pc_media / pc_volume carry the rule's fixed op (and the captured percent of a set rule).
@@ -148,7 +148,11 @@ const compact = (k: string) => k.replace(/ /g, "");
  * The row's tool call, for the row actions tier 0 can open; an app row matched by an alias is called with
  * the name as `spoken` (`byAlias`): the folded alias has lost letters the matcher needs ("kitaplığı" → "Kitaplık").
  */
-function rowCall(row: PcRowTarget, spoken?: string): PcOpenTarget | undefined {
+function rowCall(row: PcRowTarget, purpose: PcTargetPurpose, spoken?: string): PcOpenTarget | undefined {
+  if (purpose === "focus") {
+    if (row.action !== "focus_app" || row.kind !== "app") return undefined;
+    return { tool: "pc_focus_app", args: { app: spoken ?? row.label }, rowId: row.rowId, label: row.label, ...(spoken !== undefined ? { byAlias: true as const } : {}) };
+  }
   if (spoken !== undefined && row.action === "open_app" && row.kind === "app") {
     return { tool: "pc_open_app", args: { app: spoken }, rowId: row.rowId, label: row.label, byAlias: true };
   }
@@ -169,10 +173,11 @@ function rowCall(row: PcRowTarget, spoken?: string): PcOpenTarget | undefined {
  * a trailing "uygulaması" dropped), tried in that order; a form is compared whole (also without
  * spaces: "battlenet" = "Battle.net"), never as a prefix. The first form that fits decides:
  * exactly one row claims it, several rows leave it to the model; game rows first (header).
+ * `focus` ("‹hedef›'i öne getir", T92) looks at the `focus_app` rows only, never at an `open_app` one.
  */
-export function claimPcTarget(spoken: string, rows: readonly PcRowTarget[]): PcOpenTarget | undefined {
+export function claimPcTarget(spoken: string, rows: readonly PcRowTarget[], purpose: PcTargetPurpose = "open"): PcOpenTarget | undefined {
   const keyed = rows.flatMap((row) => {
-    const target = rowCall(row);
+    const target = rowCall(row, purpose);
     if (!target) return [];
     const keysOf = (names: readonly string[]) => new Set(names.map(key).filter((k) => k !== "").flatMap((k) => [k, compact(k)]));
     return [{ row, target, label: keysOf([row.label]), keys: keysOf([row.label, ...row.aliases]) }];
@@ -184,7 +189,7 @@ export function claimPcTarget(spoken: string, rows: readonly PcRowTarget[]): PcO
     const games = all.filter((r) => r.target.tool === "pc_play_game");
     const hits = games.length > 0 ? games : all;
     const hit = hits[0];
-    if (hit && hits.length === 1) return hit.label.has(k) || hit.label.has(compact(k)) ? hit.target : rowCall(hit.row, spoken);
+    if (hit && hits.length === 1) return hit.label.has(k) || hit.label.has(compact(k)) ? hit.target : rowCall(hit.row, purpose, spoken);
     if (hits.length > 1) return undefined;
   }
   return undefined;

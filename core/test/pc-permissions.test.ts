@@ -14,6 +14,7 @@ import {
   canonicalHost,
   canonicalTargetId,
   MAX_PC_ALIASES,
+  PC_PERMISSION_MORE_FILE,
   PC_PERMISSION_GROUPS,
   PC_PERMISSIONS_FILE,
   pcPermissionGroup,
@@ -641,4 +642,54 @@ test("the .corrupt-* copies removed by hand, then a restart → empty and usable
   assert.deepEqual(await s.list(), { available: true, rows: [], unseen: 0 });
   const r = await s.recordRefusal(STEAM);
   assert.ok(r.ok && r.created);
+});
+
+// ------------------------------------------------------------------ T92: rows of an action an older Core does not know
+
+const FOCUS: PcTargetRef = { action: "focus_app", kind: "app", id: "Steam_App_Id", label: "Steam", alias: "steam" };
+
+test("T92: focus_app rows live in their own file, off first; permissions.json stays readable for an older Core", async () => {
+  const dir = newDir();
+  const a = await loaded({ dir });
+  await a.s.recordRefusal(STEAM);
+  const r = await a.s.recordRefusal(FOCUS);
+  assert.ok(r.ok && r.created);
+  assert.equal(a.s.lookup(FOCUS).state, "off");
+  assert.deepEqual(await a.s.setEnabled("browser", r.ok ? r.rowId : "", true), { ok: true, changed: true });
+  assert.equal(a.s.lookup(STEAM).state, "off", "the open_app row is another row");
+  assert.deepEqual(fileOf(a.s).rows.map((x) => x.action), ["open_app"], "nothing an older Core would quarantine the file for");
+  const b = await loaded({ dir });
+  assert.equal(b.s.lookup(FOCUS).state, "on");
+  assert.equal((await b.s.list()).rows.length, 2);
+  assert.deepEqual(await b.s.markAllSeen(), { ok: true, changed: true });
+  assert.equal((await loaded({ dir })).s.unseen, 0);
+  assert.deepEqual(await b.s.deleteRow("browser", r.ok ? r.rowId : ""), { ok: true });
+  assert.equal((await loaded({ dir })).s.lookup(FOCUS).state, "missing");
+  assert.equal((await loaded({ dir })).s.lookup(STEAM).state, "off");
+});
+
+test("T92: a corrupt focus file refuses only that action, writes nothing to it and stays closed after a restart", async () => {
+  const dir = newDir();
+  const a = await loaded({ dir });
+  await a.s.recordRefusal(STEAM);
+  const file = join(dir, PC_PERMISSION_MORE_FILE);
+  // A row of another action there is as invalid as broken JSON.
+  for (const content of ["{", JSON.stringify(fileOf(a.s))]) {
+    writeFileSync(file, content);
+    for (let start = 0; start < 2; start++) {
+      const b = await loaded({ dir });
+      assert.equal(b.s.available, true);
+      assert.equal(b.s.lookup(FOCUS).state, "unavailable");
+      assert.deepEqual(await b.s.recordRefusal(FOCUS), { ok: false, reason: "unavailable" });
+      assert.equal(b.s.lookup(STEAM).state, "off");
+      assert.ok(!existsSync(file));
+      assert.ok(b.logs.some((l) => l.includes(PC_PERMISSION_MORE_FILE)));
+    }
+  }
+});
+
+test("T92: the row limit counts both files", async () => {
+  const { s } = await loaded({ maxRows: 1 });
+  await s.recordRefusal(STEAM);
+  assert.deepEqual(await s.recordRefusal(FOCUS), { ok: false, reason: "full" });
 });

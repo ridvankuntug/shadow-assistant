@@ -12,7 +12,7 @@
  *   {@name}     the alternatives listed under `groups.name` (may be mixed
  *               with literal ones: `{@open|çalıştır|}`)
  *   <ad>        the device / place name: 1..direct.max_name_words words
- *   <hedef>     a PC target (`pc_open` rules only, docs/11 D7): captured like
+ *   <hedef>     a PC target (`pc_open` / `pc_focus` rules only, docs/11 D7): captured like
  *               <ad>, but the rule matches only when the router's PC claim
  *               finds exactly one permission row (on or off) for it; otherwise
  *               the next rule is tried (T36)
@@ -74,8 +74,13 @@ export const isSwitchTool = (t: string): t is (typeof SWITCH_TOOLS)[number] => (
  * `pc_open_site` (`PcOpenTarget`, T36) and `pc_play_game` (T33).
  */
 export const PC_OPEN_RULE_TOOL = "pc_open";
+/** "‹hedef›'i öne getir" (T92): the claimed row is a `focus_app` one (`pc_focus_app`). */
+export const PC_FOCUS_RULE_TOOL = "pc_focus";
+/** What a `<hedef>` rule wants of the target: decides which rows it may claim. */
+export type PcTargetPurpose = "open" | "focus";
+const isTargetTool = (tool: string | undefined) => tool === PC_OPEN_RULE_TOOL || tool === PC_FOCUS_RULE_TOOL;
 /** The PC tools a static tier-0 rule may name (docs/11 D7; `pc_media` / `pc_volume` since T77, with a fixed `op`; game mode since T91). */
-export const PC_RULE_TOOLS = ["pc_lock", "pc_sleep", "pc_shutdown", "pc_restart", PC_OPEN_RULE_TOOL, PC_MEDIA_TOOL, PC_VOLUME_TOOL, PC_GAME_MODE_ON_TOOL, PC_GAME_MODE_OFF_TOOL] as const;
+export const PC_RULE_TOOLS = ["pc_lock", "pc_sleep", "pc_shutdown", "pc_restart", PC_OPEN_RULE_TOOL, PC_FOCUS_RULE_TOOL, PC_MEDIA_TOOL, PC_VOLUME_TOOL, PC_GAME_MODE_ON_TOOL, PC_GAME_MODE_OFF_TOOL] as const;
 export type PcRuleTool = (typeof PC_RULE_TOOLS)[number];
 /** The fixed `op` values a PC rule may name, per tool (T77); a PC tool not listed here takes no `op`. */
 export const PC_RULE_OPS: Readonly<Partial<Record<PcRuleTool, readonly string[]>>> = { [PC_MEDIA_TOOL]: PC_MEDIA_OPS, [PC_VOLUME_TOOL]: PC_VOLUME_OPS };
@@ -88,7 +93,7 @@ export type WakeRuleTool = typeof WAKE_TOOL;
 export type WeatherRuleTool = typeof WEATHER_TOOL;
 /** The tool of the `shadow-clock` rules (T89). */
 export type ClockRuleTool = typeof CLOCK_TOOL;
-/** The `‹hedef›` slot of a `pc_open` rule. */
+/** The `‹hedef›` slot of a `pc_open` / `pc_focus` rule. */
 export const TARGET_SLOT = "<hedef>";
 
 /**
@@ -96,7 +101,7 @@ export const TARGET_SLOT = "<hedef>";
  * or alias is the spoken name, and the model tool and arguments that reach that row again.
  */
 export interface PcOpenTarget {
-  tool: "pc_open_app" | "pc_open_site" | "pc_play_game";
+  tool: "pc_open_app" | "pc_open_site" | "pc_play_game" | "pc_focus_app";
   args: Record<string, string>;
   /** The claimed row: the call must resolve to it (`LocalCallContext.expectRowId`), else nothing runs. */
   rowId: string;
@@ -110,7 +115,7 @@ export interface PcOpenTarget {
 }
 
 /** The router's PC claim (index.ts, over the permission rows): undefined = the rule does not match. */
-export type PcTargetClaim = (spoken: string) => PcOpenTarget | undefined;
+export type PcTargetClaim = (spoken: string, purpose: PcTargetPurpose) => PcOpenTarget | undefined;
 
 /**
  * Targets a static tier-0 switch rule (tool `intent__HassTurnOn` / `intent__HassTurnOff`:
@@ -448,7 +453,7 @@ export const routerFileSchema = z
         }
         r.patterns.forEach((p, j) => {
           if (p.includes("<sayi>")) ctx.addIssue({ code: "custom", path: ["rules", i, "patterns", j], message: `<sayi> is only allowed with ${LIGHT_SET_TOOL}` });
-          if (p.includes(TARGET_SLOT)) ctx.addIssue({ code: "custom", path: ["rules", i, "patterns", j], message: `${TARGET_SLOT} is only allowed with ${PC_OPEN_RULE_TOOL}` });
+          if (p.includes(TARGET_SLOT)) ctx.addIssue({ code: "custom", path: ["rules", i, "patterns", j], message: `${TARGET_SLOT} is only allowed with ${PC_OPEN_RULE_TOOL} / ${PC_FOCUS_RULE_TOOL}` });
         });
         return;
       }
@@ -507,14 +512,14 @@ export const routerFileSchema = z
           ctx.addIssue({ code: "custom", path: at("op"), message: `only allowed on ${PC_MEDIA_TOOL} / ${PC_VOLUME_TOOL} rules` });
         }
         const isPercent = isPcPercentRule(r.tool, r.op);
-        const isOpen = r.tool === PC_OPEN_RULE_TOOL;
+        const takesTarget = isTargetTool(r.tool);
         r.patterns.forEach((p, j) => {
           const path = ["rules", i, "patterns", j];
           const noSlots = `PC patterns take no <ad> or <sayi> (<sayi> only with ${PC_VOLUME_TOOL} op set)`;
           if (p.includes("<ad>")) ctx.addIssue({ code: "custom", path, message: noSlots });
           if (isPercent !== p.includes("<sayi>")) ctx.addIssue({ code: "custom", path, message: isPercent ? `${PC_VOLUME_TOOL} set patterns need <sayi>` : noSlots });
-          if (isOpen !== p.includes(TARGET_SLOT)) {
-            ctx.addIssue({ code: "custom", path, message: isOpen ? `${PC_OPEN_RULE_TOOL} patterns need ${TARGET_SLOT}` : `${TARGET_SLOT} is only allowed with ${PC_OPEN_RULE_TOOL}` });
+          if (takesTarget !== p.includes(TARGET_SLOT)) {
+            ctx.addIssue({ code: "custom", path, message: takesTarget ? `${r.tool} patterns need ${TARGET_SLOT}` : `${TARGET_SLOT} is only allowed with ${PC_OPEN_RULE_TOOL} / ${PC_FOCUS_RULE_TOOL}` });
           }
         });
         return;
@@ -536,7 +541,7 @@ export const routerFileSchema = z
       const isLightSet = r.tool === LIGHT_SET_TOOL;
       r.patterns.forEach((p, j) => {
         const path = ["rules", i, "patterns", j];
-        if (p.includes(TARGET_SLOT)) ctx.addIssue({ code: "custom", path, message: `${TARGET_SLOT} is only allowed with ${PC_OPEN_RULE_TOOL}` });
+        if (p.includes(TARGET_SLOT)) ctx.addIssue({ code: "custom", path, message: `${TARGET_SLOT} is only allowed with ${PC_OPEN_RULE_TOOL} / ${PC_FOCUS_RULE_TOOL}` });
         if (!isSensor && !p.includes("<ad>")) ctx.addIssue({ code: "custom", path, message: "switch patterns need <ad>" });
         if (isLightSet !== p.includes("<sayi>")) {
           ctx.addIssue({ code: "custom", path, message: isLightSet ? `${LIGHT_SET_TOOL} patterns need <sayi>` : `<sayi> is only allowed with ${LIGHT_SET_TOOL}` });
@@ -899,7 +904,7 @@ export function matchRules(cfg: CompiledRouterConfig, text: MatchText, opts: Cap
       let pcTarget: PcOpenTarget | undefined;
       if (p.hasTarget) {
         // docs/11 D7: only a target that already has a row; anything else is not claimed.
-        pcTarget = cap.name !== undefined ? opts.pcClaim?.(cap.name) : undefined;
+        pcTarget = cap.name !== undefined ? opts.pcClaim?.(cap.name, rule.tool === PC_FOCUS_RULE_TOOL ? "focus" : "open") : undefined;
         if (!pcTarget) continue;
       }
       return {

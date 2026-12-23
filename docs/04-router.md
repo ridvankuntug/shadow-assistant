@@ -134,6 +134,7 @@ the name back as the user said it ("yatak odası").
 | `pc-game-mode-on` / `pc-game-mode-off` | "oyun modunu aç · başlat", "oyun moduna geç" / "oyun modunu kapat", "oyun modundan çık" and close forms (T91) | `shadow-pc` `pc_game_mode_on` / `pc_game_mode_off` |
 | `pc-sleep` / `pc-shutdown` / `pc-restart` | "bilgisayarı uyut · uyku moduna al", "bilgisayarı kapat · kapatır mısın", "bilgisayarı yeniden başlat · resetle" | `shadow-pc` `pc_sleep` / `pc_shutdown` / `pc_restart` (ask every time) |
 | `pc-wake` | "bilgisayarı / PC'yi aç · açar mısın" | `shadow-wake` `pc_wake` ("Bilgisayar zaten açık." while it is on) |
+| `pc-focus` | "<hedef> öne getir · öne al · ön plana getir · ön plana al · öne çıkar", "<hedef> penceresini öne getir", with "bilgisayarda" too (T92; only an app with an "öne getir" row) | `shadow-pc` `pc_focus_app` |
 | `pc-open` | "<hedef> aç · başlat · çalıştır", "bilgisayarda <hedef> aç" (only a target with a row) | `shadow-pc` `pc_open_app` / `pc_open_site` / `pc_play_game` |
 
 These go to a model on purpose:
@@ -324,9 +325,9 @@ calls for home commands.
 The PC rules come before `device-on` / `device-off`, so "bilgisayarı kapat" is
 the PC (with a confirmation), never a Home Assistant plug named "Bilgisayar".
 They name `service: shadow-pc` and one of `pc_lock`, `pc_sleep`, `pc_shutdown`,
-`pc_restart`, `pc_open`, `pc_media`, `pc_volume`, `pc_game_mode_on`, `pc_game_mode_off`; they take no `reply`, `domains`, `keywords` or
+`pc_restart`, `pc_open`, `pc_focus`, `pc_media`, `pc_volume`, `pc_game_mode_on`, `pc_game_mode_off`; they take no `reply`, `domains`, `keywords` or
 `permission` (startup error): the PC tool gives its own answer and its level is
-fixed in code. `pc_open` patterns need `<hedef>`; `<hedef>` is allowed nowhere
+fixed in code. `pc_open` and `pc_focus` patterns need `<hedef>`; `<hedef>` is allowed nowhere
 else, `<ad>` not in PC rules. `pc_media` / `pc_volume` rules (T77) need a fixed
 `op` of their tool (`pause|play|next|previous`, `set|up|down|mute|unmute`; `op`
 is refused on every other rule); `<sayi>` is allowed only in the `pc_volume`
@@ -344,7 +345,7 @@ müziği kapat" stays `device-off`.
 rows; `pc/direct.ts` `claimPcTarget`): the captured name, as said or without its
 case suffix ("Steam'i", "steami", "Steam uygulamasını"), compared whole (also
 without spaces: "battlenet" = "Battle.net") with the label and aliases of every
-`open_app` / `open_site` / `play_game` row, on or off. Exactly one row: the rule matches and
+`open_app` / `open_site` / `play_game` row (`pc_focus`: every `focus_app` row), on or off. Exactly one row: the rule matches and
 the plan carries that row's tool and argument (an app by its label, a catalogue
 site by its catalogue name, another site by its host, a game by its label:
 `pc_play_game`, T33). When a game row and other rows fit, the game row is the

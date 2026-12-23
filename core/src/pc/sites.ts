@@ -51,6 +51,7 @@ import { domainToUnicode } from "node:url";
 import { z } from "zod";
 import { canonicalHost, type PcAction, type PcPermissionView } from "./permissions.js";
 import type { PcResolution, PcToolSpec } from "./tools.js";
+import { windowPlace } from "./window-place.js";
 
 // ------------------------------------------------------------------ DNS
 
@@ -440,6 +441,14 @@ export function resolveSearch(service: string, query: string, services: Readonly
 
 const NOT_HA_SITES = "Bilgisayarda açmak için yalnız bu aracı kullan; Home Assistant'taki 'Bilgisayar' adlı cihazı bunun için asla kullanma.";
 
+/** The `done` of a page by where the browser is (T92); an older tray does not say. */
+const pageDone = (what: string) => (data: unknown): string => {
+  const place = windowPlace(data);
+  if (place === "behind") return `${what} bilgisayarda açtım ama tarayıcı arkada kaldı; görev çubuğundaki düğmesi yanıp sönüyor.`;
+  if (place === "unknown") return `${what} açma komutunu gönderdim; tarayıcı penceresi henüz görünmedi.`;
+  return `${what} bilgisayarda açtım.`;
+};
+
 /** The four site / search tools of `shadow-pc` (table at the top). */
 export function siteToolSpecs(o: SiteResolveOptions = {}): PcToolSpec[] {
   return [
@@ -454,6 +463,7 @@ export function siteToolSpecs(o: SiteResolveOptions = {}): PcToolSpec[] {
         "yalnız alan adı ('example.org'); tam bağlantı, yol, IP adresi ya da port verme, açılmaz. Açıldıysa kullanıcıya " +
         `'açtım' de. ${NOT_HA_SITES}`,
       done: "Siteyi bilgisayarda açtım.",
+      doneText: pageDone("Siteyi"),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       shape: { site: z.string().min(1).max(256).describe("Sitenin adı ya da alan adı, ör. 'youtube' veya 'example.org'.") },
       opensWindow: true,
@@ -469,6 +479,7 @@ export function siteToolSpecs(o: SiteResolveOptions = {}): PcToolSpec[] {
         "'PC'de internette X ara' için. Sonuçları okumaz; açıldıysa kullanıcıya 'arama sayfasını açtım' de. " +
         NOT_HA_SITES,
       done: "Arama sayfasını bilgisayarda açtım.",
+      doneText: pageDone("Arama sayfasını"),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       shape: { query: z.string().min(1).max(MAX_QUERY_CHARS).describe("Aranacak metin.") },
       opensWindow: true,
@@ -484,6 +495,7 @@ export function siteToolSpecs(o: SiteResolveOptions = {}): PcToolSpec[] {
         "YouTube'da X'i aç / ara' için. Videoyu kendisi oynatmaz; açıldıysa kullanıcıya 'arama sayfasını açtım' de, " +
         `'oynatıyorum' deme. ${NOT_HA_SITES}`,
       done: "Arama sayfasını bilgisayarda açtım.",
+      doneText: pageDone("Arama sayfasını"),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       shape: {
         query: z.string().min(1).max(MAX_QUERY_CHARS).describe("Aranacak metin."),
@@ -509,6 +521,7 @@ export function siteToolSpecs(o: SiteResolveOptions = {}): PcToolSpec[] {
         "açmaz ve oynatmaz, içeriğin o hizmette olup olmadığını da bilmez; açıldıysa kullanıcıya 'arama sayfasını açtım' " +
         `de, asla 'oynatıyorum' deme. ${NOT_HA_SITES}`,
       done: "Arama sayfasını bilgisayarda açtım.",
+      doneText: pageDone("Arama sayfasını"),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       shape: {
         query: z.string().min(1).max(MAX_QUERY_CHARS).describe("Dizi ya da film adı, istenirse sezon ve bölümle."),
