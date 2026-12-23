@@ -138,7 +138,15 @@ public static partial class PcCommandRules
         {
             ["op"] = new EnumParam(true, "pause", "play", "next", "previous"),
         }),
+        ["pc_game_mode_on"] = Desktop(TargetRule.None),
+        ["pc_game_mode_off"] = Desktop(TargetRule.None),
     };
+
+    /// <summary>
+    /// Actions whose answer waits for docker (T91: starting or stopping the speech containers takes
+    /// seconds to a minute): the service waits <see cref="TrayHubOptions.SlowTrayWait"/> for them.
+    /// </summary>
+    public static bool IsSlow(string? action) => action is "pc_game_mode_on" or "pc_game_mode_off";
 
     /// <summary>The power actions and the OS action each maps to.</summary>
     public static readonly IReadOnlyDictionary<string, PowerAction> PowerActions = new Dictionary<string, PowerAction>(StringComparer.Ordinal)

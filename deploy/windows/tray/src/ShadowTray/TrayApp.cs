@@ -146,7 +146,7 @@ public sealed class TrayApp : ApplicationContext
         _log.Info(mirrorTarget.Describe());
         _pipe = new AgentPipe(new AgentPipeOptions(), _log.Info);
         _desktop = new WindowsDesktopProbe();
-        _pcState = new PcStateMonitor(_desktop, () => _gameMode.On, _log.Info);
+        _pcState = new PcStateMonitor(_desktop, () => _gameMode.On, _log.Info, gameModeControl: true);
         // Sites and searches (T32), apps (T31) and games (T33) open on the UI thread through the shell (ShellLauncher
         // needs STA); an app or game is never started from the tray itself (it would die with the tray's job). All of
         // them are tried on a locked session too (docs/11 D8, T31.1; games since T33 2026-12-12; PcLockPolicy).
@@ -163,7 +163,9 @@ public sealed class TrayApp : ApplicationContext
                 new Win32BattleNetProcess(), _log.Info),
             // Media (SMTC) and volume (Core Audio), docs/11 T77: no keys, so they work while locked and in a fullscreen game.
             media: new PcMediaControl(new SmtcMediaTransport(), () => _pcState.Current.Locked),
-            volume: new PcVolumeControl(new CoreAudioEndpoints(), () => _pcState.Current.Locked));
+            volume: new PcVolumeControl(new CoreAudioEndpoints(), () => _pcState.Current.Locked),
+            // Game mode from the Core (T91): the same docker lock and balloon as the menu item.
+            gameMode: new PcGameModeControl(SetGameModeFromCoreAsync));
         _dispatcher = new PcRequestDispatcher(_pipe, executor, _log.Info);
         _reporter = new TrayStateReporter(_pipe, _pcState, _log.Info);
         _mirror = MirrorCoordinator.Connect(_pipe, new MirrorWriter(mirrorTarget, _log.Info), _log.Info);
@@ -606,14 +608,47 @@ public sealed class TrayApp : ApplicationContext
 
     private async Task ToggleGameMode()
     {
-        await RunDockerExclusive(async () =>
+        await RunDockerExclusive(async () => await SetGameModeAsync(!_gameMode.On));
+    }
+
+    /// <summary>Sets game mode, reports it to the service and shows the balloon. On the UI thread, inside <see cref="RunDockerExclusive"/>.</summary>
+    private async Task<GameModeResult> SetGameModeAsync(bool on)
+    {
+        var result = await Task.Run(() => _gameMode.SetAsync(on));
+        // tray_state carries game mode (T16.2): report the change at once, not on the next poll.
+        _pcState.Refresh();
+        _notify.ShowBalloonTip(5000, "Shadow Assistant", result.Message, result.Ok ? ToolTipIcon.Info : ToolTipIcon.Warning);
+        return result;
+    }
+
+    /// <summary>
+    /// The Core's <c>pc_game_mode_on</c> / <c>_off</c> (T91), called off the UI thread and moved onto it. Null when
+    /// another docker command is running or the tray is exiting: nothing is started, nothing is queued.
+    /// </summary>
+    private Task<GameModeResult?> SetGameModeFromCoreAsync(bool on)
+    {
+        var done = new TaskCompletionSource<GameModeResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (_disposed) done.TrySetResult(null);
+        else Post(async () =>
         {
-            var on = !_gameMode.On;
-            var result = await Task.Run(() => _gameMode.SetAsync(on));
-            // tray_state carries game mode (T16.2): report the change at once, not on the next poll.
-            _pcState.Refresh();
-            _notify.ShowBalloonTip(5000, "Shadow Assistant", result.Message, result.Ok ? ToolTipIcon.Info : ToolTipIcon.Warning);
+            GameModeResult? result = null;
+            try
+            {
+                if (_exiting || _dockerBusy) return;
+                // Replaced by the real outcome; stays when something unexpected fails (logged by RunDockerExclusive).
+                result = new GameModeResult(false, "", Reason: GameModeReasons.DockerFailed);
+                await RunDockerExclusive(async () => result = await SetGameModeAsync(on));
+            }
+            catch (Exception ex)
+            {
+                _log.Info("error: game mode from the Core: " + ex.Message);
+            }
+            finally
+            {
+                done.TrySetResult(result);
+            }
         });
+        return done.Task;
     }
 
     /// <summary>

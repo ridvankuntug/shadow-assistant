@@ -17,7 +17,11 @@ public abstract record PipeMessage
 }
 
 /// <summary>Tray state flags (docs/11 D1 <c>pc_state</c>), passed through to <c>agent_state.pc</c>.</summary>
-public sealed record PcDesktopState(bool Locked, bool Fullscreen, bool GameMode);
+/// <param name="GameModeControl">
+/// This tray runs <c>pc_game_mode_on</c> / <c>pc_game_mode_off</c> (T91). Written only when true, so an
+/// older service drops it and the Core sees it only when the tray and the service both know the actions.
+/// </param>
+public sealed record PcDesktopState(bool Locked, bool Fullscreen, bool GameMode, bool GameModeControl = false);
 
 /// <summary>tray -&gt; service, first message (docs/13 §3.1).</summary>
 public sealed record PipeHello(int PipeProtocol, string Version) : PipeMessage

@@ -82,8 +82,30 @@ public sealed class TrayStateStore(string path)
     }
 }
 
-/// <summary>Result of turning game mode on or off: <see cref="Ok"/> false = nothing changed.</summary>
-public sealed record GameModeResult(bool Ok, string Message);
+/// <summary>
+/// Result of turning game mode on or off: <see cref="Ok"/> false = game mode did not change (but docker may
+/// have stopped or started one of the services before it failed).
+/// </summary>
+/// <param name="Already">It was already in the wanted state; docker was not run.</param>
+/// <param name="Reason">Why it failed: one of <see cref="GameModeReasons"/>; null when <see cref="Ok"/>.</param>
+/// <param name="ExitCode">docker's exit code when it ran and failed.</param>
+/// <param name="ServicesNotStarted">Turned off without docker: only the setting was cleared.</param>
+/// <param name="NotSaved">The state could not be saved; it is lost with the tray.</param>
+public sealed record GameModeResult(bool Ok, string Message, bool Already = false, string? Reason = null, int? ExitCode = null,
+    bool ServicesNotStarted = false, bool NotSaved = false);
+
+/// <summary>Why a game-mode change failed, as sent to the Core in <c>pc_response.data.reason</c> (T91).</summary>
+public static class GameModeReasons
+{
+    public const string DockerMissing = "docker_missing";
+    public const string DockerFailed = "docker_failed";
+
+    /// <summary>Another docker command of the tray is still running; nothing was started.</summary>
+    public const string Busy = "busy";
+
+    /// <summary>docker did not finish in time; it goes on and the outcome is reported by the tray's state.</summary>
+    public const string Timeout = "timeout";
+}
 
 /// <summary>
 /// "Oyun modu": frees the GPU, CPU and memory for games by stopping the speech
@@ -109,6 +131,8 @@ public sealed class GameModeController
     private readonly TrayStateStore _store;
     private readonly Action<string> _log;
     private volatile bool _on;
+    /// <summary>The last stop failed: one of the services may be down although game mode is off (T91).</summary>
+    private volatile bool _servicesUnsure;
 
     public GameModeController(IComposeRunner runner, TrayStateStore store, Action<string> log)
     {
@@ -127,14 +151,16 @@ public sealed class GameModeController
     /// </summary>
     public async Task<GameModeResult> SetAsync(bool on)
     {
-        if (on == _on) return new GameModeResult(true, on ? "Oyun modu zaten açık." : "Oyun modu zaten kapalı.");
+        // After a failed stop "off" still starts the services: one of them may have been stopped.
+        if (on == _on && (on || !_servicesUnsure))
+            return new GameModeResult(true, on ? "Oyun modu zaten açık." : "Oyun modu zaten kapalı.", Already: true);
 
         if (!_runner.Available)
         {
-            if (on) return new GameModeResult(false, "Oyun modu açılamadı: docker bulunamadı.");
+            if (on) return new GameModeResult(false, "Oyun modu açılamadı: docker bulunamadı.", Reason: GameModeReasons.DockerMissing);
             // Nothing to start without docker; do not keep the user stuck in game mode.
             _log("game mode off; docker not found, speech services not started");
-            return Commit(false, "Oyun modu kapatıldı; docker bulunamadığı için konuşma servisleri başlatılmadı.");
+            return Commit(false, "Oyun modu kapatıldı; docker bulunamadığı için konuşma servisleri başlatılmadı.") with { ServicesNotStarted = true };
         }
 
         var command = on ? StopCommand : StartCommand;
@@ -151,10 +177,13 @@ public sealed class GameModeController
         if (code != 0)
         {
             _log($"game mode {(on ? "on" : "off")} failed (docker exit code {code}); unchanged");
+            if (on) _servicesUnsure = true;
             return new GameModeResult(false, on
                 ? $"Oyun modu açılamadı: konuşma servisleri durdurulamadı (kod {code}); core.log'a bakın."
-                : $"Oyun modu kapatılamadı: konuşma servisleri başlatılamadı (kod {code}); core.log'a bakın.");
+                : $"Oyun modu kapatılamadı: konuşma servisleri başlatılamadı (kod {code}); core.log'a bakın.",
+                Reason: GameModeReasons.DockerFailed, ExitCode: code);
         }
+        _servicesUnsure = false;
         _log("game mode " + (on ? "on: speech services stopped" : "off: speech services started"));
         return Commit(on, on ? "Oyun modu açık: konuşma servisleri durduruldu, GPU boş." : "Oyun modu kapalı: konuşma servisleri başlatıldı.");
     }
@@ -189,6 +218,6 @@ public sealed class GameModeController
         _on = on;
         return _store.TrySave(new TrayState(on), _log)
             ? new GameModeResult(true, message)
-            : new GameModeResult(true, message + " (Durum kaydedilemedi; core.log'a bakın.)");
+            : new GameModeResult(true, message + " (Durum kaydedilemedi; core.log'a bakın.)", NotSaved: true);
     }
 }

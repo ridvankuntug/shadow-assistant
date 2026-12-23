@@ -69,7 +69,20 @@ public sealed class PipeSerializerTests
         Assert.Equal("""{"type":"link","pi":"connected","target":"pi"}""", PipeSerializer.SerializeToString(new PipeLink(LinkPi.Connected, LinkTarget.Pi, [])));
         Assert.Equal("""{"type":"tray_state","pc":{"locked":false,"fullscreen":true,"gameMode":false}}""",
             PipeSerializer.SerializeToString(new PipeTrayState(new PcDesktopState(false, true, false))));
+        Assert.Equal("""{"type":"tray_state","pc":{"locked":false,"fullscreen":true,"gameMode":false,"gameModeControl":true}}""",
+            PipeSerializer.SerializeToString(new PipeTrayState(new PcDesktopState(false, true, false, true))));
         Assert.Equal("""{"type":"dev_switch","on":true}""", PipeSerializer.SerializeToString(new PipeDevSwitch(true)));
+    }
+
+    [Theory]
+    [InlineData("", false)]
+    [InlineData(""","gameModeControl":true""", true)]
+    [InlineData(""","gameModeControl":false""", false)]
+    [InlineData(""","gameModeControl":"yes" """, false)]
+    public void Game_mode_control_is_optional_and_only_true_counts(string field, bool expected)
+    {
+        var r = PipeSerializer.Parse($$$"""{"type":"tray_state","pc":{"locked":false,"fullscreen":false,"gameMode":true{{{field}}}}}""", PipeSender.Tray);
+        Assert.Equal(new PipeTrayState(new PcDesktopState(false, false, true, expected)), r.Message);
     }
 
     [Fact]

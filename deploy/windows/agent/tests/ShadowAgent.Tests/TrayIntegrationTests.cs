@@ -207,6 +207,21 @@ public sealed class TrayIntegrationTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Game_mode_control_of_a_new_tray_reaches_the_Core_and_an_old_tray_has_none()
+    {
+        var s = await StartAsync();
+        var tray = await AttachAsync();
+        await tray.SendAsync(new PipeTrayState(new PcDesktopState(true, false, false)));
+        await WaitFrameAsync(s, "agent_state", e => IsState(e, "active", true, locked: true), "old tray");
+        Assert.All(Frames(s, "agent_state").Where(e => e.GetProperty("pc").ValueKind == JsonValueKind.Object),
+            e => Assert.False(e.GetProperty("pc").TryGetProperty("gameModeControl", out _)));
+
+        await tray.SendAsync(new PipeTrayState(new PcDesktopState(true, false, false, GameModeControl: true)));
+        await WaitFrameAsync(s, "agent_state",
+            e => IsState(e, "active", true, locked: true) && e.GetProperty("pc").TryGetProperty("gameModeControl", out var c) && c.GetBoolean(), "new tray");
+    }
+
+    [Fact]
     public async Task Link_changes_are_sent_to_the_tray()
     {
         var s = await StartAsync();
@@ -318,6 +333,22 @@ public sealed class TrayIntegrationTests : IAsyncDisposable
         await tray.SendAsync(new PipePcResponse("r-1", true, "done"));
         await Wait.UntilAsync(() => _log.Lines.Any(l => l.Contains("r-1, which is not open")), "late answer dropped");
         Assert.Single(Frames(s, "pc_response"));
+    }
+
+    [Fact]
+    public async Task A_game_mode_command_waits_longer_than_9_s_for_docker()
+    {
+        var s = await StartAsync();
+        var tray = await AttachAsync();
+        await tray.NextAsync<PipeLink>();
+        s.PushText("""{"type":"pc_request","requestId":"r-1","op":"run","action":"pc_game_mode_on"}""");
+        Assert.Equal("pc_game_mode_on", (await tray.NextAsync<PipePcRequest>()).Action);
+        await _time.WaitArmedAsync(new TrayHubOptions { Version = "x" }.SlowTrayWait);
+        _time.Advance(TimeSpan.FromSeconds(10));
+        using var data = JsonDocument.Parse("""{"reason":"docker_failed","exitCode":1}""");
+        await tray.SendAsync(new PipePcResponse("r-1", false, "failed", data.RootElement.Clone()));
+        await WaitFrameAsync(s, "pc_response",
+            e => e.GetRawText() == """{"type":"pc_response","requestId":"r-1","ok":false,"code":"failed","data":{"reason":"docker_failed","exitCode":1}}""", "late docker answer");
     }
 
     [Fact]

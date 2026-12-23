@@ -136,7 +136,8 @@ public sealed class PcStateMonitor : IDisposable
     private readonly TimeProvider _time;
     private readonly TimeSpan _poll;
     private readonly object _gate = new();
-    private PcDesktopState _current = new(false, false, false);
+    private readonly bool _gameModeControl;
+    private PcDesktopState _current;
     private bool _locked;
     private bool _lockEventSeen;
     private ITimer? _timer;
@@ -144,8 +145,12 @@ public sealed class PcStateMonitor : IDisposable
     private bool _disposed;
 
     /// <param name="gameMode">Game mode now (<see cref="GameModeController.On"/>).</param>
-    public PcStateMonitor(IDesktopProbe probe, Func<bool> gameMode, Action<string> log, TimeProvider? time = null, TimeSpan? poll = null)
+    /// <param name="gameModeControl">Reported as <see cref="PcDesktopState.GameModeControl"/>: this tray runs the game-mode actions (T91).</param>
+    public PcStateMonitor(IDesktopProbe probe, Func<bool> gameMode, Action<string> log, TimeProvider? time = null, TimeSpan? poll = null,
+        bool gameModeControl = false)
     {
+        _gameModeControl = gameModeControl;
+        _current = new PcDesktopState(false, false, false, gameModeControl);
         _probe = probe ?? throw new ArgumentNullException(nameof(probe));
         _gameMode = gameMode ?? throw new ArgumentNullException(nameof(gameMode));
         _log = log ?? throw new ArgumentNullException(nameof(log));
@@ -215,7 +220,7 @@ public sealed class PcStateMonitor : IDisposable
         lock (_gate)
         {
             if (_disposed) return;
-            next = new PcDesktopState(_locked, fullscreen, gameMode);
+            next = new PcDesktopState(_locked, fullscreen, gameMode, _gameModeControl);
             if (next == _current) return;
             _current = next;
         }

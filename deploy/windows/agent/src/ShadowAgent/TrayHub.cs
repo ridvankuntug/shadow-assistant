@@ -14,6 +14,12 @@ public sealed class TrayHubOptions
 
     /// <summary>docs/13 §1.7: the service's wait for the tray's answer (then <c>failed</c>), below the Core's 10 s.</summary>
     public TimeSpan TrayWait { get; init; } = TimeSpan.FromSeconds(9);
+
+    /// <summary>
+    /// The same wait for the slow actions (<see cref="PcCommandRules.IsSlow"/>, T91): above the tray's own
+    /// limit for docker (100 s), below the Core's 120 s, so each side gives up after the one behind it.
+    /// </summary>
+    public TimeSpan SlowTrayWait { get; init; } = TimeSpan.FromSeconds(110);
 }
 
 /// <summary>What the service knows of the attached tray.</summary>
@@ -373,7 +379,7 @@ public sealed class TrayHub
 
     /// <summary>
     /// Sends <paramref name="command"/> to the attached tray and waits for its answer, at most
-    /// <see cref="TrayHubOptions.TrayWait"/> (then <c>failed</c>). Null when there is no tray in
+    /// <see cref="TrayHubOptions.TrayWait"/> (<see cref="TrayHubOptions.SlowTrayWait"/> for a slow action; then <c>failed</c>). Null when there is no tray in
     /// the current console session (the caller answers <c>no_session</c>, or <c>already_locked</c> for a lock with nobody at the console).
     /// </summary>
     public async Task<PcReply?> ForwardAsync(PcCommand command, CancellationToken ct)
@@ -404,7 +410,8 @@ public sealed class TrayHub
             peer.Open.TryRemove(command.RequestId, out _);
             return null;
         }
-        using var wait = new CancellationTokenSource(_opts.TrayWait, _time);
+        var limit = PcCommandRules.IsSlow(command.Action) ? _opts.SlowTrayWait : _opts.TrayWait;
+        using var wait = new CancellationTokenSource(limit, _time);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, wait.Token, peer.Ct);
         try
         {
@@ -414,7 +421,7 @@ public sealed class TrayHub
         }
         catch (OperationCanceledException) when (wait.IsCancellationRequested)
         {
-            _log.LogWarning("pc_request {RequestId}: no answer from the tray within {Seconds:0} s", command.RequestId, _opts.TrayWait.TotalSeconds);
+            _log.LogWarning("pc_request {RequestId}: no answer from the tray within {Seconds:0} s", command.RequestId, limit.TotalSeconds);
             return PcReply.Fail(command.RequestId, PcCodes.Failed);
         }
         catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException or OperationCanceledException)

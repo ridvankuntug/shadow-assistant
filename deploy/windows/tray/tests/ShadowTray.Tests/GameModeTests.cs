@@ -127,6 +127,24 @@ public sealed class GameModeTests : IDisposable
     }
 
     [Fact]
+    public async Task After_a_failed_stop_off_starts_the_services_again_instead_of_saying_already_off()
+    {
+        // docker stopped one service and failed on the other: game mode is off, a service may be down (T91).
+        var runner = new FakeRunner(1, 0);
+        var gm = new GameModeController(runner, Store(), _log.Add);
+        var failed = await gm.SetAsync(true);
+        Assert.Equal((false, GameModeReasons.DockerFailed, 1), (failed.Ok, failed.Reason, failed.ExitCode));
+
+        var off = await gm.SetAsync(false);
+
+        Assert.True(off.Ok);
+        Assert.False(off.Already);
+        Assert.Equal(["stop whisper-svc tts-svc", "up -d whisper-svc tts-svc"], runner.Commands);
+        Assert.True((await gm.SetAsync(false)).Already);
+        Assert.Equal(2, runner.Commands.Count);
+    }
+
+    [Fact]
     public async Task Docker_exception_counts_as_failure()
     {
         var gm = new GameModeController(new FakeRunner { Throw = new InvalidOperationException("boom") }, Store(), _log.Add);

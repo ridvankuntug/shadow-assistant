@@ -69,6 +69,8 @@ public sealed class PcCommandRulesTests
     [InlineData("""{"op":"run","action":"pc_media","params":{"op":"play_pause"}}""")]
     [InlineData("""{"op":"run","action":"pc_media","params":{"op":"stop"}}""")]
     [InlineData("""{"op":"run","action":"pc_media"}""")]
+    [InlineData("""{"op":"run","action":"pc_game_mode_on","target":"whisper-svc"}""")]
+    [InlineData("""{"op":"run","action":"pc_game_mode_off","params":{"force":true}}""")]
     [InlineData("""{"op":"run","action":"pc_media","params":{"op":"pause","percent":5}}""")]
     [InlineData("""{"op":"run","action":"pc_media","target":"x","params":{"op":"pause"}}""")]
     [InlineData("""{"op":"run","action":"pc_youtube","target":"lofi","params":{"service":"vimeo"}}""")]
@@ -132,6 +134,8 @@ public sealed class PcCommandRulesTests
         { """{"op":"run","action":"pc_volume","params":{"op":"down"}}""", PcActionKind.Desktop },
         { """{"op":"run","action":"pc_volume","params":{"op":"unmute"}}""", PcActionKind.Desktop },
         { """{"op":"run","action":"pc_media","params":{"op":"pause"}}""", PcActionKind.Desktop },
+        { """{"op":"run","action":"pc_game_mode_on"}""", PcActionKind.Desktop },
+        { """{"op":"run","action":"pc_game_mode_off"}""", PcActionKind.Desktop },
         { """{"op":"run","action":"pc_media","params":{"op":"play"}}""", PcActionKind.Desktop },
         { """{"op":"run","action":"pc_media","params":{"op":"next"}}""", PcActionKind.Desktop },
         { """{"op":"run","action":"pc_media","params":{"op":"previous"}}""", PcActionKind.Desktop },

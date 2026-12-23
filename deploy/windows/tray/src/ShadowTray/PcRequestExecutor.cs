@@ -86,6 +86,9 @@ public enum PcRequestKind
     /// <summary><c>pc_volume</c>: Core Audio (docs/11 T77, <see cref="PcVolumeControl"/>).</summary>
     Volume,
 
+    /// <summary><c>pc_game_mode_on</c>, <c>pc_game_mode_off</c>: docker (T91, <see cref="PcGameModeControl"/>).</summary>
+    GameMode,
+
     /// <summary>Not executed by the tray (no such action reaches <see cref="PcRequestExecutor"/> today): answered <c>unsupported</c>.</summary>
     NotYetImplemented,
 }
@@ -164,6 +167,8 @@ public static partial class PcRequestRules
         {
             ["op"] = new EnumParam(true, "pause", "play", "next", "previous"),
         }),
+        ["pc_game_mode_on"] = new(PcRequestKind.GameMode, TargetRule.None, NoParams),
+        ["pc_game_mode_off"] = new(PcRequestKind.GameMode, TargetRule.None, NoParams),
     };
 
     // \z, not $: $ also matches before a final newline.
@@ -288,6 +293,11 @@ public static partial class PcRequestRules
 /// <c>locked</c>. Without the control (a tray built without it): <c>unsupported</c>.
 /// </para>
 /// <para>
+/// Game mode (T91): <c>pc_game_mode_on</c> / <c>pc_game_mode_off</c> through <see cref="PcGameModeControl"/>, the only
+/// actions answered after a wait (docker): <c>done</c> with <c>{already?, servicesNotStarted?, notSaved?}</c>, or
+/// <c>failed</c> with <c>{reason, exitCode?}</c>. Without the control: <c>unsupported</c>. They run while locked.
+/// </para>
+/// <para>
 /// <c>pc_lock</c> when the session is already locked: <c>ok:true</c>, <c>already_locked</c>,
 /// nothing run (docs/11 D2 "Already locked: zaten kilitli, nothing run").
 /// </para>
@@ -331,6 +341,7 @@ public sealed class PcRequestExecutor
     private readonly IReadOnlyDictionary<string, SearchTemplate> _searchTemplates;
     private readonly PcMediaControl? _media;
     private readonly PcVolumeControl? _volume;
+    private readonly PcGameModeControl? _gameMode;
     private readonly Func<bool> _isLocked;
     private readonly bool _openWhileLocked;
     private readonly Action<string> _log;
@@ -351,11 +362,13 @@ public sealed class PcRequestExecutor
     /// <param name="gameLauncher">Starts a game's launch command; null = <c>pc_play_game</c> answers <c>unsupported</c>.</param>
     /// <param name="media">SMTC (T77); null = <c>pc_media</c> answers <c>unsupported</c>.</param>
     /// <param name="volume">Core Audio (T77); null = <c>pc_volume</c> answers <c>unsupported</c>.</param>
+    /// <param name="gameMode">Game mode (T91); null = its actions answer <c>unsupported</c>.</param>
     public PcRequestExecutor(IWorkstationLock workstationLock, Func<bool> isLocked, Action<string> log, TimeProvider? time = null, IUrlOpener? urls = null,
         IReadOnlyDictionary<string, SearchTemplate>? searchTemplates = null, IAppCatalog? apps = null, IUrlOpener? appLauncher = null,
         IAppProcessControl? processes = null, bool? openWhileLocked = null, IGameCatalog? games = null, IGameLauncher? gameLauncher = null,
-        PcMediaControl? media = null, PcVolumeControl? volume = null)
+        PcMediaControl? media = null, PcVolumeControl? volume = null, PcGameModeControl? gameMode = null)
     {
+        _gameMode = gameMode;
         _media = media;
         _volume = volume;
         _games = games;
@@ -377,11 +390,14 @@ public sealed class PcRequestExecutor
     {
         ArgumentNullException.ThrowIfNull(request);
         // An unusable requestId is answered rejected (so the service does not wait) and never remembered.
-        return Remembered(request.RequestId, () => Run(request));
+        return Remembered(request.RequestId, () =>
+            PcRequestRules.Check(request, out var kind) is null && kind == PcRequestKind.GameMode
+                ? RunGameModeAsync(request)
+                : Task.FromResult(Run(request)));
     }
 
     /// <summary>The remembered answer for <paramref name="requestId"/>, or <paramref name="run"/>'s (then remembered).</summary>
-    private Task<PipePcResponse> Remembered(string requestId, Func<PipePcResponse> run)
+    private Task<PipePcResponse> Remembered(string requestId, Func<Task<PipePcResponse>> run)
     {
         if (!PcRequestRules.ValidRequestId(requestId))
         {
@@ -404,11 +420,16 @@ public sealed class PcRequestExecutor
             while (_seen.Count > MaxRemembered && _order.TryDequeue(out var old))
                 if (_seen.TryGetValue(old.Id, out var e) && e.At == old.At) _seen.Remove(old.Id);
         }
+        _ = CompleteAsync(requestId, run, mine);
+        return mine.Task;
+    }
 
+    private async Task CompleteAsync(string requestId, Func<Task<PipePcResponse>> run, TaskCompletionSource<PipePcResponse> mine)
+    {
         PipePcResponse answer;
         try
         {
-            answer = run();
+            answer = await run().ConfigureAwait(false);
         }
         catch (Exception e)
         {
@@ -416,7 +437,6 @@ public sealed class PcRequestExecutor
             answer = Answer(requestId, false, PcResponseCodes.Failed);
         }
         mine.SetResult(answer);
-        return mine.Task;
     }
 
     /// <summary>
@@ -427,7 +447,7 @@ public sealed class PcRequestExecutor
         Remembered(requestId, () =>
         {
             _log($"warning: pc_request {requestId} rejected: it does not match the pipe schema");
-            return Answer(requestId, false, PcResponseCodes.Rejected);
+            return Task.FromResult(Answer(requestId, false, PcResponseCodes.Rejected));
         });
 
     private PipePcResponse Run(PipePcRequest r)
@@ -748,6 +768,20 @@ public sealed class PcRequestExecutor
         return outcome.Code == PcResponseCodes.Done
             ? new PipePcResponse(r.RequestId, true, PcResponseCodes.Done, outcome.Data())
             : Answer(r.RequestId, false, outcome.Code);
+    }
+
+    /// <summary><c>pc_game_mode_on</c> / <c>pc_game_mode_off</c> (T91); answers once docker is done (or its limit passed).</summary>
+    private async Task<PipePcResponse> RunGameModeAsync(PipePcRequest r)
+    {
+        var what = r.Action!;
+        if (_gameMode is null)
+        {
+            _log($"pc_request {r.RequestId} {what}: no game mode in this tray (unsupported)");
+            return Answer(r.RequestId, false, PcResponseCodes.Unsupported);
+        }
+        var (ok, data) = await _gameMode.SetAsync(what == "pc_game_mode_on").ConfigureAwait(false);
+        _log($"{(ok ? "" : "warning: ")}pc_request {r.RequestId} {what}: {(ok ? "done" : "failed")} {data.GetRawText()}");
+        return new PipePcResponse(r.RequestId, ok, ok ? PcResponseCodes.Done : PcResponseCodes.Failed, data);
     }
 
     /// <summary>

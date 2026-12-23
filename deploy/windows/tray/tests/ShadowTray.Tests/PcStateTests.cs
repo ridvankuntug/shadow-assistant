@@ -54,6 +54,17 @@ public sealed class PcStateMonitorTests
     }
 
     [Fact]
+    public void Game_mode_control_is_reported_from_the_start_and_with_every_change()
+    {
+        using var m = new PcStateMonitor(_probe, () => _gameMode, _log.Enqueue, poll: TimeSpan.FromHours(1), gameModeControl: true);
+        Assert.True(m.Current.GameModeControl);
+        m.Start();
+        _gameMode = true;
+        m.Refresh();
+        Assert.Equal(new PcDesktopState(false, false, true, true), m.Current);
+    }
+
+    [Fact]
     public void Unknown_lock_state_counts_as_unlocked_and_nothing_changes_raises_nothing()
     {
         using var m = Monitor();
