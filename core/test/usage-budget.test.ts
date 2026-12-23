@@ -76,7 +76,7 @@ test("told once a day also across a restart: an item the user deleted does not c
   const s = setup({ file: '{"costUsd":0.9}\n' });
   s.make().start(s.notices);
   const file = join(s.dataDir, "usage", TOLD_FILE);
-  for (let i = 0; i < 200 && !existsSync(file); i++) await new Promise((r) => setTimeout(r, 5));
+  for (let i = 0; i < 200 && !(existsSync(file) && readFileSync(file, "utf8") !== ""); i++) await new Promise((r) => setTimeout(r, 5));
   assert.equal(readFileSync(file, "utf8"), "2026-12-23");
   const again = s.make();
   again.start(s.notices);
