@@ -421,6 +421,9 @@ public sealed class Win32DesktopWindows : IDesktopWindows
     /// <summary>The AppsFolder id of the file explorer, which has no exe there; a folder window does not carry it.</summary>
     private const string ExplorerId = "Microsoft.Windows.Explorer";
 
+    /// <summary>The app id of an explorer window of the folder class: its own when it carries one (the Control Panel does), else the file explorer's.</summary>
+    public static string FolderWindowId(string? windowAppId) => windowAppId ?? ExplorerId;
+
     public IReadOnlyList<DesktopWindow> List()
     {
         var list = new List<DesktopWindow>();
@@ -438,7 +441,7 @@ public sealed class Win32DesktopWindows : IDesktopWindows
             var explorer = string.Equals(Path.GetFileName(p.Path), "explorer.exe", StringComparison.OrdinalIgnoreCase);
             if (explorer && ClassOf(h) != "CabinetWClass") return true;
             var cloaked = DwmGetWindowAttribute(h, DWMWA_CLOAKED, out var c, sizeof(int)) == 0 && c != 0;
-            list.Add(new DesktopWindow(h, p.Path, explorer ? ExplorerId : WindowAppId(h) ?? p.AppId, cloaked));
+            list.Add(new DesktopWindow(h, p.Path, explorer ? FolderWindowId(WindowAppId(h)) : WindowAppId(h) ?? p.AppId, cloaked));
             return true;
         }, IntPtr.Zero);
         return list;

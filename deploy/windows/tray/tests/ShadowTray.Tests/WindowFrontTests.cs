@@ -356,4 +356,26 @@ public sealed class WindowFrontTests
         var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         Assert.Equal(0, Rank(new PcAppEntry("x", "X", false, pf + @"\x.exe"), pf + @"\Other\other.exe"));
     }
+
+    [Fact]
+    public void The_control_panel_is_not_a_window_of_the_file_explorer()
+    {
+        const string exe = @"C:\Windows\explorer.exe";
+        var target = WindowTarget.ForApp(new PcAppEntry("Microsoft.Windows.Explorer", "Dosya Gezgini", false, null), []);
+        // Ids as read from the windows: a folder carries none, the Control Panel and its pages carry their own.
+        var folder = new DesktopWindow(10, exe, Win32DesktopWindows.FolderWindowId(null));
+        var panel = new DesktopWindow(11, exe, Win32DesktopWindows.FolderWindowId("Microsoft.Windows.ControlPanel"));
+        Assert.True(target.Rank(folder) > 0);
+        Assert.Equal(0, target.Rank(panel));
+
+        // The panel is topmost, the folder is taken; with the panel alone nothing is brought forward.
+        _desk.Windows.InsertRange(0, [panel, folder]);
+        Assert.Equal(WindowPlace.Front, Front().BringForward(target, _time.GetTimestamp()));
+        Assert.Equal(10, _desk.Front);
+        _desk.Windows.Remove(folder);
+        _desk.Front = User;
+        _desk.Running.Add((exe, null));
+        Assert.Equal(WindowPlace.NotRunning, Front().BringForward(target, _time.GetTimestamp()));
+        Assert.Equal(User, _desk.Front);
+    }
 }

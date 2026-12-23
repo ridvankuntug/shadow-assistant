@@ -1409,16 +1409,18 @@ the window after the open.
 
 **Experiment** (a background process, windows of our own; before every trial the
 window in front had just received a key press, so the lock was in force; pass =
-10 of 10, set in advance):
+10 of 10, set in advance). Valid trials only: a trial counts when the last input
+time of Windows (`GetLastInputInfo`) stayed at the test's own key press until the
+end of the measurement, so nobody used the PC during it (repeated 2026-12-24):
 
-| Method | Newly opened app | Running app, behind |
-|---|---|---|
-| Baseline: open through explorer.exe / `SetForegroundWindow` alone | 0/10 | 0/10 |
-| `SetForegroundWindow` with the input attached to the front window's thread | 10/10 | 8/10 (form) |
-| Minimize and restore | 10/10 | 10/10 (form) |
-| **Chosen:** the three in this order, checked after each | **10/10** | **10/10** (app), 10/10 (form) |
+| Method | Newly opened app | Running app, behind | Minimized app |
+|---|---|---|---|
+| Baseline: open through explorer.exe / `SetForegroundWindow` alone | 0/10 | 0/10 | not measured |
+| **The tray's own class** (three steps, checked after each) | **10/10** | **10/10** | **10/10** |
 
-The tray's own class gave 10/10 for a new, a running and a minimized app. This confirms the
+The steps were chosen in a first run that did not record the user's input, so its
+numbers are only an indication: input attached 10/10 (new) and 8/10 (running),
+minimize and restore 10/10 and 10/10. This confirms the
 foreground lock as the cause as far as it can be shown without changing the
 setting: `SetForegroundWindow` was refused every time, and the same call passes
 once the input is attached. `ForegroundLockTimeout` was
@@ -1437,7 +1439,9 @@ user's window. No Windows setting is changed.
   (Steam's `steamwebhelper.exe`; not `steamapps`); for a launcher stub (Discord)
   an exe with the app's name.
   Never a window of another app in the list. Sites and searches: the default
-  browser, without installed web apps.
+  browser, without installed web apps. File Explorer: a folder window carries no
+  app id, a Control Panel window (same process and window class) carries
+  `Microsoft.Windows.ControlPanel` and is not taken for it.
 - **Slow apps and splash screens:** the answer waits for a window at most until
   5.5 s after the start of the command, and no step starts after 7 s (the service
   waits 9 s). The tray watches up to 20 s after the open and still brings a new
@@ -1793,3 +1797,5 @@ Core does it (`pc/permission-retry.ts`, session.ts `takePcRetry`):
 - 2026-12-23: T92 built (see "T92 Windows to the front"): tray, service and Core.
   "Öne getir" needs the new tray and service; an old one gets the "güncellenmeli"
   answer. Live check with the installed tray open.
+- 2026-12-24: T92 trials repeated with the user's input recorded (table in "T92
+  Windows to the front"); a Control Panel window no longer counts as File Explorer.
