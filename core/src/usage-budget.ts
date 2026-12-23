@@ -29,8 +29,8 @@ export const BUDGET_NOTICE = { source: "usage", key: "tier3-off", title: "G√ºnl√
 export interface BudgetNotices {
   raise(input: RaiseInput): Promise<{ ok: boolean }>;
   resolve(source: string, key: string): Promise<unknown>;
-  /** Writes what is still held back to disk. */
-  flush(): Promise<void>;
+  /** Writes what is still held back to disk; false = that failed. */
+  flush(): Promise<boolean>;
 }
 
 export interface DailyUsageBudgetOptions {
@@ -119,8 +119,7 @@ export class DailyUsageBudget {
           .then(async (r) => {
             if (!r.ok) return;
             // The inbox writes a little later: a crash in between must not leave "told" without the item.
-            await this.notices?.flush();
-            await this.writeTold(day);
+            if (await this.notices?.flush()) await this.writeTold(day);
           });
     done.catch((err: unknown) => this.o.log?.(`[shadow-core] daily usage notice failed: ${(err as Error)?.name ?? "error"}`));
   }

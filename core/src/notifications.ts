@@ -388,14 +388,17 @@ export class NotificationStore {
     });
   }
 
-  /** Writes pending changes now (coalesced, or a failed write; shutdown). Never rejects. */
-  flush(): Promise<void> {
+  /** Writes pending changes now (coalesced, or a failed write; shutdown); false = some are still not on disk. Never rejects. */
+  flush(): Promise<boolean> {
     this.cancelTimer();
     const run = this.chain.then(async () => {
       if (this.pending && this.inbox) await this.write(this.inbox);
     });
     this.chain = run.catch(() => {});
-    return run.catch(() => {});
+    return run.then(
+      () => !this.pending,
+      () => false,
+    );
   }
 
   private stamp(): string {

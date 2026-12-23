@@ -190,6 +190,20 @@ test("a clock set back: the run waits for the real reset time and is not spent e
   assert.equal(h.raised.length, 1);
 });
 
+test("a clock set back while a request waits behind another run: it still waits for the reset", async (t) => {
+  let end: (ok: boolean) => void = () => {};
+  const h = queue(t, (req) => (req.text === "first" ? new Promise((r) => (end = r)) : Promise.resolve(true)));
+  h.q.wait({ device: "d", text: "first", retryAt: T0 + HOUR });
+  h.q.wait({ device: "d", text: "second", retryAt: T0 + HOUR });
+  await h.tick(HOUR + LIMIT_RETRY_SLACK_MS);
+  t.mock.timers.setTime(T0);
+  end(true);
+  await settle();
+  assert.deepEqual(h.runs, ["first"]);
+  await h.tick(HOUR + LIMIT_RETRY_SLACK_MS);
+  assert.deepEqual(h.runs, ["first", "second"]);
+});
+
 test("shutdown: waiting and running requests are each reported once, nothing runs or waits afterwards", async (t) => {
   const h = queue(t, (_req, signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve(true))));
   h.q.wait({ device: "d", text: "runs", retryAt: T0 + HOUR });

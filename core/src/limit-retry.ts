@@ -126,8 +126,7 @@ export class LimitRetryQueue {
   private arm(item: Waiting): void {
     const left = item.req.retryAt + LIMIT_RETRY_SLACK_MS - Date.now();
     item.timer = setTimeout(() => {
-      if (Date.now() < item.req.retryAt + LIMIT_RETRY_SLACK_MS) this.arm(item);
-      else this.chain = this.chain.then(() => this.start(item));
+      this.chain = this.chain.then(() => this.start(item));
     }, Math.min(left, LIMIT_WAIT_MAX_MS + LIMIT_RETRY_SLACK_MS));
     item.timer.unref?.();
   }
@@ -158,6 +157,8 @@ export class LimitRetryQueue {
 
   private async start(item: Waiting): Promise<void> {
     if (!this.items.has(item)) return;
+    // Here, not at the timer: the clock may also be set back while the item waits behind another run.
+    if (Date.now() < item.req.retryAt + LIMIT_RETRY_SLACK_MS) return this.arm(item);
     item.running = true;
     let answered = false;
     let why: string = LIMIT_RETRY_NOTICE.failed;

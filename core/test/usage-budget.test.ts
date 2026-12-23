@@ -27,7 +27,7 @@ function setup(o: { limitUsd?: number; file?: string } = {}) {
   const notices = {
     raise: async (input: RaiseInput) => ({ ok: calls.push(["raise", input]) > 0 }),
     resolve: async (source: string, key: string) => void calls.push(["resolve", `${source}:${key}`]),
-    flush: async () => {},
+    flush: async () => true,
   };
   return { dataDir, make, notices, calls, raises: () => calls.filter((c) => c[0] === "raise"), setTime: (d: Date) => (at = d), now: () => at };
 }
@@ -119,14 +119,18 @@ test("a clock set back over midnight keeps the sum and tells nobody twice; a clo
 test("told only once the item is on disk: a crash before that tells the user again", async () => {
   const s = setup({ file: '{"costUsd":0.9}\n' });
   let written = () => {};
-  const disk = new Promise<void>((r) => (written = r));
+  const disk = new Promise<boolean>((r) => (written = () => r(false)));
   s.make().start({ ...s.notices, flush: () => disk });
   const file = join(s.dataDir, "usage", TOLD_FILE);
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(existsSync(file), false);
   s.make().start(s.notices); // the Core crashed and started again
   assert.equal(s.raises().length, 2);
+  const other = setup({ file: '{"costUsd":0.9}\n' });
+  other.make().start({ ...other.notices, flush: async () => false });
   written();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(existsSync(join(other.dataDir, "usage", TOLD_FILE)), false, "a failed write is no write");
 });
 
 test("a restart below the threshold removes an item left from an earlier day", () => {
@@ -138,7 +142,7 @@ test("a restart below the threshold removes an item left from an earlier day", (
 test("a failing inbox changes nothing", async () => {
   const s = setup();
   const b = s.make();
-  b.start({ raise: () => Promise.reject(new Error("x")), resolve: () => Promise.reject(new Error("x")), flush: async () => {} });
+  b.start({ raise: () => Promise.reject(new Error("x")), resolve: () => Promise.reject(new Error("x")), flush: async () => true });
   b.add({ costUsd: 2 });
   await new Promise((r) => setImmediate(r));
   assert.equal(b.tier3Open(), false);

@@ -4203,11 +4203,12 @@ export class NotificationCenter {
   }
 
   /** Waits for the changes in flight, then retries a failed store write (shutdown). Never rejects. */
-  flush(): Promise<void> {
+  flush(): Promise<boolean> {
     return this.serial(async () => {
-      await this.o.store.flush();
+      const written = await this.o.store.flush();
       await this.o.suppressions?.flush();
-    }).catch(() => {});
+      return written;
+    }).catch(() => false);
   }
 
   /** Whether a raise / pending speech of `source` + `key` is suppressed. Keyless or no store: never. Never rejects. */
