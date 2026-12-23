@@ -131,7 +131,8 @@ export function gameModeFailureText(on: boolean, r: PcResponse): string {
     case "busy":
       return `${failed}: bilgisayarda başka bir Docker işlemi sürüyor. Birazdan tekrar dene.`;
     case "timeout":
-      return `Docker işlemi uzun sürüyor; ${unknown}`;
+      // The tray ended docker at its time limit; the engine may still have done the work.
+      return `Docker işlemi zamanında bitmedi; ${unknown} Bilgisayarda Docker'ı kontrol edip tekrar dene.`;
     case undefined:
       // The service's own `failed` (the pipe broke, the tray did not answer in time): the tray may have done it.
       if (r.code === "failed") return `Bilgisayardan sonuç alınamadı; ${unknown}`;
@@ -151,6 +152,8 @@ function offResult(r: PcResponse): LocalToolResult {
 
 export class PcGameMode {
   private current: Change | undefined;
+  /** docker timed out: the services may not be as the reported game mode says, so "aç" asks the PC even when it is reported on. */
+  private unsure = false;
 
   constructor(private readonly o: PcGameModeOptions) {}
 
@@ -160,7 +163,7 @@ export class PcGameMode {
     if (cur) return cur.on ? done(GAME_MODE_TEXT.alreadyOpening) : failure(GAME_MODE_TEXT.busyClosing);
     const unusable = this.unusable();
     if (unusable) return this.refuse(io, unusable);
-    if (this.o.state()?.pc?.gameMode) {
+    if (this.o.state()?.pc?.gameMode && !this.unsure) {
       io.record("done");
       return done(GAME_MODE_TEXT.alreadyOn);
     }
@@ -264,6 +267,8 @@ export class PcGameMode {
   }
 
   private recordAnswer(io: PcRunIo, r: PcResponse): void {
+    if (r.ok) this.unsure = false;
+    else if (reason(r) === "timeout") this.unsure = true;
     io.record(r.ok && r.code === "done" ? "done" : r.code === "timeout" || reason(r) === "timeout" ? "timeout" : "failed");
   }
 

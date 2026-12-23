@@ -601,8 +601,18 @@ public sealed class TrayApp : ApplicationContext
     {
         await RunDockerExclusive(async () =>
         {
-            var code = await Task.Run(() => _docker.RunAsync(verb));
             var what = verb == "up" ? "başlatma" : "durdurma";
+            int code;
+            try
+            {
+                code = await Task.Run(() => _docker.RunAsync(verb));
+            }
+            catch (TimeoutException)
+            {
+                _notify.ShowBalloonTip(5000, "Shadow Assistant",
+                    $"Konuşma servisleri: {what} zamanında bitmedi ve durduruldu; sonucu bilinmiyor. Docker Desktop'ı kontrol edin.", ToolTipIcon.Warning);
+                return;
+            }
             _notify.ShowBalloonTip(5000, "Shadow Assistant",
                 code == 0 ? $"Konuşma servisleri: {what} tamam." : $"Konuşma servisleri: {what} başarısız (kod {code}); core.log'a bakın.",
                 code == 0 ? ToolTipIcon.Info : ToolTipIcon.Warning);

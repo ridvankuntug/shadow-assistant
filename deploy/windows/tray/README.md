@@ -101,7 +101,11 @@ Menu (right click):
   `docker compose --env-file ..\.env stop whisper-svc tts-svc`, off runs
   `... up -d whisper-svc tts-svc` (`up -d`, not `start`: it also recreates a
   container that `down` removed meanwhile, and does nothing to a running
-  one). One docker command at a time. The check only moves when docker
+  one). One docker command at a time, each with a time limit (90 s; 15 min for
+  the menu's `up -d`, which may build an image): one that hangs is ended with
+  its child processes and a balloon says that the outcome is unknown. If the
+  images are gone, turning game mode off may need longer than 90 s to build
+  them: use "Başlat" once. The check only moves when docker
   succeeded; on failure a balloon says so (details in `core.log`) and nothing
   changes. While game mode is on, both being down is expected: their lines
   read "whisper-svc: oyun modu" and "tts-svc: oyun modu" and they never turn the icon yellow. The change

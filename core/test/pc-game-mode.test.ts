@@ -636,8 +636,16 @@ test("off that takes long: 'kapatıyorum' first, a later failure as a notice; on
   assert.equal(s.answer("t2"), GAME_MODE_TEXT.busyClosing);
   docker.resolve({ ok: false, code: "failed", data: { reason: "timeout" } });
   await until("notice", () => s.notices.length === 1);
-  assert.match(s.notices[0]?.body ?? "", /uzun sürüyor; .*henüz bilinmiyor/);
+  assert.match(s.notices[0]?.body ?? "", /zamanında bitmedi; .*henüz bilinmiyor/);
   assert.equal(s.pc.sent.length, 1);
+  // The services may be running although game mode is still reported on: "aç" is not "zaten açık".
+  s.pc.answer = { ok: true, code: "done", data: {} };
+  await s.say("t3", "oyun modunu aç");
+  assert.equal(s.answer("t3"), GAME_MODE_TEXT.opening);
+  await until("asked", () => s.pc.sent.length === 2);
+  await until("settled", () => s.resolved() === 1);
+  await s.say("t4", "oyun modunu aç");
+  assert.equal(s.answer("t4"), GAME_MODE_TEXT.alreadyOn);
 });
 
 test("on while game mode is on: said so, the PC is not asked", async () => {

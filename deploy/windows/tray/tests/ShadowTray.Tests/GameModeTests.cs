@@ -154,6 +154,26 @@ public sealed class GameModeTests : IDisposable
         Assert.Contains(_log, l => l.Contains("boom"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_docker_timeout_is_unknown_never_success_and_both_commands_run_again(bool turnOn)
+    {
+        Store().TrySave(new TrayState(!turnOn), _log.Add);
+        var runner = new FakeRunner { Throw = new TimeoutException("too long") };
+        var gm = new GameModeController(runner, Store(), _log.Add);
+
+        foreach (var on in new[] { turnOn, !turnOn })
+        {
+            var r = await gm.SetAsync(on);
+            Assert.Equal((false, GameModeReasons.Timeout, false, null), (r.Ok, r.Reason, r.Already, r.ExitCode));
+            Assert.Contains("bilinmiyor", r.Message);
+        }
+        Assert.Equal(2, runner.Commands.Count);
+        Assert.Equal(!turnOn, gm.On);
+        Assert.Equal(!turnOn, Store().Load(_log.Add).GameMode);
+    }
+
     [Fact]
     public async Task Same_state_runs_nothing()
     {
@@ -202,6 +222,18 @@ public sealed class GameModeTests : IDisposable
         var on = new FakeRunner(0);
         Assert.True(await new GameModeController(on, Store(), _log.Add).ReapplyAsync());
         Assert.Equal(["stop whisper-svc tts-svc"], on.Commands);
+    }
+
+    [Fact]
+    public async Task Reapply_timeout_keeps_game_mode_on_and_the_next_on_stops_the_services_again()
+    {
+        Store().TrySave(new TrayState(true), _log.Add);
+        var runner = new FakeRunner { Throw = new TimeoutException("too long") };
+        var gm = new GameModeController(runner, Store(), _log.Add);
+        Assert.False(await gm.ReapplyAsync());
+        Assert.True(gm.On);
+        Assert.False((await gm.SetAsync(true)).Already);
+        Assert.Equal(2, runner.Commands.Count);
     }
 
     [Fact]

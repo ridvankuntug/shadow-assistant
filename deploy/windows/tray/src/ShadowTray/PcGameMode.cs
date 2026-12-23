@@ -9,8 +9,8 @@ namespace ShadowTray;
 /// <remarks>
 /// The change itself is <paramref name="set"/>, which the tray runs under the same one-docker-command-at-a-time
 /// rule as its menu; it returns null when another docker command is running (answered <c>busy</c>, nothing queued).
-/// docker is waited for at most <see cref="DockerWait"/>; past that the answer is <c>timeout</c> while docker goes on,
-/// and the tray's state (and its balloon) report the outcome.
+/// docker ends or is ended before <see cref="DockerWait"/> (<see cref="DockerCompose.CommandLimit"/>, answered <c>timeout</c>).
+/// The wait here is the last resort, so that an answer always goes out: the same <c>timeout</c>, while the change goes on.
 /// </remarks>
 public sealed class PcGameModeControl(Func<bool, Task<GameModeResult?>> set, TimeProvider? time = null, TimeSpan? dockerWait = null)
 {

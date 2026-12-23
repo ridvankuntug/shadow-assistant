@@ -7,10 +7,25 @@ namespace ShadowTray;
 /// Starts/stops the speech containers (deploy\docker-compose.yml) by running
 /// docker.exe directly, the same commands as docs/05-deploy.md:
 /// <c>docker compose --env-file ..\.env up -d</c> / <c>down</c> (volumes are kept),
-/// and the game-mode commands (<see cref="GameModeController"/>).
+/// and the game-mode commands (<see cref="GameModeController"/>). Every command has a time limit: one that hangs
+/// is ended with its child processes, so the tray's one-docker-command-at-a-time lock is always given back.
 /// </summary>
-public sealed class DockerCompose(string? dockerExe, string? deployDir, string? envFile, RotatingLog log) : IComposeRunner
+/// <param name="time">For the time limit (tests).</param>
+public sealed class DockerCompose(string? dockerExe, string? deployDir, string? envFile, RotatingLog log, TimeProvider? time = null) : IComposeRunner
 {
+    /// <summary>
+    /// Limit of game mode's commands and of <c>down</c>. In core.log they took 1-7 s, the slowest 26 s (Docker Desktop
+    /// still starting); docker itself gives a container 10 s to stop. With <see cref="KillWait"/> it stays below
+    /// <see cref="PcGameModeControl.DockerWait"/>, so the Core is told what happened, not only that the tray gave up.
+    /// </summary>
+    public static readonly TimeSpan CommandLimit = TimeSpan.FromSeconds(90);
+
+    /// <summary>Limit of the menu's <c>up -d</c>: with a missing image it builds it, which takes minutes. Nobody waits for its answer.</summary>
+    public static readonly TimeSpan UpLimit = TimeSpan.FromMinutes(15);
+
+    /// <summary>How long an ended docker may take to be gone.</summary>
+    public static readonly TimeSpan KillWait = TimeSpan.FromSeconds(5);
+
     /// <summary>docker.exe from PATH, else Docker Desktop's default install folder.</summary>
     public static string? Find(Func<string, string?> getEnv)
     {
@@ -41,11 +56,13 @@ public sealed class DockerCompose(string? dockerExe, string? deployDir, string? 
         return args;
     }
 
-    /// <returns>docker's exit code (-1 when it could not be started).</returns>
-    public Task<int> RunAsync(string verb) => RunAsync(Command(verb));
+    /// <summary>The menu's <c>up</c> / <c>down</c>, with the limit for each; else as <see cref="RunAsync(IReadOnlyList{string})"/>.</summary>
+    public Task<int> RunAsync(string verb) => RunAsync(Command(verb), verb == "up" ? UpLimit : CommandLimit);
 
-    /// <returns>docker's exit code (-1 when it could not be started).</returns>
-    public async Task<int> RunAsync(IReadOnlyList<string> command)
+    /// <inheritdoc/>
+    public Task<int> RunAsync(IReadOnlyList<string> command) => RunAsync(command, CommandLimit);
+
+    private async Task<int> RunAsync(IReadOnlyList<string> command, TimeSpan limit)
     {
         if (!Available) return -1;
         var verb = string.Join(' ', command);
@@ -76,8 +93,40 @@ public sealed class DockerCompose(string? dockerExe, string? deployDir, string? 
         }
         p.BeginOutputReadLine();
         p.BeginErrorReadLine();
-        await p.WaitForExitAsync().ConfigureAwait(false);
+        using var expired = new CancellationTokenSource(limit, time ?? TimeProvider.System);
+        try
+        {
+            await p.WaitForExitAsync(expired.Token).ConfigureAwait(false);
+        }
+        // Ended at the last moment (or a child kept its output open): its exit code is the outcome.
+        catch (OperationCanceledException) when (p.HasExited)
+        {
+        }
+        catch (OperationCanceledException)
+        {
+            log.Info($"warning: docker compose {verb}: not finished after {limit.TotalSeconds:0} s, ending it");
+            await EndAsync(p, verb).ConfigureAwait(false);
+            throw new TimeoutException($"docker compose {verb} did not finish within {limit.TotalSeconds:0} s");
+        }
         log.Info($"docker compose {verb}: exit code {p.ExitCode}");
         return p.ExitCode;
+    }
+
+    /// <summary>
+    /// Ends the docker.exe this class started and the processes it started (the compose plugin); nothing else.
+    /// Docker's engine is not one of them and may still finish what it was asked.
+    /// </summary>
+    private async Task EndAsync(Process p, string verb)
+    {
+        try
+        {
+            p.Kill(entireProcessTree: true);
+            using var wait = new CancellationTokenSource(KillWait);
+            await p.WaitForExitAsync(wait.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or AggregateException or OperationCanceledException)
+        {
+            log.Info($"warning: docker compose {verb}: could not be ended cleanly: {ex.Message}");
+        }
     }
 }

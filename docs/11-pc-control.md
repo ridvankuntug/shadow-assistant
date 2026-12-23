@@ -1354,8 +1354,16 @@ phrases; a visible button turns game mode off.
   change), `servicesNotStarted` (docker missing, so only the setting was
   cleared), `notSaved` (the setting file was not written). `failed` data:
   `reason` `docker_missing` | `docker_failed` | `busy` | `timeout`, `exitCode?`.
-- **Waits, nested:** tray 100 s for docker, service 110 s, Core 120 s. The
+- **Waits, nested:** docker 90 s, tray 100 s, service 110 s, Core 120 s. The
   frames and the other commands keep their 9 s / 10 s.
+- **docker that hangs (2026-12-24):** after 90 s (a normal stop or start took 1-7 s
+  in the tray's log, the slowest 26 s) the tray ends the docker process it started,
+  with its children, gives its docker lock back and answers `timeout`. The engine may
+  still have done the work, so the outcome is unknown: the saved setting stays as it
+  was, the next "aç" or "kapat" runs docker again instead of saying "zaten", and the
+  user is told "Docker işlemi zamanında bitmedi; … henüz bilinmiyor. …". The menu's
+  "Başlat" / "Durdur" share the lock and have a limit too (15 min / 90 s: "Başlat"
+  may build an image).
 - **Capability:** the new tray sends `gameModeControl: true` in
   `tray_state.pc`; a new service passes it on in `agent_state.pc`; an older
   service drops it. So the Core sees it only when both are new, and answers

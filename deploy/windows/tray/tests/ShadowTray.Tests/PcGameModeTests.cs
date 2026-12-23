@@ -55,6 +55,7 @@ public sealed class PcGameModeTests
         { new GameModeResult(true, "x", NotSaved: true), true, """{"notSaved":true}""" },
         { new GameModeResult(false, "x", Reason: GameModeReasons.DockerFailed, ExitCode: 17), false, """{"reason":"docker_failed","exitCode":17}""" },
         { new GameModeResult(false, "x", Reason: GameModeReasons.DockerMissing), false, """{"reason":"docker_missing"}""" },
+        { new GameModeResult(false, "x", Reason: GameModeReasons.Timeout), false, """{"reason":"timeout"}""" },
         { null, false, """{"reason":"busy"}""" },
     };
 

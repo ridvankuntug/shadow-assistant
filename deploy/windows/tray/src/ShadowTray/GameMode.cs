@@ -11,6 +11,7 @@ public interface IComposeRunner
 
     /// <param name="command">What follows <c>docker compose [--env-file ...]</c>, e.g. <c>["stop", "whisper-svc"]</c>.</param>
     /// <returns>docker's exit code (-1 when it could not be started).</returns>
+    /// <exception cref="TimeoutException">docker did not finish in time and was ended; whether it did its work is unknown.</exception>
     Task<int> RunAsync(IReadOnlyList<string> command);
 }
 
@@ -84,7 +85,7 @@ public sealed class TrayStateStore(string path)
 
 /// <summary>
 /// Result of turning game mode on or off: <see cref="Ok"/> false = game mode did not change (but docker may
-/// have stopped or started one of the services before it failed).
+/// have stopped or started one of the services before it failed, or both with <see cref="GameModeReasons.Timeout"/>).
 /// </summary>
 /// <param name="Already">It was already in the wanted state; docker was not run.</param>
 /// <param name="Reason">Why it failed: one of <see cref="GameModeReasons"/>; null when <see cref="Ok"/>.</param>
@@ -103,7 +104,7 @@ public static class GameModeReasons
     /// <summary>Another docker command of the tray is still running; nothing was started.</summary>
     public const string Busy = "busy";
 
-    /// <summary>docker did not finish in time; it goes on and the outcome is reported by the tray's state.</summary>
+    /// <summary>docker did not finish in time and was ended: whether the services stopped or started is unknown.</summary>
     public const string Timeout = "timeout";
 }
 
@@ -131,7 +132,7 @@ public sealed class GameModeController
     private readonly TrayStateStore _store;
     private readonly Action<string> _log;
     private volatile bool _on;
-    /// <summary>The last stop failed: one of the services may be down although game mode is off (T91).</summary>
+    /// <summary>The last stop failed, or docker was ended at its time limit: the services may not be as game mode says (T91).</summary>
     private volatile bool _servicesUnsure;
 
     public GameModeController(IComposeRunner runner, TrayStateStore store, Action<string> log)
@@ -151,8 +152,8 @@ public sealed class GameModeController
     /// </summary>
     public async Task<GameModeResult> SetAsync(bool on)
     {
-        // After a failed stop "off" still starts the services: one of them may have been stopped.
-        if (on == _on && (on || !_servicesUnsure))
+        // After a failed stop "off" still starts the services: one of them may have been stopped. After a timeout either command runs again.
+        if (on == _on && !_servicesUnsure)
             return new GameModeResult(true, on ? "Oyun modu zaten açık." : "Oyun modu zaten kapalı.", Already: true);
 
         if (!_runner.Available)
@@ -168,6 +169,15 @@ public sealed class GameModeController
         try
         {
             code = await _runner.RunAsync(command).ConfigureAwait(false);
+        }
+        catch (TimeoutException ex)
+        {
+            _log($"game mode {(on ? "on" : "off")}: outcome unknown ({ex.Message}); setting unchanged");
+            _servicesUnsure = true;
+            return new GameModeResult(false,
+                $"Docker işlemi zamanında bitmedi ve durduruldu; oyun modunun {(on ? "açılıp açılmadığı" : "kapanıp kapanmadığı")} bilinmiyor. Docker Desktop'ı kontrol edip tekrar deneyin."
+                + (on ? "" : " Sürerse Konuşma servisleri menüsünden Başlat'ı deneyin."),
+                Reason: GameModeReasons.Timeout);
         }
         catch (Exception ex)
         {
@@ -203,6 +213,12 @@ public sealed class GameModeController
         try
         {
             code = await _runner.RunAsync(StopCommand).ConfigureAwait(false);
+        }
+        catch (TimeoutException ex)
+        {
+            _log($"warning: game mode is on but whether the speech services stopped at start is unknown ({ex.Message})");
+            _servicesUnsure = true;
+            return false;
         }
         catch (Exception ex)
         {
