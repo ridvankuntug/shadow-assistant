@@ -768,7 +768,8 @@ hit rate (T75). With `canManage`, an active rule offers "Kaldır" and a
 suspended rule "Yeniden aç" (T7.w.8); like "Kuralı ekle", both ask first. Then
 notes by kind with their count. No sound, no
 `adapter.notify`. `App.tsx` opens the panel for the URL hash `#dev` (used by the
-tray).
+tray). The tray's `#ptt` opens no panel: it starts a recording (T41,
+[docs/13](13-pi-core-and-agents.md) 3.3).
 
 ### Tray
 

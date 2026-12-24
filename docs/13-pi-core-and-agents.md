@@ -583,8 +583,9 @@ a fixed schema on both sides; unknown types are logged and dropped (8.5).
 
 ### 3.3 What the tray shows
 
-The tray has no chat, no push-to-talk and no notification texts of its own; it
-never had them (they are in the UI). After the move it shows:
+The tray has no chat, no audio and no notification texts of its own; it never
+had them (they are in the UI). Its talk key (T41, below) only makes the UI
+record. After the move it shows:
 
 | Tray state | Condition | Icon / menu |
 |---|---|---|
@@ -603,6 +604,24 @@ never had them (they are in the UI). After the move it shows:
 - **"Arayüzü aç"** opens `https://<pi-lan-ip>:<tls-port>/` in the default
   browser. The tray's `UiServer` stays only for the development Core's UI
   (a separate "Geliştirme arayüzü" item while the development Core runs).
+- **"Shadow'a konuş" (T41, Q11)**, as a menu item and a global hotkey
+  (`SHADOW_TALK_HOTKEY`, default `Alt+Shift+Space`, `off` = none;
+  `RegisterHotKey`, no keyboard hook). The first press starts a recording in the
+  Pi's UI, the next one sends it. The tray needs no token, socket or audio:
+  - *A window of the default browser shows the page* (by its exact title): it
+    comes to the front (docs/11 T92) and gets one F24 press, which the page takes
+    as "start" or "send". The key is sent only when the window is checked to be in
+    front at that moment; else its taskbar button flashes. This is the one place
+    where the tray simulates a key (`TalkSignal`).
+  - *No such window* (also: the page is in a background tab): the UI opens at
+    `#ptt`, with Chrome, Edge and Brave in an app window (`--app`). The page drops
+    the hash at once, so a reload never records, and starts when it is connected
+    and speech-to-text is up, within 15 s.
+  - In game mode nothing opens; a balloon says why. Presses during an open are
+    dropped, so there is never a second window.
+  - **What this allows:** any link to `#ptt` on the UI's address starts the
+    microphone on that page if the browser already allows it there. The recording
+    goes only to the Core, and the page shows that it records.
 - O5 still holds for the tray: without the service or without the Pi link, the
   tray sends nothing and only shows the state. The UI is not affected (3.4).
 
@@ -1996,7 +2015,7 @@ security test).
 | Q8 | Is the Pi's LAN address reserved in DHCP? | Yes, reserved (user). |
 | Q9 | Device token for the PC's browser on the Pi? | Today's browser device; the token is re-entered once on the new origin. |
 | Q10 | Phone's home address on the TLS listener? | Not in v0.2; plain `ws://` at home stays (4.4). |
-| Q11 | Tray hotkey and wake word (T41, T42) without a client connection? | The tray opens or focuses the Pi's UI with `#ptt` and the UI starts recording (T41). |
+| Q11 | Tray hotkey and wake word (T41, T42) without a client connection? | The tray opens or focuses the Pi's UI with `#ptt` and the UI starts recording (T41, built: 3.3). A page already open gets an F24 press instead of the hash. |
 | Q12 | T25.2 short path without the tray's audio path? | Re-design only if T25.1 shows the 2.5 s target is missed. |
 | Q13 | PC release signature? | ECDSA-signed `SHA256SUMS` (6.4). |
 
