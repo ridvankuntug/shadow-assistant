@@ -8,6 +8,7 @@ namespace ShadowTray.Tests;
 public sealed class MiniTalkTests
 {
     private static readonly Uri Ui = new("https://pi.example:8443/");
+    private const string Cancel = """{"type":"cancel"}""";
     private readonly ManualTime _clock = new();
     private readonly List<FakeWindow> _windows = [];
     private readonly List<string> _balloons = [];
@@ -173,6 +174,91 @@ public sealed class MiniTalkTests
     }
 
     [Fact]
+    public void Game_mode_ends_a_recording_over_a_card_and_keeps_the_card()
+    {
+        Open();
+        Page("panel", listening: true); // the card is being answered by voice
+        _gameMode = true;
+        _talk.Tick();
+        Assert.Equal([Cancel], Window.Posted);
+        Page("panel"); // the page dropped the recording
+        _talk.Tick();
+        Assert.False(Window.Disposed);
+        Assert.Null(_esc);
+        Assert.Single(Window.Posted);
+        Page("hidden");
+        _talk.Tick();
+        Assert.True(Window.Disposed);
+    }
+
+    [Fact]
+    public void Game_mode_closes_a_page_that_does_not_end_its_recording()
+    {
+        Open();
+        Page("panel", listening: true);
+        _gameMode = true;
+        _talk.Tick();
+        Assert.False(Window.Disposed);
+        _talk.Tick();
+        Assert.True(Window.Disposed);
+        Assert.Null(_esc);
+    }
+
+    [Fact]
+    public void A_page_that_does_not_answer_the_first_talk_is_closed_with_a_message()
+    {
+        Press();
+        Page("hidden");
+        _clock.Advance(MiniTalk.AnswerWait - TimeSpan.FromSeconds(1));
+        _talk.Tick();
+        Assert.False(Window.Disposed);
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        _talk.Tick();
+        Assert.True(Window.Disposed);
+        Assert.Null(_esc);
+        Assert.Equal([MiniTalk.NoAnswerText], _balloons);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Esc_or_a_second_press_before_the_page_answers_takes_the_talk_back(bool esc)
+    {
+        Press();
+        Page("hidden");
+        Window.Posted.Clear();
+        if (esc) _esc!();
+        else Press();
+        Assert.Equal([Cancel], Window.Posted);
+        Assert.Null(Window.Shown);
+        Assert.Null(_esc);
+        _clock.Advance(MiniTalk.AnswerWait);
+        _talk.Tick();
+        Assert.False(Window.Disposed);
+        Assert.Empty(_balloons);
+    }
+
+    [Fact]
+    public void The_page_hears_when_the_pointer_comes_or_goes_while_it_is_shown()
+    {
+        const string over = """{"type":"pointer","over":true}""", away = """{"type":"pointer","over":false}""";
+        Open();
+        Window.PointerOver = true;
+        _talk.Tick();
+        Assert.Empty(Window.Posted); // hidden
+        Page("panel");
+        _talk.Tick();
+        _talk.Tick();
+        Assert.Equal([over], Window.Posted);
+        Page("hidden"); // the page forgets it, so it is told again
+        Page("panel");
+        _talk.Tick();
+        Window.PointerOver = false;
+        _talk.Tick();
+        Assert.Equal([over, over, away], Window.Posted);
+    }
+
+    [Fact]
     public void A_page_that_never_reports_is_closed_with_a_message()
     {
         Press();
@@ -266,6 +352,7 @@ public sealed class MiniTalkTests
         public string? Shown { get; private set; }
         public List<string> Posted { get; } = [];
         public bool Disposed { get; private set; }
+        public bool PointerOver { get; set; }
 
         public void Send(string json) => Message?.Invoke(json);
         public void Fail(string text) => Failed?.Invoke(text);

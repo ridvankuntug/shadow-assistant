@@ -617,8 +617,8 @@ a small window of its own. After the move it shows:
     while a card waits. "Büyüt" opens the full UI in the browser.
   - *Esc* cancels; the tray holds that global key only from the press until the
     recording is sent.
-  - *Page and tray* talk over WebView2 messages (`ui/src/mini/trayHost.ts`): `talk`
-    and `cancel` to the page, `view` (what to show, its height, listening or not)
+  - *Page and tray* talk over WebView2 messages (`ui/src/mini/trayHost.ts`): `talk`,
+    `cancel` and `pointer` (over the window or not) to the page, `view` (what to show, its height, listening or not)
     and `open` back. Nothing in an address starts the microphone.
   - *Limits:* only the configured origin is loaded, and only it gets the microphone,
     no other permission. A clicked web link opens in the browser; everything else is
@@ -626,8 +626,8 @@ a small window of its own. After the move it shows:
     own browser profile (`%LOCALAPPDATA%\ShadowAssistant\webview`); the tray never
     reads it.
   - *Memory:* the hidden window stays loaded for the next press. It is closed
-    completely after 10 minutes without use and in game mode (an answer on screen
-    ends first); then a press only shows a balloon.
+    completely after 10 minutes without use and in game mode (an answer or a card on
+    screen ends first, a recording is dropped at once); then a press only shows a balloon.
   - *One voice:* an answer goes only to the connection that asked. For an urgent
     notification the Core picks one connection (docs/08), so the mini window and a
     browser tab never both speak it. If it picks the mini window, that opens with the

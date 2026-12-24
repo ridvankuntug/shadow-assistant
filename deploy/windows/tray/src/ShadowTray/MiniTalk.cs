@@ -48,6 +48,9 @@ public interface IMiniWindow : IDisposable
 
     void HideView();
 
+    /// <summary>The window is on screen and the pointer is over it.</summary>
+    bool PointerOver { get; }
+
     void Post(string json);
 }
 
@@ -65,6 +68,8 @@ public sealed class MiniTalk : IDisposable
     public static readonly TimeSpan UnusedFor = TimeSpan.FromMinutes(10);
     /// <summary>How long the page may take to load and report.</summary>
     public static readonly TimeSpan OpenWait = TimeSpan.FromSeconds(20);
+    /// <summary>How long the page, once up, may take to answer the talk that waited for it.</summary>
+    public static readonly TimeSpan AnswerWait = TimeSpan.FromSeconds(5);
 
     private readonly Func<Uri, IMiniWindow> _create;
     private readonly Func<bool> _gameMode;
@@ -80,7 +85,15 @@ public sealed class MiniTalk : IDisposable
     private bool _ready;
     /// <summary>The end mode of a talk that waits for the page.</summary>
     private TalkEnd? _wanted;
+    /// <summary>That talk was posted and the page has not shown it yet; "opening" is still on screen.</summary>
+    private bool _answerDue;
     private MiniView _view;
+    /// <summary>From the press until the page has sent it: its microphone may be open.</summary>
+    private bool _listening;
+    /// <summary>Game mode has already asked the page to end the recording.</summary>
+    private bool _cancelled;
+    /// <summary>What the page was last told about the pointer.</summary>
+    private bool _pointerOver;
     /// <summary>When the wait for the page began, or since when nothing is shown.</summary>
     private long _since;
 
@@ -114,7 +127,8 @@ public sealed class MiniTalk : IDisposable
         }
         if (_window is not null && _ready)
         {
-            PostTalk(end);
+            if (_answerDue) TakeBack();
+            else PostTalk(end);
             return;
         }
         if (_window is null)
@@ -126,7 +140,7 @@ public sealed class MiniTalk : IDisposable
         }
         else if (_wanted is not null)
         {
-            Unwant();
+            TakeBack();
             return;
         }
         _wanted = end;
@@ -134,14 +148,34 @@ public sealed class MiniTalk : IDisposable
         _window.ShowOpening();
     }
 
-    /// <summary>About once a second: closes a window that is not used, not allowed (game mode) or never came up.</summary>
+    /// <summary>
+    /// About once a second: closes a window that is not used, not allowed (game mode) or never came up, and tells the page
+    /// where the pointer is.
+    /// </summary>
     public void Tick()
     {
         if (_window is null) return;
-        if (!_ready && _time.GetElapsedTime(_since) >= OpenWait) Fail(NoAnswerText);
-        // An answer or a card on screen may end first ("oyun modunu aç" is answered here); the page then hides it.
-        else if (_gameMode() && _view != MiniView.Panel) Close("game mode");
-        else if (_ready && _view == MiniView.Hidden && _time.GetElapsedTime(_since) >= UnusedFor) Close("not used");
+        var waited = _time.GetElapsedTime(_since);
+        if ((!_ready && waited >= OpenWait) || (_answerDue && waited >= AnswerWait)) Fail(NoAnswerText);
+        else if (_gameMode()) EndForGameMode();
+        else if (_ready && !_answerDue && _view == MiniView.Hidden && waited >= UnusedFor) Close("not used");
+        if (_window is null || _view == MiniView.Hidden || _window.PointerOver == _pointerOver) return;
+        _pointerOver = !_pointerOver;
+        _window.Post(JsonSerializer.Serialize(new { type = "pointer", over = _pointerOver }));
+    }
+
+    /// <summary>
+    /// An answer or a card on screen may end first ("oyun modunu aç" is answered here); the page then hides it. A recording
+    /// may not: no press reaches the page any more to stop it. The page drops it and keeps the card, else the window goes.
+    /// </summary>
+    private void EndForGameMode()
+    {
+        if (_view != MiniView.Panel || (_listening && _cancelled)) Close("game mode");
+        else if (_listening)
+        {
+            _cancelled = true;
+            PostCancel();
+        }
     }
 
     private void OnMessage(string json)
@@ -162,7 +196,11 @@ public sealed class MiniTalk : IDisposable
                         _wanted = null;
                         // The page answers with the view of this talk: until then "opening" stays.
                         PostTalk(end);
-                        if (m.Kind == MiniView.Hidden) return;
+                        if (m.Kind == MiniView.Hidden)
+                        {
+                            _answerDue = true;
+                            return;
+                        }
                     }
                 }
                 Apply(m);
@@ -175,8 +213,12 @@ public sealed class MiniTalk : IDisposable
 
     private void Apply(MiniMessage.View m)
     {
+        _answerDue = false;
+        _listening = m.Listening;
+        if (!m.Listening) _cancelled = false;
         if (m.Kind == MiniView.Hidden)
         {
+            _pointerOver = false; // so does the page
             if (_view != MiniView.Hidden) _since = _time.GetTimestamp();
             _window?.HideView();
         }
@@ -186,6 +228,8 @@ public sealed class MiniTalk : IDisposable
     }
 
     private void PostTalk(TalkEnd end) => _window?.Post(JsonSerializer.Serialize(new { type = "talk", end = end == TalkEnd.Press ? "press" : "" }));
+
+    private void PostCancel() => _window?.Post("""{"type":"cancel"}""");
 
     /// <summary>Esc belongs to the other programs except while the user is talking.</summary>
     private void HoldEsc(bool hold)
@@ -200,13 +244,15 @@ public sealed class MiniTalk : IDisposable
 
     private void OnEsc()
     {
-        if (_ready) _window?.Post("""{"type":"cancel"}""");
-        else Unwant();
+        if (_ready && !_answerDue) PostCancel();
+        else TakeBack();
     }
 
-    /// <summary>The talk is taken back before the page is up. The page goes on loading, for the next press.</summary>
-    private void Unwant()
+    /// <summary>The talk is taken back before the page shows it. The page goes on loading, for the next press.</summary>
+    private void TakeBack()
     {
+        if (_answerDue) PostCancel();
+        _answerDue = false;
         _wanted = null;
         HoldEsc(false);
         _window?.HideView();
@@ -232,6 +278,7 @@ public sealed class MiniTalk : IDisposable
         _window = null;
         _ready = false;
         _wanted = null;
+        _answerDue = _listening = _cancelled = _pointerOver = false;
         _view = MiniView.Hidden;
         window?.Dispose();
     }

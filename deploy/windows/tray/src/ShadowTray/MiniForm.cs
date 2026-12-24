@@ -121,6 +121,8 @@ public sealed class MiniForm : Form, IMiniWindow
         SetMemoryTarget(CoreWebView2MemoryUsageTargetLevel.Low);
     }
 
+    public bool PointerOver => Visible && Bounds.Contains(Cursor.Position);
+
     public void Post(string json) => _web.CoreWebView2?.PostWebMessageAsJson(json);
 
     private void Place(MiniView view, int height)
