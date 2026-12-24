@@ -58,6 +58,7 @@ import { WAKE_SERVICE, WAKE_TOOL } from "./pc/wake-tool.js";
 import type { PcRefusedCall } from "./model-provider.js";
 import type { PermissionLevel } from "./services.js";
 import { cleanTurkish, fold, type PreparedText } from "./turkish.js";
+import { VACUUM_OPS, VACUUM_SERVICE, VACUUM_TOOL, type VacuumClaim, type VacuumOp } from "./vacuum.js";
 import { WEATHER_WHENS, type WeatherWhen } from "./weather.js";
 import { WEATHER_SERVICE, WEATHER_TOOL } from "./weather-tool.js";
 
@@ -93,6 +94,8 @@ export type WakeRuleTool = typeof WAKE_TOOL;
 export type WeatherRuleTool = typeof WEATHER_TOOL;
 /** The tool of the `shadow-clock` rules (T89). */
 export type ClockRuleTool = typeof CLOCK_TOOL;
+/** The tool of the `shadow-vacuum` rules (T94). */
+export type VacuumRuleTool = typeof VACUUM_TOOL;
 /** The `‹hedef›` slot of a `pc_open` / `pc_focus` rule. */
 export const TARGET_SLOT = "<hedef>";
 
@@ -240,13 +243,13 @@ const ruleSchema = z
     patterns: z.array(nonEmpty).min(1),
     // tier 0 only
     service: nonEmpty.optional(),
-    tool: z.enum([...DIRECT_TOOLS, ...PC_RULE_TOOLS, WAKE_TOOL, WEATHER_TOOL, CLOCK_TOOL]).optional(),
+    tool: z.enum([...DIRECT_TOOLS, ...PC_RULE_TOOLS, WAKE_TOOL, WEATHER_TOOL, CLOCK_TOOL, VACUUM_TOOL]).optional(),
     /** Clock rules only (T89): what is asked. */
     ask: z.enum(CLOCK_ASKS).optional(),
     /** Weather rules only (T43.2): the `weather` tool's arguments. */
     when: z.enum(WEATHER_WHENS).optional(),
     rain: z.boolean().optional(),
-    /** `pc_media` / `pc_volume` rules only (T77): the fixed `op` argument (checked per tool below). */
+    /** `pc_media` / `pc_volume` (T77) and `vacuum` (T94) rules only: the fixed `op` argument (checked per tool below). */
     op: nonEmpty.optional(),
     /** Entity domains a switch rule may touch (resolved from the live context). */
     domains: z.array(nonEmpty).min(1).optional(),
@@ -473,6 +476,19 @@ export const routerFileSchema = z
         return;
       }
       if (r.ask !== undefined) ctx.addIssue({ code: "custom", path: at("ask"), message: `only allowed on clock rules (service ${CLOCK_SERVICE})` });
+      // Vacuum rules (T94): a fixed op; `<hedef>` is optional (a vacuum's name); the tool gives its own answer and level.
+      if (r.service === VACUUM_SERVICE || r.tool === VACUUM_TOOL) {
+        if (r.service !== VACUUM_SERVICE) ctx.addIssue({ code: "custom", path: at("service"), message: `${VACUUM_TOOL} needs service ${VACUUM_SERVICE}` });
+        if (r.tool !== VACUUM_TOOL) ctx.addIssue({ code: "custom", path: at("tool"), message: `service ${VACUUM_SERVICE} takes only ${VACUUM_TOOL}` });
+        if (!(VACUUM_OPS as readonly (string | undefined)[]).includes(r.op)) ctx.addIssue({ code: "custom", path: at("op"), message: `${VACUUM_TOOL} rules need op: one of ${VACUUM_OPS.join(", ")}` });
+        for (const k of directKeys) {
+          if (k !== "service" && k !== "tool" && k !== "op" && r[k] !== undefined) ctx.addIssue({ code: "custom", path: at(k), message: "not allowed on vacuum rules (the tool gives its own answer and level)" });
+        }
+        r.patterns.forEach((p, j) => {
+          if (p.includes("<ad>") || p.includes("<sayi>")) ctx.addIssue({ code: "custom", path: ["rules", i, "patterns", j], message: "vacuum patterns take no <ad> or <sayi>" });
+        });
+        return;
+      }
       // Weather rules (T43.2): the tool's text is the answer, its level code-fixed `read`; a pattern has no slot.
       const isWeather = r.service === WEATHER_SERVICE || r.tool === WEATHER_TOOL;
       if (isWeather) {
@@ -650,9 +666,12 @@ export interface DirectPlan {
   service: string;
   /**
    * A Home Assistant tool, a PC rule tool (`service: shadow-pc`, T36), `pc_wake` (`service: shadow-wake`, T36.1)
-   * `weather` (`service: shadow-weather`, T43.2) or `clock` (`service: shadow-clock`, T89).
+   * `weather` (`service: shadow-weather`, T43.2), `clock` (`service: shadow-clock`, T89) or
+   * `vacuum` (`service: shadow-vacuum`, T94).
    */
-  tool: DirectTool | PcRuleTool | WakeRuleTool | WeatherRuleTool | ClockRuleTool;
+  tool: DirectTool | PcRuleTool | WakeRuleTool | WeatherRuleTool | ClockRuleTool | VacuumRuleTool;
+  /** Vacuum rules (T94): the `vacuum` tool's arguments, the rule's fixed `op` and the claimed name, if one was said. */
+  vacuum?: { op: VacuumOp; name?: string };
   /** Clock rules (T89): what is asked. */
   clock?: ClockAsk;
   /** Weather rules (T43.2): the `weather` tool's arguments, defaults filled in. */
@@ -852,9 +871,11 @@ interface Capture {
   brightness?: number;
 }
 
-/** What a capture needs besides the pattern and text: the PC claim of `<hedef>` (T36). */
+/** What a capture needs besides the pattern and text: the PC claim of `<hedef>` (T36) and the vacuum one (T94). */
 interface CaptureOptions {
   pcClaim?: PcTargetClaim;
+  /** Absent = the vacuum rules never match. */
+  vacuum?: VacuumClaim;
 }
 
 /**
@@ -904,7 +925,19 @@ export function matchRules(cfg: CompiledRouterConfig, text: MatchText, opts: Cap
       const cap = capture(cfg, p, subject, text);
       if (!cap) continue;
       let pcTarget: PcOpenTarget | undefined;
-      if (p.hasTarget) {
+      let vacuum: DirectPlan["vacuum"];
+      if (rule.tool === VACUUM_TOOL) {
+        const op = rule.op as VacuumOp;
+        if (p.hasTarget) {
+          const name = cap.name !== undefined ? opts.vacuum?.name(cap.name) : undefined;
+          if (name === undefined) continue;
+          vacuum = { op, name };
+        } else {
+          // "süpürgeyi çalıştır" with a plug called "Süpürge" in the home: not claimed.
+          if (!opts.vacuum || opts.vacuum.genericTaken()) continue;
+          vacuum = { op };
+        }
+      } else if (p.hasTarget) {
         // docs/11 D7: only a target that already has a row; anything else is not claimed.
         pcTarget = cap.name !== undefined ? opts.pcClaim?.(cap.name, rule.tool === PC_FOCUS_RULE_TOOL ? "focus" : "open") : undefined;
         if (!pcTarget) continue;
@@ -915,10 +948,11 @@ export function matchRules(cfg: CompiledRouterConfig, text: MatchText, opts: Cap
         plan: {
           rule: rule.id,
           service: rule.service as string,
-          tool: rule.tool as DirectTool | PcRuleTool | WakeRuleTool | WeatherRuleTool | ClockRuleTool,
+          tool: rule.tool as DirectTool | PcRuleTool | WakeRuleTool | WeatherRuleTool | ClockRuleTool | VacuumRuleTool,
           ...cap,
           ...(pcTarget ? { pcTarget } : {}),
-          ...(rule.op !== undefined ? { pcArgs: { op: rule.op, ...(isPcPercentRule(rule.tool, rule.op) && cap.brightness !== undefined ? { percent: cap.brightness } : {}) } } : {}),
+          ...(vacuum ? { vacuum } : {}),
+          ...(rule.op !== undefined && !vacuum ? { pcArgs: { op: rule.op, ...(isPcPercentRule(rule.tool, rule.op) && cap.brightness !== undefined ? { percent: cap.brightness } : {}) } } : {}),
           ...(rule.tool === WEATHER_TOOL ? { weather: { when: rule.when ?? "now", rain: rule.rain === true } } : {}),
           ...(rule.ask !== undefined ? { clock: rule.ask } : {}),
           areaAliases: cfg.direct.areaAliases,

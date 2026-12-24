@@ -248,6 +248,7 @@ const INVENTORY: Record<string, "wraps" | "fixed"> = {
   "pc/apps.ts": "wraps",
   "pc/games.ts": "wraps",
   "pc/status-tool.ts": "wraps",
+  "vacuum-tool.ts": "wraps", // only the vacuum names in "which one?"
   "weather-tool.ts": "fixed", // HA conditions become Turkish words of weather.ts, the rest is numbers
   "pc/media.ts": "fixed",
   "pc/game-mode.ts": "fixed",

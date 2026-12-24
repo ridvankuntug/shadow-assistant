@@ -1609,6 +1609,10 @@ one in `services.yaml` so a future tool is never freed by a pattern:
 | `confirm` | log reading (`hassio__get_logs`, `system_log__get_entries`), `homeassistant__call_action`, `config__create_*` (area, floor, label), `config__update_*_settings` (area, device, entity, floor, label), scripts (`script__*`), `assist_satellite__*` (e.g. `broadcast`), the other media player intents (T38: `*__HassSetVolumeRelative`, `*__HassMediaSearchAndPlay`), risky device classes (`*Lock*`, `*Alarm*`, …), every tool no rule names |
 | `deny` | `config__delete_*`, `config__remove_entity`, `config__update_core_config`, `config__reload_config_entry`, `config__start_flow`, `config__configure_flow`, `energy__update_preferences`, `repairs__start_fix_flow`, `repairs__configure_fix_flow` |
 
+The robot vacuum has a tool of the Core's own (`shadow-vacuum` / `vacuum`, T94, level
+`write`, fixed in code): start, stop, return to base, nothing else
+([04](04-router.md#vacuum-rules-t94)). `call_action` on a vacuum still asks.
+
 ### Core MCP gateway (T7.y)
 
 The model never talks to a service directly. The Core runs one MCP gateway

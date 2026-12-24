@@ -75,12 +75,12 @@ export function gateWordForms(word: string): ReadonlySet<string> {
 }
 
 /** One user utterance prepared for matching: display words and their forms. */
-interface Utterance {
+export interface Utterance {
   words: string[];
   forms: ReadonlySet<string>[];
 }
 
-function prepare(text: string): Utterance {
+export function prepareUtterance(text: string): Utterance {
   const words = displayWords(text);
   return { words, forms: words.map(gateWordForms) };
 }
@@ -91,7 +91,7 @@ function prepare(text: string): Utterance {
  * words only: no substrings, no partial runs ("pompa" never covers
  * "bahce pompasi").
  */
-function runStarts(u: Utterance, target: readonly string[]): number[] {
+export function runStarts(u: Utterance, target: readonly string[]): number[] {
   const out: number[] = [];
   if (target.length === 0) return out;
   for (let i = 0; i + target.length <= u.forms.length; i++) {
@@ -387,7 +387,7 @@ export function nameMatchNeedsSnapshot(input: Readonly<Record<string, unknown>>,
   const name = textValue(input.name);
   if (name === undefined) return false;
   const target = key(name).split(" ").filter(Boolean);
-  const window = utterances.slice(-PROVENANCE_WINDOW).map(prepare);
+  const window = utterances.slice(-PROVENANCE_WINDOW).map(prepareUtterance);
   const starts = window.flatMap((u) => runStarts(u, target).map((s) => ({ u, s })));
   return starts.length > 0 && starts.every(({ u, s }) => s > 0 || s + target.length < u.words.length);
 }
@@ -515,7 +515,7 @@ export function targetProvenance(
   names?: readonly GateConfirmedName[],
   opts: ProvenanceOptions = {},
 ): Provenance {
-  const window = utterances.slice(-PROVENANCE_WINDOW).map(prepare);
+  const window = utterances.slice(-PROVENANCE_WINDOW).map(prepareUtterance);
   const hasTarget = TARGET_ARGS.some((k) => present(input, k));
   const domains = domainsOf(input.domain);
 

@@ -68,10 +68,11 @@ import { PcActionLog } from "./pc/action-log.js";
 import { loadPcProbeConfig, PcReachProbe } from "./pc/reach-probe.js";
 import { trackPcLastSeen } from "./pc/status-tool.js";
 import { wakeService, wakeToolAvailability, type WakeNotice } from "./pc/wake-tool.js";
+import { vacuumService } from "./vacuum-tool.js";
 import { weatherService } from "./weather-tool.js";
 import { webSearchRunner, webSearchService, webSearchSettings, webSearchSystemPrompt } from "./web-search.js";
 import { loadWakeConfig, WakeClient } from "./wake.js";
-import { checkRouterServices, type PcTargetClaim } from "./router-config.js";
+import { checkRouterServices, LEARNABLE_SERVICE, LIVE_CONTEXT_TOOL, type PcTargetClaim } from "./router-config.js";
 import { rehearsalFeatures, startNotificationProducers } from "./rehearsal.js";
 import { prefixLines, roleFeatures, roleLogPrefix, roleNotificationTitlePrefix, urgentSpeechEnabled } from "./role.js";
 import { PassthroughRouter, TieredRouter, type Router, type TieredRouterOptions } from "./router.js";
@@ -371,6 +372,19 @@ export async function main(): Promise<void> {
     authGate: haAuthGate,
     log: (level, m) => (level === "warn" ? logger.warn(m) : logger.info(m)),
   });
+  // The robot vacuum (T94): the `vacuum` tool with three fixed commands; needs Home Assistant's live context.
+  const vacuumToolService = cfg.services.services.some((s) => s.name === LEARNABLE_SERVICE && s.enabled)
+    ? vacuumService({
+        env,
+        authGate: haAuthGate,
+        live: async (signal) => {
+          // Only while the live context is a `read` tool, as every other read of the Core's own.
+          if (policy.levelFor(`mcp__${LEARNABLE_SERVICE}__${LIVE_CONTEXT_TOOL}`).level !== "read") throw new Error("live context is not a read tool");
+          return mcpClient.callTool(LEARNABLE_SERVICE, LIVE_CONTEXT_TOOL, {}, signal);
+        },
+        log: (level, m) => (level === "warn" ? logger.warn(m) : logger.info(m)),
+      })
+    : undefined;
   const agentCwd = join(layout.stateDir, "agent");
   const agentEnv = subprocessEnv(process.env);
   const usageLog = new UsageLog(layout.stateDir, undefined, (m) => logger.warn(m));
@@ -395,6 +409,7 @@ export async function main(): Promise<void> {
     ...(pcToolService ? [pcToolService.def] : []),
     ...(wakeToolService ? [wakeToolService.def] : []),
     ...(weatherToolService ? [weatherToolService.def] : []),
+    ...(vacuumToolService ? [vacuumToolService.def] : []),
     ...(webToolService ? [webToolService.def] : []),
   ];
   const policy = new PermissionPolicy(gatedServices, { readOnly: cfg.readOnly });
@@ -429,6 +444,7 @@ export async function main(): Promise<void> {
       ...(pcToolService ? [pcToolService.source] : []),
       ...(wakeToolService ? [wakeToolService.source] : []),
       ...(weatherToolService ? [weatherToolService.source] : []),
+      ...(vacuumToolService ? [vacuumToolService.source] : []),
       ...(webToolService ? [webToolService.source] : []),
     ],
     classifier: policy,
@@ -575,6 +591,7 @@ export async function main(): Promise<void> {
       ...(pcToolService ? [pcToolService.def.name] : []),
       ...(wakeToolService ? [wakeToolService.def.name] : []),
       ...(weatherToolService ? [weatherToolService.def.name] : []),
+      ...(vacuumToolService ? [vacuumToolService.def.name] : []),
       ...(webToolService ? [webToolService.def.name] : []),
     ];
     for (const w of checkRouterServices(cfg.router, enabled)) logger.warn(`[shadow-core] router.yaml: ${w}`);
@@ -603,6 +620,7 @@ export async function main(): Promise<void> {
       onUsage: (u) => void usageLog.append(u),
       learned,
       ...(pcToolService ? { pc: { claim: pcTargetClaim } } : {}),
+      ...(vacuumToolService ? { vacuum: vacuumToolService.names } : {}),
       ...(usageBudget ? { tier3Open: () => usageBudget.tier3Open() } : {}),
     });
     direct = cfg.router.direct.enabled ? mcpClient : undefined;
@@ -958,6 +976,15 @@ export async function main(): Promise<void> {
                 },
               }
             : {}),
+          // T94: the vacuum tier-0 rules through the gateway's `vacuum`, with the session's own gate.
+          ...(vacuumToolService && direct
+            ? {
+                vacuumDirect: {
+                  call: (tool: string, args: Record<string, unknown>, gate: PermissionCallback, signal: AbortSignal) =>
+                    gateway.call(vacuumToolService.def.name, tool, args, gate, { signal }),
+                },
+              }
+            : {}),
           ...(jobs ? { jobs } : {}),
           names: confirmedNames,
           gateWords,
@@ -1103,6 +1130,8 @@ export async function main(): Promise<void> {
   );
   // List the remote services once now, so the first session gets their tools and instructions.
   void gateway.warm();
+  // The vacuum's names for the router (T94); a failed read is repeated by the first command that needs them.
+  if (cfg.router?.direct.enabled) void vacuumToolService?.names.refresh();
   logger.info(`[shadow-core] mcp gateway: ${gateway.services.join(", ") || "no services"}`);
   logger.info(`[shadow-core] health checks every ${cfg.healthIntervalMs} ms (timeout ${cfg.healthTimeoutMs} ms)`);
 

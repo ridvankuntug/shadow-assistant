@@ -130,6 +130,8 @@ export interface LocalTool {
   name: string;
   description: string;
   shape: z.ZodRawShape;
+  /** Refuse a call with any argument `shape` does not name, instead of dropping it silently (T94). */
+  strict?: true;
   annotations?: Record<string, unknown>;
   /**
    * Optional step before the gate (docs/11 D4 `prepare`): runs after the arguments are validated
@@ -385,8 +387,10 @@ function text(t: string, isError: boolean): GatewayToolResult {
   return { content: [{ type: "text", text: t }], isError };
 }
 
+const localSchema = (t: LocalTool) => (t.strict ? z.strictObject(t.shape) : z.object(t.shape));
+
 function localToolDef(t: LocalTool): GatewayTool {
-  const schema = z.toJSONSchema(z.object(t.shape)) as Record<string, unknown>;
+  const schema = z.toJSONSchema(localSchema(t)) as Record<string, unknown>;
   delete schema.$schema;
   return { name: t.name, description: t.description, inputSchema: schema, ...(t.annotations ? { annotations: t.annotations } : {}) };
 }
@@ -681,7 +685,7 @@ export class McpGateway {
     if (src.kind === "local") {
       local = src.tools.find((t) => t.name === tool);
       if (!local) return this.unknownTool(service, tool, bound);
-      const parsed = z.object(local.shape).safeParse(input);
+      const parsed = localSchema(local).safeParse(input);
       if (!parsed.success) return text(GATEWAY_MESSAGES.invalidArgs(tool, zodSummary(parsed.error)), true);
       localArgs = parsed.data as Record<string, unknown>;
     } else {
@@ -833,7 +837,7 @@ export class McpGateway {
     signal: AbortSignal,
   ): Promise<GatewayToolResult> {
     if (local) {
-      const parsed = z.object(local.shape).safeParse(input);
+      const parsed = localSchema(local).safeParse(input);
       if (!parsed.success) return text(GATEWAY_MESSAGES.invalidArgs(tool, zodSummary(parsed.error)), true);
       try {
         // `signal` is the call's own or, for an interruptible call, combined with the interruption.

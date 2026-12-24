@@ -434,6 +434,41 @@ refused gate answers with `direct.messages` (`read_only`, `failed`). Without
 questions (another day, "akşam", "hafta sonu", another city) are not tier 0;
 the model calls the same tool. Weather rules are never learned.
 
+## Vacuum rules (T94)
+
+The robot vacuum rules name `service: shadow-vacuum`, `tool: vacuum` and a fixed
+`op` (`start` | `stop` | `return`), nothing else (startup error). `<hedef>` is
+optional and here means a vacuum's name: it matches only a name or alias, in any
+case suffix, of exactly one vacuum Home Assistant exposes that no other device has.
+The names come from memory (`VacuumNames` in
+[`vacuum-tool.ts`](../core/src/vacuum-tool.ts): read at start, by every vacuum
+call, and in the background when older than 5 minutes); the tool itself reads the
+live context again. The generic words (`groups.vacuum`, "temizlik", "süpür") need no
+alias; they match nothing while another device is called "Süpürge" or "Robot".
+
+| Said | HA service |
+|---|---|
+| başlat, çalıştır, temizle, temizlik yap, süpür | `vacuum.start` |
+| durdur, duraklat, dur, beklet | `vacuum.stop` (never `pause`) |
+| bitir, istasyona / şarja / yerine dön | `vacuum.return_to_base` |
+
+A sign of the vacuum is always needed: its name, a generic word, "temizlik", "süpür",
+or "temizle" with the whole home ("evi temizle"). Bare "durdur", "bitir", "başlat",
+"temizle", "istasyona dön" match no vacuum rule. A room, a time, a question or a
+negation goes to the model.
+
+**The tool** is the Core's own, so `homeassistant__call_action` stays `confirm`: the
+domain, the three services and the body (`entity_id` only) are fixed in code, the
+caller chooses an `op` and, among exposed vacuums, a `name`; any other argument is
+refused (`LocalTool.strict`). The model uses the same tool. Level `write`, behind
+the write gate ([14](14-intent-gate-and-confirmed-names.md), decision 15). The live
+context has no entity id, so the id is read from `GET /api/states` (the only `vacuum.*`
+state whose friendly name is among the exposed entity's names; otherwise nothing
+is sent). Answers say what was sent, not that it is done; an HTTP error of HA is
+told as a refusal, a missing answer as unknown. No retry. With several vacuums and
+no name the model asks. The service is off without `HA_URL` / `HA_CORE_TOKEN`.
+Vacuum rules are never learned.
+
 ## Learned tier-0 rules (T7.w.2)
 
 Design and lifecycle: [08](08-learning-fast-path.md#t7w2-pattern-learning). A

@@ -54,6 +54,8 @@ import {
 import { PC_SERVICE, pcToolVisible } from "./pc/tool-availability.js";
 import { WAKE_SERVICE, WAKE_TOOL } from "./pc/wake-tool.js";
 import { WEATHER_SERVICE, WEATHER_TOOL, runWeatherDirectPlan } from "./weather-tool.js";
+import { VACUUM_SERVICE, VACUUM_TOOL, pickVacuum, vacuumGate } from "./vacuum.js";
+import { runVacuumDirectPlan } from "./vacuum-tool.js";
 import type { PcStateName } from "./pc-state.js";
 import { qualifiedToolName, userTextOf, type GatewayToolResult } from "./mcp-gateway.js";
 import { wakeMessage, type WakeResult } from "./wake.js";
@@ -404,6 +406,8 @@ export interface SessionDeps {
    * this session's gate like `wakeDirect`. Absent (the service is off) = the rules fall back to the model.
    */
   weatherDirect?: SessionWeatherDirect;
+  /** The tier-0 vacuum rules (T94): the gateway's `call` for `shadow-vacuum`, with this session's gate. Absent = they fall back to the model. */
+  vacuumDirect?: SessionWeatherDirect;
   /**
    * Confirmed device names (docs/14 Decision 6, feature `names`): the tier-0
    * fallback, gate rule 5, the "Evet, hep bu" offer and `names_list` /
@@ -2426,6 +2430,8 @@ export class Session {
       if (plan.rule === PC_RETRY_RULE && plan.pcRetry && outcome.kind === "reply" && turn.pcRefused) outcome = { ...outcome, text: PC_RETRY_TEXT.stillOff(plan.pcRetry.label) };
     } else if (plan.service === WEATHER_SERVICE) {
       outcome = await this.runWeatherDirect(turn, plan, tools, decision.fallbackOnError === true);
+    } else if (plan.service === VACUUM_SERVICE) {
+      outcome = await this.runVacuumDirect(turn, plan, tools);
     } else if (!client) {
       outcome = { kind: "fallback", reason: "no_direct_client" };
     } else if (!this.deps.policy.serviceNames.includes(plan.service)) {
@@ -2537,8 +2543,17 @@ export class Session {
     );
   }
 
+  /** A vacuum tier-0 plan (T94): through the gateway with this turn's gate, the write gate included. */
+  private async runVacuumDirect(turn: ActiveTurn, plan: DirectPlan, tools: string[]): Promise<DirectOutcome> {
+    const vacuum = this.deps.vacuumDirect;
+    if (!vacuum || !this.deps.policy.serviceNames.includes(VACUUM_SERVICE)) return { kind: "fallback", reason: "service_disabled" };
+    return runVacuumDirectPlan(plan, (args) =>
+      this.gatewayDirectCall(turn, VACUUM_SERVICE, VACUUM_TOOL, tools, (gate) => vacuum.call(VACUUM_TOOL, args, gate, turn.abort.signal)),
+    );
+  }
+
   /**
-   * One tier-0 gateway call of a built-in service (PC, wake, weather) with this turn's gate (tier 0):
+   * One tier-0 gateway call of a built-in service (PC, wake, weather, vacuum) with this turn's gate (tier 0):
    * `tools` gets the tool once the gate allowed it, and an allowed call is closed in the tool events.
    */
   private async gatewayDirectCall(
@@ -3629,7 +3644,10 @@ export class Session {
    *                                `unverified_target` when the read fails or the name
    *                                reaches no entity or several
    *
-   * Live-context reads happen on the model path only and share the per-turn cache.
+   * The Core's own `vacuum` tool (T94) has its own reading of the user's words
+   * (`vacuumGate`, docs/14 decision 15), on tier 0 too.
+   *
+   * Live-context reads happen on the model path (and for `vacuum`) only and share the per-turn cache.
    */
   private async writeGate(
     turn: ActiveTurn,
@@ -3643,6 +3661,14 @@ export class Session {
     if (turn.question) return "question_turn";
     if (level === "confirm" || provenance !== undefined) return undefined;
     const window = this.utterances.map((u) => u.text);
+    if (identity.service === VACUUM_SERVICE) {
+      // T94: its targets are Home Assistant's; a target with a deny name word always asks (decision 9).
+      const home = await untilAborted(this.gateSnapshot(turn, LEARNABLE_SERVICE), signal);
+      const raise = vacuumGate(input, window, home);
+      if (raise || !home) return raise;
+      const pick = pickVacuum(home, input.name as string | undefined);
+      return pick.status === "ok" && !this.gateNameAllowed(pick.entity) ? "sensitive_target" : undefined;
+    }
     // Device words per domain (router.yaml `learning.keywords`, also with learning off): broad calls and area + keyword matches.
     const opts = { domainWords: this.gateDomainWords };
     let p = targetProvenance(input, window, undefined, undefined, opts);

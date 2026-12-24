@@ -444,7 +444,7 @@ describe("parseRouterConfig validation", () => {
   test("real router.yaml loads with the expected rules", () => {
     assert.deepEqual(
       cfg.rules.map((r) => r.rule.id),
-      ["light-on", "light-off", "light-level", "pc-lock", "pc-sleep", "pc-shutdown", "pc-restart", "pc-media-pause", "pc-media-play", "pc-media-next", "pc-media-previous", "pc-volume-set", "pc-volume-down", "pc-volume-up", "pc-mute", "pc-unmute", "pc-wake", "pc-game-mode-on", "pc-game-mode-off", "pc-focus", "pc-open", "device-on", "device-off", "clock-time", "clock-weekday", "clock-date", "weather-now", "weather-today", "weather-tomorrow", "weather-rain-today", "weather-rain-tomorrow", "temperature-home", "temperature-place", "humidity-home", "humidity-place", "deep-analysis", "long-form"],
+      ["light-on", "light-off", "light-level", "pc-lock", "pc-sleep", "pc-shutdown", "pc-restart", "pc-media-pause", "pc-media-play", "pc-media-next", "pc-media-previous", "pc-volume-set", "pc-volume-down", "pc-volume-up", "pc-mute", "pc-unmute", "pc-wake", "pc-game-mode-on", "pc-game-mode-off", "pc-focus", "pc-open", "vacuum-start", "vacuum-stop", "vacuum-return", "device-on", "device-off", "clock-time", "clock-weekday", "clock-date", "weather-now", "weather-today", "weather-tomorrow", "weather-rain-today", "weather-rain-tomorrow", "temperature-home", "temperature-place", "humidity-home", "humidity-place", "deep-analysis", "long-form"],
     );
   });
 });
@@ -511,12 +511,12 @@ describe("compilePattern", () => {
 // ------------------------------------------------------------------ I) checkRouterServices
 
 describe("checkRouterServices", () => {
-  test("no warnings when home-assistant, shadow-pc, shadow-wake and shadow-weather are enabled", () => {
-    assert.deepEqual(checkRouterServices(cfg, ["home-assistant", "shadow-pc", "shadow-wake", "shadow-weather"]), []);
+  test("no warnings when home-assistant, shadow-pc, shadow-wake, shadow-weather and shadow-vacuum are enabled", () => {
+    assert.deepEqual(checkRouterServices(cfg, ["home-assistant", "shadow-pc", "shadow-wake", "shadow-weather", "shadow-vacuum"]), []);
   });
 
   test("without shadow-weather (no HA_WEATHER_ENTITY) only the weather rules warn (T43.2)", () => {
-    const warnings = checkRouterServices(cfg, ["home-assistant", "shadow-pc", "shadow-wake"]);
+    const warnings = checkRouterServices(cfg, ["home-assistant", "shadow-pc", "shadow-wake", "shadow-vacuum"]);
     assert.deepEqual(
       warnings.map((w) => w.match(/rule '([^']+)'/)?.[1]),
       ["weather-now", "weather-today", "weather-tomorrow", "weather-rain-today", "weather-rain-tomorrow"],
@@ -524,7 +524,7 @@ describe("checkRouterServices", () => {
   });
 
   test("without shadow-pc and shadow-wake (no /agent) only the PC rules warn (T36, T36.1)", () => {
-    const warnings = checkRouterServices(cfg, ["home-assistant", "shadow-weather"]);
+    const warnings = checkRouterServices(cfg, ["home-assistant", "shadow-weather", "shadow-vacuum"]);
     assert.deepEqual(
       warnings.map((w) => w.match(/rule '([^']+)'/)?.[1]),
       ["pc-lock", "pc-sleep", "pc-shutdown", "pc-restart", "pc-media-pause", "pc-media-play", "pc-media-next", "pc-media-previous", "pc-volume-set", "pc-volume-down", "pc-volume-up", "pc-mute", "pc-unmute", "pc-wake", "pc-game-mode-on", "pc-game-mode-off", "pc-focus", "pc-open"],
@@ -540,7 +540,7 @@ describe("checkRouterServices", () => {
         id,
       );
     }
-    assert.ok(warnings.every((w) => w.includes("home-assistant") || w.includes("shadow-pc") || w.includes("shadow-wake") || w.includes("shadow-weather")));
+    assert.ok(warnings.every((w) => w.includes("home-assistant") || w.includes("shadow-pc") || w.includes("shadow-wake") || w.includes("shadow-weather") || w.includes("shadow-vacuum")));
     assert.ok(!warnings.some((w) => w.includes("deep-analysis")));
   });
 
@@ -780,5 +780,27 @@ describe("weather rules", () => {
       /only allowed on weather rules/,
     );
     assert.match(problems('version: 1\nrules:\n  - id: r\n    tier: 2\n    patterns: ["hava"]\n    rain: true\n').join(), /only allowed on tier 0 rules/);
+  });
+});
+
+describe("vacuum rules (T94)", () => {
+  const problems = (body: string) => {
+    try {
+      parseRouterConfig(`version: 1\nrules:\n  - id: r\n    tier: 0\n${body}`);
+      return "";
+    } catch (err) {
+      return (err as Error).message;
+    }
+  };
+  const ok = '    patterns: ["robotu durdur"]\n    service: shadow-vacuum\n    tool: vacuum\n    op: stop\n';
+
+  test("a fixed op and nothing else; no <ad> or <sayi>", () => {
+    assert.equal(problems(ok), "");
+    assert.match(problems(ok.replace("op: stop", "op: pause")), /need op: one of start, stop, return/);
+    assert.match(problems(ok.replace("    op: stop\n", "")), /need op/);
+    assert.match(problems(ok.replace("service: shadow-vacuum", "service: home-assistant")), /vacuum needs service shadow-vacuum/);
+    assert.match(problems(ok.replace("tool: vacuum", "tool: weather")), /takes only vacuum/);
+    assert.match(problems(`${ok}    permission: write\n`), /not allowed on vacuum rules/);
+    assert.match(problems(ok.replace("robotu durdur", "<ad> durdur")), /take no <ad> or <sayi>/);
   });
 });

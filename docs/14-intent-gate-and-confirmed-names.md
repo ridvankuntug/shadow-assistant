@@ -744,6 +744,16 @@ the repeated mistake.
     ad hiçbir cihaza veya birden çok cihaza ulaşırsa kart (karar 9 ile aynı).
     Tier 0 etkilenmez.
 
+### Ek karar (kullanıcı, 2026-12-24, T94)
+
+15. **Robot süpürge komutları onaysız çalışır.** Yalnız Core'un kendi `vacuum`
+    aracının üç işlemi (başlat, durdur, istasyona dön). `vacuumGate`
+    (`core/src/vacuum.ts`) yalnız yükseltir. Soru turu, kullanıcının sözünü etmediği
+    süpürge ("sohbeti temizle" dahil), yasaklı ad sözcüğü ve son cümlede olumsuzluk,
+    zaman ya da (başlatmada) oda varsa kart çıkar (`not_as_said`: araç oda ya da
+    zaman seçemez). Hızlı yol da aynı denetimden geçer.
+    `homeassistant__call_action` hep sorar.
+
 ## Implementation tasks
 
 Boxes: `[ ]` not started, `[~]` started, `[x]` done. **Files** lists everything a
@@ -906,3 +916,5 @@ protocol shape is fixed and shares no file with the Core tasks.
   `area`) and gets the decision 9 checks; an unreadable snapshot asks. Model-path
   calls with a name and a domain now cost one cached live-context read per turn;
   tier 0 is unchanged.
+- 2026-12-24: decision 15 (user, T94): the `vacuum` tool and its own reading of the
+  user's words (`vacuumGate`), on tier 0 too.

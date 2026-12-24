@@ -32,6 +32,7 @@ import {
   type PcTargetClaim,
 } from "./router-config.js";
 import { prepareText } from "./turkish.js";
+import type { VacuumClaim } from "./vacuum.js";
 
 export type Tier = 0 | 1 | 2 | 3;
 
@@ -149,6 +150,8 @@ export interface TieredRouterOptions {
    * synchronously from the permission rows (index.ts). Absent = PC `pc_open` rules never match.
    */
   pc?: { claim: PcTargetClaim };
+  /** The exposed vacuums' names (T94), from memory. Absent = the vacuum rules never match. */
+  vacuum?: VacuumClaim;
   /** T73.1: false = tier-3 requests go to tier 2 (daily usage threshold). Absent = always open. */
   tier3Open?: () => boolean;
 }
@@ -170,7 +173,10 @@ export class TieredRouter implements Router {
     // same way; a name holding a number word ("oda iki") is captured as said in both passes.
     // The converted form is used for matching only; input.text (shown, logged,
     // sent to the model) is untouched.
-    const matchOpts = this.opts.pc ? { pcClaim: this.opts.pc.claim } : {};
+    const matchOpts = {
+      ...(this.opts.pc ? { pcClaim: this.opts.pc.claim } : {}),
+      ...(this.opts.vacuum ? { vacuum: this.opts.vacuum } : {}),
+    };
     let hit = matchRules(cfg, prepared, matchOpts);
     // Second pass with number words as digits (T7.w.1); skipped when nothing changed.
     const numeric = hit ? undefined : prepareNumbers(prepared);

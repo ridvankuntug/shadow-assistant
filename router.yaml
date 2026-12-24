@@ -20,7 +20,8 @@
 #   {a|b c}   alternatives          {a|}      optional
 #   {@name}   the list `groups.name` (mixable: {@open|@light-up|çalıştır})
 #   <ad>      the device/place name *         any words (also none)
-#   <hedef>   a PC target (pc_open rules only): matches only a name that is the
+#   <hedef>   a vacuum's name in the vacuum rules (T94, see there); else
+#             a PC target (pc_open rules only): matches only a name that is the
 #             label or an alias of exactly one app / site row of the PC permission
 #             list (on or off); any other name is not claimed and the next rule
 #             is tried
@@ -89,6 +90,19 @@ groups:
   volume-word: [sesi, sesini, bilgisayarın sesini, bilgisayarın sesi, ses düzeyini, ses seviyesini, sesin seviyesini]
   volume-down: [kıs, kısar mısın, kısabilir misin, kısın, kıssana, azalt, azaltır mısın, azaltabilir misin, düşür, düşürür müsün, düşürebilir misin]
   volume-up: [aç, açar mısın, açabilir misin, açın, açsana, artır, artırır mısın, artırabilir misin, arttır, yükselt, yükseltir misin, yükseltebilir misin]
+  # Robot vacuum (T94). Its own names come from Home Assistant (`<hedef>`); these are the generic words.
+  vacuum: [süpürge, süpürgeyi, robot süpürge, robot süpürgeyi, süpürge robotu, süpürge robotunu, robot, robotu]
+  whole-home: [evi, tüm evi, bütün evi, evin tamamını, evin içini, evin her yerini, her yeri, heryeri, ortalığı, etrafı, yerleri]
+  cleaning: [temizlik, temizliği, ev temizliği, ev temizliğini, evde temizlik]
+  sweeping: [süpürmeyi, süpürme işini]
+  vacuum-go: [başla, başlar mısın, başlasın, çalış, çalışsın]
+  sweep: [süpür, süpürür müsün, süpürebilir misin, süpürün, süpürsene, süpürsün, süpürmeye başla, süpürmeye başlar mısın, süpürmeye başlasın, süpürmeyi başlat]
+  wipe: [temizle, temizler misin, temizleyebilir misin, temizleyin, temizlesene, temizlesin, temizlemeye başla, temizlemeye başlar mısın, temizlemeye başlasın]
+  do-cleaning: [yap, yapar mısın, yapabilir misin, yapın, yapsana, yapsın]
+  vacuum-stop: [dur, durur musun, dursun, beklet, bekletir misin, bekletebilir misin, bekle, beklesin]
+  finish: [bitir, bitirir misin, bitirebilir misin, bitirin, bitirsene, bitirsin, sonlandır, sonlandırır mısın, sonlandırabilir misin]
+  dock: [istasyona, istasyonuna, şarj istasyonuna, şarja, şarj yerine, yerine]
+  dock-go: [dön, döner misin, dönebilir misin, dönsün, git, gider misin, gitsin, gönder, gönderir misin, gönderebilir misin, döndür]
 
 tier1:
   # Longer requests skip tier 1: escalating them would cost a second call.
@@ -390,6 +404,63 @@ rules:
       - "{bilgisayarda|pcde|pc de} <hedef> {@open|@start|@launch}"
     service: shadow-pc
     tool: pc_open
+
+  # ---------------------------------------------------------------- tier 0: robot vacuum (T94)
+  # The Core's own `vacuum` tool (core/src/vacuum-tool.ts) with a fixed `op`:
+  # start / stop / return. It gives its own answer and level (no card for a
+  # clear command). `<hedef>` matches only a name or alias of exactly one vacuum
+  # Home Assistant exposes; with a plug called "Süpürge" in the home the generic
+  # words match nothing here. A sign of the vacuum is always needed: a name, a
+  # vacuum word, "temizlik", "süpür", or "temizle" with the whole home. So a bare
+  # "durdur", "bitir", "başlat", "temizle" is never the vacuum, and a room, a
+  # time, a question or a negation ("salonu süpür", "yarın temizlik yap",
+  # "süpürgeyi başlatma") goes to the model.
+  - id: vacuum-start
+    tier: 0
+    patterns:
+      - "<hedef> {@launch|@start|@vacuum-go}"
+      - "<hedef> {@whole-home|} {@sweep|@wipe}"
+      - "<hedef> {@cleaning} {@launch|@start|@do-cleaning}"
+      - "<hedef> temizliğe {@vacuum-go}"
+      - "{@launch|@start} <hedef>"
+      - "{@vacuum} {@launch|@start|@vacuum-go}"
+      - "{@vacuum} {@whole-home|} {@sweep|@wipe}"
+      - "{@vacuum} {@cleaning} {@launch|@start|@do-cleaning}"
+      - "{@vacuum} temizliğe {@vacuum-go}"
+      - "{@launch|@start} {@vacuum}"
+      - "{@cleaning} {@launch|@start|@do-cleaning}"
+      - "temizliğe {@vacuum-go}"
+      - "{@whole-home|} {@sweep}"
+      - "{@whole-home} {@wipe}"
+    service: shadow-vacuum
+    tool: vacuum
+    op: start
+
+  # There is no separate pause: "duraklat" stops the vacuum too (user decision).
+  - id: vacuum-stop
+    tier: 0
+    patterns:
+      - "<hedef> {@stop|@pause|@vacuum-stop}"
+      - "{@stop|@pause} <hedef>"
+      - "{@vacuum|@cleaning|@sweeping} {@stop|@pause|@vacuum-stop}"
+      - "{@stop|@pause} {@vacuum|@cleaning|@sweeping}"
+    service: shadow-vacuum
+    tool: vacuum
+    op: stop
+
+  - id: vacuum-return
+    tier: 0
+    patterns:
+      - "<hedef> {@finish}"
+      - "<hedef> {@dock} {@dock-go}"
+      - "{@finish} <hedef>"
+      - "{@vacuum|@cleaning|@sweeping} {@finish}"
+      - "{@vacuum} {@dock} {@dock-go}"
+      - "{@finish} {@vacuum|@cleaning|@sweeping}"
+      - "{@cleaning|@sweeping} {@finish} {ve|} {@dock} {@dock-go}"
+    service: shadow-vacuum
+    tool: vacuum
+    op: return
 
   # ---------------------------------------------------------------- tier 0: other switches
   # "<ad>'ı aç", "<ad>u kapat": the name may carry an accusative suffix with
