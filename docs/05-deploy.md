@@ -1604,9 +1604,11 @@ console, neither of which belongs in the repository, are needed on the Pi:
    Core runs either way.
 6. **[USER ACTION]** On the phone: install the app version with this feature, open it
    once while the Core is reachable, and allow notifications. The Core logs the
-   registration. On the lock screen the app asks for "Yeni bildirim" instead of the
-   text; Android follows that only while sensitive notification content is hidden
-   there (system settings, notifications on the lock screen).
+   registration. The text is never on the lock screen. If the phone is set to hide
+   sensitive content there, "Yeni bildirim" stands in for it and the text is back after
+   unlocking. If it is set to show everything, one that arrives while locked says only
+   "Yeni bildirim" also after unlocking (a tap opens it), and one from before
+   locking is not on the lock screen.
 
 The Core needs outbound HTTPS to `oauth2.googleapis.com` and `fcm.googleapis.com`. The
 app must have Google Play services. To turn push off, comment the line of step 4 and

@@ -1116,25 +1116,28 @@ Code: [`core/src/push/`](../core/src/push/), Android `Push*.kt`.
 **What is sent**
 
 - An **urgent** inbox item, when it is raised and when it is raised again with
-  `renotify`: to every registered phone. The message says whether the phone's page
-  was connected; the app shows nothing if it is in front and connected, because the
-  page shows and speaks the item.
+  `renotify`: to every registered phone, whether it seems connected or not (the Core
+  cannot tell a dead socket).
 - An **answer** that ends after the user has left the app: to the device that asked,
   once per turn. Left = the page said `visible:false`, or the socket was gone for the
-  whole grace time (*Turn handover*). The delayed answer after a usage limit too.
+  whole grace time (*Turn handover*). After a reconnect of the Android app the Core waits
+  for its next `visibility`: it may have reconnected in the background. The delayed answer after a usage limit too.
   Failures, confirmations and stopped turns are not sent.
 - Quiet hours concern speech only; at night the phone's own "do not disturb" decides.
 
-The page's notification for the same thing carries the same id (`n-…`, for an answer
-`turn:<turn id>`), and the app shows an id that arrives both ways once.
+**Once.** The app keeps on disk which raise (`raised`) of which item it has taken
+(`n-…`; for an answer `turn:<turn id>`, raise 1), from a push or from the page
+(`claimItem`, [docs/03 §4.1](03-platform-adapter.md#41-methods)); a raise not newer than that is not
+shown again, however late or often it arrives. In front, a push waits up to 3 s for the page to claim
+the item, and is shown if it does not.
 
 **What Google sees:** that the Core sent the app on this phone a data message, when,
 with high priority, and its size in steps of 512 bytes. No text, title or id. The data
 is `{"v":"1","d":"<base64url: iv(12) + ciphertext + tag(16)>"}`, AES-256-GCM with the
 phone's own key and `shadow-push:v1:<keyId>` as additional data. Inside:
-`{"id","sentAt","item","title","body","urgent","connected"}` (title at most 120
+`{"sentAt","item","raise","title","body","urgent"}` (title at most 120
 characters, body 1000), padded with spaces. The phone refuses a message it cannot open,
-an `id` it has seen and one older than 13 h (FCM keeps it for at most 12 h).
+a raise it has and a message older than 13 h (FCM keeps it for at most 12 h).
 
 **Registration** (`/device/push`, plain listeners only, the same device token and
 error answers as *Device state*, `405` with `Allow: GET, POST`):
