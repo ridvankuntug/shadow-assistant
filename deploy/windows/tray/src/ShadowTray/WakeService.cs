@@ -35,7 +35,9 @@ public sealed class WakeService : IDisposable
     private readonly AutoResetEvent _changed = new(false);
     private readonly HashSet<string> _logged = [];
     private readonly Thread _thread;
-    private volatile bool _on, _paused, _stop;
+    private readonly object _pauseGate = new();
+    private bool _paused;
+    private volatile bool _on, _stop;
     private volatile WakeState _state;
     private volatile WakeListener? _listener;
 
@@ -71,8 +73,12 @@ public sealed class WakeService : IDisposable
     {
         set
         {
-            _paused = value;
-            if (_listener is { } l) l.Paused = value;
+            // Together with the start in ListenWhileOn, or a new listener could keep the older of two values.
+            lock (_pauseGate)
+            {
+                _paused = value;
+                if (_listener is { } l) l.Paused = value;
+            }
         }
     }
 
@@ -99,8 +105,8 @@ public sealed class WakeService : IDisposable
         }
         catch (Exception e)
         {
+            LogOnce("error: wake word: " + LoadProblem(e));
             _state = WakeState.Broken;
-            LogOnce($"error: wake word: the model does not load: {e.GetType().Name}: {e.Message}");
             while (_on && !_stop) _changed.WaitOne();
             return;
         }
@@ -109,8 +115,11 @@ public sealed class WakeService : IDisposable
             var listener = new WakeListener(scorer);
             listener.Woke += _woke;
             listener.Ended += _ended;
-            _listener = listener;
-            listener.Paused = _paused;
+            lock (_pauseGate)
+            {
+                _listener = listener;
+                listener.Paused = _paused;
+            }
             while (_on && !_stop)
             {
                 try
@@ -157,6 +166,19 @@ public sealed class WakeService : IDisposable
             }
             _changed.WaitOne(Poll);
         }
+    }
+
+    /// <summary>Why the model does not load, for the log.</summary>
+    public static string LoadProblem(Exception e)
+    {
+        ArgumentNullException.ThrowIfNull(e);
+        // The runtime's own types fail first, with the missing DLL inside.
+        for (var inner = e; inner is not null; inner = inner.InnerException)
+        {
+            if (inner is DllNotFoundException)
+                return "onnxruntime.dll does not load; install the Microsoft Visual C++ Redistributable 2015-2022 (x64), which it needs. " + inner.Message;
+        }
+        return $"the model does not load: {e.GetType().Name}: {e.Message}";
     }
 
     private void LogOnce(string line)

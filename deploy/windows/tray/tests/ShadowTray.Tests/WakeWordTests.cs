@@ -206,13 +206,73 @@ public sealed class WakeListenerTests
     public void Nothing_said_ends_after_five_seconds_without_a_recording()
     {
         HeyShadow();
-        Say(0.3);
+        Say(0.1);
         Room(2);
-        Say(0.06); // a click
-        Room(2.4);
+        Room(2.7);
         Assert.Empty(_ended);
         Room(0.5);
         Assert.Null(Assert.Single(_ended));
+    }
+
+    [Theory]
+    [InlineData(0.1, 0.3)] // the end of the phrase, a short gap, "dur"
+    [InlineData(0, 0.5)]
+    public void A_single_short_word_in_the_same_breath_is_sent(double gap, double voice)
+    {
+        HeyShadow();
+        if (gap > 0)
+        {
+            Say(0.1);
+            Room(gap + 0.1);
+        }
+        Say(voice);
+        Room(2);
+        Assert.NotNull(Assert.Single(_ended));
+    }
+
+    [Theory]
+    [InlineData(0.24)] // hardly longer than the end of the phrase
+    [InlineData(0.36)]
+    public void Hardly_anything_after_the_phrase_is_sent_too_but_waited_for_more(double voice)
+    {
+        HeyShadow();
+        Say(voice);
+        Room(3);
+        Assert.Empty(_ended);
+        Room(2);
+        Assert.NotNull(Assert.Single(_ended));
+    }
+
+    /// <summary>Typing or a mouse: 20 ms, seven times a second, as loud as the speech.</summary>
+    private void Clicks(double seconds)
+    {
+        var s = Sound(seconds);
+        for (var i = 0; i < s.Length; i++)
+        {
+            if (i % (Second / 7) < Second / 50) s[i] = (short)(s[i] + _random.Next(-3000, 3001));
+        }
+        _listener.Feed(s);
+    }
+
+    [Fact]
+    public void Clicks_are_no_command_and_do_not_hold_it_open()
+    {
+        HeyShadow();
+        Clicks(5.1);
+        Assert.Null(Assert.Single(_ended));
+        HeyShadow();
+        Say(1);
+        Clicks(2);
+        Assert.NotNull(_ended[1]);
+    }
+
+    [Fact]
+    public void A_television_behind_the_user_does_not_hold_it_open()
+    {
+        HeyShadow();
+        Say(2);
+        for (var i = 0; i < 8; i++) _listener.Feed(Sound(0.25, voice: 200)); // well above the room, far below the user
+        Assert.InRange(Seconds(Assert.Single(_ended)), 4, 4.8);
     }
 
     [Fact]
@@ -270,7 +330,7 @@ public sealed class WakeListenerTests
     }
 
     [Fact]
-    public void A_press_sends_what_was_said_or_nothing()
+    public void A_press_sends_whatever_there_is()
     {
         HeyShadow();
         Say(1);
@@ -281,7 +341,7 @@ public sealed class WakeListenerTests
         Room(2);
         HeyShadow();
         _listener.Finish();
-        Assert.Null(_ended[1]);
+        Assert.NotNull(_ended[1]);
     }
 
     [Fact]
@@ -408,6 +468,26 @@ public sealed class WakeServiceTests : IDisposable
         Until(() => _microphone is not null);
         _microphone!.Default = false;
         Until(() => _opened == 2 && _openNow == 1 && _service.State == WakeState.Listening);
+    }
+
+    [Fact]
+    public void Paused_before_or_after_the_start_counts()
+    {
+        _service.Paused = true;
+        _service.On = true;
+        Until(() => _microphone is not null);
+        _microphone!.Value = 1;
+        Thread.Sleep(200);
+        Assert.Equal(0, _woke);
+        _service.Paused = false;
+        Until(() => _woke == 1);
+    }
+
+    [Fact]
+    public void A_missing_runtime_is_named_also_inside_another_error()
+    {
+        Assert.Contains("Visual C++", WakeService.LoadProblem(new TypeInitializationException("x", new DllNotFoundException("y"))));
+        Assert.DoesNotContain("Visual C++", WakeService.LoadProblem(new FileNotFoundException("y")));
     }
 
     [Fact]

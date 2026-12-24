@@ -20,10 +20,23 @@ public sealed class WakeListener
     /// takes it off the command when it is whole.
     /// </summary>
     private const int PreRollSteps = Rate * 8 / 10 / Step;
-    /// <summary>The end of the phrase itself may still come after the detection; sound there is not yet a command.</summary>
-    private const int PhraseTail = Rate * 4 / 10;
-    /// <summary>So much voice after that is a command.</summary>
-    private const int CommandVoice = Rate * 16 / 100;
+    /// <summary>
+    /// The end of the phrase itself may still come after the detection: voice counts after this time, or after a first
+    /// <see cref="PhraseGap"/>.
+    /// </summary>
+    private const int PhraseTail = Rate * 3 / 10, PhraseGap = Rate / 10;
+    /// <summary>So much voice after that is a command ("dur"). Less may be one: sent too, but only after waiting for more.</summary>
+    private const int CommandVoice = Rate / 10;
+    /// <summary>
+    /// The phrase alone leaves at most 0.2 s of voice after the detection (measured). With more, a short word may have
+    /// followed without a gap: sent as well.
+    /// </summary>
+    private const int PhraseVoice = Rate * 22 / 100;
+    /// <summary>
+    /// In dB: what is so much quieter than the loudest of the phrase and the command is not the user, who speaks to the
+    /// microphone, but e.g. a television.
+    /// </summary>
+    private const double Background = 15;
     private const int EndSilence = Rate * 3 / 2, NothingSaid = Rate * 5, MaxLength = Rate * 30;
 
     private readonly IWakeScorer _scorer;
@@ -37,8 +50,11 @@ public sealed class WakeListener
 
     /// <summary>The recording; null while waiting for the phrase.</summary>
     private List<short>? _recording;
-    /// <summary>Samples since the detection, of voice in the command, and since the last voice.</summary>
-    private int _since, _voice, _silence;
+    /// <summary>Samples since the detection, of voice in them and in the command, and since the last voice.</summary>
+    private int _since, _sound, _voice, _silence;
+    /// <summary>The phrase itself is over.</summary>
+    private bool _phraseOver;
+    private double _loudest;
 
     /// <summary>The phrase was heard; the recording runs.</summary>
     public event Action? Woke;
@@ -84,12 +100,12 @@ public sealed class WakeListener
         }
     }
 
-    /// <summary>Ends a recording now (a press of the talk key).</summary>
+    /// <summary>Ends a recording now and hands it over whatever is in it (a press of the talk key).</summary>
     public void Finish()
     {
         lock (_gate)
         {
-            if (_recording is not null) End(_voice >= CommandVoice);
+            if (_recording is not null) End(said: true);
         }
     }
 
@@ -119,7 +135,7 @@ public sealed class WakeListener
 
     private void Listen()
     {
-        for (var i = 0; i < Step; i += VoiceLevel.Frame) _level.IsVoice(_step.AsSpan(i, VoiceLevel.Frame));
+        for (var i = 0; i < Step; i += VoiceLevel.Frame) _level.Add(_step.AsSpan(i, VoiceLevel.Frame));
         // The oldest array goes round again.
         var kept = _preRoll.Count == PreRollSteps ? _preRoll.Dequeue() : new short[Step];
         _step.CopyTo(kept, 0);
@@ -130,7 +146,9 @@ public sealed class WakeListener
         _rest = RestSteps;
         _recording = new List<short>(10 * Rate);
         foreach (var step in _preRoll) _recording.AddRange(step);
-        _since = _voice = _silence = 0;
+        _since = _sound = _voice = _silence = 0;
+        _phraseOver = false;
+        _loudest = _level.Loudest(PreRollSteps * Step);
         Woke?.Invoke();
     }
 
@@ -139,16 +157,18 @@ public sealed class WakeListener
         _recording!.AddRange(_step);
         for (var i = 0; i < Step; i += VoiceLevel.Frame)
         {
-            var voice = _level.IsVoice(_step.AsSpan(i, VoiceLevel.Frame));
+            var (level, voiceFrom) = _level.Add(_step.AsSpan(i, VoiceLevel.Frame));
+            _loudest = Math.Max(_loudest, level);
+            var voice = level > Math.Max(voiceFrom, _loudest - Background);
             _since += VoiceLevel.Frame;
             _silence = voice ? 0 : _silence + VoiceLevel.Frame;
-            if (voice && _since > PhraseTail) _voice += VoiceLevel.Frame;
+            _phraseOver |= _since > PhraseTail || _silence >= PhraseGap;
+            if (voice) _sound += VoiceLevel.Frame;
+            if (voice && _phraseOver) _voice += VoiceLevel.Frame;
         }
         if (_voice < CommandVoice)
         {
-            // A click or a cough is not the start of a command.
-            if (_silence >= EndSilence) _voice = 0;
-            if (_since >= NothingSaid) End(said: false);
+            if (_since >= NothingSaid) End(said: _voice > 0 || _sound > PhraseVoice);
         }
         else if (_silence >= EndSilence || _recording.Count >= MaxLength) End(said: true);
     }
@@ -205,15 +225,16 @@ public sealed class VoiceLevel
     private const double Margin = 6;
     /// <summary>In dB of full scale; a muted microphone is below it.</summary>
     private const double LowestFloor = -75;
-    private const int Smooth = 5, FloorFrames = 4 * WakeListener.Rate / Frame;
+    private const int Middle = 5, FloorFrames = 4 * WakeListener.Rate / Frame;
 
-    private readonly double[] _power = new double[Smooth];
-    private readonly double[] _smoothed = new double[FloorFrames];
+    private readonly double[] _power = new double[Middle];
+    private readonly double[] _levels = new double[FloorFrames];
     private long _frames;
     private short _last;
 
     /// <summary>Adds the next frame of the stream.</summary>
-    public bool IsVoice(ReadOnlySpan<short> frame)
+    /// <returns>The level in dB, and what is voice in this room starts at.</returns>
+    public (double Level, double VoiceFrom) Add(ReadOnlySpan<short> frame)
     {
         // The difference to 0.97 of the sample before takes out most of a 50 Hz hum and leaves speech.
         double sum = 0;
@@ -223,14 +244,24 @@ public sealed class VoiceLevel
             sum += d * d;
             _last = s;
         }
-        var power = sum / Frame / (32768.0 * 32768.0) + 1e-12;
-        _power[_frames % Smooth] = power;
-        var level = _power.Sum() / Math.Min(_frames + 1, Smooth);
-        _smoothed[_frames % FloorFrames] = level;
+        _power[_frames % Middle] = sum / Frame / (32768.0 * 32768.0) + 1e-12;
+        // The middle one of 100 ms: a click or a key is shorter than half of it and does not show.
+        var sorted = _power[..(int)Math.Min(_frames + 1, Middle)];
+        Array.Sort(sorted);
+        var level = Decibel(sorted[sorted.Length / 2]);
+        _levels[_frames % FloorFrames] = level;
         _frames++;
         var floor = double.MaxValue;
-        foreach (var p in _smoothed.AsSpan(0, (int)Math.Min(_frames, FloorFrames))) floor = Math.Min(floor, p);
-        return Decibel(level) > Math.Max(Decibel(floor), LowestFloor) + Margin;
+        foreach (var l in _levels.AsSpan(0, (int)Math.Min(_frames, FloorFrames))) floor = Math.Min(floor, l);
+        return (level, Math.Max(floor, LowestFloor) + Margin);
+    }
+
+    /// <summary>The highest level of the last samples.</summary>
+    public double Loudest(int samples)
+    {
+        var loudest = LowestFloor;
+        for (var i = 1; i <= Math.Min(samples / Frame, _frames); i++) loudest = Math.Max(loudest, _levels[(_frames - i) % FloorFrames]);
+        return loudest;
     }
 
     private static double Decibel(double power) => 10 * Math.Log10(power);
