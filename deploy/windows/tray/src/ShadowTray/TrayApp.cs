@@ -34,8 +34,6 @@ public sealed class TrayApp : ApplicationContext
     private static readonly TimeSpan ExitSendWait = TimeSpan.FromSeconds(3);
     /// <summary>At dispose, how long each pipe-side component gets to stop.</summary>
     private static readonly TimeSpan DisposeWait = TimeSpan.FromSeconds(3);
-    /// <summary>After the start, when signing in no longer keeps the PC busy.</summary>
-    private static readonly TimeSpan WakePreloadAfter = TimeSpan.FromMinutes(1);
 
     private readonly TraySettings _settings;
     private readonly RotatingLog _log;
@@ -63,8 +61,6 @@ public sealed class TrayApp : ApplicationContext
     /// <summary>"Hey Shadow" (T42).</summary>
     private readonly WakeService _wake;
     private readonly WakeStore _wakeStore;
-    /// <summary>When the page is loaded once for its personal head (<see cref="MiniTalk.Preload"/>); null: done.</summary>
-    private long? _wakePreloadAt = Environment.TickCount64 + (long)WakePreloadAfter.TotalMilliseconds;
     private readonly ToolStripMenuItem _uiItem, _talkItem, _wakeItem, _devUiItem, _devItem, _notificationsItem, _permissionsItem, _devSwitchItem,
         _dockerUpItem, _dockerDownItem, _gameModeItem;
     private readonly ToolStripSeparator _statusEnd;
@@ -299,11 +295,7 @@ public sealed class TrayApp : ApplicationContext
             _ = ApplyAsync(step);
         }
         _talk.Tick();
-        if (_wake.On && _wakePreloadAt <= Environment.TickCount64 && _settings.PiUiUrl is { } ui)
-        {
-            _wakePreloadAt = null;
-            _talk.Preload(ui);
-        }
+        if (WakeWanted && _settings.PiUiUrl is { } ui) _talk.LoadProfile(ui);
         Refresh(force: false);
     }
 
@@ -621,16 +613,20 @@ public sealed class TrayApp : ApplicationContext
     }
 
     /// <summary>
-    /// Whether to listen for the wake word now. Not on a locked session: the window could not be seen, and anyone in the
-    /// room could talk to it. The microphone is closed whenever this is off.
+    /// Whether to listen for the wake word now, if the page knows it. Not on a locked session: the window could not be
+    /// seen, and anyone in the room could talk to it. The microphone is closed whenever this is off.
     /// </summary>
+    private bool WakeWanted => WakePossible && _wakeStore.Enabled && !_gameMode.On && !_pcState.Current.Locked && !_exiting;
+
+    private bool WakePossible => _settings.WakeWord && _settings.PiUiUrl is not null;
+
     private void RefreshWake()
     {
-        var possible = _settings.WakeWord && _settings.PiUiUrl is not null;
-        var wanted = possible && _wakeStore.Enabled;
-        _wake.On = wanted && !_gameMode.On && !_pcState.Current.Locked && !_talk.WakeUnknown && !_exiting;
+        var wanted = WakePossible && _wakeStore.Enabled;
+        // A recording that already runs ends first: it decides whether the user is told.
+        _wake.On = WakeWanted && (!_talk.WakeUnknown || _talk.Waking);
         _wakeItem.Checked = wanted;
-        _wakeItem.Enabled = possible;
+        _wakeItem.Enabled = WakePossible;
         _wakeItem.Text = WakeText.Menu(wanted, _gameMode.On, _talk.WakeUnknown, _wake.State);
         _wakeItem.ToolTipText = _settings.WakeWord ? _settings.PiUiProblem ?? "" : $"{TraySettings.WakeWordKey} ile kapatıldı";
     }

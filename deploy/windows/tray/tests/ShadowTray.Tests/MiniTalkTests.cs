@@ -520,15 +520,20 @@ public sealed class MiniTalkTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void An_old_page_is_noticed_once_and_gives_Esc_back(bool sent)
+    public void An_old_page_is_noticed_and_gives_Esc_back(bool endsBefore)
     {
         Open();
         Wake();
-        if (sent) _talk.WakeEnded(Recording);
+        if (endsBefore) _talk.WakeEnded(Recording);
         _clock.Advance(MiniTalk.AnswerWait);
         _talk.Tick();
         Assert.True(_talk.WakeUnknown);
         Assert.Null(_esc);
+        if (!endsBefore)
+        {
+            Assert.Empty(_balloons); // not known yet whether anything is said
+            _talk.WakeEnded(Recording);
+        }
         Assert.False(_talk.Waking);
         Assert.False(_talk.Busy);
         Assert.Equal([MiniTalk.WakeUnknownText], _balloons);
@@ -540,6 +545,32 @@ public sealed class MiniTalkTests
     }
 
     [Fact]
+    public void An_updated_page_is_found_without_the_user()
+    {
+        Open();
+        Window.Send("""{"type":"wakeBusy","busy":false}""");
+        _talk.Dispose();
+        Wake();
+        Page("hidden");
+        _clock.Advance(MiniTalk.AnswerWait);
+        _talk.Tick();
+        _talk.WakeEnded(null);
+        Assert.True(_talk.WakeUnknown);
+        Assert.Empty(_balloons);
+        var windows = _windows.Count;
+        _talk.LoadProfile(Ui);
+        Assert.Equal(windows, _windows.Count);
+        _clock.Advance(MiniTalk.ProfileWaits[1]);
+        _talk.LoadProfile(Ui);
+        Assert.Equal(windows + 1, _windows.Count);
+        Page("hidden");
+        Window.Send("""{"type":"wakeProfile","head":null}""");
+        _talk.Tick();
+        Assert.False(_talk.WakeUnknown);
+        Assert.True(Window.Disposed);
+    }
+
+    [Fact]
     public void A_page_without_a_device_key_is_not_taken_for_an_old_one()
     {
         for (var i = 0; i < 2; i++)
@@ -547,6 +578,7 @@ public sealed class MiniTalkTests
             Wake();
             Page("hidden");
             Window.Send("""{"type":"wakeBusy","busy":false}""");
+            _talk.WakeEnded(Recording);
             _clock.Advance(MiniTalk.AnswerWait);
             _talk.Tick();
             Assert.False(_talk.WakeUnknown);
@@ -557,18 +589,37 @@ public sealed class MiniTalkTests
     }
 
     [Fact]
-    public void A_window_that_does_not_open_says_so_only_for_the_first_wake_word()
+    public void A_window_that_does_not_open_says_so_once_and_only_when_something_was_said()
     {
-        for (var i = 0; i < 3; i++)
+        Wake();
+        Window.Fail(MiniForm.UnreachableText);
+        Assert.True(_talk.Waking); // the recording tells whether it was a false alarm
+        Assert.Null(_esc);
+        _talk.WakeEnded(null);
+        Wake();
+        _talk.WakeEnded(null);
+        Window.Fail(MiniForm.UnreachableText); // the page went on loading
+        Wake();
+        _esc!();
+        Window.Fail(MiniForm.UnreachableText);
+        Wake();
+        _talk.WakeEnded(Recording);
+        _esc!();
+        Window.Fail(MiniForm.UnreachableText);
+        Assert.Empty(_balloons);
+        Assert.False(_talk.Busy);
+        for (var i = 0; i < 2; i++)
         {
             Wake();
+            if (i == 0) _talk.WakeEnded(Recording);
             Window.Fail(MiniForm.UnreachableText);
+            _talk.WakeEnded(Recording);
         }
         Assert.Equal([MiniForm.UnreachableText], _balloons);
-        Assert.Equal(3, _dropped);
         Press();
         Window.Fail(MiniForm.UnreachableText);
         Assert.Equal(2, _balloons.Count);
+        Assert.False(_talk.Waking);
     }
 
     [Fact]
@@ -584,26 +635,50 @@ public sealed class MiniTalkTests
         Assert.Null(_heads[1]);
     }
 
-    [Fact]
-    public void Loaded_once_for_the_head_the_page_is_never_shown()
+    private void LoadProfile()
     {
-        _talk.Preload(Ui);
+        var before = _windows.Count;
+        _clock.Advance(MiniTalk.ProfileWaits[^1]);
+        _talk.LoadProfile(Ui);
+        Assert.Equal(before + 1, _windows.Count);
+    }
+
+    [Fact]
+    public void Loaded_for_the_head_the_page_is_never_shown_and_not_loaded_again()
+    {
+        LoadProfile();
         Page("setup");
         Assert.Null(Window.Shown);
         Window.Send("""{"type":"wakeProfile","head":null}""");
         Assert.False(Window.Disposed); // not inside the page's message
         _talk.Tick();
         Assert.True(Window.Disposed);
-
-        _talk.Preload(Ui);
-        Window.Fail(MiniForm.UnreachableText);
-        _talk.Preload(Ui);
-        _clock.Advance(MiniTalk.OpenWait);
-        _talk.Tick();
-        Assert.True(Window.Disposed);
-        Assert.Empty(_balloons);
-        Assert.Equal(3, _windows.Count);
+        _clock.Advance(TimeSpan.FromDays(1));
+        _talk.LoadProfile(Ui);
+        Assert.Single(_windows);
         Assert.False(_talk.WakeUnknown);
+    }
+
+    [Fact]
+    public void A_head_that_does_not_come_is_tried_again_less_and_less_often()
+    {
+        var tries = new List<double>();
+        var start = _clock.GetUtcNow();
+        for (var second = 0; second < 10 * 3600; second++)
+        {
+            var before = _windows.Count;
+            _talk.LoadProfile(Ui);
+            if (_windows.Count > before)
+            {
+                tries.Add((_clock.GetUtcNow() - start).TotalMinutes);
+                if (tries.Count == 2) Window.Fail(MiniForm.UnreachableText); // the others just never report
+            }
+            _talk.Tick();
+            _clock.Advance(TimeSpan.FromSeconds(1));
+        }
+        Assert.Equal([1, 6, 36, 276, 516], tries);
+        Assert.All(_windows, w => Assert.True(w.Disposed));
+        Assert.Empty(_balloons);
     }
 
     [Theory]
@@ -611,7 +686,7 @@ public sealed class MiniTalkTests
     [InlineData(false)]
     public void A_press_while_it_loads_for_the_head_shows_it(bool up)
     {
-        _talk.Preload(Ui);
+        LoadProfile();
         if (up) Page("setup", height: 520);
         _clock.Advance(MiniTalk.OpenWait - TimeSpan.FromSeconds(1));
         Press();
@@ -627,12 +702,13 @@ public sealed class MiniTalkTests
     [Fact]
     public void Nothing_is_loaded_for_the_head_in_game_mode_or_beside_an_open_window()
     {
+        _clock.Advance(MiniTalk.ProfileWaits[^1]);
         _gameMode = true;
-        _talk.Preload(Ui);
+        _talk.LoadProfile(Ui);
         Assert.Empty(_windows);
         _gameMode = false;
         Open();
-        _talk.Preload(Ui);
+        _talk.LoadProfile(Ui);
         _clock.Advance(MiniTalk.OpenWait);
         _talk.Tick();
         Assert.False(Window.Disposed);

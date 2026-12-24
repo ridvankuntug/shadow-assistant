@@ -77,6 +77,13 @@ public sealed class MiniTalk : IDisposable
     /// <summary>How long the page, once up, may take to answer the talk that waited for it.</summary>
     public static readonly TimeSpan AnswerWait = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// The waits of <see cref="LoadProfile"/>: the first when signing in no longer keeps the PC busy, the last one again
+    /// and again.
+    /// </summary>
+    public static readonly IReadOnlyList<TimeSpan> ProfileWaits =
+        [TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(30), TimeSpan.FromHours(4)];
+
     private readonly Func<Uri, IMiniWindow> _create;
     private readonly Func<bool> _gameMode;
     private readonly Func<Action, IDisposable?> _holdEsc;
@@ -121,6 +128,15 @@ public sealed class MiniTalk : IDisposable
     private bool _knowsWake;
     /// <summary>The user was told that a wake word led nowhere: no balloon for every one, until one is shown.</summary>
     private bool _wakeFailed;
+    /// <summary>The last wake word turn held more than the phrase.</summary>
+    private bool _wakeSaid;
+    /// <summary>What to tell the user if the running recording turns out to hold something.</summary>
+    private string? _wakeProblem;
+    /// <summary>The page has sent the personal head (or that there is none).</summary>
+    private bool _profileSeen;
+    /// <summary>Since when, and after how many tries, <see cref="LoadProfile"/> waits.</summary>
+    private long _profileSince;
+    private int _profileTries;
     private bool _wasBusy;
 
     /// <summary><see cref="Busy"/> changed.</summary>
@@ -150,6 +166,7 @@ public sealed class MiniTalk : IDisposable
         _log = log ?? throw new ArgumentNullException(nameof(log));
         _dropWake = dropWake ?? throw new ArgumentNullException(nameof(dropWake));
         _time = time ?? TimeProvider.System;
+        _profileSince = _time.GetTimestamp();
     }
 
     /// <summary>
@@ -179,10 +196,18 @@ public sealed class MiniTalk : IDisposable
             _dropWake();
             return;
         }
+        _wakeTurn = wake;
+        _wakeSaid = false;
+        _wakeProblem = null;
         if (_preload)
         {
             _preload = false;
             if (_held is { } held) Apply(held);
+            if (wake && _view == MiniView.Setup)
+            {
+                _dropWake();
+                return;
+            }
         }
         if (_window is not null && _ready)
         {
@@ -216,20 +241,30 @@ public sealed class MiniTalk : IDisposable
     {
         if (!_waking) return;
         _waking = false;
-        if (wav is null) CancelTalk();
+        _wakeSaid = wav is not null;
+        if (_wakeProblem is { } problem)
+        {
+            _wakeProblem = null;
+            TellWake(problem);
+        }
+        else if (wav is null) CancelTalk();
         else if (_ready) PostAudio(wav);
         else _wakeAudio = wav;
         Notify();
     }
 
     /// <summary>
-    /// Loads the page once without showing it, so that the personal head arrives before the user opens the window. Closed as
-    /// soon as it did, or when it does not come.
+    /// To be called about once a second while the wake word is wanted. Loads the page without showing it, so that the
+    /// personal head arrives before the user opens the window, and to see whether a page that was too old has been updated.
+    /// Closed as soon as the head came, or when it does not come; then tried again after <see cref="ProfileWaits"/>.
     /// </summary>
-    public void Preload(Uri uiBase)
+    public void LoadProfile(Uri uiBase)
     {
         ArgumentNullException.ThrowIfNull(uiBase);
-        if (_window is not null || _gameMode()) return;
+        if ((_profileSeen && !WakeUnknown) || _window is not null || _waking || _gameMode()
+            || _time.GetElapsedTime(_profileSince) < ProfileWaits[Math.Min(_profileTries, ProfileWaits.Count - 1)]) return;
+        _profileTries++;
+        _profileSince = _time.GetTimestamp();
         OpenWindow(uiBase);
         _preload = true;
         _preloadDone = false;
@@ -255,7 +290,7 @@ public sealed class MiniTalk : IDisposable
         if (_preload)
         {
             // Not from inside the page's message: the window goes with the call.
-            if (_preloadDone || waited >= OpenWait || _gameMode()) Close(_preloadDone ? "loaded once for the wake word" : "no wake word profile");
+            if (_preloadDone || waited >= OpenWait || _gameMode()) Close(_preloadDone ? "loaded for the wake word" : "no wake word profile");
             return;
         }
         if (_wakeDue && waited >= AnswerWait) FailWake();
@@ -292,7 +327,7 @@ public sealed class MiniTalk : IDisposable
             case MiniMessage.WakeProfile m:
                 WakeUnknown = false;
                 _knowsWake = true;
-                _preloadDone = true;
+                _preloadDone = _profileSeen = true;
                 WakeProfile?.Invoke(m.Head);
                 break;
             case MiniMessage.WakeBusy m:
@@ -358,7 +393,7 @@ public sealed class MiniTalk : IDisposable
 
     private void PostTalk(TalkEnd end)
     {
-        _wakeTurn = _wakeDue = end == TalkEnd.Silence;
+        _wakeDue = _wakeTurn = end == TalkEnd.Silence;
         if (_wakeDue) _since = _time.GetTimestamp();
         _window?.Post(_wakeTurn ? """{"type":"wake","state":"listening"}""" : """{"type":"talk","end":"press"}""");
     }
@@ -371,12 +406,13 @@ public sealed class MiniTalk : IDisposable
     {
         if (!_waking) return;
         _waking = false;
+        _wakeProblem = null;
         _dropWake();
     }
 
     private void PostCancel()
     {
-        _wakeDue = false;
+        _wakeDue = _wakeSaid = false;
         _window?.Post(_wakeTurn ? """{"type":"wake","state":"cancel"}""" : """{"type":"cancel"}""");
     }
 
@@ -417,17 +453,33 @@ public sealed class MiniTalk : IDisposable
         _answerDue = false;
         _wanted = null;
         _wakeAudio = null;
+        _wakeSaid = false;
         HoldEsc(false);
         _window?.HideView();
     }
 
     private void Fail(string text)
     {
-        var wake = _waking || _wakeAudio is not null;
-        var quiet = _preload || (wake && _wakeFailed);
-        _wakeFailed |= wake;
-        Close("failed");
-        if (!quiet) _balloon(text);
+        // Started by the wake word and not shown yet: the user may not even have meant it.
+        var quiet = _preload;
+        var wake = !quiet && _wakeTurn && _view == MiniView.Hidden;
+        Close("failed", keepWake: wake);
+        if (wake) TellWake(text);
+        else if (!quiet) _balloon(text);
+    }
+
+    /// <summary>
+    /// A wake word turn that led nowhere. Only when something was said after it, which may still be going on, and only
+    /// once: a false alarm stays silent.
+    /// </summary>
+    private void TellWake(string text)
+    {
+        if (_waking) _wakeProblem = text;
+        else if (_wakeSaid && !_wakeFailed)
+        {
+            _wakeFailed = true;
+            _balloon(text);
+        }
     }
 
     /// <summary>
@@ -438,18 +490,21 @@ public sealed class MiniTalk : IDisposable
     {
         WakeUnknown = !_knowsWake;
         _log(WakeUnknown ? "warning: talk: the page does not know the wake word (the Pi's UI is older)" : "talk: the page is not connected; wake word dropped");
-        var quiet = _wakeFailed;
-        _wakeFailed = true;
+        if (WakeUnknown)
+        {
+            // Looked at again soon, then less often.
+            _profileSince = _time.GetTimestamp();
+            _profileTries = 1;
+        }
         // A card on screen stays.
-        if (_view == MiniView.Hidden) Close("no answer");
+        if (_view == MiniView.Hidden) Close("no answer", keepWake: true);
         else
         {
             _wakeDue = false;
-            DropWake();
             HoldEsc(_listening);
         }
+        TellWake(WakeUnknown ? WakeUnknownText : NoKeyText);
         Notify();
-        if (!quiet) _balloon(WakeUnknown ? WakeUnknownText : NoKeyText);
     }
 
     private void Notify()
@@ -459,14 +514,17 @@ public sealed class MiniTalk : IDisposable
         BusyChanged?.Invoke();
     }
 
-    private void Close(string why)
+    private void Close(string why, bool keepWake = false)
     {
         if (_window is null) return;
         _log($"talk: window closed ({why})");
-        Dispose();
+        CloseWindow(keepWake);
     }
 
-    public void Dispose()
+    public void Dispose() => CloseWindow(keepWake: false);
+
+    /// <param name="keepWake">The tray goes on recording, to know whether something was said (<see cref="TellWake"/>).</param>
+    private void CloseWindow(bool keepWake)
     {
         HoldEsc(false);
         var window = _window;
@@ -476,7 +534,8 @@ public sealed class MiniTalk : IDisposable
         _wakeAudio = null;
         _held = null;
         _answerDue = _listening = _cancelled = _pointerOver = _busy = _preload = _wakeDue = _knowsWake = false;
-        DropWake();
+        _wakeTurn = keepWake && _waking;
+        if (!keepWake) DropWake();
         _view = MiniView.Hidden;
         window?.Dispose();
         Notify();
