@@ -378,8 +378,8 @@ export function normalizeQuery(raw: string): string | undefined {
 export const WATCH_SERVICES = ["prime_video", "hbo_max", "anizium"] as const satisfies readonly SearchServiceId[];
 export type WatchServiceId = (typeof WATCH_SERVICES)[number];
 
-/** The spoken names of the watch services, for the open-services block (T35.1). */
-const WATCH_SERVICE_NAMES: Record<WatchServiceId, string> = { prime_video: "Prime Video", hbo_max: "HBO Max", anizium: "Anizium" };
+/** The spoken names of the watch services, for the open-services block (T35.1) and the series list (T35.2). */
+export const WATCH_SERVICE_NAMES: Record<WatchServiceId, string> = { prime_video: "Prime Video", hbo_max: "HBO Max", anizium: "Anizium" };
 
 /** Delimiters of the open-services block (`core/prompts/system.md` explains them to the model). */
 export const WATCH_BLOCK_START = "<dizi_film>";

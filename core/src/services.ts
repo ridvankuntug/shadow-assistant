@@ -21,9 +21,9 @@ export const TOOL_RULE_LEVELS: readonly ToolRuleLevel[] = [...PERMISSION_LEVELS,
 /**
  * `device`, `pc`, `weather`, `web` and `vacuum` (T94, vacuum-tool.ts) are Core-internal (the built-in `shadow-device` service, device-state.ts,
  * `shadow-pc`, pc/tools.ts, `shadow-wake`, pc/wake-tool.ts, `shadow-weather`, weather-tool.ts, and
- * `shadow-web`, web-search.ts); services.yaml cannot declare any of these kinds.
+ * `shadow-web`, web-search.ts; `series`: `shadow-series`, series-tool.ts, T35.2); services.yaml cannot declare any of these kinds.
  */
-export type ServiceKind = "mcp" | "http" | "vault" | "memory" | "device" | "pc" | "weather" | "web" | "vacuum";
+export type ServiceKind = "mcp" | "http" | "vault" | "memory" | "device" | "pc" | "weather" | "web" | "vacuum" | "series";
 
 /**
  * Names services.yaml may not use: the PC tools' levels are fixed in code (docs/11 D2; the wake
@@ -32,10 +32,10 @@ export type ServiceKind = "mcp" | "http" | "vault" | "memory" | "device" | "pc" 
  * router.yaml rules, kept free so that a file entry cannot be mistaken for it. Unlike `shadow-device`, this is a
  * start error.
  */
-export const RESERVED_SERVICE_NAMES: readonly string[] = ["shadow-pc", "shadow-wake", "shadow-weather", "shadow-web", "shadow-clock", "shadow-vacuum"];
+export const RESERVED_SERVICE_NAMES: readonly string[] = ["shadow-pc", "shadow-wake", "shadow-weather", "shadow-web", "shadow-clock", "shadow-vacuum", "shadow-series"];
 
 /** What a reserved name belongs to, for the start error. */
-const RESERVED_FOR: Readonly<Record<string, string>> = { "shadow-weather": "weather tool", "shadow-web": "web search tool", "shadow-clock": "clock rules", "shadow-vacuum": "vacuum tool" };
+const RESERVED_FOR: Readonly<Record<string, string>> = { "shadow-weather": "weather tool", "shadow-web": "web search tool", "shadow-clock": "clock rules", "shadow-vacuum": "vacuum tool", "shadow-series": "series list" };
 export type McpTransport = "sse" | "http";
 
 export interface ToolRule {

@@ -55,6 +55,7 @@ import { PC_SERVICE, pcToolVisible } from "./pc/tool-availability.js";
 import { WAKE_SERVICE, WAKE_TOOL } from "./pc/wake-tool.js";
 import { WEATHER_SERVICE, WEATHER_TOOL, runWeatherDirectPlan } from "./weather-tool.js";
 import { VACUUM_SERVICE, VACUUM_TOOL, pickVacuum, vacuumGate } from "./vacuum.js";
+import { SERIES_SERVICE, seriesGate } from "./series.js";
 import { runVacuumDirectPlan } from "./vacuum-tool.js";
 import type { PcStateName } from "./pc-state.js";
 import { qualifiedToolName, userTextOf, type GatewayToolResult } from "./mcp-gateway.js";
@@ -3649,7 +3650,8 @@ export class Session {
    *                                reaches no entity or several
    *
    * The Core's own `vacuum` tool (T94) has its own reading of the user's words
-   * (`vacuumGate`, docs/14 decision 15), on tier 0 too.
+   * (`vacuumGate`, docs/14 decision 15), on tier 0 too. So has the series list (T35.2,
+   * `seriesGate`), which looks at the current utterance alone.
    *
    * Live-context reads happen on the model path (and for `vacuum`) only and share the per-turn cache.
    */
@@ -3665,6 +3667,7 @@ export class Session {
     if (turn.question) return "question_turn";
     if (level === "confirm" || provenance !== undefined) return undefined;
     const window = this.utterances.map((u) => u.text);
+    if (identity.service === SERIES_SERVICE) return seriesGate(identity.tool, input, window.at(-1) ?? "");
     if (identity.service === VACUUM_SERVICE) {
       // T94: its targets are Home Assistant's; a target with a deny name word always asks (decision 9).
       const home = await untilAborted(this.gateSnapshot(turn, LEARNABLE_SERVICE), signal);

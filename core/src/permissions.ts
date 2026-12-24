@@ -332,9 +332,10 @@ function clip(s: string, max: number): string {
  * `sensitive_target` (a lock, a non-outlet switch, a deny-name or `confirm_inputs`
  * target) and `unverified_target` (no usable live context, or the name reaches no
  * entity or several). `not_as_said` (T94, vacuum commands only): the user's sentence is not
- * recognised as a wish for exactly this command.
+ * recognised as a wish for exactly this command. `not_own_words` (T35.2, the series list only):
+ * the user's current sentence does not itself ask for this change (series.ts `seriesGate`).
  */
-export type GateRaise = "question_turn" | "unknown_target" | "sensitive_target" | "unverified_target" | "not_as_said";
+export type GateRaise = "question_turn" | "unknown_target" | "sensitive_target" | "unverified_target" | "not_as_said" | "not_own_words";
 
 /** Card text the write gate appends to the summary (docs/14 Decision 5). */
 export const GATE_SUMMARY_SUFFIX: Record<GateRaise, string> = {
@@ -343,6 +344,7 @@ export const GATE_SUMMARY_SUFFIX: Record<GateRaise, string> = {
   sensitive_target: "Bu cihaz için her zaman onay gerekiyor.",
   unverified_target: "Cihaz canlı listede doğrulanamadı.",
   not_as_said: "Söylediğin bundan farklı olabilir; komut hemen ve tüm ev için geçerli.",
+  not_own_words: "Son cümlende bunu açıkça istemedin.",
 };
 
 const MAX_SUMMARY_CHARS = 300;

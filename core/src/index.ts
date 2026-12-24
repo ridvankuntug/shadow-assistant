@@ -68,6 +68,8 @@ import { PcActionLog } from "./pc/action-log.js";
 import { loadPcProbeConfig, PcReachProbe } from "./pc/reach-probe.js";
 import { trackPcLastSeen } from "./pc/status-tool.js";
 import { wakeService, wakeToolAvailability, type WakeNotice } from "./pc/wake-tool.js";
+import { SERIES_DIR, SeriesStore } from "./series.js";
+import { seriesService } from "./series-tool.js";
 import { vacuumService } from "./vacuum-tool.js";
 import { weatherService } from "./weather-tool.js";
 import { webSearchRunner, webSearchService, webSearchSettings, webSearchSystemPrompt } from "./web-search.js";
@@ -297,6 +299,10 @@ export async function main(): Promise<void> {
   // their levels are code-fixed (services.yaml cannot declare the name). The shared flow (docs/11 D4, D8, D9): T30.
   /** T91: an outcome of game mode that comes after its answer; the center is built further down (as `wakeNotify`). */
   const gameModeInbox: { center?: NotificationCenter } = {};
+  // The user's series list (T35.2): the Core's own `shadow-series` tools, and read by `pc_watch`. Names are never logged.
+  const seriesStore = new SeriesStore({ dir: join(layout.stateDir, SERIES_DIR), log: (m) => logger.warn(m) });
+  await seriesStore.load();
+  const seriesToolService = seriesService(seriesStore);
   const pcToolService = agentConfig.config
     ? pcService({
         channel: () => pcChannel.current,
@@ -410,6 +416,7 @@ export async function main(): Promise<void> {
     ...(wakeToolService ? [wakeToolService.def] : []),
     ...(weatherToolService ? [weatherToolService.def] : []),
     ...(vacuumToolService ? [vacuumToolService.def] : []),
+    seriesToolService.def,
     ...(webToolService ? [webToolService.def] : []),
   ];
   const policy = new PermissionPolicy(gatedServices, { readOnly: cfg.readOnly });
@@ -445,6 +452,7 @@ export async function main(): Promise<void> {
       ...(wakeToolService ? [wakeToolService.source] : []),
       ...(weatherToolService ? [weatherToolService.source] : []),
       ...(vacuumToolService ? [vacuumToolService.source] : []),
+      seriesToolService.source,
       ...(webToolService ? [webToolService.source] : []),
     ],
     classifier: policy,

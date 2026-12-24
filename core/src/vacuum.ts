@@ -93,12 +93,12 @@ const POLITE = "(?:[aeiu]?r|y?[ae]bilir|y?[iu]verir)";
 const WANTED = "m[ae]n[iu](?:z[iu])?";
 const YOU = /^m[iu]s[iu]n(?:[iu]z)?$/;
 
-interface Verb {
+export interface Verb {
   wish: RegExp;
   polite: RegExp;
   wanted: RegExp;
 }
-const verb = (stems: string): Verb => ({
+export const verb = (stems: string): Verb => ({
   wish: new RegExp(`^(?:${stems})${WISH}$`),
   polite: new RegExp(`^(?:${stems})${POLITE}$`),
   wanted: new RegExp(`^(?:${stems})${WANTED}$`),
@@ -118,7 +118,7 @@ const GO_ON = verb("e[td]");
 const GIVE = verb("ver");
 
 /** The word at `i` is a wish form of `v` (a polite or "istiyorum" form only with the word that makes it one). */
-function wishes(words: readonly string[], i: number, v: Verb): boolean {
+export function wishes(words: readonly string[], i: number, v: Verb): boolean {
   const w = words[i] ?? "";
   const next = words[i + 1] ?? "";
   return v.wish.test(w) || (v.polite.test(w) && YOU.test(next)) || (v.wanted.test(w) && next === "istiyorum");
@@ -131,7 +131,7 @@ const NEGATED = new RegExp(`^(?:${ALL_STEMS})y?[ae]?m[aeiu]`);
 const VERB_NOUN = new RegExp(`^(?:${ALL_STEMS})m(?:[ae](?:y[aeiu]|k)|[ae]n[iu](?:z[iu])?)$`);
 /** "süpürme işini": the word before it is a noun, not "don't sweep". */
 const WORK = /^is(?:i|ini|lemi|lemini)$/;
-const REFUSALS: ReadonlySet<string> = new Set(["istemiyorum", "istemem", "gerek", "sakin", "asla", "degil", "vazgec", "vazgectim", "yok", "bosver", "iptal"]);
+export const REFUSALS: ReadonlySet<string> = new Set(["istemiyorum", "istemem", "gerek", "sakin", "asla", "degil", "vazgec", "vazgectim", "yok", "bosver", "iptal"]);
 
 /** "süpür", "süpürge", "süpürmeyi" …; not "süpürgelik" (a baseboard). */
 const SWEEP = /^supur(?!gelik)/;
