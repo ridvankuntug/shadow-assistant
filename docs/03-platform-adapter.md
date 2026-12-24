@@ -200,8 +200,10 @@ The bridge must therefore be injected **before the page loads**
   `level()`. A recording keeps running when the tab is hidden and its audio is
   sent normally (§4.5).
 - `getUserMedia` exists only in secure contexts: **https or `localhost`**. A
-  phone opening the UI over plain `http://<lan-address>` cannot record; it gets
-  `not_supported` and can still type. (The Android shell uses native capture
+  phone opening the UI over plain `http://<lan-address>` cannot record; so
+  `mic.available` is `false` and the UI shows no talk button, only the text
+  field (`start()` would reject with `not_supported`). The same holds for an
+  https page framed by an `http://` one. (The Android shell uses native capture
   and is not affected.)
 - Playback: one shared `AudioContext`; clips are decoded with
   `decodeAudioData` and played through an analyser (for `level()`).

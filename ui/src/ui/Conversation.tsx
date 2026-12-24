@@ -17,9 +17,11 @@ type Props = {
   /** The permission buttons of a refused PC command can be pressed now (T93). */
   canGrant: boolean;
   onGrant: (offerId: string, scope: PcGrantScope) => void;
+  /** As the Composer's (default true): false = the empty text does not mention the microphone. */
+  canTalk?: boolean;
 };
 
-export function Conversation({ messages, canGrant, onGrant }: Props) {
+export function Conversation({ messages, canGrant, onGrant, canTalk = true }: Props) {
   const end = useRef<HTMLDivElement>(null);
   const last = messages[messages.length - 1];
 
@@ -30,7 +32,7 @@ export function Conversation({ messages, canGrant, onGrant }: Props) {
   if (messages.length === 0) {
     return (
       <div className="conversation conversation-empty">
-        <p>Konuşmak için mikrofona basılı tut ya da aşağıya yaz.</p>
+        <p>{canTalk ? "Konuşmak için mikrofona basılı tut ya da aşağıya yaz." : "Başlamak için aşağıya yaz."}</p>
       </div>
     );
   }

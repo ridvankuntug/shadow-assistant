@@ -14,6 +14,8 @@ type Props = {
   canStop: boolean;
   /** Speech-to-text health (whisper-svc via the Core). */
   stt: SttStatus;
+  /** This host can record (`mic.available`); false = writing only, no talk button. */
+  canTalk: boolean;
   onSendText: (text: string) => boolean;
   onTalkStart: () => void;
   onTalkStop: () => void;
@@ -27,7 +29,7 @@ type Props = {
  * to start and tap again to send. Starting to talk while Shadow is speaking or
  * thinking interrupts it (barge-in, handled by the controller).
  */
-export function Composer({ phase, capture, connected, canStop, stt, onSendText, onTalkStart, onTalkStop, onStop, onNewConversation }: Props) {
+export function Composer({ phase, capture, connected, canStop, stt, canTalk, onSendText, onTalkStart, onTalkStop, onStop, onNewConversation }: Props) {
   const [text, setText] = useState("");
   const [latched, setLatched] = useState(false);
   const pressedAt = useRef(0);
@@ -38,7 +40,7 @@ export function Composer({ phase, capture, connected, canStop, stt, onSendText, 
   // Speech-to-text is down: no new recording (a running one can still be
   // sent or released; the Core answers stt_unavailable for it). Typing works.
   const sttOff = sttBlocked(stt);
-  const note = connected && !recording ? sttNote(stt) : null;
+  const note = canTalk && connected && !recording ? sttNote(stt) : null;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -126,31 +128,35 @@ export function Composer({ phase, capture, connected, canStop, stt, onSendText, 
             Durdur
           </button>
         )}
-        <button
-          type="button"
-          className={`talk${recording ? " talk-active" : ""}`}
-          aria-pressed={recording}
-          aria-label={talkLabel}
-          disabled={!connected || busy || (sttOff && !recording)}
-          aria-describedby={note ? "stt-note" : undefined}
-          onPointerDown={onPointerDown}
-          onPointerUp={onPointerUp}
-          onPointerCancel={onPointerUp}
-          onKeyDown={onKeyDown}
-          onContextMenu={(e) => e.preventDefault()}
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-2.1A7 7 0 0 0 19 12h-2Z" />
-          </svg>
-        </button>
+        {canTalk && (
+          <button
+            type="button"
+            className={`talk${recording ? " talk-active" : ""}`}
+            aria-pressed={recording}
+            aria-label={talkLabel}
+            disabled={!connected || busy || (sttOff && !recording)}
+            aria-describedby={note ? "stt-note" : undefined}
+            onPointerDown={onPointerDown}
+            onPointerUp={onPointerUp}
+            onPointerCancel={onPointerUp}
+            onKeyDown={onKeyDown}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-2.1A7 7 0 0 0 19 12h-2Z" />
+            </svg>
+          </button>
+        )}
         {onNewConversation && (
           <button type="button" className="btn btn-ghost btn-new-conversation" onClick={onNewConversation}>
             {NEW_CONVERSATION_LABEL}
           </button>
         )}
-        <span className="talk-label" aria-hidden="true">
-          {talkLabel}
-        </span>
+        {canTalk && (
+          <span className="talk-label" aria-hidden="true">
+            {talkLabel}
+          </span>
+        )}
       </div>
       {note && (
         <p id="stt-note" className={`stt-note${note.soft ? " stt-note-soft" : ""}`} role="status">

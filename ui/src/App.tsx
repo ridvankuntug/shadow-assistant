@@ -761,6 +761,7 @@ export default function App({ adapter, controller }: Props) {
           messages={state.messages}
           canGrant={canGrantPermission(state)}
           onGrant={(offerId, scope) => controller.grantPermission(offerId, scope)}
+          canTalk={adapter.mic.available !== false}
         />
 
         {notice && (
@@ -797,6 +798,7 @@ export default function App({ adapter, controller }: Props) {
           connected={connected}
           canStop={canStop(state)}
           stt={sttStatus(state.services)}
+          canTalk={adapter.mic.available !== false}
           onSendText={(t) => controller.sendText(t)}
           onTalkStart={() => void controller.startTalk()}
           onTalkStop={() => void controller.stopTalk()}

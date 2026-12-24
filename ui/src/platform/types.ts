@@ -48,6 +48,11 @@ export type Utterance = {
 export type AudioClip = { mime: string; data: string };
 
 export interface MicrophoneCapability {
+  /**
+   * `false`: this host can never record (a page that is not a secure context, also an https page framed
+   * by an http one), so the UI offers writing only. Absent = may work; start() reports a failure.
+   */
+  readonly available?: boolean;
   /** Starts capturing. Rejects with PlatformError (permission_denied, busy, not_supported…). */
   start(): Promise<void>;
   /** Stops and returns the encoded utterance. */

@@ -99,6 +99,14 @@ describe("web adapter microphone", () => {
     expect(adapter.app).toBeUndefined();
   });
 
+  it("is unavailable where the page is no secure context (also an https page in an http frame)", async () => {
+    expect(createWebAdapter().mic.available).toBe(true);
+    vi.stubGlobal("navigator", {}); // no mediaDevices in an insecure context
+    const a = createWebAdapter();
+    expect(a.mic.available).toBe(false);
+    expect(await codeOf(a.mic.start())).toBe("not_supported");
+  });
+
   it("a normal stop returns the recorded utterance and releases the mic", async () => {
     const a = createWebAdapter();
     await a.mic.start();

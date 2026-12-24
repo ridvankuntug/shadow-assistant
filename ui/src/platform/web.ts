@@ -93,6 +93,11 @@ type Capture = {
   buf: Uint8Array<ArrayBuffer> | null;
 };
 
+/** getUserMedia only exists in secure contexts (https or localhost, with every framing page secure too). */
+function canCapture(): boolean {
+  return typeof navigator.mediaDevices?.getUserMedia === "function" && typeof MediaRecorder !== "undefined";
+}
+
 /**
  * A recording keeps running while the tab is hidden; only stop()/cancel() end
  * it (docs/03-platform-adapter.md §4.5).
@@ -120,10 +125,11 @@ function createMicrophone(): MicrophoneCapability {
   };
 
   return {
+    available: canCapture(),
+
     async start() {
       if (capture || starting) throw new PlatformError("busy", "Capture already running");
-      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-        // getUserMedia only exists in secure contexts (https or localhost).
+      if (!canCapture()) {
         throw new PlatformError("not_supported", "Microphone capture needs https or localhost");
       }
       starting = true;
