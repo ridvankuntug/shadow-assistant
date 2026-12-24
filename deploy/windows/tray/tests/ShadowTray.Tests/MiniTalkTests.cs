@@ -540,6 +540,23 @@ public sealed class MiniTalkTests
     }
 
     [Fact]
+    public void A_page_without_a_device_key_is_not_taken_for_an_old_one()
+    {
+        for (var i = 0; i < 2; i++)
+        {
+            Wake();
+            Page("hidden");
+            Window.Send("""{"type":"wakeBusy","busy":false}""");
+            _clock.Advance(MiniTalk.AnswerWait);
+            _talk.Tick();
+            Assert.False(_talk.WakeUnknown);
+            Assert.Null(_esc);
+            Assert.False(_talk.Busy);
+        }
+        Assert.Equal([MiniTalk.NoKeyText], _balloons);
+    }
+
+    [Fact]
     public void A_window_that_does_not_open_says_so_only_for_the_first_wake_word()
     {
         for (var i = 0; i < 3; i++)

@@ -67,6 +67,7 @@ public sealed class MiniTalk : IDisposable
 {
     public const string GameModeText = "Oyun modu açık, konuşma servisleri kapalı. Shadow'a konuşmak için önce oyun modunu kapatın.";
     public const string WakeUnknownText = "Pi'deki arayüz \"Hey Shadow\"u tanımıyor (Pi'yi güncelleyin). Bu düzelene kadar dinlenmiyor.";
+    public const string NoKeyText = "\"Hey Shadow\" duyuldu ama mini pencere bağlı değil. Kısayola ya da menüden \"Shadow'a konuş\"a bir kez basıp cihaz anahtarını girin.";
     public const string NoAnswerText = "Mini pencere açılamadı: Pi'deki arayüz yanıt vermedi ya da mini pencereyi tanımıyor (Pi'yi güncelleyin).";
 
     /// <summary>A window not used this long is closed, to give its memory back.</summary>
@@ -116,7 +117,9 @@ public sealed class MiniTalk : IDisposable
     private bool _preload, _preloadDone;
     /// <summary>What the page wanted to show meanwhile.</summary>
     private MiniMessage.View? _held;
-    /// <summary>The user knows that the window does not open: no balloon for every wake word.</summary>
+    /// <summary>The page in the window has said something about the wake word.</summary>
+    private bool _knowsWake;
+    /// <summary>The user was told that a wake word led nowhere: no balloon for every one, until one is shown.</summary>
     private bool _wakeFailed;
     private bool _wasBusy;
 
@@ -288,11 +291,13 @@ public sealed class MiniTalk : IDisposable
                 break;
             case MiniMessage.WakeProfile m:
                 WakeUnknown = false;
+                _knowsWake = true;
                 _preloadDone = true;
                 WakeProfile?.Invoke(m.Head);
                 break;
             case MiniMessage.WakeBusy m:
                 WakeUnknown = false;
+                _knowsWake = true;
                 _busy = m.Busy;
                 break;
             case MiniMessage.View m when _preload:
@@ -304,7 +309,6 @@ public sealed class MiniTalk : IDisposable
                 if (!_ready)
                 {
                     _ready = true;
-                    _wakeFailed = false;
                     _view = MiniView.Hidden;
                     _since = _time.GetTimestamp();
                     if (_wanted is { } end)
@@ -339,7 +343,7 @@ public sealed class MiniTalk : IDisposable
         _listening = m.Listening;
         // Closed in the page, or it has no connection yet: nobody takes the recording.
         if (m.Kind == MiniView.Setup || (m.Kind == MiniView.Hidden && !_wakeDue)) DropWake();
-        if (m.Kind != MiniView.Hidden) _wakeDue = false;
+        if (m.Kind != MiniView.Hidden) _wakeDue = _wakeFailed = false;
         if (!m.Listening) _cancelled = false;
         if (m.Kind == MiniView.Hidden)
         {
@@ -421,16 +425,21 @@ public sealed class MiniTalk : IDisposable
     {
         var wake = _waking || _wakeAudio is not null;
         var quiet = _preload || (wake && _wakeFailed);
-        _wakeFailed = wake;
+        _wakeFailed |= wake;
         Close("failed");
         if (!quiet) _balloon(text);
     }
 
-    /// <summary>The page is up and says nothing to the wake word.</summary>
+    /// <summary>
+    /// The page is up and does not show the wake word turn: it is older than the wake word, or it has no device key (it asks
+    /// for one only after a press).
+    /// </summary>
     private void FailWake()
     {
-        _log("warning: talk: the page does not know the wake word (the Pi's UI is older)");
-        WakeUnknown = true;
+        WakeUnknown = !_knowsWake;
+        _log(WakeUnknown ? "warning: talk: the page does not know the wake word (the Pi's UI is older)" : "talk: the page is not connected; wake word dropped");
+        var quiet = _wakeFailed;
+        _wakeFailed = true;
         // A card on screen stays.
         if (_view == MiniView.Hidden) Close("no answer");
         else
@@ -440,7 +449,7 @@ public sealed class MiniTalk : IDisposable
             HoldEsc(_listening);
         }
         Notify();
-        _balloon(WakeUnknownText);
+        if (!quiet) _balloon(WakeUnknown ? WakeUnknownText : NoKeyText);
     }
 
     private void Notify()
@@ -466,7 +475,7 @@ public sealed class MiniTalk : IDisposable
         _wanted = null;
         _wakeAudio = null;
         _held = null;
-        _answerDue = _listening = _cancelled = _pointerOver = _busy = _preload = _wakeDue = false;
+        _answerDue = _listening = _cancelled = _pointerOver = _busy = _preload = _wakeDue = _knowsWake = false;
         DropWake();
         _view = MiniView.Hidden;
         window?.Dispose();
