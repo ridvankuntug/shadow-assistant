@@ -142,7 +142,13 @@ export function MiniApp({ adapter, controller, host }: Props) {
     );
   }
   return (
-    <div ref={card} className={`mini mini-${view}`}>
+    <div
+      ref={card}
+      className={`mini mini-${view}`}
+      // At once; the tray looks only once a second (and catches what the page gets no event for).
+      onPointerMove={() => setHover(true)}
+      onPointerLeave={() => setHover(false)}
+    >
       {view === "bubble" ? (
         <p className="mini-line" role="status">
           <span className={listening ? "mini-dot mini-dot-live" : "mini-dot"} aria-hidden="true" />
