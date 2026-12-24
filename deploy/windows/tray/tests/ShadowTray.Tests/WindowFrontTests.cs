@@ -19,7 +19,9 @@ internal sealed class FakeDesktop : IDesktopWindows
     public IReadOnlyList<DesktopWindow> List() => Windows.ToList();
     public IntPtr Foreground() => Front;
     public string Title(IntPtr window) => Titles.GetValueOrDefault(window, "");
-    public bool IsFront(IntPtr window) => Front == window;
+    /// <summary>Dialogs: window, then the one that owns it.</summary>
+    public Dictionary<IntPtr, IntPtr> Owner { get; } = [];
+    public bool IsFront(IntPtr window) => Front == window || Owner.GetValueOrDefault(Front) == window;
 
     public void Activate(IntPtr window, FrontStep step)
     {

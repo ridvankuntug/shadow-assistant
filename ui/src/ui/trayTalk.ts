@@ -75,6 +75,9 @@ export class TrayTalk {
     if (capture === "starting" || capture === "recording") {
       this.onLatch(false);
       void this.controller.stopTalk();
+    } else if (this.wishUntil !== null && this.now() < this.wishUntil) {
+      // Pressed again while still waiting: the user gave up, so the microphone must not open later.
+      this.wishUntil = null;
     } else {
       this.wish();
     }

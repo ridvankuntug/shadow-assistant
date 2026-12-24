@@ -142,6 +142,28 @@ describe("tray talk (#ptt, F24)", () => {
     expect(t.controller.stopTalk).toHaveBeenCalledTimes(1);
   });
 
+  it("a second press while still waiting takes the wish back; a third one wishes again", async () => {
+    const t = setup({ hash: "#ptt", status: "connecting" });
+    t.press();
+    t.connect();
+    await flush();
+    expect(t.controller.startTalk).not.toHaveBeenCalled();
+    t.set({ connection: { status: "connecting" } as State["connection"] });
+    t.press();
+    t.connect();
+    await flush();
+    expect(t.controller.startTalk).toHaveBeenCalledTimes(1);
+  });
+
+  it("a press after an expired wish is a new wish", async () => {
+    const t = setup({ hash: "#ptt", status: "connecting" });
+    await vi.advanceTimersByTimeAsync(WISH_MS);
+    t.press();
+    t.connect();
+    await flush();
+    expect(t.controller.startTalk).toHaveBeenCalledTimes(1);
+  });
+
   it("other keys and hashes are ignored; detached it listens to nothing", () => {
     const t = setup();
     expect(t.press("F23").preventDefault).not.toHaveBeenCalled();

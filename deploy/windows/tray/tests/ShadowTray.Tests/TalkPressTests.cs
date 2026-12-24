@@ -100,6 +100,26 @@ public sealed class TalkPressTests
     }
 
     [Fact]
+    public void A_tab_changed_while_the_window_came_forward_gets_no_key()
+    {
+        Add(Page, ChromeExe, "Shadow - Google Chrome");
+        _onSleep = () => _desk.Titles[Page] = "Mail - Google Chrome";
+        PressAndRun();
+        Assert.Equal(Page, _desk.Front);
+        Assert.Empty(_signals);
+    }
+
+    [Fact]
+    public void A_dialog_of_the_browser_in_front_gets_no_key()
+    {
+        Add(Page, ChromeExe, "Shadow");
+        _desk.Front = 11;
+        _desk.Owner[11] = Page;
+        PressAndRun();
+        Assert.Empty(_signals);
+    }
+
+    [Fact]
     public void Without_the_page_the_browsers_app_window_opens_at_ptt()
     {
         Add(20, ChromeExe, "Shadow of the Colossus - Google Chrome");

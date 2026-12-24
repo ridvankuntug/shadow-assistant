@@ -136,8 +136,9 @@ public sealed class TalkPress
     private void Signal(IntPtr window)
     {
         var place = _front.BringWindow(window);
-        // Asked again right before the key: it must not reach another program.
-        if (place != WindowPlace.Front || !_windows.IsFront(window))
+        // Asked again right before the key: it must not reach another program, a dialog of the browser (IsFront counts
+        // that as the window) or another tab the user went to meanwhile.
+        if (place != WindowPlace.Front || _windows.Foreground() != window || !TalkPage.IsTitle(_windows.Title(window)))
         {
             _log($"talk: no key sent, window {place}");
             return;
