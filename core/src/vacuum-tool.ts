@@ -77,7 +77,7 @@ const DESCRIPTION =
 export const VACUUM_SENT_NOTE =
   "Komut süpürgeye gönderildi. Tek kısa cümleyle komutu gönderdiğini söyle ve orada bitir: doğrulayamadığını ya da göremediğini ekleme, " +
   "işin başladığını ya da bittiğini de söyleme. Kullanıcı sonra süpürgenin durumundan söz ederse canlı bağlamı oku ve gördüğünü söyle " +
-  "(cleaning = temizliyor, returning = istasyona dönüyor, docked = istasyonda, paused ya da idle = duruyor); durum bir dakikaya kadar geç yenilenir.";
+  "(cleaning = temizliyor, returning = istasyona dönüyor, docked = istasyonda, paused ya da idle = duruyor; ama şarj sensörü şarj edildiğini gösteriyorsa istasyonuna dönmüştür); durum bir dakikaya kadar geç yenilenir.";
 
 type Failure = "unreachable" | "auth" | "refused" | "unknown";
 class VacuumError extends Error {
