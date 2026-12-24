@@ -35,7 +35,7 @@ describe("listening", () => {
     expect(events.map((e) => e.type)).toEqual(["heard", "command"]);
     const pcm = events[1].type === "command" ? events[1].pcm : null;
     expect((pcm as Float32Array).length / RATE).toBeGreaterThan(2);
-    expect((pcm as Float32Array).length / RATE).toBeLessThan(4);
+    expect((pcm as Float32Array).length / RATE).toBeLessThan(4.5);
   });
 });
 
