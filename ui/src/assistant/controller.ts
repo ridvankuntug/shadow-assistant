@@ -20,6 +20,11 @@ import type {
   SpeechChunkMessage,
   SpeechPrefsMessage,
   SpeechTuning,
+  WakewordHead,
+  WakewordKind,
+  WakewordMessage,
+  WakewordRecordingMessage,
+  WakewordRequest,
 } from "../protocol/types.ts";
 import { STORAGE_KEYS, toPlatformError, type AudioClip, type PlatformAdapter } from "../platform/types.ts";
 import { announcementsOverflowText } from "../ui/strings.ts";
@@ -64,6 +69,26 @@ export const MAX_UTTERANCE_MS = 60_000;
 /** tts-svc rejects longer texts (413). */
 export const MAX_SPEAK_CHARS = 2000;
 export const HISTORY_LIMIT = 20;
+/** A `wakeword_*` request (T42) without an answer; long, since a recording of three minutes is 8 MB to send. */
+export const WAKEWORD_TIMEOUT_MS = 60_000;
+const WAKEWORD_ID = "wakeword-";
+
+/**
+ * Who records after "Hey Shadow" (T42): the listener that heard it, not `PlatformAdapter.mic`. `finish`: the user
+ * says the command is over (answered with `sendWake`); `cancel`: it is not wanted any more (no answer).
+ */
+export type WakeSource = { finish(): void; cancel(): void };
+
+/** A `wakeword_*` request that failed: the Core's error code, or `not_connected` / `timeout`. */
+export class WakewordRequestError extends Error {
+  readonly code: string;
+  constructor(code: string, message = code) {
+    super(message);
+    this.code = code;
+  }
+}
+
+type WakewordAnswer = WakewordMessage | WakewordRecordingMessage;
 /**
  * After cancelling a running server turn, a new turn frame waits this long at
  * most for the Core's `state: idle`. The Core aborts asynchronously and
@@ -241,6 +266,9 @@ export class AssistantController {
    */
   private micStartInFlight = false;
   private maxTimer: ReturnType<typeof setTimeout> | null = null;
+  /** T42: the running recording is this listener's. */
+  private wake: WakeSource | null = null;
+  private readonly wakewordRequests = new Map<string, { resolve(m: WakewordAnswer): void; reject(e: WakewordRequestError): void; timer: ReturnType<typeof setTimeout> }>();
   /** Speak assistant replies aloud (user setting). */
   private voiceReplies = true;
   /** A server turn was cancelled and its `state: idle` has not arrived yet. */
@@ -413,6 +441,7 @@ export class AssistantController {
 
   /** The socket is gone (dropped or closed by `disconnect`). */
   private connectionLost(): void {
+    for (const id of [...this.wakewordRequests.keys()]) this.settleWakeword(id)?.reject(new WakewordRequestError("not_connected"));
     // A queued turn cannot survive a dropped socket; the reducer marks it failed.
     this.resetCancelling();
     // A memory or Development request in flight is failed by the reducer ("connection").
@@ -549,6 +578,10 @@ export class AssistantController {
       return;
     }
     if (this.state.capture !== "recording") return;
+    if (this.wake) {
+      this.wake.finish(); // ends in sendWake
+      return;
+    }
     this.clearMaxTimer();
     const gen = this.captureGen;
     this.dispatch({ type: "capture", state: "sending" });
@@ -582,8 +615,74 @@ export class AssistantController {
     this.releaseRequested = false;
     this.captureGen++;
     if (this.state.capture === "off") return;
-    this.adapter.mic.cancel();
+    const wake = this.wake;
+    this.wake = null;
+    if (wake) wake.cancel();
+    else this.adapter.mic.cancel();
     this.dispatch({ type: "capture", state: "off" });
+  }
+
+  /**
+   * "Hey Shadow" was heard (T42, docs/20): as startTalk, but the listener records. False: something else has the
+   * microphone, the listener drops it.
+   */
+  beginWake(source: WakeSource): boolean {
+    if (this.state.capture !== "off" || this.micStartInFlight) return false;
+    this.adapter.playback.unlock();
+    this.bargeIn();
+    this.captureGen++;
+    this.wake = source;
+    this.dispatch({ type: "capture", state: "recording" });
+    this.adapter.vibrate([12]);
+    // The listener ends it much earlier.
+    this.maxTimer = setTimeout(() => this.cancelTalk(), MAX_UTTERANCE_MS);
+    return true;
+  }
+
+  /** The command of `source` (base64 WAV), or null: nothing was said. A cancelled one is not sent. */
+  sendWake(source: WakeSource, data: string | null): void {
+    if (this.wake !== source) return;
+    this.wake = null;
+    this.clearMaxTimer();
+    if (data !== null) {
+      const id = this.newId();
+      // An older Core gets it as an ordinary recording.
+      const sent = this.sendTurn({ type: "audio", id, mime: "audio/wav", data, ...(hasFeature(this.state, "wakeword") ? { wake: true as const } : {}) });
+      if (sent) {
+        this.dispatch({ type: "audio_sent", id, queued: sent === "queued" });
+        return;
+      }
+    }
+    this.dispatch({ type: "capture", state: "off" });
+  }
+
+  /** The stored "Hey Shadow" recordings and the personal head (T42, docs/20). These reject with WakewordRequestError. */
+  readonly wakeword = {
+    list: () => this.askWakeword<WakewordMessage>({ type: "wakeword_list" }),
+    add: (kind: WakewordKind, data: string) => this.askWakeword<WakewordMessage>({ type: "wakeword_add", kind, data }),
+    get: (recordingId: string) => this.askWakeword<WakewordRecordingMessage>({ type: "wakeword_get", recordingId }),
+    remove: (recordingId: string) => this.askWakeword<WakewordMessage>({ type: "wakeword_delete", recordingId }),
+    clear: () => this.askWakeword<WakewordMessage>({ type: "wakeword_clear" }),
+    setHead: (head: WakewordHead | null) => this.askWakeword<WakewordMessage>({ type: "wakeword_set_head", head }),
+  };
+
+  private askWakeword<T extends WakewordAnswer>(frame: WakewordRequest extends infer R ? (R extends WakewordRequest ? Omit<R, "id"> : never) : never): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const id = WAKEWORD_ID + this.newId();
+      if (!hasFeature(this.state, "wakeword") || !this.client?.send({ ...frame, id } as WakewordRequest)) {
+        reject(new WakewordRequestError("not_connected"));
+        return;
+      }
+      const timer = setTimeout(() => this.settleWakeword(id)?.reject(new WakewordRequestError("timeout")), WAKEWORD_TIMEOUT_MS);
+      this.wakewordRequests.set(id, { resolve: (m) => resolve(m as T), reject, timer });
+    });
+  }
+
+  private settleWakeword(id: string) {
+    const request = this.wakewordRequests.get(id);
+    clearTimeout(request?.timer);
+    this.wakewordRequests.delete(id);
+    return request;
   }
 
   /** Stops speaking / the turn in flight without starting to listen. */
@@ -1277,6 +1376,13 @@ export class AssistantController {
   }
 
   private handleServer(msg: ServerMessage): void {
+    // T42: these belong to the settings section that asked, also a late one; never to a turn.
+    if ("id" in msg && msg.id?.startsWith(WAKEWORD_ID)) {
+      const request = this.settleWakeword(msg.id);
+      if (msg.type === "error") request?.reject(new WakewordRequestError(msg.code, msg.message));
+      else if (msg.type === "wakeword" || msg.type === "wakeword_recording") request?.resolve(msg);
+      return;
+    }
     // Read before the reducer clears `awaitingSpeech` for the error.
     const failedSpeak = msg.type === "error" ? this.failedSpeakReply(msg.id) : null;
     // Read before the reducer clears `acting`: only a list (not a switch or a seen) leads to `pc_permissions_seen`.

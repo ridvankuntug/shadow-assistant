@@ -1,0 +1,174 @@
+/**
+ * "Hey Shadow" in the app (T42, docs/20): listens while the page is in front and nothing else has the microphone or
+ * the speaker. The models and the microphone are loaded on first use (`Tools`). Framework-free.
+ *
+ * It never asks for the microphone: where the permission is missing the host refuses at once, and it is tried again
+ * after the user's own first recording, on the next return to the app, and when the setting is switched on.
+ */
+import type { AssistantController, WakeSource } from "../assistant/controller.ts";
+import { confirmPending, hasFeature, type AssistantState } from "../assistant/state.ts";
+import { bytesToBase64 } from "../platform/base64.ts";
+import type { WakewordHead } from "../protocol/types.ts";
+import { sttBlocked, sttStatus } from "../ui/serviceHealth.ts";
+import type { Capture } from "./capture.ts";
+import type { Listening } from "./engine.ts";
+import type { WakeEvent } from "./pipeline.ts";
+
+/** Loaded when first needed (tools.ts). */
+export type Tools = {
+  listen(o: { head: WakewordHead | null; withCommand: boolean; onEvent(e: WakeEvent): void; onFailed(message: string): void }): Listening;
+  openCapture(to: MessagePort): Promise<Capture>;
+  encodeWav(pcm: Float32Array): Uint8Array;
+};
+
+/** `blocked`: no microphone permission. `failed`: anything else; tried again on the next return to the app. */
+export type ListenerStatus = "off" | "starting" | "listening" | "blocked" | "failed";
+
+type Controller = Pick<AssistantController, "getState" | "subscribe" | "beginWake" | "sendWake">;
+
+/** Whether the assistant leaves the microphone and the speaker alone. */
+export const mayListen = (s: AssistantState): boolean =>
+  s.connection.status === "connected" &&
+  hasFeature(s, "wakeword") &&
+  s.capture === "off" &&
+  s.playing === null &&
+  s.awaitingSpeech === null &&
+  !confirmPending(s) &&
+  !sttBlocked(sttStatus(s.services));
+
+export class WakeListener {
+  private readonly controller: Controller;
+  private readonly load: () => Promise<Tools>;
+  private readonly listeners = new Set<() => void>();
+  private current: ListenerStatus = "off";
+  private enabled = false;
+  private visible = false;
+  private held = false;
+  private lastCapture: AssistantState["capture"] = "off";
+  /** The running session; another value means a late step of an old one. */
+  private session: { listening?: Listening; capture?: Capture; head: WakewordHead | null; source?: WakeSource } | null = null;
+
+  constructor(controller: Controller, load: () => Promise<Tools>) {
+    this.controller = controller;
+    this.load = load;
+  }
+
+  status = (): ListenerStatus => this.current;
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  /** Follows the controller until the returned function is called. */
+  attach(): () => void {
+    this.lastCapture = this.controller.getState().capture;
+    const unsubscribe = this.controller.subscribe(this.sync);
+    this.sync();
+    return () => {
+      unsubscribe();
+      this.close("off");
+    };
+  }
+
+  /** `enabled`: the setting of this device. `held`: the settings use the microphone themselves. */
+  set(o: { enabled: boolean; visible: boolean; held: boolean }): void {
+    const again = (o.enabled && !this.enabled) || (o.visible && !this.visible) || (!o.held && this.held);
+    this.enabled = o.enabled;
+    this.visible = o.visible;
+    this.held = o.held;
+    if (again) this.forgive();
+    this.sync();
+  }
+
+  /** A refused or failed start may work now. */
+  private forgive(): void {
+    if (this.current === "blocked" || this.current === "failed") this.show("off");
+  }
+
+  private show(status: ListenerStatus): void {
+    if (status === this.current) return;
+    this.current = status;
+    for (const l of [...this.listeners]) l();
+  }
+
+  /** Inside the controller's dispatch, so the microphone is closed before a recording or a sound starts. */
+  private readonly sync = (): void => {
+    const s = this.controller.getState();
+    // The user's own recording: the permission is there now.
+    if (this.lastCapture !== "off" && s.capture === "off") this.forgive();
+    this.lastCapture = s.capture;
+    const wanted = this.enabled && this.visible && !this.held;
+    // While its own command is recorded, `capture` is this listener's.
+    if (!wanted || !(this.session?.source || mayListen(s))) {
+      if (this.session) this.close("off");
+      return;
+    }
+    const head = s.wakewordHead ?? null;
+    if (this.session) {
+      if (this.session.head === head) return;
+      this.session.head = head;
+      this.session.listening?.setHead(head);
+    } else if (this.current === "off") void this.open(head);
+  };
+
+  private async open(head: WakewordHead | null): Promise<void> {
+    const session: NonNullable<WakeListener["session"]> = { head };
+    this.session = session;
+    this.show("starting");
+    try {
+      const tools = await this.load();
+      if (this.session !== session) return;
+      const listening = tools.listen({
+        head: session.head,
+        withCommand: true,
+        onEvent: (e) => {
+          if (this.session === session) this.onEvent(tools, session, e);
+        },
+        onFailed: () => {
+          if (this.session === session) this.close("failed");
+        },
+      });
+      session.listening = listening;
+      const capture = await tools.openCapture(listening.port);
+      if (this.session !== session) {
+        capture.stop();
+        return;
+      }
+      session.capture = capture;
+      this.show("listening");
+    } catch (err) {
+      if (this.session === session) this.close(err instanceof DOMException && err.name === "NotAllowedError" ? "blocked" : "failed");
+    }
+  }
+
+  private onEvent(tools: Tools, session: NonNullable<WakeListener["session"]>, e: WakeEvent): void {
+    if (e.type === "heard") {
+      const source: WakeSource = {
+        finish: () => session.listening?.finish(),
+        cancel: () => {
+          session.source = undefined;
+          // A fresh start: what is being said now is no command.
+          if (this.session === session) this.close("off");
+        },
+      };
+      session.source = source;
+      if (!this.controller.beginWake(source)) source.cancel();
+    } else if (e.type === "command" && session.source) {
+      const { source } = session;
+      session.source = undefined;
+      this.controller.sendWake(source, e.pcm ? bytesToBase64(tools.encodeWav(e.pcm)) : null);
+    }
+  }
+
+  private close(status: ListenerStatus): void {
+    const session = this.session;
+    this.session = null;
+    session?.capture?.stop();
+    session?.listening?.stop();
+    const source = session?.source;
+    if (session) session.source = undefined;
+    // Gone to the background in the middle of a command: not sent.
+    if (source) this.controller.sendWake(source, null);
+    this.show(status);
+  }
+}

@@ -1,0 +1,194 @@
+import { describe, expect, it, vi } from "vitest";
+import type { AssistantController, WakeSource } from "../assistant/controller.ts";
+import { initialState, type AssistantState } from "../assistant/state.ts";
+import type { WakewordHead } from "../protocol/types.ts";
+import { WakeListener, type Tools } from "./listener.ts";
+import type { WakeEvent } from "./pipeline.ts";
+import { encodeWav } from "./wav.ts";
+
+const HEAD = { version: "1" } as WakewordHead;
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+function setup(o: { micError?: () => unknown } = {}) {
+  let state: AssistantState = { ...initialState, connection: { ...initialState.connection, status: "connected" }, features: ["wakeword"] };
+  const subs = new Set<() => void>();
+  const set = (patch: Partial<AssistantState>) => {
+    state = { ...state, ...patch };
+    for (const l of [...subs]) l();
+  };
+  const sent: (string | null)[] = [];
+  let wake: WakeSource | null = null;
+  const controller = {
+    getState: () => state,
+    subscribe: (l: () => void) => {
+      subs.add(l);
+      return () => subs.delete(l);
+    },
+    beginWake: vi.fn((s: WakeSource) => {
+      wake = s;
+      set({ capture: "recording" });
+      return true;
+    }),
+    sendWake: vi.fn((s: WakeSource, data: string | null) => {
+      if (s !== wake) return;
+      wake = null;
+      sent.push(data);
+      set({ capture: "off" });
+    }),
+  } as unknown as Pick<AssistantController, "getState" | "subscribe" | "beginWake" | "sendWake">;
+  let emit: (e: WakeEvent) => void = () => {};
+  const mic = { open: 0, opened: 0 };
+  const session = { port: {} as MessagePort, setHead: vi.fn(), finish: vi.fn(), stop: vi.fn() };
+  const tools: Tools = {
+    listen: (l) => {
+      emit = l.onEvent;
+      return session;
+    },
+    openCapture: async () => {
+      const err = o.micError?.();
+      if (err) throw err;
+      mic.open++;
+      mic.opened++;
+      return { stop: () => mic.open-- };
+    },
+    encodeWav,
+  };
+  const load = vi.fn(async () => tools);
+  const listener = new WakeListener(controller, load);
+  const detach = listener.attach();
+  const on = { enabled: true, visible: true, held: false };
+  return { listener, set, sent, mic, session, load, detach, on, emit: (e: WakeEvent) => emit(e), cancel: () => (wake?.cancel(), (wake = null), set({ capture: "off" })), controller };
+}
+
+describe("WakeListener", () => {
+  it("loads nothing while it is off or in the background", async () => {
+    const t = setup();
+    t.listener.set({ ...t.on, enabled: false });
+    t.listener.set({ ...t.on, visible: false });
+    await tick();
+    expect(t.load).not.toHaveBeenCalled();
+    t.listener.set(t.on);
+    await tick();
+    expect(t.listener.status()).toBe("listening");
+  });
+
+  it("closes the microphone at once for the background, a recording, speech, a card and a lost connection", async () => {
+    const busy: Partial<AssistantState>[] = [
+      { capture: "starting" },
+      { playing: "t1" },
+      { awaitingSpeech: "t1" },
+      { serverState: "awaiting_confirm" },
+      { connection: { ...initialState.connection, status: "reconnecting" } },
+      { services: [{ name: "whisper-svc", status: "down", checkedAt: 1 }] },
+    ] as Partial<AssistantState>[];
+    const free = { capture: "off", playing: null, awaitingSpeech: null, serverState: "idle", services: [], connection: { ...initialState.connection, status: "connected" } } as Partial<AssistantState>;
+    const t = setup();
+    t.listener.set(t.on);
+    for (const patch of busy) {
+      await tick();
+      expect(t.mic.open).toBe(1);
+      t.set(patch);
+      expect(t.mic.open, JSON.stringify(patch)).toBe(0);
+      expect(t.listener.status()).toBe("off");
+      t.set(free);
+    }
+    await tick();
+    t.listener.set({ ...t.on, visible: false });
+    expect(t.mic.open).toBe(0);
+    t.listener.set({ ...t.on, held: true });
+    await tick();
+    expect(t.mic.open).toBe(0);
+    t.listener.set(t.on);
+    await tick();
+    expect(t.mic.open).toBe(1);
+    t.detach();
+    expect(t.mic.open).toBe(0);
+  });
+
+  it("a microphone that opens too late is closed again", async () => {
+    const t = setup();
+    t.listener.set(t.on);
+    t.listener.set({ ...t.on, visible: false });
+    await tick();
+    expect(t.mic.open).toBe(0);
+  });
+
+  it("sends the command and goes on listening with the same microphone", async () => {
+    const t = setup();
+    t.listener.set(t.on);
+    await tick();
+    t.emit({ type: "heard" });
+    expect(t.mic.open).toBe(1);
+    t.emit({ type: "command", pcm: Float32Array.from([1, 2]) });
+    t.emit({ type: "heard" });
+    t.emit({ type: "command", pcm: null });
+    expect(t.sent).toEqual([btoa(String.fromCharCode(...encodeWav(Float32Array.from([1, 2])))), null]);
+    expect(t.mic).toEqual({ open: 1, opened: 1 });
+  });
+
+  it("a cancelled command is not sent and it starts anew; the background drops one too", async () => {
+    const t = setup();
+    t.listener.set(t.on);
+    await tick();
+    t.emit({ type: "heard" });
+    t.cancel();
+    await tick();
+    expect(t.sent).toEqual([]);
+    expect(t.mic).toEqual({ open: 1, opened: 2 });
+    t.emit({ type: "heard" });
+    t.listener.set({ ...t.on, visible: false });
+    expect(t.sent).toEqual([null]);
+    expect(t.mic.open).toBe(0);
+  });
+
+  it("without the permission it stays quiet until a recording was made or the app returns", async () => {
+    let error: unknown = new DOMException("no", "NotAllowedError");
+    const t = setup({ micError: () => error });
+    t.listener.set(t.on);
+    await tick();
+    expect(t.listener.status()).toBe("blocked");
+    t.set({ serverState: "thinking" });
+    await tick();
+    expect(t.load).toHaveBeenCalledTimes(1);
+    t.listener.set({ ...t.on, visible: false });
+    t.listener.set(t.on);
+    await tick();
+    expect(t.load).toHaveBeenCalledTimes(2);
+    expect(t.listener.status()).toBe("blocked");
+    error = null;
+    t.set({ capture: "recording" });
+    t.set({ capture: "off" });
+    await tick();
+    expect(t.listener.status()).toBe("listening");
+  });
+
+  it("another failure is said, and tried again on the next return", async () => {
+    let error: unknown = new Error("busy");
+    const t = setup({ micError: () => error });
+    t.listener.set(t.on);
+    await tick();
+    expect(t.listener.status()).toBe("failed");
+    error = null;
+    t.listener.set({ ...t.on, visible: false });
+    t.listener.set(t.on);
+    await tick();
+    expect(t.listener.status()).toBe("listening");
+  });
+
+  it("a new personal head is used at once", async () => {
+    const t = setup();
+    t.listener.set(t.on);
+    await tick();
+    t.set({ wakewordHead: HEAD });
+    expect(t.session.setHead).toHaveBeenCalledWith(HEAD);
+    expect(t.mic.opened).toBe(1);
+  });
+
+  it("not with a Core that does not know it", async () => {
+    const t = setup();
+    t.set({ features: [] });
+    t.listener.set(t.on);
+    await tick();
+    expect(t.load).not.toHaveBeenCalled();
+  });
+});

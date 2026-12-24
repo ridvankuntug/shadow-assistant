@@ -1,0 +1,32 @@
+/** The microphone as 16 kHz steps for the wake word (docs/20); only while something listens or records. */
+import workletUrl from "./captureWorklet.js?url&no-inline";
+import { RATE } from "./wav.ts";
+
+export type Capture = { stop(): void };
+
+/** Where the steps go: a worker's port, so the page's own work never delays them. Rejects with the browser's DOMException. */
+export async function openCapture(to: MessagePort): Promise<Capture> {
+  if (!navigator.mediaDevices?.getUserMedia) throw new DOMException("no microphone here", "NotSupportedError");
+  // As the training recordings: nothing "improves" the voice. Shadow does not speak while this is open.
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+  });
+  let context: AudioContext | null = null;
+  const stop = () => {
+    for (const t of stream.getTracks()) t.stop();
+    void context?.close().catch(() => {});
+    context = null;
+  };
+  try {
+    context = new AudioContext({ sampleRate: RATE });
+    await context.audioWorklet.addModule(workletUrl);
+    const node = new AudioWorkletNode(context, "shadow-wake-capture", { numberOfOutputs: 0, channelCount: 1, channelCountMode: "explicit" });
+    node.port.postMessage(to, [to]);
+    context.createMediaStreamSource(stream).connect(node);
+    void context.resume().catch(() => {});
+  } catch (err) {
+    stop();
+    throw err;
+  }
+  return { stop };
+}

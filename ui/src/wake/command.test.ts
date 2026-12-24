@@ -1,0 +1,78 @@
+import { describe, expect, it } from "vitest";
+import { Command, Loudness, MAX_COMMAND_S, type CommandState } from "./command.ts";
+import { concat, noise, STEP } from "./model.ts";
+import { decodeWav, encodeWav, RATE } from "./wav.ts";
+
+/** A humming fan, as loud as asked, with a little hiss. */
+function hum(seconds: number, level: number): Float32Array {
+  const out = noise(Math.round(seconds * RATE), level * 0.05, 9);
+  for (let i = 0; i < out.length; i++) out[i] += level * Math.sin((2 * Math.PI * 100 * i) / RATE);
+  return out;
+}
+/** Something like a syllable every 250 ms. */
+function speech(seconds: number, level: number): Float32Array {
+  const out = noise(Math.round(seconds * RATE), level, 4);
+  for (let i = 0; i < out.length; i++) out[i] *= Math.abs(Math.sin((Math.PI * i) / (RATE / 4)));
+  return out;
+}
+const over = (a: Float32Array, b: Float32Array) => a.map((v, i) => v + (b[i] ?? 0));
+
+/** `room` runs for 3 s before the detection; then `said` on top of it. */
+function run(room: (s: number) => Float32Array, said: Float32Array, seconds: number) {
+  const loudness = new Loudness();
+  const before = room(3);
+  for (let at = 0; at + STEP <= before.length; at += STEP) loudness.push(before.slice(at, at + STEP));
+  const command = new Command(before);
+  const after = over(room(seconds), said);
+  let state: CommandState = "recording";
+  let at = 0;
+  for (; at + STEP <= after.length && state === "recording"; at += STEP) {
+    const step = after.slice(at, at + STEP);
+    state = command.push(step, loudness.push(step));
+  }
+  return { state, at: at / RATE, seconds: command.pcm().length / RATE };
+}
+
+describe("the command after the phrase", () => {
+  for (const [name, level] of [["a quiet room", 4], ["a loud fan", 900]] as const) {
+    const room = (s: number) => hum(s, level);
+    it(`ends 1.5 s after the last word in ${name}`, () => {
+      const r = run(room, speech(2.5, 4000), 12);
+      expect(r.state).toBe("done");
+      expect(r.at).toBeGreaterThan(3.8);
+      expect(r.at).toBeLessThan(4.3);
+      // 0.8 s before it, the words, a short end.
+      expect(r.seconds).toBeGreaterThan(3.2);
+      expect(r.seconds).toBeLessThan(3.8);
+    });
+    it(`is dropped after 5 s when nothing is said in ${name}`, () => {
+      const r = run(room, speech(0.15, 4000), 12); // the end of the phrase itself
+      expect(r).toMatchObject({ state: "nothing", at: 5.04 });
+    });
+  }
+
+  it("a pause between words does not end it", () => {
+    const said = concat([speech(1, 4000), new Float32Array(RATE * 1.2), speech(1, 4000)]);
+    const r = run((s) => hum(s, 4), said, 12);
+    expect(r.state).toBe("done");
+    expect(r.at).toBeGreaterThan(4.5);
+  });
+
+  it("is sent after 30 s at the latest", () => {
+    const r = run((s) => hum(s, 4), speech(40, 4000), 40);
+    expect(r).toMatchObject({ state: "done", at: MAX_COMMAND_S });
+  });
+});
+
+describe("wav", () => {
+  it("round trip, clipped at the int16 range", () => {
+    const wav = encodeWav(Float32Array.from([0, 1.4, -1.6, 40_000, -40_000]));
+    expect([...decodeWav(wav)]).toEqual([0, 1, -2, 32767, -32768]);
+  });
+  it("refuses anything else", () => {
+    expect(() => decodeWav(new Uint8Array(100))).toThrow();
+    const stereo = encodeWav(new Float32Array(4));
+    stereo[22] = 2;
+    expect(() => decodeWav(stereo)).toThrow();
+  });
+});

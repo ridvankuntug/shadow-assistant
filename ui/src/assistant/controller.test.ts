@@ -183,6 +183,84 @@ describe("AssistantController", () => {
     expect(c.sent).toEqual([{ type: "history_request", limit: 20 }]);
   });
 
+  describe("Hey Shadow (T42)", () => {
+    const source = () => ({ finish: vi.fn(), cancel: vi.fn() });
+
+    it("the listener's recording runs like a pressed one, without the microphone, and is sent as a wake turn", () => {
+      const t = setup(undefined, ["wakeword"]);
+      const s = source();
+      expect(t.controller.beginWake(s)).toBe(true);
+      expect(t.phase()).toBe("listening");
+      expect(t.controller.beginWake(source())).toBe(false);
+      void t.controller.stopTalk();
+      expect(s.finish).toHaveBeenCalledTimes(1);
+      t.controller.sendWake(s, "UklG");
+      expect(t.sent).toEqual([{ type: "audio", id: "t1", mime: "audio/wav", data: "UklG", wake: true }]);
+      expect(t.phase()).toBe("thinking");
+      expect(t.calls.filter((c) => c.startsWith("mic."))).toEqual([]);
+    });
+
+    it("only the phrase: no message, no error, nothing runs", () => {
+      const t = setup(undefined, ["wakeword"]);
+      const s = source();
+      t.controller.beginWake(s);
+      t.controller.sendWake(s, "UklG");
+      expect(t.controller.getState().messages).toHaveLength(1);
+      t.receive({ type: "wake_empty", id: "t1" });
+      expect(t.controller.getState()).toMatchObject({ messages: [], activeTurn: null, notice: null });
+      expect(t.phase()).toBe("idle");
+    });
+
+    it("nothing said, cancelled, or too late: nothing is sent", () => {
+      const t = setup(undefined, ["wakeword"]);
+      const s = source();
+      t.controller.beginWake(s);
+      t.controller.sendWake(s, null);
+      expect(t.phase()).toBe("idle");
+      t.controller.beginWake(s);
+      t.controller.cancelTalk();
+      expect(s.cancel).toHaveBeenCalledTimes(1);
+      t.controller.sendWake(s, "UklG");
+      expect(t.sent).toEqual([]);
+      expect(t.phase()).toBe("idle");
+    });
+
+    it("an older Core gets an ordinary recording and no wakeword frames", async () => {
+      const t = setup(undefined, []);
+      const s = source();
+      t.controller.beginWake(s);
+      t.controller.sendWake(s, "UklG");
+      expect(t.sent).toEqual([{ type: "audio", id: "t1", mime: "audio/wav", data: "UklG" }]);
+      await expect(t.controller.wakeword.list()).rejects.toMatchObject({ code: "not_connected" });
+    });
+
+    it("requests are answered by id; errors and late answers stay with them", async () => {
+      const t = setup(undefined, ["wakeword"]);
+      const list = t.controller.wakeword.list();
+      const add = t.controller.wakeword.add("phrase", "UklG");
+      expect(t.sent).toEqual([
+        { type: "wakeword_list", id: "wakeword-t1" },
+        { type: "wakeword_add", kind: "phrase", data: "UklG", id: "wakeword-t2" },
+      ]);
+      t.receive({ type: "error", id: "wakeword-t2", code: "bad_request", message: "no room" });
+      t.receive({ type: "wakeword", id: "wakeword-t1", recordings: [], head: null });
+      await expect(list).resolves.toMatchObject({ recordings: [] });
+      await expect(add).rejects.toMatchObject({ code: "bad_request", message: "no room" });
+      t.receive({ type: "error", id: "wakeword-t2", code: "bad_request", message: "again" });
+      expect(t.controller.getState().notice).toBeNull();
+      const lost = t.controller.wakeword.clear();
+      t.controller.disconnect();
+      await expect(lost).rejects.toMatchObject({ code: "not_connected" });
+    });
+
+    it("the personal head is known after connecting and when it changes", () => {
+      const t = setup(undefined, ["wakeword"]);
+      expect(t.controller.getState().wakewordHead).toBeUndefined();
+      t.receive({ type: "wakeword_profile", head: null });
+      expect(t.controller.getState().wakewordHead).toBeNull();
+    });
+  });
+
   it("coming back to the foreground skips the wait; a reached Core also restarts a hanging attempt", () => {
     const t = setup();
     t.controller.resume();

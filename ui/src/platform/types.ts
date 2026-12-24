@@ -320,4 +320,6 @@ export const STORAGE_KEYS = {
    * (docs/08 §T7.w.5 Delivery, catch-up on connect).
    */
   notificationsShown: "shadow.notificationsShown",
+  /** "Hey Shadow ile uyandır" on this device (T42, Android app); "0" = off, absent = on. */
+  wakeword: "shadow.wakeword",
 } as const;
