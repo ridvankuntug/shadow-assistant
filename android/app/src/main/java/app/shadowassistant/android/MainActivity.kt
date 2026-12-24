@@ -521,6 +521,7 @@ class MainActivity : Activity() {
             pageStart = { pageStart },
             openedItem = { openedItem },
             onOpenedItemShown = { id -> if (openedItem == id) openedItem = "" },
+            takeItem = { id, raise -> AppStorage.shownItems(this).take(id, raise, System.currentTimeMillis()) },
         )
         // Injected before the first load so selectAdapter() finds it (docs/03 §2).
         webView.addJavascriptInterface(bridge, "ShadowAndroid")

@@ -8,7 +8,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.KeyGenerator
+import kotlin.concurrent.thread
 
 /** T60: opening the Core's push messages, showing each thing once, and registering at the Core. All values are invented. */
 class PushTest {
@@ -38,13 +40,13 @@ class PushTest {
     )
 
     /** Written by the Core's sealPush (core/src/push/seal.ts) with that key. */
-    private val sealed = "dxbVNiXTofAe2DITXpfE_oE30avuY36oEuKxiCan2koYog9bsji4ftG_Zxr0Mu-XwCDUc20bKhOLMer-9k2T38MHoHCtveeubUmcpH4LPhcUKbtHIX2Jhdex5NlcQNNl6jMKmpXZfoWsiB1LNa-hXWx0hfDOWdUfst5sR48rMYOw8be7xzP6hlK-MOsbF668brHPwxjIgR6_aRBN4v7tuSuILuZVudbmAO75iNcZkPs-SaIih7YUAATbki39UIW48WkAfiYoIlzsEX-OQ_ujWfTiOjiZx-vBZxjCJqPgDuA2OorkvIvkZQCmHkRbSiQ0z1ehnOzI-UyR3_nXEQkVWuy_N3bgeQYVSUYi3o_DCQ0jWrGI95A5U-QLe7A8bDfbqe4_3lAaWIlLFZ0jqY4NN-ztadQPILC_ACUV1PaEGtKdbYqMJXF1Ik67HqzuAoS0tcHswIoI5I38RxrfJ6LNY_u2XbllYcyYBhDEtZz3TjL6spmKhccilr-Wpci98GTWFEps4MMxJnYiP_2rYOKNOYH1WoRQczgTTtJq7Do456d7tdLb3W3-IzChDuNkzp_8eL1hpprVHPZO0rL0W3GVoinbxUz5zfDrjaHmprurLO9WMhlAnz30vDWwMTq5pApBXCmfac_QoAUQVr67eVeTutpDZmM9LwtBHTY1CSH7fKEwNj-z6vmE3F9Fe6erKYqbgANb0IprGjgxVcv6"
+    private val sealed = "30nwubQkyhKyMlcIP5QlVR8eGUoNpQCQ6mCnCW5x9gV98lGm07F5lvDCr2a4mkwTcLTmdmsZXGLhcbFmQ7Z3sFAzWjrQEs9NLaXW7N6D50R0v9U1ZK-OLKasdv1re1GwomdK9BDxryAliSAHRmnWJupRC8n4aNykF490-fsUma1iGeE07gmU6aFLFYoVFXg_ObeeuuylCpClAtWyAQa3cmjIw0F54dWybhNB6A-_1tr-lAEk7kS76D_f3uMQiXnqVJrnjiW3xsP8Hh2URlvYUr_puSyCX2nwdlkRU6WYi9y2KH0bCMK97LnBe1az2OhBWzw7GvoD5lRvVw_1tJFgR2KMzjZDsC0xS0G2TEm1vb9VbQP5GEOgO_2Q7oYrJZamBkF8GNnrhvd91EJmZXeRhFJMGHV5Kay28br6dpls345X_vxwJONUU1G2S6pEP9nL9G4-7-VHGMyCWY2cLOHlY9hYdZVuc6GcMjzYGV7F0u9wSz7qm38i9uhGBJ5QaLLYAExTZUI6rJ9CtVWFl7TFZIEGZwBQysfDEc3HNv_WBbrwSRaRC1P4TLPHb7OFcqfTMap9jQIADk8vgQBTB7xI2B_yIAdyUPx0wnmP9xkGVrCj8Y7mAUFufS-dYd5LtCmiCVz4W3X1ni8FDLWuTpaU60QKTMIHXOAPKaS_n9DRn5Q7Jagfrg7z1K6GcuJzYeA5iAGAv7D4wB5eXziM"
     private val sentAt = 1_800_000_000_000L
 
     @Test
     fun opensWhatTheCoreSealed() {
         val m = PushMessage.open(mapOf("v" to "1", "d" to sealed), registration)
-        assertEquals(PushMessage("m1", sentAt, "n-0123456789abcdef", "Kapı açık", "Örnek: ş 😀", urgent = true, connected = false), m)
+        assertEquals(PushMessage(sentAt, "n-0123456789abcdef", 3, "Kapı açık", "Örnek: ş 😀", urgent = true), m)
     }
 
     @Test
@@ -60,36 +62,66 @@ class PushTest {
     }
 
     @Test
-    fun aMessageCountsOnceAndNotWhenItIsOld() {
-        val m = PushMessage("m1", sentAt, "n-1", "a", "b", urgent = false, connected = false)
+    fun anOldMessageOrOneFromTheFutureIsRefused() {
+        val m = PushMessage(sentAt, "n-1", 1, "a", "b", urgent = false)
         assertTrue(m.fresh(sentAt))
         assertTrue(m.fresh(sentAt + 12 * 3_600_000L))
         assertFalse(m.fresh(sentAt + PushMessage.MAX_AGE_MS + 1))
         assertFalse(m.fresh(sentAt - PushMessage.MAX_SKEW_MS - 1))
-
-        assertTrue(store.firstTime("m1", sentAt, sentAt))
-        assertTrue(store.firstTime("m2", sentAt, sentAt))
-        // Still known while the message would pass as fresh.
-        assertFalse(store.firstTime("m1", sentAt, sentAt + PushMessage.MAX_AGE_MS))
-        store.firstTime("m3", sentAt + PushMessage.MAX_AGE_MS + 1, sentAt + PushMessage.MAX_AGE_MS + 1)
-        assertFalse(raw.map.values.any { it.contains("m1") })
     }
 
-    // --- once on the screen ---------------------------------------------------
+    // --- once on the phone ----------------------------------------------------
 
     @Test
-    fun theSameThingIsShownOnceHoweverItArrives() {
-        var now = 0L
-        val shown = ShownNotices { now }
-        assertTrue(shown.first("n-1", "Kapı", "açık"))
-        assertFalse(shown.first("n-1", "Kapı", "açık"))
-        assertTrue("a new text", shown.first("n-1", "Kapı", "hâlâ açık"))
-        assertTrue(shown.first("n-2", "Kapı", "açık"))
-        now += ShownNotices.WINDOW_MS
-        assertTrue("raised again later", shown.first("n-1", "Kapı", "hâlâ açık"))
-        assertTrue(shown.first("turn:t1", "Yanıt hazır", "Hava güneşli."))
-        now += 24 * 3_600_000L
-        assertFalse("an answer never twice", shown.first("turn:t1", "Yanıt hazır, geçmişe bak", ""))
+    fun eachRaiseIsTakenOnceAlsoAfterARestartAndALateCopy() {
+        assertTrue(ShownItems(raw).take("n-1", 1, sentAt))
+        assertFalse("another process, much later", ShownItems(raw).take("n-1", 1, sentAt + 24 * 3_600_000L))
+        assertFalse(ShownItems(raw).has("n-1", 2))
+        assertTrue("raised again", ShownItems(raw).take("n-1", 2, sentAt))
+        assertFalse("a late copy of the first raise", ShownItems(raw).take("n-1", 1, sentAt))
+        assertTrue(ShownItems(raw).has("n-1", 1))
+        assertTrue(ShownItems(raw).take("turn:t1", 1, sentAt))
+        raw.map.replaceAll { _, _ -> "{broken" }
+        assertTrue(ShownItems(raw).take("n-1", 1, sentAt))
+    }
+
+    @Test
+    fun theRecordIsBoundedButForgetsNothingAPushCouldRepeat() {
+        val shown = ShownItems(raw)
+        repeat(ShownItems.MAX + 20) { assertTrue(shown.take("n-$it", 1, sentAt + it)) }
+        assertFalse(shown.take("n-0", 1, sentAt + PushMessage.MAX_AGE_MS))
+        val later = sentAt + 24 * 3_600_000L
+        assertTrue(shown.take("n-new", 1, later))
+        assertFalse(shown.has("n-0", 1))
+        assertFalse(shown.has("n-20", 1))
+        assertTrue(shown.has("n-21", 1))
+        assertEquals(ShownItems.MAX, JSONObject(raw.map.values.single()).length())
+    }
+
+    @Test
+    fun inFrontOnlyAnItemThePageReallyHasIsLeftToIt() {
+        var slept = 0L
+        val sleep = { ms: Long -> slept += ms }
+        assertFalse("closed: at once", pageTakes({ false }, { false }, sleep))
+        assertEquals(0L, slept)
+        assertTrue("the page gets it a moment later", pageTakes({ true }, { slept >= 500 }, sleep))
+        slept = 0
+        assertFalse("a dead connection", pageTakes({ true }, { false }, sleep))
+        assertEquals(PAGE_WAIT_STEP_MS * PAGE_WAIT_STEPS, slept)
+        slept = 0
+        assertFalse("left meanwhile", pageTakes({ slept < 300 }, { false }, sleep))
+        assertEquals(300L, slept)
+    }
+
+    // --- lock screen ----------------------------------------------------------
+
+    @Test
+    fun theTextIsNeverOnTheLockScreen() {
+        assertEquals(LockScreen.REPLACED, LockScreen.of(keyguardShown = true, deviceLocked = true, hides = true))
+        assertEquals(LockScreen.REPLACED, LockScreen.of(keyguardShown = false, deviceLocked = false, hides = true))
+        assertEquals("trusted: Android would show it", LockScreen.NO_TEXT, LockScreen.of(keyguardShown = true, deviceLocked = false, hides = true))
+        assertEquals(LockScreen.NO_TEXT, LockScreen.of(keyguardShown = true, deviceLocked = true, hides = false))
+        assertEquals(LockScreen.LEFT_OUT, LockScreen.of(keyguardShown = false, deviceLocked = false, hides = false))
     }
 
     // --- registration ---------------------------------------------------------
@@ -175,6 +207,24 @@ class PushTest {
         sync(core)
         assertEquals(r.key, core.posts[1].getString("key"))
         assertFalse(renewed.contains(true))
+    }
+
+    /** onNewToken and onResume at the same moment; WorkManager does not stop the replaced job's thread. */
+    @Test
+    fun twoJobsAtOnceEndWithTheSameKeyOnBothSides() {
+        val core = FakeCore()
+        val inside = AtomicInteger()
+        var overlap = false
+        val http = { body: String? ->
+            if (inside.incrementAndGet() > 1) overlap = true
+            Thread.sleep(30)
+            core.http(body).also { inside.decrementAndGet() }
+        }
+        val jobs = List(2) { thread { PushSync(store, http, { true }, { fcm }).run() } }
+        jobs.forEach { it.join() }
+        assertFalse(overlap)
+        assertEquals(1, core.posts.size)
+        assertEquals(core.keyId, store.registration()?.keyId)
     }
 
     @Test

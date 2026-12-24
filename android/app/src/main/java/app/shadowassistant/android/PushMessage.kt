@@ -13,15 +13,14 @@ import javax.crypto.spec.SecretKeySpec
  * carries it. The counterpart is core/src/push/seal.ts.
  */
 data class PushMessage(
-    val id: String,
     val sentAt: Long,
     /** What a tap opens: an inbox item's id, or [TURN_PREFIX] and a turn id for an answer. */
     val item: String,
+    /** Which raise of [item] this is ([ShownItems]). */
+    val raise: Int,
     val title: String,
     val body: String,
     val urgent: Boolean,
-    /** The page had a connection when the Core sent this: in front, it shows the content itself. */
-    val connected: Boolean,
 ) {
     /** Old enough to be a replay (FCM drops an undelivered message after 12 h), or from the future. */
     fun fresh(nowMs: Long): Boolean = sentAt in (nowMs - MAX_AGE_MS)..(nowMs + MAX_SKEW_MS)
@@ -49,13 +48,12 @@ data class PushMessage(
                 cipher.updateAAD("shadow-push:v1:${registration.keyId}".toByteArray())
                 val json = JSONObject(String(cipher.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES), Charsets.UTF_8))
                 PushMessage(
-                    id = json.getString("id"),
                     sentAt = json.getLong("sentAt"),
                     item = Notifier.validItemId(json.getString("item")) ?: return null,
+                    raise = json.getInt("raise"),
                     title = json.getString("title"),
                     body = json.getString("body"),
                     urgent = json.getBoolean("urgent"),
-                    connected = json.getBoolean("connected"),
                 )
             } catch (_: GeneralSecurityException) {
                 null
@@ -69,33 +67,57 @@ data class PushMessage(
 }
 
 /**
- * The same thing can reach the phone twice: as a push and through the page's own connection. The first
- * one is shown. An answer ([PushMessage.TURN_PREFIX]) is shown once; any other item again when its text
- * changed or [WINDOW_MS] has passed, since an alert may be raised again. Kept in memory: the page ends
- * with the process.
+ * What this phone already has, by item and raise: the same thing can arrive as a push and through the
+ * page's own connection, in either order and hours apart. Whoever takes it first shows it; a raise not
+ * newer than the last one taken is not news (that also covers a replayed push). On disk, since both the
+ * app and the push service may be started anew in between.
  */
-class ShownNotices(private val now: () -> Long) {
-    private data class Shown(val title: String, val body: String, val at: Long)
-
-    private val shown = object : LinkedHashMap<String, Shown>() {
-        override fun removeEldestEntry(eldest: Map.Entry<String, Shown>) = size > MAX
+class ShownItems(private val store: KeyValueStore) {
+    /** True = nobody had [raise] of [item] yet; from now on it is taken. */
+    fun take(item: String, raise: Int, nowMs: Long): Boolean = synchronized(LOCK) {
+        val all = load()
+        val before = all.optJSONObject(item)
+        if (before != null && before.optInt("raise") >= raise) return@synchronized false
+        all.put(item, JSONObject().put("raise", raise).put("at", nowMs))
+        // The oldest go first, but none that a push still on its way could repeat.
+        val over = all.length() - MAX
+        if (over > 0) {
+            all.keys().asSequence().map { it to all.getJSONObject(it).optLong("at") }.toList()
+                .filter { (_, at) -> at < nowMs - PushMessage.MAX_AGE_MS - PushMessage.MAX_SKEW_MS }
+                .sortedBy { it.second }.take(over).forEach { all.remove(it.first) }
+        }
+        store.put(KEY, all.toString())
+        true
     }
 
-    /** Whether to show it; then it counts as shown. */
-    @Synchronized
-    fun first(item: String, title: String, body: String): Boolean {
-        val before = shown[item]
-        val at = now()
-        if (before != null) {
-            if (item.startsWith(PushMessage.TURN_PREFIX)) return false
-            if (before.title == title && before.body == body && at - before.at in 0 until WINDOW_MS) return false
-        }
-        shown[item] = Shown(title, body, at)
-        return true
+    fun has(item: String, raise: Int): Boolean = synchronized(LOCK) { (load().optJSONObject(item)?.optInt("raise") ?: return false) >= raise }
+
+    private fun load(): JSONObject = try {
+        JSONObject(store.get(KEY) ?: "{}")
+    } catch (_: JSONException) {
+        JSONObject()
     }
 
     companion object {
-        const val WINDOW_MS = 2 * 60 * 1000L
-        private const val MAX = 200
+        const val MAX = 500
+        private const val KEY = "itemsShown"
+        private val LOCK = Any()
     }
 }
+
+/**
+ * Whether the page took a push's item itself. The activity in front is not enough: its connection may be
+ * dead, or the item still on its way. So the push waits a moment for the page to say it has the item, and
+ * is shown if it does not, or as soon as the app is left.
+ */
+fun pageTakes(inFront: () -> Boolean, taken: () -> Boolean, sleep: (Long) -> Unit): Boolean {
+    repeat(PAGE_WAIT_STEPS) {
+        if (taken()) return true
+        if (!inFront()) return false
+        sleep(PAGE_WAIT_STEP_MS)
+    }
+    return taken()
+}
+
+const val PAGE_WAIT_STEP_MS = 100L
+const val PAGE_WAIT_STEPS = 30

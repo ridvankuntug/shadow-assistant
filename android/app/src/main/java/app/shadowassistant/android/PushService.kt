@@ -69,11 +69,14 @@ class ShadowMessagingService : FirebaseMessagingService() {
         val store = AppStorage.push(this) { Log.w(TAG, it) }
         val push = store.registration()?.let { PushMessage.open(message.data, it) }
         val now = System.currentTimeMillis()
-        if (push == null || !push.fresh(now) || !store.firstTime(push.id, push.sentAt, now)) {
-            Log.w(TAG, "push: message ignored (${if (push == null) "not readable" else "old or repeated"})")
+        if (push == null || !push.fresh(now)) {
+            Log.w(TAG, "push: message ignored (${if (push == null) "not readable" else "too old"})")
             return
         }
-        if (AppFront.resumed && push.connected) return
+        val shown = AppStorage.shownItems(this)
+        // On a background thread of FCM's, so waiting is fine.
+        if (pageTakes({ AppFront.resumed }, { shown.has(push.item, push.raise) }, Thread::sleep)) return
+        if (!shown.take(push.item, push.raise, now)) return
         Notifier(this).notifyItem(push.item, push.title, push.body, push.urgent)
     }
 

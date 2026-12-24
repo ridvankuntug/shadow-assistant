@@ -52,6 +52,8 @@ class ShadowBridge(
     private val pageStart: () -> String,
     private val openedItem: () -> String,
     private val onOpenedItemShown: (String) -> Unit,
+    // T60, called on the JavaBridge thread; named unlike the bridge method.
+    private val takeItem: (String, Int) -> Boolean,
 ) {
     @JavascriptInterface
     fun getInfo(): String = if (trusted()) info else "{}"
@@ -116,6 +118,17 @@ class ShadowBridge(
         val t = title.orEmpty().take(MAX_TITLE)
         val b = body.orEmpty().take(MAX_BODY)
         if (t.isNotBlank() || b.isNotBlank()) main.post { postNotifyItem(itemId, t, b, urgent) }
+    }
+
+    /**
+     * The page has raise [raise] of item [id] (T60; optional for the page). False = this phone had it
+     * already, e.g. as a push notification, so the page does not call [notifyItem] for it. Said for an item
+     * the page shows in front too: a push of it is then not shown.
+     */
+    @JavascriptInterface
+    fun claimItem(id: String?, raise: Int): Boolean {
+        if (!trusted()) return true
+        return takeItem(Notifier.validItemId(id) ?: return true, raise)
     }
 
     /**

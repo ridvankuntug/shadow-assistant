@@ -1,6 +1,5 @@
 package app.shadowassistant.android
 
-import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -55,26 +54,6 @@ class PushStore(private val store: KeyValueStore, private val cipher: TokenCiphe
         false
     }
 
-    /**
-     * Whether message [id] comes for the first time; remembers it as long as [PushMessage.fresh] would
-     * accept it. Also over a process restart: a push starts the process.
-     */
-    fun firstTime(id: String, sentAt: Long, nowMs: Long): Boolean = synchronized(LOCK) {
-        val old = try {
-            JSONArray(store.get(SEEN_KEY) ?: "[]")
-        } catch (_: JSONException) {
-            JSONArray()
-        }
-        val seen = (0 until old.length()).mapNotNull(old::optJSONObject)
-            .map { it.optString("id") to it.optLong("at") }
-            .filter { (_, at) -> at >= nowMs - PushMessage.MAX_AGE_MS }
-        if (seen.any { it.first == id }) return@synchronized false
-        val next = JSONArray()
-        for ((i, at) in (seen + (id to sentAt)).takeLast(MAX_SEEN)) next.put(JSONObject().put("id", i).put("at", at))
-        store.put(SEEN_KEY, next.toString())
-        true
-    }
-
     private fun parse(json: String): JSONObject? = try {
         JSONObject(json)
     } catch (_: JSONException) {
@@ -85,8 +64,5 @@ class PushStore(private val store: KeyValueStore, private val cipher: TokenCiphe
         /** Binds the encrypted registration to its purpose (as the token's own). */
         const val REGISTRATION_KEY = "pushRegistration"
         private const val FIREBASE_KEY = "pushFirebase"
-        private const val SEEN_KEY = "pushSeen"
-        private const val MAX_SEEN = 500
-        private val LOCK = Any()
     }
 }

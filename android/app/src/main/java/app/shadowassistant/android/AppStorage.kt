@@ -36,6 +36,10 @@ object AppStorage {
         log,
     )
 
+    /** Which inbox items and answers this phone already has (T60). */
+    fun shownItems(context: Context): ShownItems =
+        ShownItems(SharedPrefsStore(context.applicationContext.getSharedPreferences(PREFS_SECRET, Context.MODE_PRIVATE)))
+
     /**
      * T65.2: deletes the old wake settings (wake-svc addresses and the encrypted wake token) once,
      * silently; see [LegacyWakeSettings]. [log] never receives a value from them.

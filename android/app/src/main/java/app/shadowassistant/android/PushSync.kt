@@ -24,7 +24,10 @@ class PushSync(
 ) {
     enum class Result { DONE, RETRY, GIVE_UP }
 
-    fun run(): Result {
+    /** One at a time in the process: WorkManager lets a replaced job finish next to the new one. */
+    fun run(): Result = synchronized(LOCK) { sync() }
+
+    private fun sync(): Result {
         val got = http(null)
         // An older Core, or one without push notifications: nothing to do.
         if (got?.code == 404) return Result.DONE
@@ -62,6 +65,7 @@ class PushSync(
 
     companion object {
         const val PATH = "/device/push"
+        private val LOCK = Any()
         private const val KEY_BYTES = 32
         private const val KEY_ID_BYTES = 16
 

@@ -44,7 +44,7 @@ role (opens from the assist gesture / power key).
 | `LocalNetworkPermission.kt` | When the Android 17 local network permission is needed / asked at startup |
 | `LegacyWakeSettings.kt` | T65.2: deletes the old wake settings (wake-svc addresses, wake token and its Keystore key) once at start |
 | `CaseBattery.kt`, `CaseBatterySync.kt` | Buds case battery: validation, Core request, receiver + WorkManager job |
-| `PushService.kt`, `PushSync.kt`, `PushStore.kt`, `PushMessage.kt` | Push notifications: `ShadowApp` (starts Firebase), FCM service and WorkManager job; registration; storage; opening a message and showing it once |
+| `PushService.kt`, `PushSync.kt`, `PushStore.kt`, `PushMessage.kt` | Push notifications: `ShadowApp` (starts Firebase), FCM service and WorkManager job; registration; storage; opening a message, `ShownItems` (each item once) |
 | `CoreHttp.kt` | The background jobs' requests to the Core |
 | `AppStorage.kt` | Opens the stores (shared by the activity and the background jobs) |
 | `Updater.kt`, `UpdateController.kt`, `UpdateFlow.kt`, `UpdateShortcutActivity.kt` | In-app update from GitHub Releases: checks (`UpdateRules`), download, `PackageInstaller`; the flow without a view (the page draws the screen, event `updateState`, T64.6) and the launcher shortcut's trampoline |
