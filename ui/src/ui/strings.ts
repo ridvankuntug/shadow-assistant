@@ -1,4 +1,5 @@
 /** User-facing Turkish strings. */
+import type { StudioMessage } from "../wake/studio.ts";
 import type { Notice, PcPermissionGroupKey, Phase } from "../assistant/state.ts";
 import type { ConnectionStatus } from "../protocol/client.ts";
 import type { DevAction, DevRuleInfo, DevRuleResults, DeviceNameItem, MemoryWarning, NotificationAction } from "../protocol/types.ts";
@@ -1056,4 +1057,99 @@ export function miniOfflineText(status: ConnectionStatus): string {
 /** A press that started nothing because speech-to-text is not ready. */
 export function sttMiniText(status: SttStatus): string {
   return status === "loading" ? "Ses tanıma hazırlanıyor. Biraz sonra yeniden dene." : MINI_NOTICE_TEXT.stt_unavailable;
+}
+
+// ------------------------------------------------ "Hey Shadow" (T42, docs/20)
+
+export const WAKE_UI = {
+  title: "Hey Shadow",
+  intro: "“Hey Shadow” deyip ne istediğini tek nefeste söyle: “Hey Shadow, ışığı kapat.”",
+  enable: "Hey Shadow ile uyandır",
+  enableHint: "Yalnız uygulama ekrandayken dinler; Shadow konuşurken ve ayarlar açıkken dinlemez. Dinlerken Android mikrofon işaretini gösterir.",
+  pcHint: "Bilgisayarda tepsideki Shadow dinler; açıp kapatmak tepsi menüsünde. Kayıtlar ve hassasiyet tüm cihazlarda ortak.",
+  blocked: "Mikrofon izni yok. Bir kez düğmeyle konuş ya da aşağıda bir örnek kaydet; izin sorulur.",
+  failed: "Dinleme başlatılamadı. Uygulamaya yeniden dönünce tekrar denenir.",
+  offline: "Kayıtlar için çekirdeğe bağlı olmak gerekir.",
+  examples: "Ses örnekleri",
+  examplesHint: "Kendi sesinle örnekler tanımayı iyileştirir. “Hey Shadow değil” örnekleri (sohbet, televizyon) yanlış uyanmayı azaltır. Kayıtlar yalnız senin çekirdeğinde durur.",
+  kindGroup: "Örneğin türü",
+  record: "Kaydet",
+  recordStop: "Bitir",
+  upload: "Ses dosyası yükle",
+  play: "Dinle",
+  stop: "Durdur",
+  remove: "Sil",
+  yes: "Evet, sil",
+  cancel: "Vazgeç",
+  clear: "Tüm kayıtları sil",
+  clearAsk: "Tüm kayıtlar ve kişisel eğitim silinsin mi?",
+  train: "Yeniden eğit",
+  trainHint: "Eğitim için en az 3 “Hey Shadow” örneği gerekir.",
+  forget: "Kişisel eğitimi kaldır",
+  sensitivity: "Hassasiyet",
+  sensitivityHint: "Yüksek: daha kolay uyanır, daha sık yanlış uyanabilir.",
+  try: "Dene",
+  tryStop: "Denemeyi bitir",
+  tryHint: "“Hey Shadow” de; çubuk çizgiyi geçince duyulmuş sayılır.",
+  listening: "“Hey Shadow” dinleniyor",
+} as const;
+
+export const WAKE_KIND = { phrase: "Hey Shadow", other: "Hey Shadow değil" } as const;
+
+export const wakeListTitle = (phrases: number, others: number): string => `Kayıtlar: ${phrases} “Hey Shadow”, ${others} değil`;
+
+const seconds = (s: number): string => (s < 90 ? `${s.toFixed(s < 10 ? 1 : 0).replace(".", ",")} sn` : `${Math.round(s / 60)} dk`);
+
+export const wakeRowText = (r: { kind: "phrase" | "other"; durationMs: number; addedAt: number }): string =>
+  `${WAKE_KIND[r.kind]} · ${seconds(r.durationMs / 1000)} · ${new Date(r.addedAt).toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}`;
+
+/** The state of the personal head: `other` = it was trained for another model. */
+export function wakeHeadText(model: { version: string }, head: { version: string; trainedAt: string; recordings: number } | null, fitting: boolean): string {
+  if (!head) return `Kişisel eğitim yok; hazır model kullanılıyor (sürüm ${model.version}).`;
+  if (!fitting) return `Model yenilendi (sürüm ${model.version}); kişisel eğitim eskisi içindi ve şu an kullanılmıyor. Yeniden eğitmen gerekir.`;
+  if (head.recordings === 0) return `Kişisel eğitim yok, yalnız hassasiyet ayarlı (model sürümü ${model.version}).`;
+  return `Kişisel eğitim: ${new Date(head.trainedAt).toLocaleDateString("tr-TR")}, ${head.recordings} kayıtla (model sürümü ${model.version}).`;
+}
+
+const WAKE_ERROR: Record<string, string> = {
+  not_connected: "Çekirdeğe bağlı değil.",
+  timeout: "Çekirdek cevap vermedi.",
+  no_permission: "Mikrofon izni verilmedi.",
+  full: "Yer kalmadı: bazı kayıtları sil.",
+  bad_request: "Çekirdek kaydı kabul etmedi (en az 0,3 saniye olmalı).",
+  unknown_item: "Bu kayıt artık yok.",
+};
+
+const names = (files: readonly string[]): string => (files.length > 3 ? `${files.slice(0, 3).join(", ")} ve ${files.length - 3} dosya daha` : files.join(", "));
+
+/** Lines for what happened last in the section. */
+export function wakeMessageLines(m: StudioMessage): string[] {
+  if (m.type === "error") return m.code === "closed" ? [] : [WAKE_ERROR[m.code] ?? "Yapılamadı. Tekrar dener misin?"];
+  if (m.type === "uploaded") {
+    return [
+      `${m.added} dosya eklendi.`,
+      ...(m.asOther.length > 0 ? [`Uzun olduğu için “Hey Shadow değil” sayıldı: ${names(m.asOther)}`] : []),
+      ...(m.unreadable.length > 0 ? [`Okunamadı: ${names(m.unreadable)}`] : []),
+    ];
+  }
+  const { before, after } = m;
+  return [
+    `Tanınan örnek: önce ${before.heard}/${before.phrases}, şimdi ${after.heard}/${after.phrases}.`,
+    ...(after.otherSeconds > 0
+      ? [`“Hey Shadow değil” kayıtlarında (${seconds(after.otherSeconds)}) yanlış uyanma: önce ${before.falseAlarms}, şimdi ${after.falseAlarms}.`]
+      : []),
+  ];
+}
+
+export function wakeWorkText(w: { type: string; done?: number; total?: number }): string {
+  switch (w.type) {
+    case "record":
+      return "Kaydediliyor…";
+    case "upload":
+      return `Yükleniyor: ${Math.min((w.done ?? 0) + 1, w.total ?? 0)}/${w.total}`;
+    case "train":
+      return w.done === w.total ? "Eğitiliyor…" : `Kayıtlar inceleniyor: ${(w.done ?? 0) + 1}/${w.total}`;
+    default:
+      return "Bekle…";
+  }
 }

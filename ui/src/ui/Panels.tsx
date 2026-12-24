@@ -87,6 +87,7 @@ export function SettingsPanel({
   reducedMotion,
   coreUrl,
   voicePicker,
+  wake,
   jobs,
   onOpenMemory,
   onOpenDev,
@@ -102,6 +103,8 @@ export function SettingsPanel({
   coreUrl: string;
   /** "Ses" picker (the Core voice, on every host); absent = no picker. */
   voicePicker?: ReactNode;
+  /** "Hey Shadow" (WakeSection); absent without the Core feature `wakeword`. */
+  wake?: ReactNode;
   /** "Zamanlanmış işler" (JobsSection); absent without the Core feature `jobs`. */
   jobs?: ReactNode;
   /** Opens the "Hafıza" panel; absent (section hidden) without the Core feature `memory`. */
@@ -143,6 +146,7 @@ export function SettingsPanel({
         <span>Cevapları sesli oku</span>
       </label>
       {voicePicker}
+      {wake}
       {jobs}
       {onOpenMemory && (
         <div className="field">

@@ -368,6 +368,46 @@ input:focus-visible {
   box-shadow: 0 0 12px var(--accent);
   animation: pulse 1.8s ease-in-out infinite;
 }
+/* "Hey Shadow" listens (T42): in the corner, away from the status in the middle. */
+.wake-sign {
+  position: absolute;
+  top: var(--space-sm);
+  right: var(--space-md);
+  z-index: 1;
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  font-size: var(--font-xs);
+  color: var(--muted);
+}
+.wake-meter {
+  position: relative;
+  height: 12px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--line);
+}
+.wake-meter > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--interface);
+}
+.wake-meter > i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--text);
+}
+.segmented.wake-kinds {
+  grid-template-columns: repeat(2, 1fr);
+}
+.wake-list summary {
+  min-height: var(--touch);
+  align-content: center;
+  cursor: pointer;
+}
 /* Not connected (ui/strings.ts stageLabel): muted and still, not the "ready" accent. */
 .phase-label-offline {
   color: var(--muted);

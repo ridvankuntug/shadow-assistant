@@ -75,6 +75,8 @@ import { CROWDED_FROM, measureTopbar, topbarIconCount, watchTopbar } from "./ui/
 import { VersionPanel } from "./ui/VersionPanel.tsx";
 import { clearTrayHash, trayTarget, watchTrayHash } from "./ui/trayHash.ts";
 import { VoicePicker } from "./ui/VoicePicker.tsx";
+import { WakeSection } from "./ui/WakeSection.tsx";
+import { WakeListener } from "./wake/listener.ts";
 import { SPEED_RANGE, STEPS_RANGE, tuningValue } from "./ui/voicePicker.ts";
 import { dismissOutage, nextOutage, NO_OUTAGE, outageMessageVisible } from "./ui/connectionAlert.ts";
 import { hideMessage, showMessage } from "./ui/kit/notify.tsx";
@@ -160,6 +162,11 @@ export default function App({ adapter, controller }: Props) {
     speed: tuningValue(adapter.storage.get(STORAGE_KEYS.ttsSpeed), SPEED_RANGE),
     steps: tuningValue(adapter.storage.get(STORAGE_KEYS.ttsSteps), STEPS_RANGE),
   }));
+  // "Hey Shadow" (T42, docs/20): only the app on the phone or tablet listens in its page; on a PC the tray does.
+  const wakeHere = adapter.kind === "android";
+  const [wakeOn, setWakeOn] = useState(() => adapter.storage.get(STORAGE_KEYS.wakeword) !== "0");
+  const [listener] = useState(() => new WakeListener(controller, async () => (await import("./wake/tools.ts")).listenerTools));
+  const wakeStatus = useSyncExternalStore(listener.subscribe, listener.status);
   const [panel, setPanel] = useState<Panel>("none");
   const closePanel = useCallback(() => setPanel("none"), []);
   const backToSettings = useCallback(() => setPanel("settings"), []);
@@ -408,6 +415,11 @@ export default function App({ adapter, controller }: Props) {
     setPanel("settings");
   };
 
+  const changeWake = (v: boolean) => {
+    adapter.storage.set(STORAGE_KEYS.wakeword, v ? "1" : "0");
+    setWakeOn(v);
+  };
+
   const changeVoiceReplies = (v: boolean) => {
     adapter.storage.set(STORAGE_KEYS.voiceReplies, v ? "1" : "0");
     setVoiceReplies(v);
@@ -483,6 +495,11 @@ export default function App({ adapter, controller }: Props) {
   const status = state.connection.status;
   const unauthorized = status === "unauthorized";
   const connectScreen = !coreUrl || !token || unauthorized || panel === "connect";
+
+  // T42: the settings use the microphone and the speaker themselves (examples, "Dene").
+  const wakeHeld = connectScreen || panel === "settings" || updateOpen;
+  useEffect(() => listener.attach(), [listener]);
+  useEffect(() => listener.set({ enabled: wakeHere && wakeOn, visible, held: wakeHeld }), [listener, wakeHere, wakeOn, visible, wakeHeld]);
 
   // The connection message box (T64.5, ui/connectionAlert.ts): the explanation the top bar's short status
   // leaves out. Tracked here, above the connection screen's early return, so a user's close lasts the
@@ -721,7 +738,7 @@ export default function App({ adapter, controller }: Props) {
         </nav>
       </header>
 
-      <Stage phase={phase} status={status} quality={quality} active={visible} reducedMotion={reducedMotion} level={level} />
+      <Stage phase={phase} status={status} quality={quality} active={visible} reducedMotion={reducedMotion} level={level} wake={wakeStatus === "listening" && phase !== "listening"} />
 
       <section className="chat" aria-label="Konuşma">
         {/* Rehearsal Core (T11.5): stays while connected to it, goes with a welcome without `rehearsal`. */}
@@ -838,6 +855,17 @@ export default function App({ adapter, controller }: Props) {
               tuning={hasFeature(state, "speech_tuning") ? tuning : undefined}
               onTuning={changeTuning}
             />
+          }
+          wake={
+            hasFeature(state, "wakeword") && (
+              <WakeSection
+                adapter={adapter}
+                controller={controller}
+                head={state.wakewordHead ?? null}
+                connected={connected}
+                here={wakeHere ? { on: wakeOn, status: wakeStatus, onChange: changeWake } : undefined}
+              />
+            )
           }
           // Hidden without the Core feature `jobs`; shown (disabled) while reconnecting.
           jobs={

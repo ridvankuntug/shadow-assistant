@@ -17,6 +17,7 @@
 //               MOCK_DEV_MANAGE=0 (canManage false: "Kuralı ekle" hidden, add_rule gets not_allowed),
 //               MOCK_NOTIFICATIONS=0 (no `notifications` feature; notifications_list/notification_action get bad_request),
 //               MOCK_NAMES=0 (no `names` feature; names_list/names_delete get bad_request),
+//               MOCK_WAKEWORD=0 (no `wakeword` feature; wakeword_* get bad_request),
 //               MOCK_JOBS=0 (no `jobs` feature; jobs_list/job_set get bad_request),
 //               MOCK_JOBS_OFFICE=0 (behave like a Core before T84.1: no office days),
 //               MOCK_JOBS_MANAGE=0 (canManage false: switches disabled, job_set gets not_allowed),
@@ -49,6 +50,7 @@ const DEV_MANAGE = process.env.MOCK_DEV_MANAGE !== "0";
 const NOTIFICATIONS = process.env.MOCK_NOTIFICATIONS !== "0";
 const NAMES = process.env.MOCK_NAMES !== "0";
 const JOBS = process.env.MOCK_JOBS !== "0";
+const WAKEWORD = process.env.MOCK_WAKEWORD !== "0";
 const JOBS_MANAGE = process.env.MOCK_JOBS_MANAGE !== "0";
 // Game mode on the PC (T91): "1" = on, the button turns it off after 1.5 s; "fail" = the button fails.
 let gameMode = ["1", "fail"].includes(process.env.MOCK_GAME_MODE ?? "");
@@ -513,6 +515,36 @@ function handleNames(ctx, msg) {
   later(ctx, 200, () => send(ctx.ws, { type: "names", id: msg.id, items: namesStore }));
 }
 
+// ------------------------------------------------------------- "Hey Shadow"
+// docs/20, feature `wakeword`; in memory, shared across connections.
+const wakewordStore = { recordings: [], head: null };
+
+function handleWakeword(ctx, msg) {
+  if (!WAKEWORD) return sendError(ctx.ws, "bad_request", "wakeword is disabled", msg.id);
+  if (typeof msg.id !== "string" || msg.id === "") return sendError(ctx.ws, "bad_request", "id must be a non-empty string");
+  const { recordings } = wakewordStore;
+  const setHead = (head) => {
+    wakewordStore.head = head;
+    for (const ws of authedSockets) send(ws, { type: "wakeword_profile", head });
+  };
+  if (msg.type === "wakeword_get") {
+    const r = recordings.find((x) => x.recordingId === msg.recordingId);
+    if (!r) return sendError(ctx.ws, "unknown_item", "no such recording", msg.id);
+    return send(ctx.ws, { type: "wakeword_recording", id: msg.id, recordingId: r.recordingId, mime: "audio/wav", data: r.data });
+  }
+  if (msg.type === "wakeword_add") {
+    const bytes = Buffer.from(String(msg.data), "base64").length;
+    recordings.unshift({ recordingId: `${msg.kind === "phrase" ? "p" : "n"}-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`, kind: msg.kind, durationMs: Math.round((bytes - 44) / 32), addedAt: Date.now(), data: msg.data });
+  } else if (msg.type === "wakeword_delete") {
+    const at = recordings.findIndex((x) => x.recordingId === msg.recordingId);
+    if (at >= 0) recordings.splice(at, 1);
+  } else if (msg.type === "wakeword_clear") {
+    recordings.length = 0;
+    setHead(null);
+  } else if (msg.type === "wakeword_set_head") setHead(msg.head);
+  send(ctx.ws, { type: "wakeword", id: msg.id, recordings: recordings.map(({ recordingId, kind, durationMs, addedAt }) => ({ recordingId, kind, durationMs, addedAt })), head: wakewordStore.head });
+}
+
 // ---------------------------------------------------------- scheduled jobs
 // docs/02 *Scheduled jobs*, feature `jobs`; shared across connections, kept until the mock restarts.
 const jobsStore = [
@@ -769,6 +801,13 @@ function handleFrame(ctx, msg) {
     case "dev_list":
     case "dev_action":
       return handleDev(ctx, msg);
+    case "wakeword_list":
+    case "wakeword_add":
+    case "wakeword_get":
+    case "wakeword_delete":
+    case "wakeword_clear":
+    case "wakeword_set_head":
+      return handleWakeword(ctx, msg);
     case "jobs_list":
     case "job_set":
       return handleJobs(ctx, msg);
@@ -834,12 +873,13 @@ function onMessage(ctx, raw) {
     ctx.authed = true;
     clearTimeout(ctx.authTimer);
     const welcome = { type: "welcome", protocol: 1, sessionId: randomUUID(), device: "browser" };
-    const features = ["conversation_new", ...(SPEECH_STREAM ? ["speech_stream", "speech_tuning", "usage_limit"] : []), ...(MEMORY ? ["memory"] : []), ...(DEV ? ["dev"] : []), ...(NOTIFICATIONS ? ["notifications"] : []), ...(NAMES ? ["names"] : []), ...(JOBS ? ["jobs"] : []), ...(PC ? ["pc_status", "pc_game_mode"] : []), ...(OFFER ? ["pc_permission_offer"] : [])];
+    const features = ["conversation_new", ...(SPEECH_STREAM ? ["speech_stream", "speech_tuning", "usage_limit"] : []), ...(MEMORY ? ["memory"] : []), ...(DEV ? ["dev"] : []), ...(NOTIFICATIONS ? ["notifications"] : []), ...(NAMES ? ["names"] : []), ...(JOBS ? ["jobs"] : []), ...(WAKEWORD ? ["wakeword"] : []), ...(PC ? ["pc_status", "pc_game_mode"] : []), ...(OFFER ? ["pc_permission_offer"] : [])];
     if (features.length > 0) welcome.features = features;
     send(ctx.ws, welcome);
     send(ctx.ws, { type: "state", state: "idle" });
     send(ctx.ws, { type: "services", items: serviceItems() });
     if (PC) send(ctx.ws, pcFrame());
+    if (WAKEWORD) send(ctx.ws, { type: "wakeword_profile", head: wakewordStore.head });
     authedSockets.add(ctx.ws);
     return;
   }

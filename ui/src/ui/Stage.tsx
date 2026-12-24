@@ -2,7 +2,7 @@ import { Component, Suspense, lazy, type ReactNode } from "react";
 import type { Phase } from "../assistant/state.ts";
 import type { ConnectionStatus } from "../protocol/client.ts";
 import type { SceneProps } from "../scene/Scene.tsx";
-import { stageLabel, stageOffline } from "./strings.ts";
+import { stageLabel, stageOffline, WAKE_UI } from "./strings.ts";
 
 // The 3D scene (three.js) is a separate chunk: the interface is usable before
 // it arrives, and hosts without WebGL never download it.
@@ -45,7 +45,7 @@ class SceneBoundary extends Component<{ children: ReactNode }, { failed: boolean
   }
 }
 
-export function Stage({ status, ...props }: SceneProps & { phase: Phase; status: ConnectionStatus }) {
+export function Stage({ status, wake, ...props }: SceneProps & { phase: Phase; status: ConnectionStatus; wake?: boolean }) {
   const webgl = hasWebGL();
   const offline = stageOffline(props.phase, status);
   return (
@@ -61,6 +61,13 @@ export function Stage({ status, ...props }: SceneProps & { phase: Phase; status:
           <FallbackOrb />
         )}
       </div>
+      {/* T42: the microphone is open for "Hey Shadow". Not announced: it comes and goes with every answer. */}
+      {wake && (
+        <p className="wake-sign">
+          <span className="dot" aria-hidden="true" />
+          {WAKE_UI.listening}
+        </p>
+      )}
       {/* While offline the top bar's status already announces each retry: not twice. */}
       <p
         className={offline ? "phase-label phase-label-offline" : "phase-label"}
