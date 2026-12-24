@@ -1,0 +1,479 @@
+using System.Text.Json;
+using ShadowTray;
+
+namespace ShadowTray.Tests;
+
+/// <summary>"Hey Shadow" (T42): the model against its fixture, and the listener with made-up sound. No real microphone.</summary>
+public sealed class WakeModelTests
+{
+    private static readonly string Folder = Path.Combine(AppContext.BaseDirectory, "wakeword");
+
+    private static short[] Clip()
+    {
+        // As scripts write it: a 44-byte header, then the samples.
+        var wav = File.ReadAllBytes(Path.Combine(Folder, "fixture.wav"));
+        var samples = new short[(wav.Length - 44) / 2];
+        Buffer.BlockCopy(wav, 44, samples, 0, samples.Length * 2);
+        return samples;
+    }
+
+    private static List<double> Logits(WakeModel model, short[] clip)
+    {
+        var all = new List<double>();
+        for (var i = 0; i + WakeModel.Step <= clip.Length; i += WakeModel.Step) all.Add(model.Logit(clip.AsSpan(i, WakeModel.Step)));
+        return all;
+    }
+
+    [Fact]
+    public void Gives_the_scores_of_the_training_pipeline()
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(Folder, "fixture.json")));
+        var expected = doc.RootElement.GetProperty("logits").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+        using var model = new WakeModel(Folder, () => null);
+        var logits = Logits(model, Clip());
+        // The first expected score is that of the first 2 s. The stream cuts up to half a step elsewhere, so a score may
+        // lie between its neighbours.
+        for (var i = 1; i < expected.Length - 1; i++)
+        {
+            var near = expected[(i - 1)..(i + 2)];
+            Assert.InRange(logits[2 * WakeListener.Rate / WakeModel.Step - 1 + i], near.Min() - 1, near.Max() + 1);
+        }
+    }
+
+    [Fact]
+    public void The_phrase_in_the_clip_is_heard_once_also_right_after_a_reset()
+    {
+        using var model = new WakeModel(Folder, () => null);
+        foreach (var clip in new[] { Clip(), Clip()[(3 * WakeListener.Rate / 2)..] })
+        {
+            var woke = 0;
+            model.Reset();
+            var listener = new WakeListener(model);
+            listener.Woke += () => woke++;
+            listener.Feed(clip);
+            listener.Feed(new short[3 * WakeListener.Rate]);
+            Assert.Equal(1, woke);
+        }
+    }
+
+    [Fact]
+    public void A_personal_head_counts_only_for_this_very_model()
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(Folder, "hey_shadow.json")));
+        var own = WakeHead.Parse(doc.RootElement)!;
+        var never = own with { Bias = own.Bias - 100 };
+        WakeHead? personal = null;
+        using var model = new WakeModel(Folder, () => personal);
+        var clip = Clip();
+        double Best()
+        {
+            model.Reset();
+            return Logits(model, clip).Max();
+        }
+        var best = Best();
+        Assert.True(best > 0);
+        foreach (var other in new[] { never with { Version = "other" }, never with { Sha256 = "00" }, never with { Weights = [1] } })
+        {
+            personal = other;
+            Assert.Equal(best, Best(), 3);
+        }
+        personal = never;
+        Assert.Equal(best - 100, Best(), 3);
+    }
+
+    [Fact]
+    public void The_model_file_is_the_one_its_description_names()
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(Folder, "hey_shadow.json")));
+        Assert.Equal(doc.RootElement.GetProperty("sha256").GetString(),
+            Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(Path.Combine(Folder, "hey_shadow.onnx")))));
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("""{"version":"1","sha256":"a","weights":[],"bias":0}""")]
+    [InlineData("""{"version":"1","sha256":"a","weights":[1]}""")]
+    [InlineData("""{"version":1,"sha256":"a","weights":[1],"bias":0}""")]
+    [InlineData("""{"version":"1","sha256":"a","weights":[1e99],"bias":0}""")]
+    [InlineData("""{"version":"1","sha256":"a","weights":[1],"bias":0,"threshold":1}""")]
+    [InlineData("""{"version":"1","sha256":"a","weights":[1],"bias":0,"threshold":"0.5"}""")]
+    public void A_broken_head_is_none(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        Assert.Null(WakeHead.Parse(doc.RootElement));
+    }
+}
+
+public sealed class WakeListenerTests
+{
+    private const int Second = WakeListener.Rate;
+
+    /// <summary>A step is the phrase when it holds this sample.</summary>
+    private const short Phrase = 12345;
+
+    private sealed class Scorer : IWakeScorer
+    {
+        public int Resets { get; private set; }
+        public int Steps { get; private set; }
+        public bool Hit(ReadOnlySpan<short> step)
+        {
+            Steps++;
+            return step.Contains(Phrase);
+        }
+        public void Reset() => Resets++;
+        public void Dispose() { }
+    }
+
+    private readonly Scorer _scorer = new();
+    private readonly WakeListener _listener;
+    private readonly Random _random = new(1);
+    private readonly List<byte[]?> _ended = [];
+    private int _woke;
+    private double _hum;
+
+    public WakeListenerTests()
+    {
+        _listener = new WakeListener(_scorer);
+        _listener.Woke += () => _woke++;
+        _listener.Ended += _ended.Add;
+        Room(3);
+    }
+
+    /// <summary>A fan: a strong 50 Hz hum and some noise, plus speech-like sound when asked.</summary>
+    private short[] Sound(double seconds, int voice = 0)
+    {
+        var s = new short[(int)(seconds * Second)];
+        for (var i = 0; i < s.Length; i++)
+        {
+            _hum += 2 * Math.PI * 50 / Second;
+            var syllable = Math.Abs(Math.Sin(2 * Math.PI * 2 * i / Second));
+            s[i] = (short)(900 * Math.Sin(_hum) + _random.Next(-60, 61) + voice * syllable * Math.Sin(2 * Math.PI * 700 * i / Second));
+        }
+        return s;
+    }
+
+    private void Room(double seconds) => _listener.Feed(Sound(seconds));
+
+    private void Say(double seconds) => _listener.Feed(Sound(seconds, voice: 1500));
+
+    /// <summary>Two steps with the phrase, then the rest of it.</summary>
+    private void HeyShadow(int steps = 2)
+    {
+        var s = Sound(steps * WakeModel.Step / (double)Second, voice: 1500);
+        for (var i = 0; i < steps; i++) s[i * WakeModel.Step + 5] = Phrase;
+        _listener.Feed(s);
+    }
+
+    private static double Seconds(byte[]? wav) => (wav!.Length - 44) / 2.0 / Second;
+
+    [Fact]
+    public void One_step_is_not_enough_two_are()
+    {
+        HeyShadow(steps: 1);
+        Room(1);
+        Assert.Equal(0, _woke);
+        HeyShadow();
+        Assert.Equal(1, _woke);
+    }
+
+    [Fact]
+    public void The_command_in_the_same_breath_is_recorded_from_before_the_phrase_until_silence()
+    {
+        HeyShadow();
+        Say(2);
+        Room(1.2);
+        Assert.Empty(_ended);
+        Room(0.6);
+        // 0.8 s before the detection, 2 s of speech, 1.5 s of silence.
+        Assert.InRange(Seconds(Assert.Single(_ended)), 4.1, 4.5);
+    }
+
+    [Fact]
+    public void A_pause_after_the_phrase_and_within_the_command_is_allowed()
+    {
+        HeyShadow();
+        Say(0.3); // the end of the phrase
+        Room(3);
+        Say(1);
+        Room(1.2);
+        Say(1);
+        Assert.Empty(_ended);
+        Room(2);
+        Assert.InRange(Seconds(Assert.Single(_ended)), 8.5, 9.2);
+    }
+
+    [Fact]
+    public void Nothing_said_ends_after_five_seconds_without_a_recording()
+    {
+        HeyShadow();
+        Say(0.3);
+        Room(2);
+        Say(0.06); // a click
+        Room(2.4);
+        Assert.Empty(_ended);
+        Room(0.5);
+        Assert.Null(Assert.Single(_ended));
+    }
+
+    [Fact]
+    public void A_recording_ends_after_thirty_seconds()
+    {
+        HeyShadow();
+        Say(32);
+        Assert.Equal(30, Seconds(Assert.Single(_ended)), 1);
+    }
+
+    [Fact]
+    public void A_fan_that_gets_louder_does_not_hold_the_recording_open()
+    {
+        HeyShadow();
+        Say(1);
+        var loud = Sound(8);
+        for (var i = 0; i < loud.Length; i++) loud[i] *= 3;
+        _listener.Feed(loud);
+        Assert.InRange(Seconds(Assert.Single(_ended)), 5, 9);
+    }
+
+    [Fact]
+    public void Two_seconds_of_rest_after_the_phrase()
+    {
+        HeyShadow();
+        _listener.Cancel();
+        Room(0.5);
+        HeyShadow();
+        Assert.Equal(1, _woke);
+        Room(1.6);
+        HeyShadow();
+        Assert.Equal(2, _woke);
+        Assert.Empty(_ended);
+    }
+
+    [Fact]
+    public void Paused_hears_nothing_and_starts_afresh()
+    {
+        HeyShadow(steps: 1);
+        _listener.Paused = true;
+        var steps = _scorer.Steps;
+        HeyShadow();
+        Assert.Equal((0, steps), (_woke, _scorer.Steps));
+        var resets = _scorer.Resets;
+        _listener.Paused = false;
+        Assert.Equal(resets + 1, _scorer.Resets);
+        HeyShadow(steps: 1); // the one before the pause does not count
+        Assert.Equal(0, _woke);
+        HeyShadow();
+        // Nothing from during or before the pause is in the recording.
+        _listener.Paused = true; // the page listens now: the recording goes on
+        Say(1);
+        Room(2);
+        Assert.InRange(Seconds(Assert.Single(_ended)), 2.5, 3);
+    }
+
+    [Fact]
+    public void A_press_sends_what_was_said_or_nothing()
+    {
+        HeyShadow();
+        Say(1);
+        _listener.Finish();
+        Assert.InRange(Seconds(_ended[0]), 1.5, 2);
+        _listener.Finish();
+        Assert.Single(_ended);
+        Room(2);
+        HeyShadow();
+        _listener.Finish();
+        Assert.Null(_ended[1]);
+    }
+
+    [Fact]
+    public void A_lost_microphone_ends_it_as_if_nothing_was_said()
+    {
+        HeyShadow();
+        Say(2);
+        _listener.Abort();
+        Assert.Null(Assert.Single(_ended));
+        _listener.Abort();
+        Assert.Single(_ended);
+    }
+
+    [Fact]
+    public void The_recording_is_a_16_kHz_mono_wav()
+    {
+        var wav = WakeListener.Wav([1, -2]);
+        Assert.Equal(48, wav.Length);
+        Assert.Equal("RIFF", System.Text.Encoding.ASCII.GetString(wav, 0, 4));
+        Assert.Equal("WAVEfmt ", System.Text.Encoding.ASCII.GetString(wav, 8, 8));
+        Assert.Equal(40, BitConverter.ToInt32(wav, 4));
+        Assert.Equal((1, 16000, 32000), (BitConverter.ToInt16(wav, 22), BitConverter.ToInt32(wav, 24), BitConverter.ToInt32(wav, 28)));
+        Assert.Equal(4, BitConverter.ToInt32(wav, 40));
+        Assert.Equal((1, -2), (BitConverter.ToInt16(wav, 44), BitConverter.ToInt16(wav, 46)));
+    }
+}
+
+public sealed class WakeServiceTests : IDisposable
+{
+    private sealed class Scorer(Action disposed) : IWakeScorer
+    {
+        public bool Hit(ReadOnlySpan<short> step) => step[0] == 1;
+        public void Reset() { }
+        public void Dispose() => disposed();
+    }
+
+    private sealed class Microphone(WakeServiceTests test) : IMicrophone
+    {
+        public volatile bool Default = true;
+        public volatile Exception? Broken;
+        public short Value;
+        public bool IsDefault => Default;
+        public int Read(short[] into)
+        {
+            if (Broken is { } e) throw e;
+            Array.Fill(into, Value, 0, WakeModel.Step);
+            return WakeModel.Step;
+        }
+        public void Dispose() => Interlocked.Decrement(ref test._openNow);
+    }
+
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string> _log = new();
+    private readonly System.Collections.Concurrent.ConcurrentQueue<byte[]?> _ended = new();
+    private readonly WakeService _service;
+    private volatile Microphone? _microphone;
+    private volatile Exception? _openFails, _loadFails;
+    private int _opened, _openNow, _loadedNow, _woke;
+
+    public WakeServiceTests() => _service = new WakeService(() =>
+    {
+        if (_loadFails is { } e) throw e;
+        Interlocked.Increment(ref _loadedNow);
+        return new Scorer(() => Interlocked.Decrement(ref _loadedNow));
+    }, () =>
+    {
+        Interlocked.Increment(ref _opened);
+        if (_openFails is { } e) throw e;
+        Interlocked.Increment(ref _openNow);
+        return _microphone = new Microphone(this);
+    }, () => Interlocked.Increment(ref _woke), _ended.Enqueue, _log.Enqueue, TimeSpan.FromMilliseconds(20));
+
+    public void Dispose() => _service.Dispose();
+
+    private static void Until(Func<bool> done) => Assert.True(SpinWait.SpinUntil(done, TimeSpan.FromSeconds(10)));
+
+    [Fact]
+    public void The_microphone_is_open_and_the_model_loaded_only_while_it_is_on()
+    {
+        Assert.Equal((WakeState.Off, 0), (_service.State, _opened));
+        _service.On = true;
+        Until(() => _service.State == WakeState.Listening && _openNow == 1);
+        _service.On = false;
+        Until(() => _service.State == WakeState.Off && _openNow == 0 && _loadedNow == 0);
+        _service.On = true;
+        Until(() => _openNow == 1);
+        _service.Dispose();
+        Assert.Equal((0, 0), (_openNow, _loadedNow));
+    }
+
+    [Fact]
+    public void Without_a_microphone_it_tries_again_with_one_log_line_per_cause()
+    {
+        _openFails = new MicrophoneException("none");
+        _service.On = true;
+        Until(() => _opened > 3);
+        Assert.Equal(WakeState.NoMicrophone, _service.State);
+        _openFails = new MicrophoneException("refused", denied: true);
+        Until(() => _service.State == WakeState.Denied);
+        _openFails = new InvalidCastException("driver");
+        Until(() => _log.Count == 3);
+        _openFails = null;
+        Until(() => _service.State == WakeState.Listening);
+        _microphone!.Broken = new MicrophoneException("none");
+        Until(() => _openNow == 1 && _microphone.Broken is null);
+        Assert.Equal(4, _log.Count);
+    }
+
+    [Fact]
+    public void A_microphone_lost_during_the_recording_ends_it()
+    {
+        _service.On = true;
+        Until(() => _microphone is not null);
+        _microphone!.Value = 1;
+        Until(() => _woke == 1);
+        _microphone.Broken = new MicrophoneException("gone");
+        Until(() => _ended.Count == 1);
+        Assert.Null(_ended.Single());
+    }
+
+    [Fact]
+    public void Follows_another_default_microphone()
+    {
+        _service.On = true;
+        Until(() => _microphone is not null);
+        _microphone!.Default = false;
+        Until(() => _opened == 2 && _openNow == 1 && _service.State == WakeState.Listening);
+    }
+
+    [Fact]
+    public void A_model_that_does_not_load_is_said_once_and_never_opens_the_microphone()
+    {
+        _loadFails = new DllNotFoundException("onnxruntime");
+        _service.On = true;
+        Until(() => _service.State == WakeState.Broken);
+        Assert.Equal(0, _opened);
+        Assert.Contains("onnxruntime", Assert.Single(_log));
+        _service.On = false;
+        Until(() => _service.State == WakeState.Off);
+    }
+}
+
+public sealed class WakeStoreTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "shadow-wake-" + Guid.NewGuid().ToString("N"));
+    private readonly List<string> _log = [];
+    private string File => Path.Combine(_dir, "wake.json");
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_dir)) Directory.Delete(_dir, recursive: true);
+    }
+
+    private WakeStore Open() => new(File, _log.Add);
+
+    [Fact]
+    public void On_without_a_file_and_keeps_the_switch_and_the_head()
+    {
+        var store = Open();
+        Assert.True(store.Enabled);
+        Assert.Null(store.Head);
+        store.SetHead(null);
+        Assert.False(System.IO.File.Exists(File)); // nothing changed
+        store.SetHead(new WakeHead("1", "ab", [0.25f, -1f], 0.5f, 0.6));
+        store.SetEnabled(false);
+        store = Open();
+        Assert.False(store.Enabled);
+        Assert.Equal([0.25f, -1f], store.Head!.Weights);
+        Assert.Equal(("1", "ab", 0.5f, 0.6), (store.Head.Version, store.Head.Sha256, store.Head.Bias, store.Head.Threshold));
+        store.SetHead(null);
+        Assert.Null(Open().Head);
+        Assert.False(Open().Enabled);
+        Assert.Empty(_log);
+    }
+
+    [Theory]
+    [InlineData("nonsense")]
+    [InlineData("[]")]
+    public void A_broken_file_means_on_without_a_head(string content)
+    {
+        Directory.CreateDirectory(_dir);
+        System.IO.File.WriteAllText(File, content);
+        Assert.True(Open().Enabled);
+        Assert.Null(Open().Head);
+        Assert.NotEmpty(_log);
+    }
+
+    [Theory]
+    [InlineData(false, false, false, WakeState.Off, "\"Hey Shadow\" ile uyandır")]
+    [InlineData(true, false, false, WakeState.Listening, "\"Hey Shadow\" ile uyandır (dinliyor)")]
+    [InlineData(true, true, false, WakeState.Off, "\"Hey Shadow\" ile uyandır (oyun modunda kapalı)")]
+    [InlineData(true, false, true, WakeState.Off, "\"Hey Shadow\" ile uyandır (Pi'nin arayüzü eski)")]
+    [InlineData(true, false, false, WakeState.NoMicrophone, "\"Hey Shadow\" ile uyandır (mikrofon yok)")]
+    public void The_menu_says_whether_it_listens(bool wanted, bool gameMode, bool oldPage, WakeState state, string text) =>
+        Assert.Equal(text, WakeText.Menu(wanted, gameMode, oldPage, state));
+}

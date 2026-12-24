@@ -18,6 +18,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- What the wake word model must give for a synthetic clip (WakeModelTests). -->
+    <Content Include="..\..\..\..\..\wakeword\model\fixture.*" Link="wakeword\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 

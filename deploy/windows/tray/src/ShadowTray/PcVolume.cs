@@ -176,26 +176,29 @@ public sealed class CoreAudioEndpoints : IAudioEndpoints
         public void SetMuted(bool muted) => Marshal.ThrowExceptionForHR(volume.SetMute(muted, ref NoContext));
     }
 
-    private enum EDataFlow
+    // Also used by WasapiMicrophone.
+    internal enum EDataFlow
     {
         Render = 0,
+        Capture = 1,
     }
 
-    private enum ERole
+    internal enum ERole
     {
+        Console = 0,
         Multimedia = 1,
     }
 
     [ComImport]
     [Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
-    private class MMDeviceEnumeratorCom
+    internal class MMDeviceEnumeratorCom
     {
     }
 
     [ComImport]
     [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IMMDeviceEnumerator
+    internal interface IMMDeviceEnumerator
     {
         [PreserveSig]
         int EnumAudioEndpoints(EDataFlow dataFlow, uint stateMask, out IntPtr devices);
@@ -207,10 +210,16 @@ public sealed class CoreAudioEndpoints : IAudioEndpoints
     [ComImport]
     [Guid("D666063F-1587-4E43-81F1-B948E807363F")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IMMDevice
+    internal interface IMMDevice
     {
         [PreserveSig]
         int Activate(ref Guid iid, uint clsCtx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object instance);
+
+        [PreserveSig]
+        int OpenPropertyStore(uint access, out IntPtr properties);
+
+        [PreserveSig]
+        int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
     }
 
     /// <summary>The vtable up to <c>GetMute</c>, in the order of endpointvolume.h.</summary>

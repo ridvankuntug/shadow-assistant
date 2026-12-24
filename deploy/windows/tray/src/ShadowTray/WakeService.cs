@@ -1,0 +1,247 @@
+using System.Text.Json;
+
+namespace ShadowTray;
+
+public enum WakeState
+{
+    /// <summary>Not wanted now; the microphone is closed.</summary>
+    Off,
+    Listening,
+    NoMicrophone,
+    /// <summary>Windows refuses the microphone.</summary>
+    Denied,
+    /// <summary>The model or its runtime does not load; tried again when switched on again.</summary>
+    Broken,
+}
+
+/// <summary>
+/// Keeps the microphone open for <see cref="WakeListener"/> while it is wanted (T42), on a thread of its own. Off = the
+/// microphone is closed (Windows shows a sign while it is open) and the model is unloaded. Without a microphone it tries
+/// again quietly, with one log line per cause.
+/// </summary>
+public sealed class WakeService : IDisposable
+{
+    private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(50), DeviceCheck = TimeSpan.FromSeconds(2), NoAudio = TimeSpan.FromSeconds(5);
+    /// <summary>A microphone that worked this long may have its next failure logged again.</summary>
+    private static readonly TimeSpan Settled = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan DefaultRetry = TimeSpan.FromSeconds(5);
+
+    private readonly Func<IWakeScorer> _load;
+    private readonly Func<IMicrophone> _open;
+    private readonly Action _woke;
+    private readonly Action<byte[]?> _ended;
+    private readonly Action<string> _log;
+    private readonly TimeSpan _retry;
+    private readonly AutoResetEvent _changed = new(false);
+    private readonly HashSet<string> _logged = [];
+    private readonly Thread _thread;
+    private volatile bool _on, _paused, _stop;
+    private volatile WakeState _state;
+    private volatile WakeListener? _listener;
+
+    /// <param name="woke">The phrase was heard; on the service's thread, like <paramref name="ended"/>.</param>
+    /// <param name="ended">The recording after it: a WAV file, or null when nothing was said.</param>
+    public WakeService(Func<IWakeScorer> load, Func<IMicrophone> open, Action woke, Action<byte[]?> ended, Action<string> log, TimeSpan? retry = null)
+    {
+        _load = load ?? throw new ArgumentNullException(nameof(load));
+        _open = open ?? throw new ArgumentNullException(nameof(open));
+        _woke = woke ?? throw new ArgumentNullException(nameof(woke));
+        _ended = ended ?? throw new ArgumentNullException(nameof(ended));
+        _log = log ?? throw new ArgumentNullException(nameof(log));
+        _retry = retry ?? DefaultRetry;
+        _thread = new Thread(Run) { IsBackground = true, Name = "wake word" };
+        _thread.Start();
+    }
+
+    public WakeState State => _state;
+
+    public bool On
+    {
+        get => _on;
+        set
+        {
+            if (_on == value) return;
+            _on = value;
+            _changed.Set();
+        }
+    }
+
+    /// <summary>See <see cref="WakeListener.Paused"/>; the microphone stays open for these moments.</summary>
+    public bool Paused
+    {
+        set
+        {
+            _paused = value;
+            if (_listener is { } l) l.Paused = value;
+        }
+    }
+
+    public void Cancel() => _listener?.Cancel();
+
+    public void Finish() => _listener?.Finish();
+
+    private void Run()
+    {
+        while (!_stop)
+        {
+            if (_on) ListenWhileOn();
+            _state = WakeState.Off;
+            if (!_on && !_stop) _changed.WaitOne();
+        }
+    }
+
+    private void ListenWhileOn()
+    {
+        IWakeScorer scorer;
+        try
+        {
+            scorer = _load();
+        }
+        catch (Exception e)
+        {
+            _state = WakeState.Broken;
+            LogOnce($"error: wake word: the model does not load: {e.GetType().Name}: {e.Message}");
+            while (_on && !_stop) _changed.WaitOne();
+            return;
+        }
+        using (scorer)
+        {
+            var listener = new WakeListener(scorer);
+            listener.Woke += _woke;
+            listener.Ended += _ended;
+            _listener = listener;
+            listener.Paused = _paused;
+            while (_on && !_stop)
+            {
+                try
+                {
+                    using var microphone = _open();
+                    Listen(microphone, listener);
+                }
+                catch (Exception e)
+                {
+                    // Anything a driver throws ends here; the thread must go on.
+                    _state = e is MicrophoneException { Denied: true } ? WakeState.Denied : WakeState.NoMicrophone;
+                    LogOnce($"warning: wake word: {(e is MicrophoneException ? e.Message : $"{e.GetType().Name}: {e.Message}")}; trying again");
+                    listener.Abort();
+                    if (_on && !_stop) _changed.WaitOne(_retry);
+                }
+            }
+            listener.Abort();
+            _listener = null;
+        }
+    }
+
+    /// <summary>Until it is not wanted any more or another microphone is the default.</summary>
+    private void Listen(IMicrophone microphone, WakeListener listener)
+    {
+        _state = WakeState.Listening;
+        LogOnce("wake word: listening on the default microphone");
+        var buffer = new short[WakeListener.Rate];
+        long opened = Environment.TickCount64, heard = opened, check = opened;
+        while (_on && !_stop)
+        {
+            var n = microphone.Read(buffer);
+            var now = Environment.TickCount64;
+            if (n > 0)
+            {
+                heard = now;
+                listener.Feed(buffer.AsSpan(0, n));
+            }
+            else if (now - heard > NoAudio.TotalMilliseconds) throw new MicrophoneException("the microphone gives no audio");
+            if (now - check > DeviceCheck.TotalMilliseconds)
+            {
+                check = now;
+                if (!microphone.IsDefault) return;
+                if (now - opened > Settled.TotalMilliseconds) _logged.Clear();
+            }
+            _changed.WaitOne(Poll);
+        }
+    }
+
+    private void LogOnce(string line)
+    {
+        if (_logged.Add(line)) _log(line);
+    }
+
+    public void Dispose()
+    {
+        _stop = true;
+        _changed.Set();
+        // The microphone is closed when this returns, unless a driver hangs.
+        if (Thread.CurrentThread != _thread) _thread.Join(TimeSpan.FromSeconds(2));
+    }
+}
+
+/// <summary>
+/// <c>%LOCALAPPDATA%\ShadowAssistant\wake.json</c>: the menu switch of this PC (default on) and the last personal head the
+/// page sent, so it is there before the page is. Missing or broken: on, without a personal head. UI thread, except
+/// <see cref="Head"/>.
+/// </summary>
+public sealed class WakeStore
+{
+    private readonly string _path;
+    private readonly Action<string> _log;
+    private volatile WakeHead? _head;
+
+    public WakeStore(string path, Action<string> log)
+    {
+        _path = path ?? throw new ArgumentNullException(nameof(path));
+        _log = log ?? throw new ArgumentNullException(nameof(log));
+        try
+        {
+            if (!File.Exists(path)) return;
+            using var doc = JsonDocument.Parse(File.ReadAllBytes(path));
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) throw new JsonException("not an object");
+            Enabled = !root.TryGetProperty("enabled", out var on) || on.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("head", out var head)) _head = WakeHead.Parse(head);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+        {
+            log($"warning: could not read {path}: {e.Message}");
+        }
+    }
+
+    public bool Enabled { get; private set; } = true;
+
+    /// <summary>The personal head; any thread.</summary>
+    public WakeHead? Head => _head;
+
+    public void SetEnabled(bool on)
+    {
+        Enabled = on;
+        Save();
+    }
+
+    /// <summary>Null: back to the base head. The page sends it after every connect, so only a change is written.</summary>
+    public void SetHead(WakeHead? head)
+    {
+        var before = Json();
+        _head = head;
+        if (Json() != before) Save();
+    }
+
+    private void Save() => TrayStateStore.TryWrite(_path, Json(), _log);
+
+    private string Json() => JsonSerializer.Serialize(new { enabled = Enabled, head = _head }, JsonSerializerOptions.Web);
+}
+
+/// <summary>What the menu says about listening.</summary>
+public static class WakeText
+{
+    private const string Item = "\"Hey Shadow\" ile uyandır";
+
+    /// <param name="wanted">The switch is on.</param>
+    /// <param name="oldPage">The Pi's page does not know the wake word.</param>
+    public static string Menu(bool wanted, bool gameMode, bool oldPage, WakeState state) => !wanted ? Item : $"{Item} ({state switch
+    {
+        _ when gameMode => "oyun modunda kapalı",
+        _ when oldPage => "Pi'nin arayüzü eski",
+        WakeState.Listening => "dinliyor",
+        WakeState.NoMicrophone => "mikrofon yok",
+        WakeState.Denied => "Windows mikrofon izni vermiyor",
+        WakeState.Broken => "çalışmıyor, loga bakın",
+        _ => "dinlemiyor",
+    }})";
+}

@@ -65,15 +65,19 @@ public sealed class TrayStateStore(string path)
         return TrayState.Default;
     }
 
+    /// <returns>false (and a logged warning) when it could not be written.</returns>
+    public bool TrySave(TrayState state, Action<string> log) =>
+        TryWrite(path, $"{{\"gameMode\": {(state.GameMode ? "true" : "false")}{(state.ServicesUnsure ? ", \"servicesUnsure\": true" : "")}}}\n", log);
+
     /// <summary>Writes a temp file and moves it over the old one, so a crash never leaves half a file.</summary>
     /// <returns>false (and a logged warning) when it could not be written.</returns>
-    public bool TrySave(TrayState state, Action<string> log)
+    public static bool TryWrite(string path, string text, Action<string> log)
     {
         var tmp = path + ".tmp";
         try
         {
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
-            File.WriteAllText(tmp, $"{{\"gameMode\": {(state.GameMode ? "true" : "false")}{(state.ServicesUnsure ? ", \"servicesUnsure\": true" : "")}}}\n", new UTF8Encoding(false));
+            File.WriteAllText(tmp, text, new UTF8Encoding(false));
             File.Move(tmp, path, overwrite: true);
             return true;
         }
