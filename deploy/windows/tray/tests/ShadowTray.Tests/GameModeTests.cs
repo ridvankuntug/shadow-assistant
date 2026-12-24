@@ -160,6 +160,75 @@ public sealed class GameModeTests : IDisposable
         Assert.True((await gm.SetAsync(true)).Already);
     }
 
+    /// <summary>docker never answers: what a tray that ends in the middle of the command leaves behind.</summary>
+    private sealed class HangingRunner : IComposeRunner
+    {
+        public bool Available => true;
+        public Task<int> RunAsync(IReadOnlyList<string> command) => new TaskCompletionSource<int>().Task;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_tray_that_ended_during_the_change_runs_docker_again_after_its_restart(bool turnOn)
+    {
+        Store().TrySave(new TrayState(!turnOn), _log.Add);
+        _ = new GameModeController(new HangingRunner(), Store(), _log.Add).SetAsync(turnOn);
+
+        var runner = new FakeRunner();
+        var gm = new GameModeController(runner, Store(), _log.Add);
+        Assert.Equal(!turnOn, gm.On);
+        var r = await gm.SetAsync(!turnOn);
+
+        Assert.True(r.Ok);
+        Assert.False(r.Already);
+        Assert.Single(runner.Commands);
+        Assert.Equal(new TrayState(!turnOn), Store().Load(_log.Add));
+        Assert.True((await gm.SetAsync(!turnOn)).Already);
+    }
+
+    [Fact]
+    public async Task Reapply_after_a_broken_off_makes_game_mode_sure_again()
+    {
+        Store().TrySave(new TrayState(true, ServicesUnsure: true), _log.Add);
+        var gm = new GameModeController(new FakeRunner(0), Store(), _log.Add);
+
+        Assert.True(await gm.ReapplyAsync());
+
+        Assert.Equal(new TrayState(true), Store().Load(_log.Add));
+        Assert.True((await gm.SetAsync(true)).Already);
+    }
+
+    [Fact]
+    public async Task Starting_the_services_from_the_menu_ends_game_mode()
+    {
+        Store().TrySave(new TrayState(true), _log.Add);
+        var runner = new FakeRunner();
+        var gm = new GameModeController(runner, Store(), _log.Add);
+
+        Assert.True(gm.ServicesStartedFromMenu(ok: true));
+
+        Assert.False(gm.On);
+        Assert.Equal(new TrayState(false), Store().Load(_log.Add));
+        Assert.False(gm.ServicesStartedFromMenu(ok: true));
+        Assert.True((await gm.SetAsync(false)).Already);
+        Assert.Empty(runner.Commands);
+    }
+
+    [Fact]
+    public async Task A_failed_start_from_the_menu_keeps_game_mode_on_but_unsure()
+    {
+        Store().TrySave(new TrayState(true), _log.Add);
+        var runner = new FakeRunner();
+        var gm = new GameModeController(runner, Store(), _log.Add);
+
+        Assert.False(gm.ServicesStartedFromMenu(ok: false));
+
+        Assert.True(gm.On);
+        Assert.False((await gm.SetAsync(true)).Already);
+        Assert.Equal(["stop whisper-svc tts-svc"], runner.Commands);
+    }
+
     [Fact]
     public async Task Docker_exception_counts_as_failure()
     {

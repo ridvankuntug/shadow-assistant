@@ -609,12 +609,15 @@ public sealed class TrayApp : ApplicationContext
             }
             catch (TimeoutException)
             {
+                if (verb == "up") _gameMode.ServicesStartedFromMenu(ok: false);
                 _notify.ShowBalloonTip(5000, "Shadow Assistant",
                     $"Konuşma servisleri: {what} zamanında bitmedi ve durduruldu; sonucu bilinmiyor. Docker Desktop'ı kontrol edin.", ToolTipIcon.Warning);
                 return;
             }
+            var gameModeEnded = verb == "up" && _gameMode.ServicesStartedFromMenu(ok: code == 0);
+            if (gameModeEnded) _pcState.Refresh();
             _notify.ShowBalloonTip(5000, "Shadow Assistant",
-                code == 0 ? $"Konuşma servisleri: {what} tamam." : $"Konuşma servisleri: {what} başarısız (kod {code}); core.log'a bakın.",
+                code == 0 ? $"Konuşma servisleri: {what} tamam." + (gameModeEnded ? " Oyun modu kapandı." : "") : $"Konuşma servisleri: {what} başarısız (kod {code}); core.log'a bakın.",
                 code == 0 ? ToolTipIcon.Info : ToolTipIcon.Warning);
         });
     }

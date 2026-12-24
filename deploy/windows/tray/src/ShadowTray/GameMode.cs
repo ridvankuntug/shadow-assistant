@@ -16,13 +16,15 @@ public interface IComposeRunner
 }
 
 /// <summary>What the tray remembers between runs.</summary>
-public sealed record TrayState(bool GameMode)
+/// <param name="ServicesUnsure">A docker command of game mode started and is not known to have succeeded.</param>
+public sealed record TrayState(bool GameMode, bool ServicesUnsure = false)
 {
     public static TrayState Default { get; } = new(false);
 }
 
 /// <summary>
-/// <c>%LOCALAPPDATA%\ShadowAssistant\tray-state.json</c>: <c>{"gameMode":true}</c>.
+/// <c>%LOCALAPPDATA%\ShadowAssistant\tray-state.json</c>: <c>{"gameMode":true}</c>,
+/// plus <c>"servicesUnsure":true</c> while that is so (absent: false).
 /// A missing file is the default state; an unreadable or malformed one is
 /// the default state plus a warning (never a crash: the tray must start).
 /// </summary>
@@ -52,7 +54,8 @@ public sealed class TrayStateStore(string path)
             if (doc.RootElement.ValueKind == JsonValueKind.Object
                 && doc.RootElement.TryGetProperty("gameMode", out var g)
                 && g.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                return new TrayState(g.GetBoolean());
+                return new TrayState(g.GetBoolean(),
+                    doc.RootElement.TryGetProperty("servicesUnsure", out var u) && u.ValueKind == JsonValueKind.True);
             log($"warning: {path} has no gameMode true/false; game mode off");
         }
         catch (JsonException ex)
@@ -70,7 +73,7 @@ public sealed class TrayStateStore(string path)
         try
         {
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
-            File.WriteAllText(tmp, $"{{\"gameMode\": {(state.GameMode ? "true" : "false")}}}\n", new UTF8Encoding(false));
+            File.WriteAllText(tmp, $"{{\"gameMode\": {(state.GameMode ? "true" : "false")}{(state.ServicesUnsure ? ", \"servicesUnsure\": true" : "")}}}\n", new UTF8Encoding(false));
             File.Move(tmp, path, overwrite: true);
             return true;
         }
@@ -132,7 +135,10 @@ public sealed class GameModeController
     private readonly TrayStateStore _store;
     private readonly Action<string> _log;
     private volatile bool _on;
-    /// <summary>The last docker command failed or was ended at its time limit: the services may not be as game mode says (T91).</summary>
+    /// <summary>
+    /// The last docker command failed, was ended at its time limit, or the tray ended while it ran (saved before the
+    /// command starts): the services may not be as game mode says (T91).
+    /// </summary>
     private volatile bool _servicesUnsure;
 
     public GameModeController(IComposeRunner runner, TrayStateStore store, Action<string> log)
@@ -140,7 +146,9 @@ public sealed class GameModeController
         _runner = runner;
         _store = store;
         _log = log;
-        _on = store.Load(log).GameMode;
+        var saved = store.Load(log);
+        _on = saved.GameMode;
+        _servicesUnsure = saved.ServicesUnsure;
         if (_on) _log("game mode is on (saved in " + store.Path + ")");
     }
 
@@ -165,6 +173,7 @@ public sealed class GameModeController
         }
 
         var command = on ? StopCommand : StartCommand;
+        MarkUnsure();
         int code;
         try
         {
@@ -173,7 +182,6 @@ public sealed class GameModeController
         catch (TimeoutException ex)
         {
             _log($"game mode {(on ? "on" : "off")}: outcome unknown ({ex.Message}); setting unchanged");
-            _servicesUnsure = true;
             return new GameModeResult(false,
                 $"Docker işlemi zamanında bitmedi ve durduruldu; oyun modunun {(on ? "açılıp açılmadığı" : "kapanıp kapanmadığı")} bilinmiyor. Docker Desktop'ı kontrol edip tekrar deneyin."
                 + (on ? "" : " Sürerse Konuşma servisleri menüsünden Başlat'ı deneyin."),
@@ -187,7 +195,6 @@ public sealed class GameModeController
         if (code != 0)
         {
             _log($"game mode {(on ? "on" : "off")} failed (docker exit code {code}); unchanged");
-            _servicesUnsure = true;
             return new GameModeResult(false, on
                 ? $"Oyun modu açılamadı: konuşma servisleri durdurulamadı (kod {code}); core.log'a bakın."
                 : $"Oyun modu kapatılamadı: konuşma servisleri başlatılamadı (kod {code}); core.log'a bakın.",
@@ -217,7 +224,7 @@ public sealed class GameModeController
         catch (TimeoutException ex)
         {
             _log($"warning: game mode is on but whether the speech services stopped at start is unknown ({ex.Message})");
-            _servicesUnsure = true;
+            MarkUnsure();
             return false;
         }
         catch (Exception ex)
@@ -225,16 +232,52 @@ public sealed class GameModeController
             _log($"error: docker compose {string.Join(' ', StopCommand)}: " + ex.Message);
             code = -1;
         }
-        if (code == 0) return true;
+        if (code == 0)
+        {
+            if (_servicesUnsure)
+            {
+                _servicesUnsure = false;
+                _store.TrySave(new TrayState(_on), _log);
+            }
+            return true;
+        }
         _log($"warning: game mode is on but stopping the speech services at start failed (docker exit code {code})");
-        _servicesUnsure = true;
+        MarkUnsure();
         return false;
+    }
+
+    /// <summary>
+    /// After the menu's "Konuşma servisleri → Başlat" (serialised with the other calls): with the services
+    /// running again game mode is over. A failed start may have started one of them, so game mode stays on, unsure.
+    /// </summary>
+    /// <returns>true when this ended game mode.</returns>
+    public bool ServicesStartedFromMenu(bool ok)
+    {
+        var was = _on;
+        if (!ok)
+        {
+            if (was) MarkUnsure();
+            return false;
+        }
+        if (!was && !_servicesUnsure) return false;
+        _servicesUnsure = false;
+        if (was) _log("game mode off: speech services were started from the menu");
+        Commit(false, "");
+        return was;
+    }
+
+    /// <summary>Saved too, so a tray that ends in the middle of a docker command still knows at its next start.</summary>
+    private void MarkUnsure()
+    {
+        if (_servicesUnsure) return;
+        _servicesUnsure = true;
+        _store.TrySave(new TrayState(_on, true), _log);
     }
 
     private GameModeResult Commit(bool on, string message)
     {
         _on = on;
-        return _store.TrySave(new TrayState(on), _log)
+        return _store.TrySave(new TrayState(on, _servicesUnsure), _log)
             ? new GameModeResult(true, message)
             : new GameModeResult(true, message + " (Durum kaydedilemedi; core.log'a bakın.)", NotSaved: true);
     }

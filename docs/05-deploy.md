@@ -125,7 +125,9 @@ While on, the tray icon shows a pause mark, the tooltip starts with
 yellow. The setting survives restarts
 (`%LOCALAPPDATA%\ShadowAssistant\tray-state.json`); a tray started with game
 mode on says so (balloon) and stops them again. If a docker command
-fails, the check does not move (see `core.log`). Shadow can switch it too (T91,
+fails, the check does not move (see `core.log`), and the next *aç* or *kapat* runs
+docker again, also after the tray restarted in the middle of the command. *Konuşma
+servisleri → Başlat* starts the services and so ends game mode. Shadow can switch it too (T91,
 docs/11): "oyun modunu aç / kapat" by voice or typing, and the "Oyun modunu
 kapat" button on the web and phone while it is on; this needs the new tray and
 PC service. The web UI disables the mic
