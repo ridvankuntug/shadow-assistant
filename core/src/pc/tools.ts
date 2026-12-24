@@ -375,7 +375,8 @@ export const PC_TOOLS_TEXT = {
   /** `app`: the display name of the app the command resolved to (T86.2). */
   notAllowed: (rowAdded: boolean, app?: string) =>
     `The user's PC permission list does not allow this.${rowAdded ? " A switched-off row was added." : ""} ` +
-    `Tell the user '${app !== undefined ? `${externalText(EXTERNAL_SOURCES.pc, app)} için ` : ""}bu komut izinli değil'. Do not retry now and do not try another tool for the same goal. ` +
+    `Tell the user '${app !== undefined ? `${externalText(EXTERNAL_SOURCES.pc, app)} için ` : ""}bu komut izinli değil' and nothing about where to allow it: the app shows buttons under your answer when it can. ` +
+    `Only if the user asks how, name those buttons or the 'İzinler' page. Do not retry now and do not try another tool for the same goal. ` +
     `If the user later says they gave the permission, call this tool again: the list is checked every time.`,
   listUnavailable: `${PC_USER_TEXT.listUnavailable} ${NO_FALLBACK}`,
   noChannel: `${PC_USER_TEXT.noChannel} ${NO_FALLBACK}`,

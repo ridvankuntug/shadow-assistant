@@ -667,7 +667,7 @@ test("T87: a model's refused call is retried with its own arguments; a call with
 test("T87: still off: said honestly, nothing sent, and it works once the row is on", async () => {
   const h = await harness({ off: [STEAM] });
   await h.say("Steam'i aç");
-  assert.equal(await h.say("izin verdim"), PC_RETRY_TEXT.stillOff("Steam"));
+  assert.equal(await h.say("izin verdim"), PC_RETRY_TEXT.stillOff("Steam", false));
   assert.deepEqual(h.channel.sent, []);
   assert.equal((await rowOf(h.store, "Steam"))?.enabled, false);
   await h.allowRow("Steam");
@@ -941,7 +941,7 @@ test("T93: several refused calls offer nothing; a still-off 'izin verdim' offers
   await h.say("Steam açılsın sonra kilitlensin");
   assert.equal(h.offer(), undefined);
   await h.say("Steam'i aç");
-  assert.equal(await h.say("izin verdim"), PC_RETRY_TEXT.stillOff("Steam"));
+  assert.equal(await h.say("izin verdim"), PC_RETRY_TEXT.stillOff("Steam", true));
   assert.equal(h.offer()?.id, "t3");
   assert.equal(await h.press("once"), OPENED);
 });

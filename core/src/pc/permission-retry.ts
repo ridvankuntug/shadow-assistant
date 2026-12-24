@@ -29,8 +29,9 @@ export const PC_RETRY_WINDOW_MS = 5 * 60_000;
 export const PC_RETRY_RULE = "pc-permission-retry";
 
 export const PC_RETRY_TEXT = {
-  /** The row is still off. `label` is the row's name on the "İzinler" page. */
-  stillOff: (label: string) => `${label} izni hâlâ kapalı görünüyor; komutu çalıştırmadım. İzinler sayfasından açınca tekrar söyle.`,
+  /** The row is still off. `label` is the row's name on the "İzinler" page; `buttons`: the T93 buttons come under this answer. */
+  stillOff: (label: string, buttons: boolean) =>
+    `${label} izni hâlâ kapalı görünüyor; komutu çalıştırmadım. ${buttons ? "Aşağıdaki düğmelerden izin verebilirsin." : "İzinler sayfasından açınca tekrar söyle."}`,
   /** Said again after the retry. */
   already: "O komutu az önce yeniden denedim. Bir daha istersen komutu söyle.",
 } as const;

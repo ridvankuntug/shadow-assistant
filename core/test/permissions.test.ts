@@ -295,8 +295,11 @@ test("mirrored MCP service: a tool no rule names is unclassified and held at con
 test("repo services.yaml: HA tools without a rule stay at confirm", () => {
   const { services } = loadServicesFile(join(fileURLToPath(new URL("../..", import.meta.url)), "services.yaml"), { HA_URL: "http://localhost:1", HA_CORE_TOKEN: "t" });
   const p = new PermissionPolicy(services);
-  assert.equal(p.levelFor(`${HA}vacuum__HassVacuumStart`).level, "confirm");
-  assert.equal(p.classifyTool("home-assistant", "vacuum__HassVacuumStart").classified, false);
+  assert.equal(p.levelFor(`${HA}made_up__HassNewTool`).level, "confirm");
+  assert.equal(p.classifyTool("home-assistant", "made_up__HassNewTool").classified, false);
+  for (const tool of ["Start", "ReturnToBase", "CleanArea"]) {
+    assert.deepEqual(p.classifyTool("home-assistant", `vacuum__HassVacuum${tool}`), { classified: true, level: "confirm" });
+  }
   assert.equal(p.classifyTool("home-assistant", "intent__HassTurnOn").classified, true);
 });
 

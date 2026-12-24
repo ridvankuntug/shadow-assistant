@@ -1502,9 +1502,13 @@ export class Session {
     this.pcRetry = next;
   }
 
+  private canOfferPc(): boolean {
+    return this.deps.pcDirect !== undefined && this.deps.pcPermissions?.canManage(this.info.device) === true;
+  }
+
   /** Offers the buttons for the call turn `id` was refused; only to a device that may switch permissions. */
   private offerPcPermission(id: string, call: PcRefusedCall, at: number): void {
-    if (!this.deps.pcDirect || !this.deps.pcPermissions?.canManage(this.info.device)) return;
+    if (!this.canOfferPc()) return;
     const timer = setTimeout(() => this.closePcOffer("expired"), PC_RETRY_WINDOW_MS);
     timer.unref?.();
     const frame = { type: "pc_permission_offer", id, offerId: randomUUID(), label: call.label, action: call.action } as const;
@@ -2427,7 +2431,7 @@ export class Session {
         ? { kind: "reply", text: PC_RETRY_TEXT.already, status: "done" }
         : await this.runPcDirect(turn, plan, tools);
       // T87: the row of the retried call is still off.
-      if (plan.rule === PC_RETRY_RULE && plan.pcRetry && outcome.kind === "reply" && turn.pcRefused) outcome = { ...outcome, text: PC_RETRY_TEXT.stillOff(plan.pcRetry.label) };
+      if (plan.rule === PC_RETRY_RULE && plan.pcRetry && outcome.kind === "reply" && turn.pcRefused) outcome = { ...outcome, text: PC_RETRY_TEXT.stillOff(plan.pcRetry.label, this.canOfferPc()) };
     } else if (plan.service === WEATHER_SERVICE) {
       outcome = await this.runWeatherDirect(turn, plan, tools, decision.fallbackOnError === true);
     } else if (plan.service === VACUUM_SERVICE) {

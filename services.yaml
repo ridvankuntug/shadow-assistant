@@ -81,6 +81,10 @@ services:
       "system_log__get_entries": confirm
       # Other writes ask (scripts and broadcasts by the globs below).
       "homeassistant__call_action": confirm
+      # The Core's own vacuum tool does this without a card (T94); these stay asking.
+      "vacuum__HassVacuumStart": confirm
+      "vacuum__HassVacuumReturnToBase": confirm
+      "vacuum__HassVacuumCleanArea": confirm
       "config__create_area": confirm
       "config__create_floor": confirm
       "config__create_label": confirm
