@@ -250,11 +250,17 @@ function onlyCommand(c: Clause, kind: "start" | "settle"): boolean {
 
 /**
  * The utterance is a wish for exactly this command. `start` is the strict one: a clause with
- * nothing in it but the command, and no wish to stop anywhere. For `stop` and `return` a wish for
+ * nothing in it but the command, no wish to stop anywhere, and no other clause that says anything
+ * more: a condition ("yağmur yağarsa, …"), a quotation or a withdrawal ("…, şaka yaptım") asks. For `stop` and `return` a wish for
  * either will do, also between other words when the same clause speaks of the vacuum.
  */
 function wishesFor(clauses: readonly Clause[], op: VacuumOp): boolean {
-  if (op === "start") return clauses.some((c) => onlyCommand(c, "start")) && !clauses.some((c) => wishAt(c, "settle").includes(true));
+  if (op === "start") {
+    return (
+      clauses.some((c) => onlyCommand(c, "start")) &&
+      clauses.every((c) => !wishAt(c, "settle").includes(true) && (onlyCommand(c, "start") || c.words.every((w) => w === VAC || VACUUM_WORD.test(w) || ADVERBS.has(w))))
+    );
+  }
   return clauses.some(
     (c) => onlyCommand(c, "settle") || (speaksOfVacuum(c) && wishAt(c, "settle").includes(true) && !c.words.some((w) => w === OTHER || OTHER_THING.test(w))),
   );

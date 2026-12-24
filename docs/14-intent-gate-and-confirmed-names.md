@@ -751,9 +751,11 @@ the repeated mistake.
     (`core/src/vacuum.ts`) bir izin listesidir ve yalnız yükseltir; hızlı yol da
     aynı denetimden geçer. Kartsız çalışması için:
     - **Son cümle tam bu işlemi istemeli.** Önceki cümle bir işleme izin vermez;
-      "süpürgeyi durdur" denince başlatma sorar. Başlatmada en az bir yan cümle
+      "süpürgeyi durdur" denince başlatma sorar. Başlatmada **bütün** yan cümleler
       tanınan sözcüklerden ibaret olmalı (istek kipi, süpürge, tüm ev, küçük
-      sözcükler) ve cümlede durdurma isteği bulunmamalı. Durdurma ve dönüşte
+      sözcükler) ve cümlede durdurma isteği bulunmamalı: koşul ("yağmur
+      yağarsa, …"), aktarma, vazgeçme ya da başka bir istek ("ışığı kapat ve
+      …") sorar. Durdurma ve dönüşte
       ikisinden birinin isteği yeter.
     - **Süpürge** son cümlede ya da son üç cümlede geçmeli ("artık çalışsın").
       Başka bir cihazın adındaki "süpürge" sayılmaz ("süpürge prizi").
