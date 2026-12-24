@@ -132,7 +132,7 @@ public sealed class GameModeController
     private readonly TrayStateStore _store;
     private readonly Action<string> _log;
     private volatile bool _on;
-    /// <summary>The last stop failed, or docker was ended at its time limit: the services may not be as game mode says (T91).</summary>
+    /// <summary>The last docker command failed or was ended at its time limit: the services may not be as game mode says (T91).</summary>
     private volatile bool _servicesUnsure;
 
     public GameModeController(IComposeRunner runner, TrayStateStore store, Action<string> log)
@@ -152,7 +152,7 @@ public sealed class GameModeController
     /// </summary>
     public async Task<GameModeResult> SetAsync(bool on)
     {
-        // After a failed stop "off" still starts the services: one of them may have been stopped. After a timeout either command runs again.
+        // After a failure or a timeout either command runs again: docker may have stopped or started one of the services.
         if (on == _on && !_servicesUnsure)
             return new GameModeResult(true, on ? "Oyun modu zaten açık." : "Oyun modu zaten kapalı.", Already: true);
 
@@ -187,7 +187,7 @@ public sealed class GameModeController
         if (code != 0)
         {
             _log($"game mode {(on ? "on" : "off")} failed (docker exit code {code}); unchanged");
-            if (on) _servicesUnsure = true;
+            _servicesUnsure = true;
             return new GameModeResult(false, on
                 ? $"Oyun modu açılamadı: konuşma servisleri durdurulamadı (kod {code}); core.log'a bakın."
                 : $"Oyun modu kapatılamadı: konuşma servisleri başlatılamadı (kod {code}); core.log'a bakın.",
@@ -225,8 +225,10 @@ public sealed class GameModeController
             _log($"error: docker compose {string.Join(' ', StopCommand)}: " + ex.Message);
             code = -1;
         }
-        if (code != 0) _log($"warning: game mode is on but stopping the speech services at start failed (docker exit code {code})");
-        return code == 0;
+        if (code == 0) return true;
+        _log($"warning: game mode is on but stopping the speech services at start failed (docker exit code {code})");
+        _servicesUnsure = true;
+        return false;
     }
 
     private GameModeResult Commit(bool on, string message)

@@ -145,6 +145,22 @@ public sealed class GameModeTests : IDisposable
     }
 
     [Fact]
+    public async Task After_a_failed_start_on_stops_the_services_again_instead_of_saying_already_on()
+    {
+        Store().TrySave(new TrayState(true), _log.Add);
+        var runner = new FakeRunner(1, 0);
+        var gm = new GameModeController(runner, Store(), _log.Add);
+        Assert.False((await gm.SetAsync(false)).Ok);
+        Assert.True(gm.On);
+
+        var on = await gm.SetAsync(true);
+        Assert.True(on.Ok);
+        Assert.False(on.Already);
+        Assert.Equal(["up -d whisper-svc tts-svc", "stop whisper-svc tts-svc"], runner.Commands);
+        Assert.True((await gm.SetAsync(true)).Already);
+    }
+
+    [Fact]
     public async Task Docker_exception_counts_as_failure()
     {
         var gm = new GameModeController(new FakeRunner { Throw = new InvalidOperationException("boom") }, Store(), _log.Add);
@@ -244,6 +260,7 @@ public sealed class GameModeTests : IDisposable
         Assert.False(await gm.ReapplyAsync());
         Assert.True(gm.On);
         Assert.True(Store().Load(_log.Add).GameMode);
+        Assert.False((await gm.SetAsync(true)).Already);
         Assert.Contains(_log, l => l.StartsWith("warning: game mode is on"));
     }
 }
