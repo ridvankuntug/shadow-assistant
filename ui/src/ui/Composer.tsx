@@ -18,6 +18,9 @@ type Props = {
   onTalkStart: () => void;
   onTalkStop: () => void;
   onStop: () => void;
+  /** A running recording waits for a tap to be sent. Held by the app: the tray starts one too (ui/trayTalk.ts). */
+  latched: boolean;
+  onLatch: (latched: boolean) => void;
   /** "Yeni sohbet" (T88.6); absent = not offered (see canStartConversation in assistant/state.ts). */
   onNewConversation?: () => void;
 };
@@ -27,9 +30,8 @@ type Props = {
  * to start and tap again to send. Starting to talk while Shadow is speaking or
  * thinking interrupts it (barge-in, handled by the controller).
  */
-export function Composer({ phase, capture, connected, canStop, stt, onSendText, onTalkStart, onTalkStop, onStop, onNewConversation }: Props) {
+export function Composer({ phase, capture, connected, canStop, stt, onSendText, onTalkStart, onTalkStop, onStop, latched, onLatch, onNewConversation }: Props) {
   const [text, setText] = useState("");
-  const [latched, setLatched] = useState(false);
   const pressedAt = useRef(0);
   const ignoreNextUp = useRef(false);
 
@@ -51,14 +53,14 @@ export function Composer({ phase, capture, connected, canStop, stt, onSendText, 
     if (recording && latched) {
       // Second tap of tap-to-talk: send.
       ignoreNextUp.current = true;
-      setLatched(false);
+      onLatch(false);
       onTalkStop();
       return;
     }
     if (recording || sttOff) return;
     ignoreNextUp.current = false;
     pressedAt.current = performance.now();
-    setLatched(false);
+    onLatch(false);
     onTalkStart();
   };
 
@@ -69,7 +71,7 @@ export function Composer({ phase, capture, connected, canStop, stt, onSendText, 
     }
     if (!recording && (capture !== "off" || sttOff)) return;
     if (performance.now() - pressedAt.current < TAP_MS) {
-      setLatched(true); // quick tap: keep listening until the next tap
+      onLatch(true); // quick tap: keep listening until the next tap
       return;
     }
     onTalkStop();
@@ -79,10 +81,10 @@ export function Composer({ phase, capture, connected, canStop, stt, onSendText, 
     if ((e.key !== " " && e.key !== "Enter") || e.repeat) return;
     e.preventDefault();
     if (recording) {
-      setLatched(false);
+      onLatch(false);
       onTalkStop();
     } else if (!busy && !sttOff) {
-      setLatched(true);
+      onLatch(true);
       onTalkStart();
     }
   };

@@ -526,6 +526,8 @@ export class AssistantController {
 
   /** Push-to-talk released: encode and send the utterance. */
   async stopTalk(): Promise<void> {
+    // A recording started without a user gesture (`#ptt`, T41) left audio locked; this press unlocks it for the answer.
+    this.adapter.playback.unlock();
     if (this.state.capture === "starting") {
       this.releaseRequested = true;
       return;

@@ -74,6 +74,7 @@ import { watchGemini } from "./ui/gemini.ts";
 import { CROWDED_FROM, measureTopbar, topbarIconCount, watchTopbar } from "./ui/topbar.ts";
 import { VersionPanel } from "./ui/VersionPanel.tsx";
 import { clearTrayHash, trayTarget, watchTrayHash } from "./ui/trayHash.ts";
+import { TrayTalk } from "./ui/trayTalk.ts";
 import { VoicePicker } from "./ui/VoicePicker.tsx";
 import { SPEED_RANGE, STEPS_RANGE, tuningValue } from "./ui/voicePicker.ts";
 import { dismissOutage, nextOutage, NO_OUTAGE, outageMessageVisible } from "./ui/connectionAlert.ts";
@@ -290,6 +291,11 @@ export default function App({ adapter, controller }: Props) {
       ),
     [],
   );
+  // The tray's talk key (T41, ui/trayTalk.ts), in the browser only: `#ptt` or F24. A recording it starts is latched.
+  const [talkLatched, setTalkLatched] = useState(false);
+  const [trayTalk] = useState(() => new TrayTalk(controller));
+  const inBrowser = adapter.kind === "web";
+  useEffect(() => (inBrowser ? trayTalk.attach(window, setTalkLatched) : undefined), [trayTalk, inBrowser]);
   // Drop a consumed `#dev` / `#notifications` / `#permissions` once its panel opens, so the tray can target it again in this tab.
   useEffect(() => {
     clearTrayHash(window, panel);
@@ -801,6 +807,8 @@ export default function App({ adapter, controller }: Props) {
           onTalkStart={() => void controller.startTalk()}
           onTalkStop={() => void controller.stopTalk()}
           onStop={() => controller.stop()}
+          latched={talkLatched}
+          onLatch={setTalkLatched}
           onNewConversation={canStartConversation(state) ? () => controller.newConversation() : undefined}
         />
       </section>
