@@ -659,15 +659,20 @@ logged). The Core's own service `shadow-series` keeps it, also with the PC off:
 | `series_remove` | `name` | write |
 
 - **Links.** Only `https://anizium.co/anime/<id>`, `https://anizium.co/watch/<id>…`
-  and `https://www.primevideo.com/[region/…/][-/…/]detail/<id>[/ref=…]` (with or
-  without `www.`); the query part is ignored. Only the id is kept (`u=`, an
+  and `https://www.primevideo.com/[region/…/][-/…/]detail/[<title>/]<id>[/ref=…]`
+  (with or without `www.`, scheme and host in any case); the query part is ignored. Only the id is kept (`u=`, an
   account number, is dropped). HBO Max has no stable page address: search only.
 - **Card.** Save and remove run without a card only when the user's current
-  sentence names the series, wishes for exactly this change (not negated, not
-  quoted, not a question) and, with a link, holds the same link; otherwise they
-  ask (`seriesGate`, reason `not_own_words`).
-- **Opening** (`pc_watch`). The whole name is looked up (case suffixes allowed, no
-  similar names; a name that fits several entries opens nothing). The permission
+  sentence is nothing but this command: the whole name, "(dizi / film) listeme" or
+  "listemden", one add or remove verb and, for a save, the service of the call (or
+  the user's link, which gives it). Any other word asks: another or a longer title,
+  a number, a condition, another list, a negation, a quote (`seriesGate`, reason
+  `not_own_words`). A suffix on the name counts only after an apostrophe:
+  "Frieren'i" runs, "Karayı" asks. A save that changes the service says so, with the
+  dropped page, in the card and in the result.
+- **Opening** (`pc_watch`). Only exactly the whole name is found (a suffix is
+  dropped only after an apostrophe: "Karadayı" never opens "Kara"); the answer names
+  the entry that was opened. The permission
   row stays the service's own, so a closed service stays closed.
 
 | Entry | Asked | Opened (addresses verified 2026-12-10) |

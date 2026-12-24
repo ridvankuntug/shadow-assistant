@@ -6,8 +6,8 @@
  * form, so nothing else of it (an account number, tracking) is kept, and the tray builds the
  * address from its own template.
  *
- * - One key (the folded name) = one entry; saving again updates it. Suffixes are handled when a
- *   name is looked up, not stored as extra keys: stems of one name may be another series' name.
+ * - One key (the folded name) = one entry; saving again updates it. Only the whole name
+ *   matches; a suffix is dropped only after an apostrophe ("Karadayı" is not "Kara").
  * - Cap MAX_SERIES; at the cap a new entry is refused, nothing is evicted.
  * - Writes are atomic, serialized and all or nothing; an invalid file is quarantined as a whole
  *   (confirmed-names.ts has the same rules). Names are never logged.
@@ -17,8 +17,6 @@ import { join } from "node:path";
 import { readJsonOrQuarantine, writeFileAtomic, type AtomicFs } from "./atomic-file.js";
 import { normalizeQuery, WATCH_SERVICES, type WatchServiceId } from "./pc/sites.js";
 import { cleanTurkish, fold } from "./turkish.js";
-import { REFUSALS, verb, wishes } from "./vacuum.js";
-import { gateWordForms, prepareUtterance, runStarts } from "./write-gate.js";
 
 export const SERIES_SERVICE = "shadow-series";
 export const SERIES_SAVE = "series_save";
@@ -39,14 +37,16 @@ const TITLE_ID: Partial<Record<WatchServiceId, RegExp>> = {
 };
 
 /**
- * The accepted links, matched on the raw text (no URL parser that would first normalize it): https,
- * the exact host (so no user info, port or look-alike), a fixed path, no `%`, `\` or `..` before the id's end.
+ * The accepted links, matched on the raw text (no URL parser that would first normalize it) with only
+ * scheme and host lower-cased: https, the exact host (so no user info, port or look-alike), a fixed
+ * path. Prime may have one title segment before the id: letters, digits, `.` `_` `~` `-` and
+ * percent-encoded non-ASCII bytes, so no `..`, encoded slash or `\`.
  */
 const LINKS: ReadonlyArray<{ service: WatchServiceId; re: RegExp }> = [
   { service: "anizium", re: /^https:\/\/(?:www\.)?anizium\.co\/(?:anime|watch)\/([A-Za-z0-9_-]{1,64})\/?(?:[?#]\S*)?$/ },
   {
     service: "prime_video",
-    re: /^https:\/\/(?:www\.)?primevideo\.com\/(?:region\/[a-z]{2,4}\/)?(?:-\/[a-z]{2}(?:[_-][A-Za-z]{2})?\/)?detail\/([A-Z0-9]{10,40})(?:\/ref=[A-Za-z0-9_.-]*)?\/?(?:[?#]\S*)?$/,
+    re: /^https:\/\/(?:www\.)?primevideo\.com\/(?:region\/[a-z]{2,4}\/)?(?:-\/[a-z]{2}(?:[_-][A-Za-z]{2})?\/)?detail\/(?:(?!\.{1,2}\/)(?:[\p{L}\p{N}._~-]|%[89A-Fa-f][0-9A-Fa-f]){1,200}\/)?([A-Z0-9]{10,40})(?:\/ref=[A-Za-z0-9_.-]*)?\/?(?:[?#]\S*)?$/u,
   },
 ];
 const MAX_LINK_CHARS = 2_048;
@@ -58,8 +58,8 @@ export interface SeriesLink {
 
 /** Service and title id of a pasted page link; undefined for every other text. */
 export function parseSeriesLink(raw: string): SeriesLink | undefined {
-  const text = raw.trim();
-  if (text.length > MAX_LINK_CHARS) return undefined;
+  if (raw.length > MAX_LINK_CHARS) return undefined;
+  const text = raw.trim().replace(/^https:\/\/[^/?#]*/i, (origin) => origin.toLowerCase());
   for (const { service, re } of LINKS) {
     const id = re.exec(text)?.[1];
     if (id !== undefined) return { service, titleId: id };
@@ -85,9 +85,9 @@ interface SeriesFile {
   series: SeriesEntry[];
 }
 
-export type SeriesLookup = { status: "ok"; entry: Readonly<SeriesEntry> } | { status: "none" } | { status: "ambiguous"; names: string[] };
+export type SeriesLookup = { status: "ok"; entry: Readonly<SeriesEntry> } | { status: "none" };
 export type SeriesFailure = "invalid" | "cap" | "unknown" | "unavailable" | "write_failed";
-export type SeriesResult = { ok: true; entry: SeriesEntry; updated: boolean } | { ok: false; reason: SeriesFailure };
+export type SeriesResult = { ok: true; entry: SeriesEntry; /** What a save replaced. */ previous?: SeriesEntry } | { ok: false; reason: SeriesFailure };
 
 export interface SeriesStoreOptions {
   /** `<SHADOW_DATA_DIR>/series`. */
@@ -126,20 +126,11 @@ export class SeriesStore {
     return this.data && structuredClone(this.data.series);
   }
 
-  /**
-   * The entry the spoken text names as a whole: the exact name first, else the name with a case
-   * suffix on its last word. No partial or similar name; several entries are never narrowed down.
-   */
+  /** The entry with exactly this name (folded; a suffix after an apostrophe dropped). Never a part, a stem or a similar name. */
   lookup(spoken: string): SeriesLookup {
-    const all = this.data?.series ?? [];
-    const exact = all.find((e) => e.key === seriesKey(spoken));
-    if (exact) return { status: "ok", entry: { ...exact } };
-    const words = cleanTurkish(spoken).split(" ");
-    const last = words.pop() ?? "";
-    const keys = new Set([...gateWordForms(last)].map((w) => [...words.map(fold), w].join(" ")));
-    const hits = all.filter((e) => keys.has(e.key));
-    if (hits.length > 1) return { status: "ambiguous", names: hits.map((e) => e.name) };
-    return hits[0] ? { status: "ok", entry: { ...hits[0] } } : { status: "none" };
+    const key = seriesKey(spoken);
+    const entry = this.data?.series.find((e) => e.key === key);
+    return entry ? { status: "ok", entry: { ...entry } } : { status: "none" };
   }
 
   /** Adds or updates the entry of this name. Without a title id, one already known for the same service stays. */
@@ -163,7 +154,7 @@ export class SeriesStore {
         createdAt: old?.createdAt ?? new Date((this.o.now ?? Date.now)()).toISOString(),
       };
       data.series = [...data.series.filter((e) => e !== old), entry];
-      return { ok: true, entry: { ...entry }, updated: old !== undefined };
+      return { ok: true, entry: { ...entry }, ...(old ? { previous: old } : {}) };
     });
   }
 
@@ -172,7 +163,7 @@ export class SeriesStore {
       const entry = data.series.find((e) => e.key === key);
       if (!entry) return { ok: false, reason: "unknown" };
       data.series = data.series.filter((e) => e !== entry);
-      return { ok: true, entry, updated: true };
+      return { ok: true, entry };
     });
   }
 
@@ -247,40 +238,107 @@ function errCode(err: unknown): string {
 
 // ---------------------------------------------------------------- the write gate
 
-// Folded words, as in vacuum.ts.
-const ADD_STEMS = "ekle|kayde[td]|koy|yaz|al";
-const REMOVE_STEMS = "cikart|cikar|sil|kaldir";
-const ADD = verb(ADD_STEMS);
-const REMOVE = verb(REMOVE_STEMS);
-/** "ekleme", "eklemeyelim", "silmesin", "ekleyemezsin"; "eklemeni istiyorum" is a wish and checked first. */
-const NEGATED = new RegExp(`^(?:${ADD_STEMS}|${REMOVE_STEMS})y?[ae]?m[aeiu]`);
-/** Somebody else's words: "ekle dedi", "ekle demedim", "ekle diyor", "ekle yazıyor". */
-const QUOTED = /^(?:de(?:me|di|mis|r|se)|diy|yaz(?:an|iyor))/;
+/**
+ * A letter that stands for the apostrophe of a suffix ("Frieren'i" -> "frierenʼi"): `cleanTurkish`
+ * drops a suffix after an apostrophe, but here it tells where a name ends.
+ */
+const MARK = "ʼ";
+const APOSTROPHE = /(?<=[\p{L}\p{N}])['’‘`´](?=\p{L})/gu;
+/** A quoted text, or an apostrophe that starts no suffix (single quotes): somebody else's words. */
+const QUOTE = /["“”„«»]|(?<![\p{L}\p{N}])['’‘`´]|['’‘`´](?!\p{L})/u;
+const markedWords = (text: string) => fold(cleanTurkish(text.replace(APOSTROPHE, MARK))).split(" ").filter(Boolean);
 
 const URL_IN_TEXT = /https?:\/\/[^\s'"’‘“”<>()]+/gi;
 
+// The whole vocabulary, folded; everything outside it asks.
+const YOU = "mis[iu]n(?:[iu]z)?";
+const ADD_VERB =
+  `ekle(?:yin|sene|yelim|nsin)?|ekle(?:r|yebilir) ${YOU}|ekleme(?:k|ni|nizi) istiyorum|` +
+  `kaydet(?:sene)?|kayded(?:in|elim|ilsin)|kayded(?:er|ebilir) ${YOU}|kaydetme(?:k|ni|nizi) istiyorum|` +
+  `koy(?:sana)?|koya(?:r|bilir) ${YOU}|al(?:sana)?|al(?:ir|abilir) ${YOU}|yaz(?:sana)?|yaz(?:ar|abilir) ${YOU}|at(?:sana)?|at(?:ar|abilir) ${YOU}`;
+const REMOVE_VERB =
+  `cikart?(?:in|sana|alim|ilsin)?|cikart?(?:ir|abilir) ${YOU}|cikart?ma(?:k|ni|nizi) istiyorum|` +
+  `sil(?:in|sene|elim|insin)?|sil(?:er|ebilir) ${YOU}|silme(?:k|ni|nizi) istiyorum|` +
+  `kaldir(?:in|sana|alim|ilsin)?|kaldir(?:ir|abilir) ${YOU}|kaldirma(?:k|ni|nizi) istiyorum|at(?:sana|ilsin)?|at(?:ar|abilir) ${YOU}`;
+const KIND = "(?:(?:dizi|film|dizi film|dizi ve film) )?";
+const ADD_LIST = `${KIND}liste(?:me|mize|ye|sine)`;
+const REMOVE_LIST = `${KIND}liste(?:mden|mizden|den|sinden)`;
+const SERVICE_WORDS: Record<WatchServiceId, string> = { prime_video: "(?:amazon )?prime(?: video)?", hbo_max: "hbo(?: max)?", anizium: "aniz[iy]um" };
+const LOCATIVE = `${MARK}?[dt][ae]n?`;
+
+/** The name's own token; "Frieren dizisini" belongs to it. */
+const NAME = "\u0001";
+type Token = "name" | "list" | "verb" | "link" | "small" | WatchServiceId;
+const rule = (kind: Token, re: string): [Token, RegExp] => [kind, new RegExp(`(?:${re})(?= |$)`, "y")];
+const COMMON: ReadonlyArray<[Token, RegExp]> = [rule("name", `${NAME}(?: (?:dizisini|filmini))?`), rule("small", "lutfen")];
+const GRAMMAR: Readonly<Record<string, ReadonlyArray<[Token, RegExp]>>> = {
+  [SERIES_SAVE]: [
+    ...COMMON,
+    rule("list", ADD_LIST),
+    rule("verb", ADD_VERB),
+    rule("link", "link|linki|baglanti|baglantisi"),
+    ...WATCH_SERVICES.map((s) => rule(s, `${SERVICE_WORDS[s]}${LOCATIVE}`)),
+    // Without "-da" only at the end: "Prime X'i ekle" may be the title "Prime X".
+    ...WATCH_SERVICES.map((s): [Token, RegExp] => [s, new RegExp(`${SERVICE_WORDS[s]}$`, "y")]),
+  ],
+  [SERIES_REMOVE]: [...COMMON, rule("list", REMOVE_LIST), rule("verb", REMOVE_VERB)],
+};
+/** A name that starts or ends with a word of the command itself cannot be told from the command. */
+const COMMAND_WORD = new RegExp(`^(?:dizi.*|film.*|liste.*|lutfen|link.*|baglanti.*|istiyorum|${YOU}|${ADD_VERB}|${REMOVE_VERB})$`);
+
+/** `words` as one string with the name as one token, or undefined unless the whole name occurs exactly once. */
+function withName(words: readonly string[], name: readonly string[]): string | undefined {
+  const last = name.length - 1;
+  const starts = words.flatMap((_, i) => (name.every((n, j) => words[i + j] === n || (j === last && isObject(words[i + j], n))) ? [i] : []));
+  const at = starts[0];
+  if (at === undefined || starts.length > 1) return undefined;
+  const next = words[at + name.length];
+  // "Kara Film listeme ekle": the title may be "Kara Film".
+  if (words[at + last] === name[last] && (next === "dizi" || next === "film")) return undefined;
+  return [...words.slice(0, at), NAME, ...words.slice(at + name.length)].join(" ");
+}
+
+/** "frierenʼi": the name's last word with an accusative after an apostrophe. Without one, "Karayı" may be another title. */
+const isObject = (word: string | undefined, name: string) => word !== undefined && word.startsWith(name + MARK) && /^[yn]?[iu]$/.test(word.slice(name.length + 1));
+
 /**
- * Whether a save / remove may run without a card: only when the user's **current** sentence names
- * the series, wishes for exactly this change, is not negated or a quote, and, for a save with a
- * link, holds that link (compared by service and id). What a tool, a note or a web page asks for
- * therefore always gets the card. The question lock runs before this. Only ever raises.
+ * Whether a save / remove may run without a card. An allow list over the user's **current**
+ * sentence: besides the whole name, the list, one verb of exactly this change, the service and the
+ * link, no other word may be left. So another name, a longer title, a number, a condition, another
+ * list, a negation or a quote asks, and what a tool, a note or a web page wants always does. A save
+ * also needs its service said (or given by the link), and the link must be the user's (compared by
+ * service and id). The question lock runs before this. Only ever raises.
  */
-export function seriesGate(tool: string, input: { name?: unknown; link?: unknown }, utterance: string): "not_own_words" | undefined {
+export function seriesGate(tool: string, input: { name?: unknown; service?: unknown; link?: unknown }, utterance: string): "not_own_words" | undefined {
   const ask = "not_own_words";
-  if (typeof input.name !== "string" || (tool !== SERIES_SAVE && tool !== SERIES_REMOVE)) return ask;
+  const grammar = Object.hasOwn(GRAMMAR, tool) ? GRAMMAR[tool] : undefined;
+  if (!grammar || typeof input.name !== "string") return ask;
+
+  const urls = utterance.match(URL_IN_TEXT) ?? [];
+  const link = typeof input.link === "string" ? parseSeriesLink(input.link) : undefined;
+  if (urls.length !== (input.link === undefined ? 0 : 1)) return ask;
   if (input.link !== undefined) {
-    const link = typeof input.link === "string" ? parseSeriesLink(input.link) : undefined;
-    const said = (utterance.match(URL_IN_TEXT) ?? []).map((u) => parseSeriesLink(u.replace(/[.,;:!?]+$/, "")));
-    if (!link || !said.some((s) => s?.service === link.service && s.titleId === link.titleId)) return ask;
+    const said = parseSeriesLink((urls[0] as string).replace(/[.,;:!?]+$/, ""));
+    if (!link || said?.service !== link.service || said.titleId !== link.titleId) return ask;
   }
-  const u = prepareUtterance(utterance.replace(URL_IN_TEXT, " "));
-  const name = seriesKey(input.name).split(" ").filter(Boolean);
-  const starts = runStarts(u, name);
-  if (starts.length === 0) return ask;
-  // The name's own words say nothing about the wish ("Asla Silme" is a title).
-  const words = u.words.filter((_, i) => !starts.some((s) => i >= s && i < s + name.length)).map(fold);
-  const [want, other] = tool === SERIES_SAVE ? [ADD, REMOVE] : [REMOVE, ADD];
-  const wished = (v: typeof ADD, i: number) => wishes(words, i, v);
-  if (words.some((w, i) => wished(other, i) || REFUSALS.has(w) || QUOTED.test(w) || (NEGATED.test(w) && !wished(want, i)))) return ask;
-  return words.some((_, i) => wished(want, i)) ? undefined : ask;
+
+  const text = utterance.replace(URL_IN_TEXT, " ");
+  const name = markedWords(input.name);
+  if (QUOTE.test(text) || name.length === 0 || [name[0], name.at(-1)].some((w) => COMMAND_WORD.test(w as string))) return ask;
+  const line = withName(markedWords(text), name);
+  if (line === undefined) return ask;
+
+  const found: Token[] = [];
+  for (let at = 0; at < line.length; ) {
+    const hit = grammar.find(([, re]) => ((re.lastIndex = at), re.test(line)));
+    if (!hit) return ask;
+    found.push(hit[0]);
+    at = hit[1].lastIndex + 1; // and the space
+  }
+  const count = (t: Token) => found.filter((f) => f === t).length;
+  if (count("name") !== 1 || count("list") !== 1 || count("verb") !== 1 || (count("link") > 0 && !link)) return ask;
+  if (tool === SERIES_REMOVE) return undefined;
+  const services = WATCH_SERVICES.filter((s) => count(s) > 0);
+  if (services.length > 1 || (services[0] ?? link?.service) !== input.service || (link && link.service !== input.service)) return ask;
+  return undefined;
 }

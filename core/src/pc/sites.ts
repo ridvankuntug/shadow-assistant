@@ -50,7 +50,6 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
 import { domainToUnicode } from "node:url";
 import { z } from "zod";
-import { externalText } from "../external-text.js";
 import { canonicalHost, type PcAction, type PcPermissionView } from "./permissions.js";
 import type { SeriesLookup } from "../series.js";
 import type { PcResolution, PcToolSpec } from "./tools.js";
@@ -288,7 +287,6 @@ export const SITES_TEXT = {
   /** T35.2: nothing says which service. `open`: the open ones. */
   noService: (open: string) =>
     `Bu ad dizi listesinde yok ve hizmet söylenmedi; hiçbir şey açılmadı. ${open === "" ? "Açık dizi/film hizmeti yok; kullanıcıya bunu söyle." : `Açık hizmetler: ${open}. Tek hizmet varsa onunla yeniden çağır, birden çoksa kullanıcıya hangisi olduğunu sor.`}`,
-  ambiguousSeries: (names: string) => `Bu ad dizi listesinde birden çok diziye uyuyor; hiçbir şey açılmadı. Tahmin etme, kullanıcıya hangisi olduğunu sor: ${names}`,
 } as const;
 
 export interface SiteResolveOptions {
@@ -456,7 +454,6 @@ export function resolveWatch(args: Record<string, unknown>, o: SiteResolveOption
   // Only a watch service, never `web` / `youtube` even if the schema check were bypassed.
   if (args.service !== undefined && !isWatch(args.service)) return { ok: false, decision: "unavailable", text: SITES_TEXT.serviceOff };
   const hit = o.series?.lookup(query) ?? { status: "none" as const };
-  if (hit.status === "ambiguous") return { ok: false, decision: "ambiguous", text: SITES_TEXT.ambiguousSeries(externalText("dizi listesi", hit.names.join(", "))) };
   const entry = hit.status === "ok" ? hit.entry : undefined;
   const service = args.service ?? entry?.service;
   if (service === undefined) {
@@ -472,14 +469,14 @@ export function resolveWatch(args: Record<string, unknown>, o: SiteResolveOption
   // Prime opens the title where the user is; a named episode must not start another one.
   if (service === "prime_video" && args.resume === true && season === undefined && episode === undefined) page.resume = true;
   // A tray or service without title pages refuses the id (`rejected`, nothing opened): then the search page.
-  return { ...search, params: page, fallbackParams: search.params };
+  return { ...search, params: page, fallbackParams: search.params, title: entry.name };
 }
 
 /** What `pc_watch` opened, by the params that were sent (T35.2). */
-function watchDone(data: unknown, params: Record<string, unknown> | undefined): string {
+function watchDone(data: unknown, params: Record<string, unknown> | undefined, title = ""): string {
   if (params?.titleId === undefined) return pageDone("Arama sayfasını")(data);
-  if (params.resume === true) return pageDone("Diziyi kaldığın yerden")(data);
-  return pageDone(params.episode !== undefined ? "Bölümün sayfasını" : "Dizinin sayfasını")(data);
+  if (params.resume === true) return pageDone(`${title} dizisini kaldığın yerden`)(data);
+  return pageDone(`${title} dizisinin ${params.episode !== undefined ? `${params.season}. sezon ${params.episode}. bölüm ` : ""}sayfasını`)(data);
 }
 
 // ------------------------------------------------------------------ tool specs

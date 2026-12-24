@@ -178,6 +178,8 @@ export type PcResolution =
        * know a param and has done nothing); the `done` text is then the one of these.
        */
       fallbackParams?: Record<string, unknown>;
+      /** T35.2: the name of the list entry `params` opens, for `doneText`. */
+      title?: string;
       /** The confirmation text naming the target, if the call asks (Turkish). */
       summary?: string;
       /**
@@ -212,9 +214,9 @@ export interface PcToolSpec {
   done: string;
   /**
    * The `done` text from the answer's `data` and the params sent (T77: "Zaten duraklatılmış.", "Bilgisayarın sesi
-   * yüzde 30."); absent = `done`.
+   * yüzde 30."); absent = `done`. `title`: the resolution's (T35.2), wrapped as external text for the model.
    */
-  doneText?(data: unknown, params: Record<string, unknown> | undefined): string;
+  doneText?(data: unknown, params: Record<string, unknown> | undefined, title?: string): string;
   /**
    * The confirmation text of a fixed-target tool that asks (Turkish; docs/11 D4: names the
    * target). Tools with `resolve` give theirs in the resolution.
@@ -429,6 +431,7 @@ interface PcPrepared {
   target?: string;
   params?: Record<string, unknown>;
   fallbackParams?: Record<string, unknown>;
+  title?: string;
   confirm: PcActionConfirm;
 }
 
@@ -458,7 +461,7 @@ function isPrepared(v: unknown): v is PcPrepared {
  * The tool text for one `pc_response` (or the channel's own `interrupted` / `timeout`), with its user text (T36).
  * `params`: what was sent (`spec.doneText`, T77). `target`: the resolved target's display name (`spec.named`, T86.2).
  */
-export function pcResponseText(spec: PcToolSpec, r: PcResponse, params?: Record<string, unknown>, target?: string): LocalToolResult {
+export function pcResponseText(spec: PcToolSpec, r: PcResponse, params?: Record<string, unknown>, target?: string, title?: string): LocalToolResult {
   // T92: opened, but not seen in front; the model must not leave that out.
   const place = windowPlace(r.data);
   const note = place === "behind" || place === "unknown" ? ` ${NOT_IN_FRONT_NOTE}` : "";
@@ -472,8 +475,9 @@ export function pcResponseText(spec: PcToolSpec, r: PcResponse, params?: Record<
     }
   }
   if (r.code === "done" && r.ok) {
-    const done = spec.doneText ? spec.doneText(r.data, params) : spec.done;
-    return { text: `${done}${note}`, isError: false, user: userText(done, "done") };
+    const done = (name?: string) => (spec.doneText ? spec.doneText(r.data, params, name) : spec.done);
+    const model = done(title !== undefined ? externalText(EXTERNAL_SOURCES.series, title) : undefined);
+    return { text: `${model}${note}`, isError: false, user: userText(done(title), "done") };
   }
   if (r.code === "already_locked" && r.ok && spec.name === PC_LOCK_TOOL) {
     return { text: PC_TOOLS_TEXT.alreadyLocked, isError: false, user: userText(PC_TOOLS_TEXT.alreadyLocked, "done") };
@@ -657,6 +661,7 @@ export function pcTools(
           ...(res.target !== undefined ? { target: res.target } : {}),
           ...(res.params !== undefined ? { params: res.params } : {}),
           ...(res.fallbackParams !== undefined ? { fallbackParams: res.fallbackParams } : {}),
+          ...(res.title !== undefined ? { title: res.title } : {}),
         };
         const summary = fullscreen ? (spec.fullscreenAsk ?? PC_TOOLS_TEXT.fullscreenAsk)(res.ref.label) : res.summary;
         return { plan: { data: prepared, ...(summary !== undefined ? { summary } : {}), ...(fullscreen || res.confirm === true ? { confirm: true } : {}) } };
@@ -744,7 +749,7 @@ export function pcTools(
         const decision = pcAnswerDecision(r);
         // A power action that went through, or whose PC dropped the channel while going down, is already logged.
         if (!power || (decision !== "done" && r.code !== "interrupted")) void record(ctx, decision, prepared.ref, prepared.confirm);
-        const result = ran(pcResponseText(spec, r, params, prepared.ref.label));
+        const result = ran(pcResponseText(spec, r, params, prepared.ref.label, prepared.title));
         // docs/11 D8 (T31.1): opened while the PC is (still) locked; the user only sees it after unlocking.
         if (spec.opensWindow && decision === "done" && !result.isError && desktop()?.locked === true) {
           const locked = (text: string) => `${text} ${PC_USER_TEXT.openedWhileLocked}`;

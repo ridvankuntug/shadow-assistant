@@ -26,6 +26,7 @@ export const EXTERNAL_SOURCES = {
   phone: "telefon",
   pc: "bilgisayar",
   conversation: "konuşma",
+  series: "dizi listesi",
 } as const;
 
 const MAX_SOURCE_CHARS = 60;

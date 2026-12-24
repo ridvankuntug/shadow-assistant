@@ -37,7 +37,7 @@ const ANIZIUM = "https://anizium.co/anime/12345";
 // ------------------------------------------------------------------ links
 
 test("links: the accepted forms give only the service and the id", () => {
-  for (const url of [ANIZIUM, `${ANIZIUM}/`, `${ANIZIUM}?u=777`, "https://www.anizium.co/anime/12345", "https://anizium.co/watch/12345?season=1&episode=2&u=777", ` ${ANIZIUM} `]) {
+  for (const url of [ANIZIUM, `${ANIZIUM}/`, `${ANIZIUM}?u=777`, "https://www.anizium.co/anime/12345", "https://anizium.co/watch/12345?season=1&episode=2&u=777", "HTTPS://Anizium.CO/anime/12345", ` ${ANIZIUM} `]) {
     assert.deepEqual(parseSeriesLink(url), { service: "anizium", titleId: "12345" }, url);
   }
   for (const url of [
@@ -49,6 +49,10 @@ test("links: the accepted forms give only the service and the id", () => {
     `https://www.primevideo.com/region/eu/detail/${PRIME_ID}/ref=x_y`,
     `https://www.primevideo.com/-/tr/detail/${PRIME_ID}`,
     `https://www.primevideo.com/region/eu/-/tr/detail/${PRIME_ID}`,
+    `Https://WWW.PrimeVideo.com/detail/${PRIME_ID}`,
+    `https://www.primevideo.com/detail/Made-Up-Title/${PRIME_ID}`,
+    `https://www.primevideo.com/-/tr/detail/Y%C4%B1ld%C4%B1z-Yolcusu/${PRIME_ID}/ref=x_y?jic=8`,
+    `https://www.primevideo.com/region/eu/detail/Title/${PRIME_ID}/`,
   ]) {
     assert.deepEqual(parseSeriesLink(url), { service: "prime_video", titleId: PRIME_ID }, url);
   }
@@ -82,6 +86,13 @@ test("links: everything else is refused", () => {
     `https://www.primevideo.com/detail/${PRIME_ID.toLowerCase()}`,
     `https://www.primevideo.com/detail/${PRIME_ID}/other`,
     "https://www.primevideo.com/search?phrase=x",
+    `https://www.primevideo.com/detail/a/b/${PRIME_ID}`,
+    `https://www.primevideo.com/detail/../${PRIME_ID}`,
+    `https://www.primevideo.com/detail/a%2Fb/${PRIME_ID}`,
+    `https://www.primevideo.com/detail/a%2e%2e/${PRIME_ID}`,
+    `https://www.primevideo.com/DETAIL/${PRIME_ID}`,
+    "https://www.primevideo.com/detail/Title/short",
+    `https://primevideo.com.example.org/detail/Title/${PRIME_ID}`,
     `https://www.hbomax.com/detail/${PRIME_ID}`,
   ]) {
     assert.equal(parseSeriesLink(url), undefined, url);
@@ -96,13 +107,13 @@ test("store: round trip, replace by name, a kept or replaced id, remove", async 
   await store.load();
   assert.deepEqual(store.list(), []);
   const r = await store.save({ name: " Yıldız   Yolcusu ", service: "anizium", titleId: "12345" });
-  assert.ok(r.ok && !r.updated);
+  assert.ok(r.ok && !r.previous);
   const saved = { name: "Yıldız Yolcusu", key: "yildiz yolcusu", service: "anizium", titleId: "12345", createdAt: "2026-12-24T10:00:00.000Z" };
   assert.deepEqual(r.entry, saved);
   assert.deepEqual(JSON.parse(readFileSync(store.file, "utf8")), { version: 1, series: [saved] });
 
   // Same service without a link: the id stays; a new id replaces it; another service drops it.
-  assert.deepEqual(await store.save({ name: "yıldız yolcusu", service: "anizium" }).then((x) => x.ok && [x.updated, x.entry.titleId]), [true, "12345"]);
+  assert.deepEqual(await store.save({ name: "yıldız yolcusu", service: "anizium" }).then((x) => x.ok && [x.previous?.name, x.entry.titleId]), ["Yıldız Yolcusu", "12345"]);
   assert.deepEqual(await store.save({ name: "Yıldız Yolcusu", service: "anizium", titleId: "678" }).then((x) => x.ok && x.entry.titleId), "678");
   assert.deepEqual(await store.save({ name: "Yıldız Yolcusu", service: "prime_video" }).then((x) => x.ok && x.entry.titleId), undefined);
   assert.equal(store.list()?.length, 1);
@@ -139,60 +150,119 @@ test("store: bad names and ids, the cap (an update still works), a corrupt file 
   assert.ok(logs.every((l) => !/gizli/i.test(l)));
 });
 
-test("lookup: the whole name with case suffixes, never a part or a guess; several entries stay ambiguous", async () => {
+test("lookup: the whole name only; a suffix is dropped only after an apostrophe", async () => {
   const store = new SeriesStore({ dir: newDir() });
-  for (const name of ["Yıldız Yolcusu", "Masa", "Masada", "Kaya", "Kayan"]) await store.save({ name, service: "anizium" });
+  for (const name of ["Yıldız Yolcusu", "Kara", "Ada", "Masa"]) await store.save({ name, service: "anizium" });
   const name = (s: string) => {
     const r = store.lookup(s);
     return r.status === "ok" ? r.entry.name : r.status;
   };
-  for (const s of ["Yıldız Yolcusu", "yıldız yolcusunu", "Yıldız Yolcusu'nu", "YILDIZ YOLCUSU"]) assert.equal(name(s), "Yıldız Yolcusu", s);
-  assert.equal(name("Masada"), "Masada", "the exact name wins");
-  assert.equal(name("masayı"), "Masa");
-  assert.equal(name("kayanı"), "ambiguous", "Kaya or Kayan");
-  for (const s of ["Yıldız", "Yolcusu", "Yıldız Yolcuları", "Yıldız Yolcusu 2", ""]) assert.equal(name(s), "none", s);
+  for (const s of ["Yıldız Yolcusu", "Yıldız Yolcusu'nu", "YILDIZ YOLCUSU"]) assert.equal(name(s), "Yıldız Yolcusu", s);
+  assert.equal(name("Kara'yı"), "Kara");
+  for (const s of ["Karadayı", "Adana", "Masada", "karayı", "Yıldız", "Yolcusu", "yıldız yolcusunu", "Yıldız Yolcusu 2", ""]) assert.equal(name(s), "none", s);
 });
 
 // ------------------------------------------------------------------ the write gate
 
 const NAME = "Yıldız Yolcusu";
-const save = (utterance: string, link?: string) => seriesGate(SERIES_SAVE, { name: NAME, ...(link !== undefined ? { link } : {}) }, utterance);
-const remove = (utterance: string) => seriesGate(SERIES_REMOVE, { name: NAME }, utterance);
+const save = (utterance: string, name = "Frieren", service = "anizium", link?: string) => seriesGate(SERIES_SAVE, { name, service, ...(link !== undefined ? { link } : {}) }, utterance);
+const remove = (utterance: string, name = "Frieren") => seriesGate(SERIES_REMOVE, { name }, utterance);
 
 test("gate: the user's own request runs without a card", () => {
   for (const s of [
-    "Yıldız Yolcusu'nu dizi listeme ekle, Anizium'da",
-    "yıldız yolcusunu listeme ekler misin",
-    "Yıldız Yolcusu'nu dizi listeme eklemeni istiyorum",
-    "Dizi listeme Yıldız Yolcusu'nu kaydet",
+    "Frieren'i listeme ekle Anizium'da",
+    "Frieren'i listeme ekle, Anizium",
+    "Anizium'da Frieren'i dizi listeme ekler misin",
+    "Lütfen dizi listeme Frieren’i kaydet, Anizium'da.",
+    "Frieren dizisini listeme eklemek istiyorum, Anizium'da",
+    "Frieren listeme eklensin Anizium'da",
+    "FRIEREN'İ DİZİ LİSTEME EKLE ANİZİUM'DA",
   ]) {
     assert.equal(save(s), undefined, s);
   }
-  assert.equal(save(`Yıldız Yolcusu'nu dizi listeme ekle ${ANIZIUM}?u=777.`, ANIZIUM), undefined);
-  for (const s of ["Yıldız Yolcusu'nu listemden çıkar", "yıldız yolcusunu listeden siler misin", "Yıldız Yolcusu'nu dizi listemden kaldır"]) assert.equal(remove(s), undefined, s);
-  // The words of the title are not read as a negation.
-  assert.equal(seriesGate(SERIES_SAVE, { name: "Asla Silme" }, "Asla Silme'yi listeme ekle"), undefined);
+  assert.equal(save("dizi listeme Frieren'i ekler misin, Prime'da", "Frieren", "prime_video"), undefined);
+  assert.equal(save("Frieren'i film listeme ekle, HBO Max'ta", "Frieren", "hbo_max"), undefined);
+  assert.equal(save("Yıldız Yolcusu'nu dizi listeme ekle, Anizium'da", NAME), undefined);
+  assert.equal(save(`Yıldız Yolcusu'nu dizi listeme ekle, Anizium'da ${ANIZIUM}?u=777.`, NAME, "anizium", ANIZIUM), undefined);
+  assert.equal(save(`Frieren'i listeme ekle, linki ${PRIME}`, "Frieren", "prime_video", PRIME), undefined, "the link gives the service");
+  for (const s of ["Frieren'i listeden sil", "Frieren'i dizi listemden çıkar", "listemden Frieren'i kaldırır mısın", "Frieren'i listeden at", "Frieren'i listemden silmek istiyorum"]) {
+    assert.equal(remove(s), undefined, s);
+  }
+  assert.equal(save("Asla Silme'yi listeme ekle Anizium'da", "Asla Silme"), undefined, "a title's own words are no negation");
+  assert.equal(remove("Grey's Anatomy'yi listeden sil", "Grey's Anatomy"), undefined);
 });
 
-test("gate: another text, a negation, a quote, the other change or a link the user did not give asks", () => {
+test("gate: any word that is not part of this command asks", () => {
+  const ask = "not_own_words";
   for (const s of [
     "",
     "evet",
-    "Yıldız Yolcusu hakkında internette ne yazıyor bak",
-    "notlarımı oku",
-    "Ay Işığı'nı dizi listeme ekle",
-    "Yıldız Yolcusu'nu dizi listeme ekleme",
-    "Yıldız Yolcusu'nu eklemeni istemiyorum",
-    "Yıldız Yolcusu'nu ekle demedim",
-    "Yıldız Yolcusu'nu listeme ekledim",
-    "Yıldız Yolcusu'nu listemden çıkar",
-    "Yıldız Yolcusu'nu çıkar, Ay Işığı'nı ekle",
+    "Naruto'yu listeme ekle, Anizium'da",
+    "Frieren'i izledim, Naruto'yu listeme ekle",
+    "Frieren'i izledim, Naruto'yu listeme ekle, Anizium'da",
+    "Yağmur yağarsa Frieren'i dizi listeme ekle",
+    "Yağmur yağarsa Frieren'i dizi listeme ekle Anizium'da",
+    "Frieren'i alışveriş listeme ekle",
+    "Frieren'i alışveriş listeme ekle Anizium'da",
+    "Frieren mailini oku ve yaz",
+    "Şunu çevir: \"Frieren'i listeme ekle Anizium'da\"",
+    "\"Frieren'i listeme ekle Anizium'da\"",
+    "'Frieren'i listeme ekle Anizium'da'",
+    "Frieren'i listeme ekle Anizium'da cümlesini çevir",
+    "Frieren'i ekle, Anizium'da",
+    "Frieren'i listeme ekleme Anizium'da",
+    "Frieren'i listeme eklemeni istemiyorum Anizium'da",
+    "Frieren'i listeme ekle demedim Anizium'da",
+    "Frieren'i listeme ekledim Anizium'da",
+    "Frieren'i listemden çıkar",
+    "Frieren 2'yi listeme ekle Anizium'da",
+    "Prime Frieren'i listeme ekle",
+    "Frieren'i Frieren listeme ekle Anizium'da",
+    "Frierenʼi ve Naruto'yu listeme ekle Anizium'da",
   ]) {
-    assert.equal(save(s), "not_own_words", s);
+    assert.equal(save(s), ask, s);
   }
-  assert.equal(save("Yıldız Yolcusu'nu dizi listeme ekle", ANIZIUM), "not_own_words", "the link is not the user's");
-  assert.equal(save("Yıldız Yolcusu'nu dizi listeme ekle https://anizium.co/anime/999", ANIZIUM), "not_own_words");
-  for (const s of ["Yıldız Yolcusu'nu listemden çıkarma", "Yıldız Yolcusu'nu listeme ekle", "listemi temizle"]) assert.equal(remove(s), "not_own_words", s);
+  for (const s of [
+    "Frieren kalsın, Naruto'yu listeden sil",
+    "Frieren hariç hepsini sil",
+    "Frieren hariç hepsini listeden sil",
+    "Frieren'i bitirirsem listeden sil",
+    "Frieren'i takvimden sil",
+    "Frieren alarmını kaldır",
+    "Frieren 2'yi listeden sil",
+    "Frieren'i listemden çıkarma",
+    "Frieren'i listeme ekle",
+    "listemi temizle",
+  ]) {
+    assert.equal(remove(s), ask, s);
+  }
+});
+
+test("gate: a part of a longer title and a name made of command words ask", () => {
+  const ask = "not_own_words";
+  assert.equal(remove("Naruto Shippuden'i listeden sil", "Naruto"), ask);
+  assert.equal(remove("Naruto Shippuden'i listeden sil", "Shippuden"), ask);
+  assert.equal(remove("Naruto Shippuden'i listeden sil", "Naruto Shippuden"), undefined);
+  assert.equal(remove("Karadayı'yı listeden sil", "Kara"), ask);
+  assert.equal(remove("Karayı listeden sil", "Kara"), ask, "without an apostrophe it may be another title");
+  assert.equal(remove("Kara Film'i listeden sil", "Kara"), ask);
+  assert.equal(remove("Kara Film listeden sil", "Kara"), ask);
+  for (const name of ["Dizi", "Listeme", "Ekle", "Frieren'i dizi", "listeme ekle"]) assert.equal(save("Frieren'i dizi listeme ekle Anizium'da", name), ask, name);
+  assert.equal(remove("dizi listemden Frieren'i sil", "Dizi"), ask);
+  assert.equal(seriesGate(SERIES_REMOVE, {}, "Frieren'i listeden sil"), ask);
+  assert.equal(seriesGate("series_other", { name: "Frieren" }, "Frieren'i listeden sil"), ask);
+});
+
+test("gate: the service and the link must be the user's", () => {
+  const ask = "not_own_words";
+  assert.equal(save("Naruto'yu listeme ekle, Anizium'da", "Naruto", "prime_video"), ask);
+  assert.equal(save("Frieren'i listeme ekle"), ask, "no service said");
+  assert.equal(save("Frieren'i listeme ekle Anizium'da Prime'da"), ask);
+  assert.equal(save("Frieren'i listeme ekle Anizium'da", "Frieren", "anizium", ANIZIUM), ask, "the link is not the user's");
+  assert.equal(save("Frieren'i listeme ekle https://anizium.co/anime/999", "Frieren", "anizium", ANIZIUM), ask);
+  assert.equal(save(`Frieren'i listeme ekle Anizium'da ${ANIZIUM}`), ask, "the user's link was left out");
+  assert.equal(save(`Frieren'i listeme ekle ${ANIZIUM} ${PRIME}`, "Frieren", "anizium", ANIZIUM), ask);
+  assert.equal(save(`Frieren'i listeme ekle Prime'da ${ANIZIUM}`, "Frieren", "anizium", ANIZIUM), ask);
 });
 
 // ------------------------------------------------------------------ session + gateway
@@ -286,4 +356,16 @@ test("end to end: a refused link, a link of another service and an unknown name 
   assert.equal((await h.say("Yıldız Yolcusu'nu listemden çıkar", SERIES_REMOVE, { name: NAME })).text, SERIES_TEXT.notListed);
   assert.deepEqual(h.cards, []);
   assert.deepEqual(h.store.list(), []);
+});
+
+test("end to end: another service than the entry's is said in the card and in the result, with the dropped page", async () => {
+  const h = await harness();
+  await h.store.save({ name: NAME, service: "anizium", titleId: "12345" });
+  const args = { name: NAME, service: "prime_video" };
+  await h.say("Yıldız Yolcusu'nu listeme ekle, Anizium'da", SERIES_SAVE, args);
+  assert.match(h.cards[0] ?? "", /Önceki kaydın hizmeti Anizium; yerine Prime Video yazılır ve eski sayfa kaydı silinir\./);
+  assert.equal(h.store.list()?.[0]?.titleId, "12345", "declined: nothing changed");
+  const r = await h.say("Yıldız Yolcusu'nu listeme ekle, Prime'da", SERIES_SAVE, args);
+  assert.match(r.text, /güncellendi \(Prime Video\)\. Önceki kaydın hizmeti Anizium; .*eski sayfa kaydı silinir/);
+  assert.equal(h.cards.length, 1);
 });

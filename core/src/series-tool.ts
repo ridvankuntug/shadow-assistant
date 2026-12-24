@@ -7,10 +7,10 @@
  * the write gate (`seriesGate`), which asks unless the user's current sentence says exactly this.
  */
 import { z } from "zod";
-import { externalText } from "./external-text.js";
+import { EXTERNAL_SOURCES, externalText } from "./external-text.js";
 import type { GatewaySource, LocalTool, LocalToolResult } from "./mcp-gateway.js";
 import { WATCH_SERVICE_NAMES, WATCH_SERVICES, type WatchServiceId } from "./pc/sites.js";
-import { MAX_SERIES_NAME, parseSeriesLink, SERIES_LIST, SERIES_REMOVE, SERIES_SAVE, SERIES_SERVICE, seriesName, type SeriesFailure, type SeriesStore } from "./series.js";
+import { MAX_SERIES_NAME, parseSeriesLink, SERIES_LIST, SERIES_REMOVE, SERIES_SAVE, SERIES_SERVICE, seriesName, type SeriesEntry, type SeriesFailure, type SeriesStore } from "./series.js";
 import type { ServiceDef } from "./services.js";
 
 export const SERIES_TEXT = {
@@ -21,7 +21,6 @@ export const SERIES_TEXT = {
   otherService: (given: string, linked: string) => `Bağlantı ${linked} sayfası ama hizmet ${given} denmiş; listeye bir şey yazılmadı. Kullanıcıya hangisi olduğunu sor.`,
   empty: "Dizi listesi boş.",
   notListed: "Bu adla bir dizi listede yok; bir şey silinmedi.",
-  ambiguous: "Bu ad listede birden çok diziye uyuyor; bir şey yapılmadı. Tahmin etme, kullanıcıya hangisi olduğunu sor:",
   failed: {
     invalid: "Bu kayıt geçerli değil; listeye bir şey yazılmadı.",
     cap: "Dizi listesi dolu; yeni dizi eklenmedi. Önce listeden bir dizi çıkarılmalı.",
@@ -31,8 +30,12 @@ export const SERIES_TEXT = {
   } satisfies Record<SeriesFailure, string>,
 } as const;
 
-const SOURCE = "dizi listesi";
 const say = (text: string): LocalToolResult => ({ text, isError: true });
+/** What a save on another service changes in the entry; the user must hear it. */
+function serviceChange(old: Readonly<SeriesEntry> | undefined, service: WatchServiceId): string {
+  if (!old || old.service === service) return "";
+  return ` Önceki kaydın hizmeti ${WATCH_SERVICE_NAMES[old.service]}; yerine ${WATCH_SERVICE_NAMES[service]} yazılır${old.titleId !== undefined ? " ve eski sayfa kaydı silinir" : ""}.`;
+}
 const isService = (v: unknown): v is WatchServiceId => (WATCH_SERVICES as readonly unknown[]).includes(v);
 const nameShape = z.string().min(1).max(MAX_SERIES_NAME).describe("Dizinin adı, kullanıcının söylediği gibi ama ek almadan ('Örnek Dizi'yi' değil 'Örnek Dizi').");
 
@@ -59,7 +62,9 @@ export function seriesTools(store: SeriesStore): LocalTool[] {
         if (args.link !== undefined && !link) return say(SERIES_TEXT.badLink);
         const label = WATCH_SERVICE_NAMES[args.service];
         if (link && link.service !== args.service) return say(SERIES_TEXT.otherService(label, WATCH_SERVICE_NAMES[link.service]));
-        return { plan: { summary: `"${name}" dizi listene eklensin mi? (${label}${link ? ", sayfa bağlantısıyla" : ""})` } };
+        const old = store.lookup(name);
+        const change = old.status === "ok" ? serviceChange(old.entry, args.service) : "";
+        return { plan: { summary: `"${name}" dizi listene eklensin mi? (${label}${link ? ", sayfa bağlantısıyla" : ""})${change}` } };
       },
       async handler(args) {
         const service = args.service as WatchServiceId;
@@ -68,7 +73,7 @@ export function seriesTools(store: SeriesStore): LocalTool[] {
         const r = await store.save({ name: String(args.name), service, ...(link ? { titleId: link.titleId } : {}) });
         if (!r.ok) return say(SERIES_TEXT.failed[r.reason]);
         const opens = r.entry.titleId !== undefined ? "Açması istenince dizinin sayfası açılır." : "Sayfa bağlantısı yok; açması istenince hizmetin arama sayfası açılır.";
-        return { text: `${r.updated ? "Listedeki kayıt güncellendi" : "Dizi listesine eklendi"} (${WATCH_SERVICE_NAMES[service]}). ${opens}`, isError: false };
+        return { text: `${r.previous ? "Listedeki kayıt güncellendi" : "Dizi listesine eklendi"} (${WATCH_SERVICE_NAMES[service]}).${serviceChange(r.previous, service)} ${opens}`, isError: false };
       },
     },
     {
@@ -82,7 +87,7 @@ export function seriesTools(store: SeriesStore): LocalTool[] {
         if (!all) return say(SERIES_TEXT.failed.unavailable);
         if (all.length === 0) return { text: SERIES_TEXT.empty, isError: false };
         const lines = all.map((e) => `- ${e.name} (${WATCH_SERVICE_NAMES[e.service]}${e.titleId !== undefined ? "" : ", yalnız arama"})`);
-        return { text: `Dizi listesi (${all.length}):\n${externalText(SOURCE, lines.join("\n"))}`, isError: false };
+        return { text: `Dizi listesi (${all.length}):\n${externalText(EXTERNAL_SOURCES.series, lines.join("\n"))}`, isError: false };
       },
     },
     {
@@ -95,7 +100,6 @@ export function seriesTools(store: SeriesStore): LocalTool[] {
         if (!store.list()) return say(SERIES_TEXT.failed.unavailable);
         const hit = store.lookup(String(args.name));
         if (hit.status === "none") return say(SERIES_TEXT.notListed);
-        if (hit.status === "ambiguous") return say(`${SERIES_TEXT.ambiguous} ${externalText(SOURCE, hit.names.join(", "))}`);
         return { plan: { summary: `"${hit.entry.name}" dizi listenden çıkarılsın mı?`, data: hit.entry.key } };
       },
       async handler(_args, ctx) {

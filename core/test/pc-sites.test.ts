@@ -621,8 +621,7 @@ async function listed() {
   await series.save({ name: "Yıldız Yolcusu", service: "anizium", titleId: "12345" });
   await series.save({ name: "Ay Işığı", service: "prime_video", titleId: PRIME_ID });
   await series.save({ name: "Deniz Feneri", service: "hbo_max" });
-  await series.save({ name: "Kaya", service: "anizium" });
-  await series.save({ name: "Kayan", service: "anizium" });
+  await series.save({ name: "Kara", service: "anizium", titleId: "777" });
   const s = await setup({ series });
   for (const [i, service] of WATCH_SERVICES.entries()) {
     s.turn(`allow${i}`);
@@ -633,18 +632,21 @@ async function listed() {
 
 test("pc_watch of a listed series: every branch sends service + id (never a URL) and says what was opened", async () => {
   const s = await listed();
-  const page = "Dizinin sayfasını bilgisayarda açtım.";
+  const ext = (name: string) => `<dis_veri kaynak="dizi listesi">${name}</dis_veri>`;
+  const page = (name: string) => `${ext(name)} dizisinin sayfasını bilgisayarda açtım.`;
   const search = "Arama sayfasını bilgisayarda açtım.";
   const cases: Array<[Record<string, unknown>, string, Record<string, unknown>, string]> = [
-    [{ query: "yıldız yolcusunu" }, "Yıldız Yolcusu", { service: "anizium", titleId: "12345" }, page],
-    [{ query: "Yıldız Yolcusu", service: "anizium", resume: true }, "Yıldız Yolcusu", { service: "anizium", titleId: "12345" }, page],
-    [{ query: "Yıldız Yolcusu", season: 2, episode: 3 }, "Yıldız Yolcusu 2. sezon 3. bölüm", { service: "anizium", titleId: "12345", season: 2, episode: 3 }, "Bölümün sayfasını bilgisayarda açtım."],
-    [{ query: "Yıldız Yolcusu", episode: 3 }, "Yıldız Yolcusu 3. bölüm", { service: "anizium", titleId: "12345" }, page],
+    [{ query: "yıldız yolcusu'nu" }, "Yıldız Yolcusu", { service: "anizium", titleId: "12345" }, page("Yıldız Yolcusu")],
+    [{ query: "Yıldız Yolcusu", service: "anizium", resume: true }, "Yıldız Yolcusu", { service: "anizium", titleId: "12345" }, page("Yıldız Yolcusu")],
+    [{ query: "Yıldız Yolcusu", season: 2, episode: 3 }, "Yıldız Yolcusu 2. sezon 3. bölüm", { service: "anizium", titleId: "12345", season: 2, episode: 3 }, `${ext("Yıldız Yolcusu")} dizisinin 2. sezon 3. bölüm sayfasını bilgisayarda açtım.`],
+    [{ query: "Yıldız Yolcusu", episode: 3 }, "Yıldız Yolcusu 3. bölüm", { service: "anizium", titleId: "12345" }, page("Yıldız Yolcusu")],
     [{ query: "Yıldız Yolcusu", service: "prime_video", season: 2 }, "Yıldız Yolcusu 2. sezon", { service: "prime_video" }, search],
-    [{ query: "Ay Işığı" }, "Ay Işığı", { service: "prime_video", titleId: PRIME_ID }, page],
-    [{ query: "Ay Işığı", resume: true }, "Ay Işığı", { service: "prime_video", titleId: PRIME_ID, resume: true }, "Diziyi kaldığın yerden bilgisayarda açtım."],
-    [{ query: "Ay Işığı", season: 1, episode: 2, resume: true }, "Ay Işığı 1. sezon 2. bölüm", { service: "prime_video", titleId: PRIME_ID }, page],
+    [{ query: "Ay Işığı" }, "Ay Işığı", { service: "prime_video", titleId: PRIME_ID }, page("Ay Işığı")],
+    [{ query: "Ay Işığı", resume: true }, "Ay Işığı", { service: "prime_video", titleId: PRIME_ID, resume: true }, `${ext("Ay Işığı")} dizisini kaldığın yerden bilgisayarda açtım.`],
+    [{ query: "Ay Işığı", season: 1, episode: 2, resume: true }, "Ay Işığı 1. sezon 2. bölüm", { service: "prime_video", titleId: PRIME_ID }, page("Ay Işığı")],
     [{ query: "Deniz Feneri", season: 1 }, "Deniz Feneri 1. sezon", { service: "hbo_max" }, search],
+    // Never another title through a stem: the user's own text is searched.
+    [{ query: "Karadayı", service: "anizium" }, "Karadayı", { service: "anizium" }, search],
     [{ query: "Yıldız", service: "anizium" }, "Yıldız", { service: "anizium" }, search],
   ];
   for (const [args, target, params, said] of cases) {
@@ -655,14 +657,11 @@ test("pc_watch of a listed series: every branch sends service + id (never a URL)
   assert.ok(s.logs.every((l) => !/yıldız|12345|TESTTEST/i.test(l)));
 });
 
-test("pc_watch: not listed without a service, or a name of several entries, opens nothing; bad numbers are refused", async () => {
+test("pc_watch: not listed without a service opens nothing; bad numbers are refused", async () => {
   const s = await listed();
   const none = textOf(await s.call("pc_watch", { query: "Bilinmeyen Dizi" }));
   assert.match(none, /hiçbir şey açılmadı/);
   for (const id of WATCH_SERVICES) assert.ok(none.includes(`(${id})`), id);
-  const several = textOf(await s.call("pc_watch", { query: "kayanı", service: "anizium" }));
-  assert.match(several, /birden çok diziye/);
-  assert.match(several, /Kaya, Kayan/);
   for (const bad of [{ season: 0 }, { episode: 1000 }, { season: 1.5 }]) assert.equal((await s.call("pc_watch", { query: "Yıldız Yolcusu", ...bad })).isError, true);
   assert.deepEqual(s.channel.sent, []);
   assert.match(textOf(await (await setup()).call("pc_watch", { query: "x" })), /Açık dizi\/film hizmeti yok/);
@@ -699,7 +698,7 @@ test("pc_watch window place: the page texts stay true when the browser is not se
     s.channel.answer = { ok: true, code: "done", data: { window: place } };
     return textOf(await s.call("pc_watch", args));
   };
-  assert.match(await said({ query: "Yıldız Yolcusu" }, "behind"), /^Dizinin sayfasını bilgisayarda açtım ama tarayıcı arkada kaldı/);
-  assert.match(await said({ query: "Yıldız Yolcusu", season: 1, episode: 1 }, "unknown"), /^Bölümün sayfasını açma komutunu gönderdim/);
-  assert.match(await said({ query: "Ay Işığı", resume: true }, "unknown"), /^Diziyi kaldığın yerden açma komutunu gönderdim/);
+  assert.match(await said({ query: "Yıldız Yolcusu" }, "behind"), /Yıldız Yolcusu<\/dis_veri> dizisinin sayfasını bilgisayarda açtım ama tarayıcı arkada kaldı/);
+  assert.match(await said({ query: "Yıldız Yolcusu", season: 1, episode: 1 }, "unknown"), /dizisinin 1\. sezon 1\. bölüm sayfasını açma komutunu gönderdim/);
+  assert.match(await said({ query: "Ay Işığı", resume: true }, "unknown"), /dizisini kaldığın yerden açma komutunu gönderdim/);
 });
