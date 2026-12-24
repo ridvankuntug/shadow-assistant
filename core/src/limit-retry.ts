@@ -82,6 +82,8 @@ export interface LimitRetryOptions {
   /** One read-only run; the turn id of its answer in the conversation history (undefined = none there). Must end soon after `signal` aborts. */
   run: (req: LimitRetryRequest, signal: AbortSignal) => Promise<string | undefined>;
   raise: (input: RaiseInput) => Promise<{ ok: boolean }>;
+  /** T60: a later answer is in the history (its turn id): the device that asked may be told. Must not throw. */
+  answered?: (device: string, turnId: string) => void;
   log?: (msg: string) => void;
 }
 
@@ -176,6 +178,7 @@ export class LimitRetryQueue {
     }
     if (!this.items.delete(item)) return; // cancelled or reported meanwhile
     await this.notice(answer, why);
+    if (answer !== undefined) this.o.answered?.(item.req.device, answer);
   }
 
   /** Never rejects. The item holds no text of the request or the answer, nor does the log. */

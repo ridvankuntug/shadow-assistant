@@ -1068,3 +1068,71 @@ test("a tier-0 call running at the drop ends the same way", async (t) => {
   await h.tick(RECONNECT_GRACE_MS);
   assert.deepEqual(h.raised, [answerItem()]);
 });
+
+// ---------------------------------------------------------------- push notifications (T60)
+
+function pushHarness(t: TestContext, script: Script) {
+  const pushed: string[][] = [];
+  const h = harness(t, script, { push: { answer: (...a) => void pushed.push(a) } });
+  return { ...h, pushed, visible: (visible: boolean) => h.send({ type: "visibility", visible }) };
+}
+
+test("push: an answer that ends while the app is not in front goes out at once, one in front does not", async (t) => {
+  const go = deferred();
+  const h = pushHarness(t, async (_r, cb) => {
+    await go.promise;
+    cb.onDelta("Hava güneşli.");
+  });
+  const [listener] = [...h.attached] as Array<{ visible(): boolean }>;
+  h.text("t1");
+  await settle();
+  assert.equal(listener?.visible(), true, "a client that says nothing counts as in front");
+  h.visible(false);
+  assert.equal(listener?.visible(), false);
+  go.resolve();
+  await settle();
+  assert.deepEqual(h.pushed, [["phone", "t1", "Hava güneşli."]]);
+  h.visible(true);
+  h.text("t2");
+  await settle();
+  assert.equal(h.pushed.length, 1);
+});
+
+test("push: without a socket the answer goes out with its inbox item, not when the device came back in time", async (t) => {
+  const h = pushHarness(t, async (_r, cb) => {
+    cb.onDelta("Tamam.");
+  });
+  h.text("t1");
+  await settle();
+  void h.session.drop();
+  h.resume();
+  await h.tick(RECONNECT_GRACE_MS);
+  assert.deepEqual(h.pushed, []);
+  void h.session.drop();
+  await h.tick(RECONNECT_GRACE_MS);
+  assert.deepEqual(h.raised, [answerItem()]);
+  assert.deepEqual(h.pushed, [["phone", "t1", "Tamam."]]);
+});
+
+test("push: not what the user stopped, a failure or an answer without text", async (t) => {
+  const go = deferred();
+  const h = pushHarness(t, async (r, cb) => {
+    await go.promise;
+    if (r.prompt.includes("hata")) throw new Error("model down");
+    if (!r.prompt.includes("boş")) cb.onDelta("Yarım");
+  });
+  h.visible(false);
+  h.text("t1", "dur");
+  await settle();
+  h.send({ type: "cancel", id: "t1", stop: true });
+  go.resolve();
+  await settle();
+  h.text("t2", "hata");
+  await settle();
+  h.text("t3", "boş");
+  await settle();
+  assert.deepEqual(h.pushed, []);
+  h.text("t4", "dört");
+  await settle();
+  assert.deepEqual(h.pushed, [["phone", "t4", "Yarım"]]);
+});

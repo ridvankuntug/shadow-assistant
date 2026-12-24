@@ -81,6 +81,10 @@ import { PassthroughRouter, TieredRouter, type Router, type TieredRouterOptions 
 import type { ProtocolFeature } from "./protocol.js";
 import { createCoreServer } from "./server.js";
 import { DevelopmentTab, NotificationCenter, Session, type Logger, type SessionGateWords, type SessionLearning } from "./session.js";
+import { FcmClient } from "./push/fcm.js";
+import { PushNotifier, urgentItemPush } from "./push/push.js";
+import { PUSH_DIR, PushRegistrations } from "./push/registrations.js";
+import { loadPushSettings } from "./push/settings.js";
 import { onShutdownSignal, runShutdown, SHUTDOWN_SIGNALS } from "./shutdown.js";
 import { PiperTtsClient, WhisperClient } from "./speech.js";
 import { DailyUsageBudget } from "./usage-budget.js";
@@ -191,8 +195,11 @@ export async function main(): Promise<void> {
     : undefined;
   // Extra plain addresses and the TLS listener (T11.6); refuses a partial or invalid setting before anything starts.
   const listeners = loadListenerConfig(env, { host: cfg.host, port: cfg.port, credentialsDir: creds.dir, repoRoot: REPO_ROOT });
-  // The TLS key credential is read by loadListenerConfig, not by credentials.ts.
-  const notRead = creds.ignored.filter((id) => !listeners.consumedCredentials.includes(id));
+  // Push notifications (T60). Not in role dev or rehearsal: the live Core sends them.
+  const pushConfig = loadPushSettings(env, { credentialsDir: creds.dir });
+  const pushOff = cfg.role === "dev" ? "role dev" : cfg.rehearsal ? "rehearsal" : pushConfig.off;
+  // The TLS key and the FCM key credentials are read by loadListenerConfig and loadPushSettings, not by credentials.ts.
+  const notRead = creds.ignored.filter((id) => !listeners.consumedCredentials.includes(id) && !pushConfig.consumedCredentials.includes(id));
   if (notRead.length > 0) logger.info(`[shadow-core] credentials not read by the Core (not a variable name): ${notRead.join(", ")}`);
   for (const w of cfg.services.warnings) logger.warn(`[shadow-core] services.yaml: ${w}`);
 
@@ -692,7 +699,25 @@ export async function main(): Promise<void> {
   }
   // Before the notification center: urgent speech asks it whether tts-svc is up (T80.1).
   const tts = new PiperTtsClient(cfg.tts?.enabled ? cfg.tts.url : undefined, cfg.tts?.timeoutMs, speechFetch);
-  const notificationCenter = new NotificationCenter({
+  // T60: the phone's notifications while its app is closed; one line says why it is off.
+  let push: PushNotifier | undefined;
+  if (pushConfig.settings && pushOff === undefined) {
+    const registrations = new PushRegistrations({ dir: join(layout.stateDir, PUSH_DIR), log: (m) => logger.warn(m) });
+    await registrations.load((device) => tokens.digests.has(device));
+    push = new PushNotifier({
+      registrations,
+      client: new FcmClient({ account: pushConfig.settings.account, log: (m) => logger.warn(m) }),
+      firebase: pushConfig.settings.client,
+      connected: (device): boolean => notificationCenter.presence(device).connected,
+      logger,
+    });
+    logger.info(`[shadow-core] push notifications: on (${registrations.names().length} device(s) registered)`);
+  } else {
+    const line = `[shadow-core] push notifications: off (${pushOff ?? "not configured"})`;
+    if (pushConfig.broken) logger.warn(line);
+    else logger.info(line);
+  }
+  const notificationCenter: NotificationCenter = new NotificationCenter({
     store: notificationStore,
     logger,
     quietHours: cfg.quietHours,
@@ -709,6 +734,8 @@ export async function main(): Promise<void> {
     titlePrefix: roleNotificationTitlePrefix(cfg.role),
     // Role dev (T21.1/T21.4): each raised item also goes to the Pi (`dev_notify`); it stays here either way.
     ...(devWrites ? { onRaised: devNotifyForwarder(devWrites) } : {}),
+    // T60: what is spoken as urgent also goes to the phones (never both: `push` is off in role dev).
+    ...(push ? { onRaised: urgentItemPush(push) } : {}),
   });
   await notificationCenter.refresh(); // the first unread count, for /health `inbox`
   wakeNotify = (notice) => notificationCenter.raise(notice); // T78.1 (wake tool above)
@@ -870,6 +897,9 @@ export async function main(): Promise<void> {
     ? new LimitRetryQueue({
         run: (req, signal) => runDelayedRequest(delayedDeps, req, signal),
         raise: (input) => notificationCenter.raise(input),
+        answered: (device, turnId) => {
+          if (!notificationCenter.presence(device).visible) push?.answer(device, turnId, "");
+        },
         log: (m) => logger.info(m),
       })
     : undefined;
@@ -999,6 +1029,7 @@ export async function main(): Promise<void> {
           gateWords,
           modelLogin: claudeLogin,
           ...(limitRetry ? { limitRetry } : {}),
+          ...(push ? { push } : {}),
           wake: wakeClient,
           wakeReported: (toolUseIds) => {
             for (const id of toolUseIds) reportedWakes.add(id);
@@ -1042,12 +1073,14 @@ export async function main(): Promise<void> {
       ...(wakeClient.configured ? (["pc_wake"] as ProtocolFeature[]) : []),
       // T21.3: only while the write link can be accepted.
       ...(devRole?.enabled ? (["dev_role"] as ProtocolFeature[]) : []),
+      ...(push ? (["push"] as ProtocolFeature[]) : []),
     ],
     serviceHealth: monitor,
     ...(agentConfig.config ? { pcState } : {}),
     // Role dev (T21.4): `dev_link` frames for the "[dev] Pi'ye ulaşılamıyor" band.
     ...(devWrites ? { devLink: devWrites } : {}),
     deviceState,
+    ...(push ? { push } : {}),
   });
   const { port } = await server.listen(cfg.port, cfg.host);
   for (const host of listeners.extraHosts) await server.listenPlain(cfg.port, host);
@@ -1192,6 +1225,8 @@ export async function main(): Promise<void> {
           { name: "turn notes", run: () => turnNotes.flush() },
           // After the inbox changes in flight: coalesced or failed notification writes.
           { name: "notifications", run: () => notificationCenter.flush() },
+          // After the handover's raises: the messages they cause are on their way by then.
+          { name: "push", run: () => notificationCenter.flush().then(() => push?.close()) },
           { name: "ha urgency", run: () => haUrgency.flush() },
           // Writes are immediate; this waits for a switch still being written.
           { name: "pc permissions", run: () => pcPermissions.flush() },

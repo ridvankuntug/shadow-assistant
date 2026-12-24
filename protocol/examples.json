@@ -165,6 +165,14 @@
     "ping": {
       "type": "ping"
     },
+    "visibility: in front": {
+      "type": "visibility",
+      "visible": true
+    },
+    "visibility: in the background": {
+      "type": "visibility",
+      "visible": false
+    },
     "speech_prefs: audio with voice": {
       "type": "speech_prefs",
       "enabled": true,
@@ -445,7 +453,8 @@
         "jobs",
         "speech_tuning",
         "conversation",
-        "conversation_new"
+        "conversation_new",
+        "push"
       ],
       "version": "1.2.3",
       "warnings": [

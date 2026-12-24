@@ -444,6 +444,8 @@ export interface SessionDeps {
   coreNote?: string;
   /** T79.3 times for tests; default DETACHED_TURN_MAX_MS and RECONNECT_GRACE_MS. */
   handover?: { maxMs?: number; graceMs?: number };
+  /** T60: takes an answer the user is not there to see (once per turn, whatever is called twice); absent = off. */
+  push?: { answer(device: string, turnId: string, text: string): void };
 }
 
 /** router.yaml words the write gate uses (index.ts passes `CompiledRouterConfig.learning`). */
@@ -706,6 +708,8 @@ export class Session {
   private closed = false;
   /** T79.3: since when no socket is bound (epoch ms); undefined while one is. */
   private detachedAt: number | undefined;
+  /** T60: the app said it is not in front (`visibility`); kept over a lost socket, until the next one says otherwise. */
+  private pageHidden = false;
   /** Counts the detaches: what came in under an older number came from an earlier socket. */
   private epoch = 0;
   private limitTimer: NodeJS.Timeout | undefined;
@@ -827,6 +831,7 @@ export class Session {
       speaks: () => this.speechPrefs !== undefined,
       // T80.1: the Android app says an urgent item with its own TextToSpeech when tts-svc cannot.
       nativeSpeech: this.info.client === "android",
+      visible: () => !this.pageHidden,
       deliver: (frame) => this.emit(frame),
     };
     this.detachNotifications = center.attach(this.notificationListener);
@@ -911,6 +916,7 @@ export class Session {
     const sameKind = client.client === this.client.client;
     this.clearDetachTimers();
     this.detachedAt = undefined;
+    this.pageHidden = false;
     this.client = { ...this.client, client: client.client, clientVersion: client.clientVersion };
     this.send = send;
     this.checkpoint = checkpoint;
@@ -983,6 +989,7 @@ export class Session {
     this.emit(frame);
     if (turn) turn.finished = true;
     if (this.closing || turn?.abort.signal.aborted) return;
+    if (this.pageHidden && frame.type === "assistant_done" && !o.failed) this.pushAnswer(frame.id, frame.text);
     if (!this.checkpoint && this.detachedAt === undefined) return;
     let u = this.undelivered[this.undelivered.length - 1];
     if (!u || !turn || u.turn !== turn) {
@@ -996,6 +1003,11 @@ export class Session {
     if (frame.type === "error" || o.failed) u.failed = true;
     u.seq = ++this.checkpointSeq;
     this.checkpoint?.(u.seq);
+  }
+
+  /** T60: an answer nobody is there to see also goes to the device as a push notification. */
+  private pushAnswer(id: string, text: string): void {
+    if (text.trim() !== "") safe(() => this.deps.push?.answer(this.info.device, id, text), undefined);
   }
 
   /** While detached: ends the session once nothing runs and the reconnect grace is over (at once with nothing to hand over). */
@@ -1028,6 +1040,7 @@ export class Session {
       const wrote = u.turn?.wrote === true;
       if (u.failed) return handoverNotice("failed", wrote);
       if (u.answer.trim() === "") return handoverNotice("empty", wrote);
+      if (this.detachedAt !== undefined || this.pageHidden) this.pushAnswer(u.id, u.answer);
       // Asynchronous only after a failed write: at shutdown the item must be raised at once.
       if (!this.unlogged.has(u.id)) return handoverNotice("answer", wrote, u.id);
       return this.ensureLogged(u.id, u.answer).then((ok) => handoverNotice(ok ? "answer" : "lost", wrote, u.id));
@@ -1164,6 +1177,9 @@ export class Session {
         return;
       case "ping":
         this.emit({ type: "pong" });
+        return;
+      case "visibility":
+        this.pageHidden = !frame.visible;
         return;
       case "user_text":
         if (this.refuseRepeated(frame.id)) return;
@@ -4329,6 +4345,8 @@ export interface NotificationListener {
    * Such a socket is also preferred as the speaker (phone first).
    */
   readonly nativeSpeech?: boolean;
+  /** T60: whether the client's page is in front, as far as it said (`visibility`); absent = yes. */
+  visible?(): boolean;
   deliver(frame: ServerFrame): void;
 }
 
@@ -4381,8 +4399,9 @@ export interface NotificationCenterOptions {
    * Called after every successful raise (not a suppressed or failed one), after the broadcast
    * (T21.1/T21.4, role dev: the item also goes to the Pi, dev-link.ts `devNotifyForwarder`).
    * Must not throw (an exception is logged and ignored); the raise's result does not wait for it.
+   * `shown`: the item as clients get it (T60: the push of an urgent item).
    */
-  onRaised?: (item: NotificationItem, how: { created: boolean; renotify: boolean }) => void;
+  onRaised?: (item: NotificationItem, how: { created: boolean; renotify: boolean; shown: NotificationInfo }) => void;
   /**
    * "Tekrar gösterme" records (T7.w.11.7, docs/09). Absent: no suppression (the
    * `suppress` action then deletes like `delete` and records nothing).
@@ -4567,6 +4586,12 @@ export class NotificationCenter {
     };
   }
 
+  /** T60: whether `device` has a socket now, and whether one of them has its page in front. */
+  presence(device: string): { connected: boolean; visible: boolean } {
+    const own = [...this.listeners.keys()].filter((l) => l.device === device);
+    return { connected: own.length > 0, visible: own.some((l) => safe(() => l.visible?.() ?? true, true)) };
+  }
+
   /** A turn started on `device` (socket `sessionId`): that device speaks the next urgent item. */
   turnStarted(device: string, sessionId: string): void {
     const n = ++this.seq;
@@ -4595,7 +4620,7 @@ export class NotificationCenter {
       this.broadcast({ type: "notification", item: this.info(r.item) }, speaker);
       if (this.o.onRaised) {
         try {
-          this.o.onRaised(r.item, { created: r.created, renotify: input.renotify === true });
+          this.o.onRaised(r.item, { created: r.created, renotify: input.renotify === true, shown: this.info(r.item) });
         } catch (err) {
           this.o.logger.warn(`[shadow-core] notification forward failed: ${(err as Error)?.name ?? "error"}`);
         }

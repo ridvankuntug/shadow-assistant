@@ -153,6 +153,15 @@ export interface PingFrame {
   type: "ping";
 }
 
+/**
+ * T60 (feature `push`): whether the app is in front, sent by the Android app after `welcome` and on
+ * every change. An answer that ends while it is not goes to the phone as a push notification.
+ */
+export interface VisibilityFrame {
+  type: "visibility";
+  visible: boolean;
+}
+
 /** How a client wants streamed speech (`speech_chunk`) for its turns. */
 export type SpeechMode = "audio" | "text";
 
@@ -363,6 +372,7 @@ export type ClientFrame =
   | ConversationNewFrame
   | TurnRequestFrame
   | PingFrame
+  | VisibilityFrame
   | SpeechPrefsFrame
   | MemoryListFrame
   | MemoryDeleteFrame
@@ -506,7 +516,9 @@ export type ProtocolFeature =
   /** T88: the device's own last conversation and single turns (`conversation_request` -> `conversation`, `turn_request` -> `turn`). */
   | "conversation"
   /** T88.6: `conversation_new` starts a new conversation of the device (an older Core answers it `bad_request`). */
-  | "conversation_new";
+  | "conversation_new"
+  /** T60: push notifications are configured: the Core takes `visibility` and serves `/device/push`. */
+  | "push";
 
 export interface HistoryItem {
   id: string;
@@ -1177,6 +1189,9 @@ export function parseClientFrame(raw: string): ParseResult {
     }
     case "ping":
       return { ok: true, frame: { type: "ping" } };
+    case "visibility":
+      if (typeof data.visible !== "boolean") return bad("visibility.visible must be a boolean");
+      return { ok: true, frame: { type: "visibility", visible: data.visible } };
     case "speech_prefs": {
       if (typeof data.enabled !== "boolean") return bad("speech_prefs.enabled must be a boolean");
       if (data.mode !== "audio" && data.mode !== "text") return bad('speech_prefs.mode must be "audio" or "text"');

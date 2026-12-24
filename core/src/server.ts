@@ -1,12 +1,12 @@
 /**
  * HTTP + WebSocket server: `GET /health`, `POST /device/state` (T11, see
- * `handleDeviceState`), the `/ws` endpoint and, when configured, the agent
+ * `handleDeviceState`), `GET` / `POST /device/push` (T60, `handleDevicePush`), the `/ws` endpoint and, when configured, the agent
  * channel `/agent` (T13.1, agent-channel.ts) on the plain listeners only.
  *
  * Listeners (docs/13 §4.2, T11.6): `listen` binds the first plain listener
  * (`http`), `listenPlain` further plain addresses with the same routes, and
  * `listenTls` the optional TLS listener: `/ws`, `GET /health` and the UI's
- * static files only (no `/device/state`, never `/agent`), with the Origin
+ * static files only (no `/device/state` or `/device/push`, never `/agent`), with the Origin
  * rule on `/ws` (`originAllowed`). Every listener shares the same sessions,
  * auth and shutdown.
  *
@@ -122,7 +122,9 @@ export interface CoreServerOptions {
   serviceHealth?: ServiceHealthSource;
   /** Store of `POST /device/state` readings; absent = the route answers 404 like any unknown path. */
   deviceState?: DeviceStateSink;
-  /** Body timeout of `POST /device/state`; default DEVICE_STATE_BODY_TIMEOUT_MS. */
+  /** Registration of phones for push notifications (T60); absent (not configured) = `/device/push` answers 404. */
+  push?: PushEndpoint;
+  /** Body timeout of `POST /device/state` and `/device/push`; default DEVICE_STATE_BODY_TIMEOUT_MS. */
   deviceStateBodyTimeoutMs?: number;
   /** Clock for the reading time checks of `POST /device/state`. */
   now?: () => number;
@@ -182,6 +184,17 @@ export interface DeviceStateSink {
 }
 
 export const DEVICE_STATE_PATH = "/device/state";
+
+export interface PushEndpoint {
+  /** The answer to GET: what the phone needs, never the message key. */
+  status(device: string): object;
+  /** false = unusable body. */
+  register(device: string, body: unknown): Promise<boolean>;
+}
+
+export const DEVICE_PUSH_PATH = "/device/push";
+/** Largest accepted `POST /device/push` body. */
+export const MAX_DEVICE_PUSH_BYTES = 4096;
 
 export interface DevCountSource {
   subscribe(listener: (open: number) => void): () => void;
@@ -390,30 +403,9 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
       refuse(res, 401, { error: "unauthorized" });
       return;
     }
-    if (!isJsonContentType(req.headers["content-type"])) {
-      refuse(res, 415, { error: "unsupported_media_type" });
-      return;
-    }
-    const declared = req.headers["content-length"];
-    if (declared !== undefined && Number(declared) > MAX_DEVICE_STATE_BYTES) {
-      refuse(res, 413, { error: "payload_too_large" });
-      return;
-    }
-    const read = await readBodyLimited(req, MAX_DEVICE_STATE_BYTES, opts.deviceStateBodyTimeoutMs ?? DEVICE_STATE_BODY_TIMEOUT_MS);
-    if (!read.ok) {
-      if (read.reason === "too_large") refuse(res, 413, { error: "payload_too_large" });
-      // Client gone, broken or too slow: no answer, drop the connection.
-      else req.socket.destroy();
-      return;
-    }
-    let body: unknown;
-    try {
-      body = JSON.parse(read.body.toString("utf8"));
-    } catch {
-      sendJson(res, 400, { error: "bad_request", message: "body is not valid JSON" });
-      return;
-    }
-    const parsed = parseDeviceStateBody(body, now());
+    const body = await readJsonBody(req, res, MAX_DEVICE_STATE_BYTES);
+    if (!body) return;
+    const parsed = parseDeviceStateBody(body.value, now());
     if (!parsed.ok) {
       sendJson(res, 400, { error: "bad_request", message: parsed.message });
       return;
@@ -432,6 +424,71 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
     res.end();
   }
 
+  /** A JSON body of at most `limit` bytes (415, 413, 400); undefined when it answered or dropped the connection. */
+  async function readJsonBody(req: IncomingMessage, res: ServerResponse, limit: number): Promise<{ value: unknown } | undefined> {
+    if (!isJsonContentType(req.headers["content-type"])) {
+      refuse(res, 415, { error: "unsupported_media_type" });
+      return undefined;
+    }
+    const declared = req.headers["content-length"];
+    if (declared !== undefined && Number(declared) > limit) {
+      refuse(res, 413, { error: "payload_too_large" });
+      return undefined;
+    }
+    const read = await readBodyLimited(req, limit, opts.deviceStateBodyTimeoutMs ?? DEVICE_STATE_BODY_TIMEOUT_MS);
+    if (!read.ok) {
+      if (read.reason === "too_large") refuse(res, 413, { error: "payload_too_large" });
+      // Client gone, broken or too slow: no answer, drop the connection.
+      else req.socket.destroy();
+      return undefined;
+    }
+    try {
+      return { value: JSON.parse(read.body.toString("utf8")) };
+    } catch {
+      sendJson(res, 400, { error: "bad_request", message: "body is not valid JSON" });
+      return undefined;
+    }
+  }
+
+  /**
+   * `/device/push` (T60, docs/02 "Push notifications"), checked in the order of `/device/state`. GET: the
+   * Firebase client values and the id of the key the Core has for this device. POST: the phone's
+   * FCM token and message key. The device comes from the token; no value of a body is logged.
+   */
+  async function handleDevicePush(req: IncomingMessage, res: ServerResponse, push: PushEndpoint): Promise<void> {
+    if (req.method !== "GET" && req.method !== "POST") {
+      refuse(res, 405, { error: "method_not_allowed" }, { Allow: "GET, POST" });
+      return;
+    }
+    const device = deviceOf(req);
+    if (!device) {
+      opts.logger.warn("[shadow-core] rejected push registration: invalid device token");
+      refuse(res, 401, { error: "unauthorized" });
+      return;
+    }
+    if (req.method === "GET") {
+      sendJson(res, 200, push.status(device), { "Cache-Control": "no-store" });
+      return;
+    }
+    const body = await readJsonBody(req, res, MAX_DEVICE_PUSH_BYTES);
+    if (!body) return;
+    if (!(await push.register(device, body.value))) {
+      sendJson(res, 400, { error: "bad_request", message: "token, keyId and key are required" });
+      return;
+    }
+    opts.logger.info(`[shadow-core] device '${device}' registered for push notifications`);
+    res.writeHead(204);
+    res.end();
+  }
+
+  /** The device route of `path`, when it is served. */
+  const deviceRoute = (path: string | undefined): ((req: IncomingMessage, res: ServerResponse) => Promise<void>) | undefined => {
+    const { deviceState, push } = opts;
+    if (path === DEVICE_STATE_PATH && deviceState) return (req, res) => handleDeviceState(req, res, deviceState);
+    if (path === DEVICE_PUSH_PATH && push) return (req, res) => handleDevicePush(req, res, push);
+    return undefined;
+  };
+
   /** `GET /health`; true when it answered. */
   const serveHealth = (req: IncomingMessage, res: ServerResponse, path: string | undefined): boolean => {
     if (req.method !== "GET" || path !== "/health") return false;
@@ -443,9 +500,9 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
 
   const onRequest = (req: IncomingMessage, res: ServerResponse) => {
     const path = (req.url ?? "/").split("?")[0];
-    if (path === DEVICE_STATE_PATH && opts.deviceState) {
-      const sink = opts.deviceState;
-      handleDeviceState(req, res, sink).catch(() => {
+    const route = deviceRoute(path);
+    if (route) {
+      route(req, res).catch(() => {
         if (!res.headersSent) refuse(res, 500, { error: "internal" });
         else res.destroy();
       });
@@ -460,11 +517,11 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
   const createPlain = (): Server => {
     const server = createServer(onRequest);
     // `Expect: 100-continue`: Node would ask for the body at once; for the
-    // device-state path the token is checked first, so an unauthenticated
+    // device paths the token is checked first, so an unauthenticated
     // client is answered 401 without being invited to send its body.
     server.on("checkContinue", (req: IncomingMessage, res: ServerResponse) => {
       const path = (req.url ?? "/").split("?")[0];
-      const refuseFirst = path === DEVICE_STATE_PATH && opts.deviceState !== undefined && (req.method !== "POST" || !deviceOf(req));
+      const refuseFirst = deviceRoute(path) !== undefined && (req.method !== "POST" || !deviceOf(req));
       if (!refuseFirst) res.writeContinue();
       onRequest(req, res);
     });
