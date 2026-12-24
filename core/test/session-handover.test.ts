@@ -71,6 +71,19 @@ class Socket {
   }
 }
 
+/** The harness sessions still to close before the fake timers may be reset. */
+const open: Session[] = [];
+
+/**
+ * New fake timers for the next round of a test. The sessions before it are closed first: a session clears its
+ * last timer only after its (real) log writes, and a timer from before a reset takes whichever new timer now
+ * stands in its place out of the queue, e.g. the grace time of the next round.
+ */
+async function freshTimers(t: TestContext): Promise<void> {
+  assert.ok(await isDone(Promise.all(open.splice(0).map((s) => s.close("test_end")))), "the sessions of the round before closed");
+  t.mock.timers.reset();
+}
+
 let counter = 0;
 function harness(t: TestContext, script: Script, extra: Partial<SessionDeps> = {}) {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1_800_000_000_000 });
@@ -126,6 +139,7 @@ function harness(t: TestContext, script: Script, extra: Partial<SessionDeps> = {
     first.send,
     first.checkpoint,
   );
+  open.push(session);
   t.after(() => session.close("test_end"));
   return {
     session,
@@ -295,7 +309,7 @@ test("the limit counts from each detach", async (t) => {
 
 test("a failed turn while detached: the error is handed over, or one failure item", async (t) => {
   for (const resumed of [true, false]) {
-    t.mock.timers.reset();
+    await freshTimers(t);
     const go = deferred();
     const h = harness(t, async () => {
       await go.promise;
@@ -323,7 +337,7 @@ test("no item holds text of the question or the answer; the answer is in the his
     ["empty", async () => {}, item(HANDOVER_NOTICE.noTextTitle)],
     ["partial", async (_r, cb) => (cb.onDelta("Gizli yarım"), { error: "boom" }), failedItem()],
   ] as Array<[string, Script, RaiseInput]>) {
-    t.mock.timers.reset();
+    await freshTimers(t);
     const h = harness(t, script);
     h.text("t1", "gizli soru");
     const ended = h.session.drop();
@@ -338,7 +352,7 @@ test("no item holds text of the question or the answer; the answer is in the his
 
 test("an answer the log could not take is written again; the item never points to a missing answer", async (t) => {
   for (const failures of [1, 2]) {
-    t.mock.timers.reset();
+    await freshTimers(t);
     const log = new ConversationLog(join(base, `unlogged${failures}`), undefined, () => {});
     const open = log.session.bind(log);
     const saved: string[] = [];
@@ -367,7 +381,7 @@ test("an answer the log could not take is written again; the item never points t
 
 test("an answer without a pong is sent again on resume, a confirmed one is not", async (t) => {
   for (const pong of [false, true]) {
-    t.mock.timers.reset();
+    await freshTimers(t);
     const h = harness(t, async (_r, cb) => cb.onDelta("Cevap."));
     h.text("t1");
     await settle();
@@ -472,7 +486,7 @@ test("a card opened while detached is shown on resume with its own time", async 
 
 test("a spoken answer whose socket was lost: evet approves nothing, hayır still denies", async (t) => {
   for (const [said, resumedFirst] of [["evet", false], ["evet", true], ["hayır", false]] as const) {
-    t.mock.timers.reset();
+    await freshTimers(t);
     const stt = deferred<{ text: string }>();
     let result: string | undefined;
     const h = harness(
@@ -547,7 +561,7 @@ test("a message id from before the detach starts nothing: busy while its turn ru
 test("a waiting barge-in whose socket is lost runs once: its id is refused on the next socket, text and audio", async (t) => {
   for (const type of ["user_text", "audio"] as const) {
     for (const finished of [true, false]) {
-      t.mock.timers.reset();
+      await freshTimers(t);
       const winding = deferred();
       const second = deferred();
       const h = harness(t, () => (h.calls.length > 1 ? second.promise : winding.promise), { stt: { transcribe: async () => ({ text: "ışığı aç" }) } });
@@ -579,7 +593,7 @@ test("a waiting barge-in whose socket is lost runs once: its id is refused on th
 
 test("an utterance still transcribed at the resume is named, so Durdur stops it; without a turn idle follows", async (t) => {
   for (const how of ["cancel", "empty", "turn"] as const) {
-    t.mock.timers.reset();
+    await freshTimers(t);
     const stt = deferred<{ text: string }>();
     const h = harness(t, async (_r, cb) => cb.onDelta("Açtım."), { stt: { transcribe: () => stt.promise } });
     h.send({ type: "audio", id: "a1", mime: "audio/webm", data: "AAAA" });
@@ -606,7 +620,7 @@ function stoppable(s: Socket): string[] {
 
 test("the socket is lost again while a barge-in waits: the old turn's idle does not hide the waiting message", async (t) => {
   for (const how of ["turn", "cancel", "phrase"] as const) {
-    t.mock.timers.reset();
+    await freshTimers(t);
     const winding = deferred();
     const second = deferred();
     const h = harness(t, () => (h.calls.length > 1 ? second.promise : winding.promise), {
@@ -640,7 +654,7 @@ test("the socket is lost again while a barge-in waits: the old turn's idle does 
 
 test("two utterances still transcribed at the resume: one that ends without a turn does not hide the other", async (t) => {
   for (const [ends, how] of [["a1", "empty"], ["a2", "empty"], ["a1", "error"], ["a1", "cancel"]] as const) {
-    t.mock.timers.reset();
+    await freshTimers(t);
     const stt = [deferred<{ text: string }>(), deferred<{ text: string }>()];
     let n = 0;
     const h = harness(t, async (_r, cb) => cb.onDelta("Açtım."), { stt: { transcribe: () => stt[n++]!.promise } });
@@ -716,7 +730,7 @@ test("a new message in a resumed turn stops it, waits for its end, then runs; a 
 
 test("a barge-in that is cancelled or loses its socket while it waits", async (t) => {
   for (const how of ["cancel", "drop"] as const) {
-    t.mock.timers.reset();
+    await freshTimers(t);
     const winding = deferred();
     const h = harness(t, async (_req, cb) => {
       if (h.calls.length > 1) return cb.onDelta("İkinci.");
@@ -795,7 +809,7 @@ test("pc_wake: a drop during the wait gives only the turn's answer", async (t) =
 
 test("pc_wake: Durdur during the wait, before or after a handover, gives exactly the tool's one item", async (t) => {
   for (const handover of [false, true]) {
-    t.mock.timers.reset();
+    await freshTimers(t);
     const h = wakeHarness(t);
     h.text("t1", "bilgisayarı aç");
     await settle();
@@ -816,7 +830,7 @@ test("pc_wake: Durdur during the wait, before or after a handover, gives exactly
 
 test("pc_wake: a shutdown during a detached wait raises the failure item only; another wake, stopped earlier, still tells its outcome", async (t) => {
   for (const earlier of [false, true]) {
-    t.mock.timers.reset();
+    await freshTimers(t);
     const h = wakeHarness(t);
     if (earlier) {
       h.text("t0", "bilgisayarı aç");
@@ -890,7 +904,7 @@ test("cut after the first delta: no more deltas, the full text at the end, no sp
 
 test("cut before the first word: streamed and spoken normally, seq from 0; silent for another kind of client", async (t) => {
   for (const kind of ["android", "web"]) {
-    t.mock.timers.reset();
+    await freshTimers(t);
     const go = deferred();
     const h = harness(t, async (_r, cb) => {
       await go.promise;
@@ -957,7 +971,7 @@ test("drop, resume, drop, end: every record once, and the device stays busy unti
 
 test("shutdown: a held answer and a running turn each raise one item before close() resolves", async (t) => {
   for (const held of [true, false]) {
-    t.mock.timers.reset();
+    await freshTimers(t);
     const h = harness(t, async (req, cb) => {
       if (held) return cb.onDelta("Cevap.");
       await new Promise<void>((r) => req.signal.addEventListener("abort", () => r()));
@@ -990,7 +1004,7 @@ test("close() resolves only after the inbox took the item", async (t) => {
 
 test("shutdown with a socket: an unconfirmed answer is raised, a running turn is not", async (t) => {
   for (const answered of [true, false]) {
-    t.mock.timers.reset();
+    await freshTimers(t);
     const h = harness(t, async (req, cb) => {
       if (answered) return cb.onDelta("Cevap.");
       await new Promise<void>((r) => req.signal.addEventListener("abort", () => r()));
@@ -1019,7 +1033,7 @@ test("a drop during transcription: the turn still runs; its transcript is sent a
 
 test("a transcription that fails while detached is a failure item", async (t) => {
   for (const text of [undefined, ""]) {
-    t.mock.timers.reset();
+    await freshTimers(t);
     const h = harness(t, async () => {}, {
       stt: {
         transcribe: async () => {
