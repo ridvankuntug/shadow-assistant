@@ -14,9 +14,11 @@ internal sealed class FakeDesktop : IDesktopWindows
     public List<IntPtr> Flashed { get; } = [];
     public List<(string? ExePath, string? AppId)> Running { get; } = [];
 
+    public Dictionary<IntPtr, string> Titles { get; } = [];
 
     public IReadOnlyList<DesktopWindow> List() => Windows.ToList();
     public IntPtr Foreground() => Front;
+    public string Title(IntPtr window) => Titles.GetValueOrDefault(window, "");
     public bool IsFront(IntPtr window) => Front == window;
 
     public void Activate(IntPtr window, FrontStep step)

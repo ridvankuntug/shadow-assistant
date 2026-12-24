@@ -81,6 +81,10 @@ public sealed record TraySettings
     public Uri? PiUiUrl { get; init; }
     /// <summary>Why <see cref="PiUiUrl"/> is null (shown as a hint in the menu); null when it is set.</summary>
     public string? PiUiProblem { get; init; }
+    /// <summary>The global key of "Shadow'a konuş" (<c>SHADOW_TALK_HOTKEY</c>, T41); null = off or not usable (then a warning says why).</summary>
+    public Hotkey? TalkHotkey { get; init; }
+    /// <summary>Setting of <see cref="TalkHotkey"/> (environment, then <c>.env</c>).</summary>
+    public const string TalkHotkeyKey = "SHADOW_TALK_HOTKEY";
     /// <summary>Things that keep the Core from starting (shown in the menu and log).</summary>
     public required IReadOnlyList<string> Problems { get; init; }
     /// <summary>Logged only; the Core still starts (e.g. an unknown command-line argument, which is ignored).</summary>
@@ -145,6 +149,8 @@ public sealed record TraySettings
             warnings.Add($"{DevCorePortKey} is not a port {MinDevCorePort}-65535; the development Core uses {DefaultDevCorePort}");
         var uiPort = ParsePort(Setting("SHADOW_UI_PORT"), DefaultUiPort);
         var piUi = ParsePiUiUrl(Setting(PiUiUrlKey), out var piUiProblem);
+        var talkHotkey = Hotkey.FromSetting(Setting(TalkHotkeyKey), out var hotkeyProblem);
+        if (hotkeyProblem is not null) warnings.Add($"{TalkHotkeyKey}: {hotkeyProblem}; no talk hotkey");
         // The mirror target reads its settings the same way (environment, then .env; docs/13 §7.5).
         var mirror = MirrorTarget.Resolve(Setting, Path.Combine(localAppData, "ShadowAssistant"));
 
@@ -158,6 +164,7 @@ public sealed record TraySettings
             UiPort = uiPort,
             PiUiUrl = piUi,
             PiUiProblem = piUiProblem,
+            TalkHotkey = talkHotkey,
             Problems = problems,
             Warnings = warnings,
             EnvFile = envFile,

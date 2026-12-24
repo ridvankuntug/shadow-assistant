@@ -54,7 +54,10 @@ public sealed class TrayApp : ApplicationContext
     private readonly TrayIcons _icons;
     private readonly NotifyIcon _notify;
     private readonly ContextMenuStrip _menu;
-    private readonly ToolStripMenuItem _uiItem, _devUiItem, _devItem, _notificationsItem, _permissionsItem, _devSwitchItem,
+    private readonly TalkPress _talk;
+    /// <summary>Null: off, not usable, or refused by Windows.</summary>
+    private readonly TalkHotkeyWindow? _talkHotkey;
+    private readonly ToolStripMenuItem _uiItem, _talkItem, _devUiItem, _devItem, _notificationsItem, _permissionsItem, _devSwitchItem,
         _dockerUpItem, _dockerDownItem, _gameModeItem;
     private readonly ToolStripSeparator _statusEnd;
     private readonly System.Windows.Forms.Timer _timer;
@@ -97,6 +100,7 @@ public sealed class TrayApp : ApplicationContext
         _sync = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
         _statusEnd = new ToolStripSeparator();
         _uiItem = new ToolStripMenuItem("Arayüzü aç", null, (_, _) => OpenPiUi()) { Font = new Font(_menu.Font, FontStyle.Bold) };
+        _talkItem = new ToolStripMenuItem("Shadow'a konuş", null, (_, _) => Talk());
         _devUiItem = new ToolStripMenuItem("Geliştirme arayüzü", null, (_, _) => OpenDevUi()) { Visible = false };
         // Counts from the service's core_status (docs/13 §3.3); the actions happen in the Pi's
         // UI, which has a device token. The tray has none.
@@ -115,6 +119,7 @@ public sealed class TrayApp : ApplicationContext
         _menu.Items.AddRange([
             _statusEnd,
             _uiItem,
+            _talkItem,
             _devItem,
             _notificationsItem,
             _permissionsItem,
@@ -147,6 +152,9 @@ public sealed class TrayApp : ApplicationContext
         _pipe = new AgentPipe(new AgentPipeOptions(), _log.Info);
         _desktop = new WindowsDesktopProbe();
         _pcState = new PcStateMonitor(_desktop, () => _gameMode.On, _log.Info, gameModeControl: true);
+        var desktopWindows = new Win32DesktopWindows();
+        var front = new WindowFront(desktopWindows, Win32DesktopWindows.DefaultBrowserExe, () => _pcState.Current.Locked,
+            () => _pcState.Current.Fullscreen, _log.Info);
         // Sites and searches (T32), apps (T31) and games (T33) open on the UI thread through the shell (ShellLauncher
         // needs STA); an app or game is never started from the tray itself (it would die with the tray's job). All of
         // them are tried on a locked session too (docs/11 D8, T31.1; games since T33 2026-12-12; PcLockPolicy).
@@ -167,8 +175,12 @@ public sealed class TrayApp : ApplicationContext
             // Game mode from the Core (T91): the same docker lock and balloon as the menu item.
             gameMode: new PcGameModeControl(SetGameModeFromCoreAsync),
             // Opened windows and "öne getir" (T92): checked, never assumed.
-            front: new WindowFront(new Win32DesktopWindows(), Win32DesktopWindows.DefaultBrowserExe, () => _pcState.Current.Locked,
-                () => _pcState.Current.Fullscreen, _log.Info));
+            front: front);
+        // "Shadow'a konuş" (T41). The app window is not started from the tray itself: it would die with the tray's job.
+        _talk = new TalkPress(desktopWindows, front, Win32DesktopWindows.DefaultBrowserExe, () => _gameMode.On,
+            new DesktopUrlOpener(_sync, () => _pcState.Current.Locked, _log.Info),
+            new DesktopUrlOpener(_sync, () => _pcState.Current.Locked, _log.Info, fallbackToTray: false),
+            TalkSignal.Send, text => Post(() => _notify.ShowBalloonTip(5000, "Shadow Assistant", text, ToolTipIcon.Warning)), _log.Info);
         _dispatcher = new PcRequestDispatcher(_pipe, executor, _log.Info);
         _reporter = new TrayStateReporter(_pipe, _pcState, _log.Info);
         _mirror = MirrorCoordinator.Connect(_pipe, new MirrorWriter(mirrorTarget, _log.Info), _log.Info);
@@ -193,6 +205,16 @@ public sealed class TrayApp : ApplicationContext
             // stop them again in case one was started meanwhile (see ReapplyAsync).
             _notify.ShowBalloonTip(5000, "Shadow Assistant", "Oyun modu açık: konuşma servisleri kapalı tutuluyor. Kapatmak için menü → Oyun modunu kapat.", ToolTipIcon.Info);
             _ = RunDockerExclusive(() => Task.Run(_gameMode.ReapplyAsync));
+        }
+
+        if (settings.TalkHotkey is { } key)
+        {
+            _talkHotkey = TalkHotkeyWindow.Register(key, Talk, _log.Info);
+            if (_talkHotkey is not null) _talkItem.ShortcutKeyDisplayString = key.Text;
+            else
+                _notify.ShowBalloonTip(5000, "Shadow Assistant",
+                    $"{key.Text} kısayolu alınamadı; başka bir program kullanıyor olabilir. Shadow'a konuşmak için menüyü kullanın ya da {TraySettings.TalkHotkeyKey} ile başka bir tuş seçin.",
+                    ToolTipIcon.Warning);
         }
 
         SystemEvents.SessionEnded += OnSessionEnded;
@@ -494,8 +516,8 @@ public sealed class TrayApp : ApplicationContext
         }
 
         var menu = status.Menu;
-        _uiItem.Enabled = _devItem.Enabled = _notificationsItem.Enabled = _permissionsItem.Enabled = menu.OpenUiEnabled;
-        _uiItem.ToolTipText = menu.OpenUiEnabled ? "" : _settings.PiUiProblem ?? "";
+        _uiItem.Enabled = _talkItem.Enabled = _devItem.Enabled = _notificationsItem.Enabled = _permissionsItem.Enabled = menu.OpenUiEnabled;
+        _uiItem.ToolTipText = _talkItem.ToolTipText = menu.OpenUiEnabled ? "" : _settings.PiUiProblem ?? "";
         // Development mode: the count items keep opening the Pi's UI, marked "(geliştirme)" (plan 8.5).
         _devItem.Text = TrayInbox.DevMenuText(status.Counts, status.Development);
         _devItem.ToolTipText = TrayInbox.ItemToolTip(null, status.Development);
@@ -551,6 +573,14 @@ public sealed class TrayApp : ApplicationContext
             return;
         }
         OpenUrl(TrayInbox.UiUrl(baseUrl, hash));
+    }
+
+    /// <summary>"Shadow'a konuş", from the hotkey and the menu (T41).</summary>
+    private void Talk()
+    {
+        if (_exiting) return;
+        if (_settings.PiUiUrl is { } baseUrl) _talk.Press(baseUrl);
+        else OpenPiUi(); // says why it cannot
     }
 
     private void OpenDevUi()
@@ -753,6 +783,7 @@ public sealed class TrayApp : ApplicationContext
             _disposed = true;
             SystemEvents.SessionEnded -= OnSessionEnded;
             _timer.Dispose();
+            _talkHotkey?.Dispose();
             _notify.Visible = false;
             _notify.Dispose();
             _menu.Dispose();

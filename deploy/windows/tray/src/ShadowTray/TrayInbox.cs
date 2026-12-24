@@ -35,6 +35,9 @@ public static class TrayInbox
     /// <summary>UI hash of the PC permissions page (docs/11 "İzinler", docs/13 §3.3; T16.5).</summary>
     public const string PermissionsHash = "permissions";
 
+    /// <summary>UI hash that starts a recording (T41, ui/src/ui/trayTalk.ts).</summary>
+    public const string TalkHash = "ptt";
+
     /// <summary>Marks a count that is not current (docs/13 §3.2: shown, not reset to 0).</summary>
     public const string StaleMark = "güncel değil";
 

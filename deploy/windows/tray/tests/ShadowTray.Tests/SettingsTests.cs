@@ -26,6 +26,22 @@ public sealed class SettingsTests : IDisposable
     }
 
     [Fact]
+    public void The_talk_hotkey_has_a_default_can_be_off_and_is_never_replaced_silently()
+    {
+        TraySettings With(string? value) => TraySettings.Resolve(["--repo-root", _root],
+            value is null ? Env() : Env((TraySettings.TalkHotkeyKey, value)), _root);
+
+        Assert.Equal(Hotkey.Default, With(null).TalkHotkey?.Text);
+        Assert.Equal("Ctrl+Alt+S", With("ctrl+alt+s").TalkHotkey?.Text);
+        Assert.Null(With("off").TalkHotkey);
+        Assert.Empty(With("off").Warnings);
+        var bad = With("Space");
+        Assert.Null(bad.TalkHotkey);
+        Assert.Contains(bad.Warnings, w => w.Contains(TraySettings.TalkHotkeyKey, StringComparison.Ordinal));
+        Assert.Empty(bad.Problems);
+    }
+
+    [Fact]
     public void Finds_the_repo_root_by_walking_up_from_the_exe()
     {
         var exeDir = Path.Combine(_root, "deploy", "windows", "tray", "publish");
