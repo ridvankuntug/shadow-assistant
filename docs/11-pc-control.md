@@ -426,7 +426,9 @@ validate args (zod)
 - A refusal is **terminal**: never a confirmation ("onaylarsan açarım" would
   bypass the switch by voice), never a fallback to another tier. The model gets:
   "The user's PC permission list does not allow this. A switched-off row was
-  added. Tell the user 'bu komut izinli değil'. Do not retry now and do not
+  added. Tell the user 'bu komut izinli değil' and nothing about where to allow it: the app
+  shows buttons under your answer when it can. Only if the user asks how, name those
+  buttons or the 'İzinler' page. Do not retry now and do not
   try another tool for the same goal. If the user later says they gave the
   permission, call this tool again: the list is checked every time." ([T87](#t87-izin-verdim-runs-the-refused-command-once-as-built-2026-12-23)
   runs the usual case without the model.) For an app command the text names the app that
