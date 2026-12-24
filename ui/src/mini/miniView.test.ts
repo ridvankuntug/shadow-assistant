@@ -1,0 +1,94 @@
+import { describe, expect, it } from "vitest";
+import { initialState, reducer, type Action, type AssistantState } from "../assistant/state.ts";
+import type { ServerMessage } from "../protocol/types.ts";
+import { MINI_JOINED_TEXT, miniOfflineText } from "../ui/strings.ts";
+import { miniContent, shownTurn, type MiniInput } from "./miniView.ts";
+
+const srv = (msg: ServerMessage): Action => ({ type: "server", msg });
+const connected: Action = { type: "status", ev: { status: "connected", attempt: 0 } };
+
+/** Runs the actions as the window does: the turn on screen follows the state. */
+function run(actions: Action[], opts: Partial<Omit<MiniInput, "state">> = {}) {
+  let state: AssistantState = initialState;
+  let turn: string | null = opts.turn ?? null;
+  for (const a of [connected, ...actions]) {
+    state = reducer(state, a);
+    turn = shownTurn(state, turn);
+  }
+  return miniContent({ state, talk: "none", setup: false, joining: false, ...opts, turn });
+}
+
+const asked: Action[] = [{ type: "audio_sent", id: "t1" }, srv({ type: "state", state: "thinking" }), srv({ type: "transcript", id: "t1", text: "ışığı aç" })];
+const answered: Action[] = [...asked, srv({ type: "assistant_delta", id: "t1", text: "Açtım." })];
+const done: Action[] = [...answered, srv({ type: "assistant_done", id: "t1", text: "Açtım." }), srv({ type: "state", state: "idle" })];
+const card: Action[] = [
+  ...asked,
+  srv({ type: "state", state: "awaiting_confirm" }),
+  srv({ type: "confirm_request", id: "t1", requestId: "r1", tool: "lock", summary: "Kapı açılsın mı?", expiresAt: 1 }),
+];
+
+describe("mini window view", () => {
+  it("shows nothing while idle, also with the conversation given back after a load", () => {
+    expect(run([]).view).toBe("hidden");
+    const restored = run([
+      { type: "restore_requested", id: "c1" },
+      srv({ type: "conversation", id: "c1", items: [{ id: "old", ts: 1, role: "assistant", text: "Eski cevap." }], forgotten: 0 }),
+    ]);
+    expect(restored.view).toBe("hidden");
+  });
+
+  it("a bubble while waiting, listening and thinking; Esc is wanted only until it is sent", () => {
+    expect(run([], { talk: "waiting" })).toMatchObject({ view: "bubble", listening: true });
+    expect(run([{ type: "capture", state: "recording" }])).toMatchObject({ view: "bubble", listening: true, label: "Dinliyorum" });
+    expect(run([{ type: "capture", state: "sending" }])).toMatchObject({ view: "bubble", listening: false });
+    expect(run(asked)).toMatchObject({ view: "bubble", listening: false, finished: false });
+    expect(run([...asked, srv({ type: "tool", id: "t1", name: "light", status: "started" })]).view).toBe("bubble");
+  });
+
+  it("grows with the answer; finished only when the turn and its speech are over", () => {
+    expect(run(answered)).toMatchObject({ view: "panel", finished: false });
+    expect(run([...done, { type: "playback_started", id: "t1" }])).toMatchObject({ view: "panel", finished: false });
+    const end = run([...done, { type: "playback_started", id: "t1" }, { type: "playback_ended", id: "t1" }]);
+    expect(end).toMatchObject({ view: "panel", finished: true });
+    expect(end.messages.map((m) => m.text)).toEqual(["ışığı aç", "Açtım."]);
+  });
+
+  it("a new recording shrinks it; a cancelled one leaves nothing", () => {
+    expect(run([...done, { type: "capture", state: "recording" }]).view).toBe("bubble");
+    let state = [connected, ...done].reduce(reducer, initialState);
+    state = reducer(reducer(state, { type: "capture", state: "recording" }), { type: "capture", state: "off" });
+    expect(miniContent({ state, talk: "none", turn: null, setup: false, joining: false }).view).toBe("hidden");
+  });
+
+  it("a card stays until it is answered, also while it is answered by voice", () => {
+    expect(run(card)).toMatchObject({ view: "panel", finished: false, confirm: { requestId: "r1" } });
+    expect(run([...card, { type: "capture", state: "recording" }])).toMatchObject({ view: "panel", listening: true, confirm: { requestId: "r1" } });
+    expect(run([...card, srv({ type: "confirm_resolved", requestId: "r1", approved: true, by: "button" })]).confirm).toBeNull();
+  });
+
+  it("shows an urgent item while it is spoken, not the answer before it", () => {
+    const spoken = run([...done, { type: "speech_requested", id: "a1", announcement: "Kapı açık." }, { type: "playback_started", id: "a1" }]);
+    expect(spoken).toMatchObject({ view: "panel", text: "Kapı açık.", messages: [], finished: false });
+  });
+
+  it("says why nothing happened, then may close", () => {
+    expect(run([{ type: "notice", notice: { code: "too_short" } }])).toMatchObject({ view: "panel", finished: true, offline: false });
+    expect(run([], { talk: "stt" })).toMatchObject({ view: "panel", finished: true });
+    expect(run([{ type: "status", ev: { status: "reconnecting", attempt: 1 } }], { talk: "offline" })).toMatchObject({
+      view: "panel",
+      text: miniOfflineText("reconnecting"),
+      offline: true,
+      finished: true,
+    });
+  });
+
+  it("the connection form: when asked for, or when the key is refused after a press or a submit", () => {
+    const refused: Action = { type: "status", ev: { status: "unauthorized", attempt: 0 } };
+    expect(run([], { setup: true }).view).toBe("setup");
+    expect(run([refused], { talk: "waiting" }).view).toBe("setup");
+    expect(run([refused], { joining: true }).view).toBe("setup");
+    expect(run([refused]).view).toBe("hidden"); // never by itself
+    expect(run([{ type: "status", ev: { status: "connecting", attempt: 0 } }], { joining: true }).view).toBe("bubble");
+    expect(run([], { joining: true })).toMatchObject({ view: "panel", text: MINI_JOINED_TEXT, finished: true });
+  });
+});

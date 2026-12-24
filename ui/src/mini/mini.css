@@ -1,0 +1,85 @@
+/*
+ * The tray's mini window (T41.2). The widths are the window's own (tray MiniPlacement), so a height measured
+ * before the window has changed is already the right one. No shadows or running animations: it stays light on the GPU.
+ */
+.mini {
+  display: flex;
+  flex-direction: column;
+}
+.mini-bubble {
+  width: 220px;
+}
+.mini-panel {
+  width: 380px;
+  max-height: 480px;
+  padding-bottom: var(--space-sm);
+}
+.mini-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  margin: 0;
+  padding: var(--space-lg);
+  font-size: var(--font-lg);
+}
+.mini-dot {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.mini-dot-live {
+  background: var(--interface);
+  animation: mini-blink 1.2s steps(2, jump-none) infinite;
+}
+@keyframes mini-blink {
+  to {
+    opacity: 0.35;
+  }
+}
+.mini-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+}
+.mini-bar .brand {
+  flex: 1;
+}
+.mini-bar .btn {
+  min-height: 32px;
+  padding: 0 var(--space-md);
+  font-size: var(--font-sm);
+}
+/* The answer scrolls; a card under it keeps its size, so its buttons are always in reach. */
+.mini .conversation {
+  flex: 0 1 auto;
+}
+.mini .confirm-card {
+  flex: none;
+  max-height: 400px;
+  overflow-y: auto;
+  box-shadow: none;
+  animation: none;
+}
+.mini-text {
+  margin: 0;
+  padding: var(--space-sm) var(--space-lg);
+  font-size: var(--font-base);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.mini-connection {
+  margin: var(--space-xs) var(--space-lg) 0;
+}
+.mini-setup {
+  height: 100vh;
+}
+.mini-setup .token-row .btn {
+  flex: none;
+}
+/* index.css: the full page's scanlines. */
+body:has(.mini)::after {
+  content: none;
+}

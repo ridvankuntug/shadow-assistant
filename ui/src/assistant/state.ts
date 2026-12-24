@@ -328,6 +328,8 @@ export type AssistantState = {
   playing: string | null;
   /** Turn whose `speech` clip has been requested but not received yet. */
   awaitingSpeech: string | null;
+  /** The last urgent item this device was asked to speak; `id` is its `playing` / `awaitingSpeech` id. It is in no message. */
+  announcement: { id: string; text: string } | null;
   activeTurn: ActiveTurn | null;
   /**
    * A turn the user already sent that the controller is holding back until the
@@ -376,7 +378,7 @@ export type Action =
   | { type: "queued_turn_sent"; id: string }
   | { type: "queued_turn_dropped"; id: string }
   | { type: "capture"; state: CaptureState }
-  | { type: "speech_requested"; id: string }
+  | { type: "speech_requested"; id: string; announcement?: string }
   | { type: "playback_started"; id: string }
   | { type: "playback_ended"; id: string }
   | { type: "speech_stopped" }
@@ -440,6 +442,7 @@ export const initialState: AssistantState = {
   capture: "off",
   playing: null,
   awaitingSpeech: null,
+  announcement: null,
   activeTurn: null,
   queuedTurn: null,
   voiceAnswer: null,
@@ -1079,7 +1082,11 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
       return { ...s, capture: a.state };
 
     case "speech_requested":
-      return { ...s, awaitingSpeech: a.id };
+      return {
+        ...s,
+        awaitingSpeech: a.id,
+        announcement: a.announcement === undefined ? s.announcement : { id: a.id, text: a.announcement },
+      };
 
     case "playback_started":
       return { ...s, playing: a.id, awaitingSpeech: s.awaitingSpeech === a.id ? null : s.awaitingSpeech };

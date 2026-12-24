@@ -1,0 +1,77 @@
+/** What the tray's mini window shows for a state (T41.2, docs/13 §3.3). Pure; drawn by MiniApp.tsx. */
+import { confirmPending, currentConfirm, derivePhase, type AssistantState, type ChatMessage, type PendingConfirm } from "../assistant/state.ts";
+import { CONNECTION_LABEL, MINI_JOINED_TEXT, miniNoticeText, miniOfflineText, PHASE_LABEL, sttMiniText } from "../ui/strings.ts";
+import { sttStatus } from "../ui/serviceHealth.ts";
+import type { TalkStatus } from "./miniTalk.ts";
+import type { MiniView } from "./trayHost.ts";
+
+/** An answer that is finished (speech included) stays this long, longer while the pointer is over the window. */
+export const LINGER_MS = 8_000;
+
+export type MiniInput = {
+  state: AssistantState;
+  talk: TalkStatus;
+  /** The turn on screen (`shownTurn`); null after a new press, Esc, "Kapat" or the end of the linger time. */
+  turn: string | null;
+  /** The connection form was asked for: no device key yet, or "Bağlantı ayarları". */
+  setup: boolean;
+  /** The form was just sent: its outcome is shown. */
+  joining: boolean;
+};
+
+export type MiniContent = {
+  view: MiniView;
+  listening: boolean;
+  /** The bubble's line. */
+  label: string;
+  messages: ChatMessage[];
+  confirm: PendingConfirm | null;
+  /** An urgent item being spoken, or why nothing happened. */
+  text: string | null;
+  /** Offer "Bağlantı ayarları" (the Core was not reached). */
+  offline: boolean;
+  /** Nothing goes on any more: the window closes after LINGER_MS. */
+  finished: boolean;
+};
+
+/**
+ * The turn to show: the one that runs or is spoken, else the one shown so far. The conversation the Core gives back
+ * after a page load belongs to none, so it never opens the window.
+ */
+export function shownTurn(s: AssistantState, last: string | null): string | null {
+  return s.activeTurn?.id ?? s.queuedTurn ?? s.playing ?? s.awaitingSpeech ?? last;
+}
+
+export function miniContent({ state: s, talk, turn, setup, joining }: MiniInput): MiniContent {
+  const status = s.connection.status;
+  const none: MiniContent = { view: "hidden", listening: false, label: "", messages: [], confirm: null, text: null, offline: false, finished: false };
+  if (setup || (status === "unauthorized" && (joining || talk !== "none"))) return { ...none, view: "setup" };
+
+  const listening = talk === "waiting" || s.capture === "starting" || s.capture === "recording";
+  const messages = turn === null ? [] : s.messages.filter((m) => m.turnId === turn);
+  const confirm = currentConfirm(s);
+  // The card stays until it is answered, also while the user answers it by voice.
+  if (confirm) return { ...none, view: "panel", listening, messages, confirm, text: s.notice && miniNoticeText(s.notice) };
+  if (listening) return { ...none, view: "bubble", listening, label: s.capture === "recording" ? PHASE_LABEL.listening : CONNECTION_LABEL.connecting };
+  if (joining && (status === "connecting" || status === "authenticating")) return { ...none, view: "bubble", label: CONNECTION_LABEL.connecting };
+
+  const busy = s.capture === "sending" || (turn !== null && (derivePhase(s) !== "idle" || confirmPending(s)));
+  const offline = talk === "offline" || (joining && status !== "connected");
+  const text = s.notice
+    ? miniNoticeText(s.notice)
+    : offline
+      ? miniOfflineText(status)
+      : talk === "stt"
+        ? sttMiniText(sttStatus(s.services))
+        : turn !== null && s.announcement?.id === turn
+          ? s.announcement.text
+          : joining
+            ? MINI_JOINED_TEXT
+            : null;
+  if (text !== null || messages.some(readable)) return { ...none, view: "panel", messages, text, offline, finished: !busy };
+  return busy ? { ...none, view: "bubble", label: PHASE_LABEL.thinking } : none;
+}
+
+/** An answer with something to read; one that only runs a tool so far is still "thinking". */
+const readable = (m: ChatMessage): boolean =>
+  m.role === "assistant" && (m.text.trim() !== "" || m.failed === true || m.unfinished === "lost" || m.permission !== undefined);

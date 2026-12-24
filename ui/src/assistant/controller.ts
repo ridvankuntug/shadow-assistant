@@ -526,8 +526,6 @@ export class AssistantController {
 
   /** Push-to-talk released: encode and send the utterance. */
   async stopTalk(): Promise<void> {
-    // A recording started without a user gesture (`#ptt`, T41) left audio locked; this press unlocks it for the answer.
-    this.adapter.playback.unlock();
     if (this.state.capture === "starting") {
       this.releaseRequested = true;
       return;
@@ -1564,7 +1562,7 @@ export class AssistantController {
       text = announcementsOverflowText(this.announcementsOverflow);
       this.announcementsOverflow = 0;
     }
-    if (text) this.speakReply(this.newId(), text);
+    if (text) this.speakReply(this.newId(), text, text);
   }
 
   // --- streamed speech (speech_stream) ---------------------------------------
@@ -1778,11 +1776,11 @@ export class AssistantController {
 
   // --- speak after assistant_done (Core without speech_stream, or not opted in) ---
 
-  private speakReply(id: string, text: string): void {
+  private speakReply(id: string, text: string, announcement?: string): void {
     const clipped = clipForSpeech(text);
     if (this.client?.send({ type: "speak", id, text: clipped, ...this.voiceFields(this.voice) })) {
       this.speakRequest = { id, text: clipped };
-      this.dispatch({ type: "speech_requested", id });
+      this.dispatch({ type: "speech_requested", id, announcement });
     }
   }
 

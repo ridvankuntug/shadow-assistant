@@ -19,16 +19,6 @@ export type HashWindow = {
   removeEventListener(type: "hashchange", listener: () => void): void;
 };
 
-/** Asks to start recording, not for a panel (T41, ui/trayTalk.ts). */
-const PTT_HASH = "#ptt";
-
-/** Whether the hash is `#ptt`; if so it is dropped at once, so a reload or a restored tab never opens the microphone. */
-export function takePttHash(win: Pick<HashWindow, "location" | "history">): boolean {
-  if (win.location.hash !== PTT_HASH) return false;
-  win.history.replaceState(null, "", win.location.pathname + win.location.search);
-  return true;
-}
-
 /** The panel a hash asks for, or null. */
 export function trayTarget(hash: string): TrayPanel | null {
   if (hash === TRAY_HASH.dev) return "dev";

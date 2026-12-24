@@ -198,15 +198,6 @@ describe("AssistantController", () => {
     expect(t.controller.sendText("   ")).toBe(false);
   });
 
-  it("sending unlocks audio too: a recording the tray started had no user gesture (T41)", async () => {
-    const t = setup();
-    await t.controller.startTalk();
-    const unlock = vi.spyOn(t.adapter.playback, "unlock");
-    const stopping = t.controller.stopTalk();
-    expect(unlock).toHaveBeenCalledTimes(1); // before any await, inside the key press
-    await stopping;
-  });
-
   it("push-to-talk: start -> listening, stop -> one audio message", async () => {
     const t = setup();
     await t.controller.startTalk();
@@ -1991,6 +1982,7 @@ describe("notification inbox (T7.w.5c)", () => {
     t.receive({ type: "notification", item: urgent, speak: true });
     await flush();
     expect(t.sent).toEqual([{ type: "speak", id: "t2", text: "Kapı açık. Bahçe kapısı açık kaldı" }]);
+    expect(t.controller.getState().announcement).toEqual({ id: "t2", text: "Kapı açık. Bahçe kapısı açık kaldı" }); // shown by the mini window
     t.receive({ type: "speech", id: "t2", mime: "audio/wav", data: "AAAA" });
     expect(t.adapter.playback.play).toHaveBeenCalledTimes(1);
     expect(t.phase()).toBe("speaking");

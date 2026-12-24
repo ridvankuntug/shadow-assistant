@@ -1030,3 +1030,30 @@ export function updateDownloadingText(percent: number): string {
 export function updateFailedInstallText(status: number): string {
   return `Kurulum tamamlanamadı (durum ${status}).`;
 }
+
+/** The tray's mini window (T41.2, ui/src/mini). */
+export const MINI_JOINED_TEXT = "Bağlandı. Konuşmak için kısayol tuşuna yeniden bas.";
+export const MINI_ENLARGE_LABEL = "Büyüt";
+export const MINI_CONNECTION_LABEL = "Bağlantı ayarları";
+
+/** Notices that name a button or a browser setting the mini window does not have. */
+const MINI_NOTICE_TEXT: Record<string, string> = {
+  too_short: "Kayıt çok kısaydı. Kısayol tuşuna bas, konuş, göndermek için yeniden bas.",
+  mic_permission_denied: "Mikrofon açılamadı. Windows Ayarları › Gizlilik ve güvenlik › Mikrofon bölümünde masaüstü uygulamalarına izin ver.",
+  mic_not_supported: "Mikrofon bulunamadı.",
+  stt_unavailable: "Sesli komut kullanılamıyor: ses tanıma servisine ulaşılamıyor.",
+};
+
+export function miniNoticeText(notice: Notice, now = Date.now()): string {
+  return MINI_NOTICE_TEXT[notice.code] ?? noticeMessage(notice, now);
+}
+
+/** A press that started nothing because the Core was not reached. */
+export function miniOfflineText(status: ConnectionStatus): string {
+  return status === "incompatible" ? noticeText("incompatible") : "Çekirdeğe bağlanılamadı. Biraz sonra yeniden dene.";
+}
+
+/** A press that started nothing because speech-to-text is not ready. */
+export function sttMiniText(status: SttStatus): string {
+  return status === "loading" ? "Ses tanıma hazırlanıyor. Biraz sonra yeniden dene." : MINI_NOTICE_TEXT.stt_unavailable;
+}
