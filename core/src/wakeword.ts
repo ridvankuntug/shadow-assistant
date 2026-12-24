@@ -257,7 +257,7 @@ function ignoreMissing(err: NodeJS.ErrnoException): void {
  * The phrase as speech to text writes it, on folded text: "hey shadow", "hey sado", "heysadov", "hey, sadow", also
  * "shadow" alone (the start may be cut). Only whole words: "hey sadece" and "Shadow'un sesi" stay.
  */
-const PHRASE_RE = /^[^\p{L}\p{N}]*(?:(?:h[ea][yi]|he|ey|hi)[^\p{L}\p{N}]*)?(?:sh?|ch?|j)(?:a|e)d+o(?:w|v|f|u|g|h|m|b)?(?![\p{L}\p{N}]|['’‘]\p{L})[^\p{L}\p{N}]*/u;
+const PHRASE_RE = /^[^\p{L}\p{N}]*(?:(?:h[ea][yi]|he|ey|hi)[^\p{L}\p{N}]*)?(?:sh?|ch?|j)(?:a|e)d+o(?:w|v|f|u|g|h|m|b|glu)?(?![\p{L}\p{N}]|['’‘]\p{L})[^\p{L}\p{N}]*/u;
 const GREETING_ONLY_RE = /^[^\p{L}\p{N}]*(?:h[ea][yi]|ey)[^\p{L}\p{N}]*$/u;
 
 /** The words of a wake turn without the leading "Hey Shadow"; "" when nothing else was said. */

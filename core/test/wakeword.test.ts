@@ -76,6 +76,7 @@ test("the leading phrase goes, however speech to text writes it", () => {
     ["Hey Shadow", ""],
     ["Hey Shadow.", ""],
     ["Heyşadov!", ""],
+    ["Hey Şadoğlu.", ""],
     ["Hey.", ""],
     ["", ""],
   ] as const) {
