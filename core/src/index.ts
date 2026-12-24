@@ -708,7 +708,6 @@ export async function main(): Promise<void> {
       registrations,
       client: new FcmClient({ account: pushConfig.settings.account, log: (m) => logger.warn(m) }),
       firebase: pushConfig.settings.client,
-      connected: (device): boolean => notificationCenter.presence(device).connected,
       logger,
     });
     logger.info(`[shadow-core] push notifications: on (${registrations.names().length} device(s) registered)`);
@@ -898,7 +897,7 @@ export async function main(): Promise<void> {
         run: (req, signal) => runDelayedRequest(delayedDeps, req, signal),
         raise: (input) => notificationCenter.raise(input),
         answered: (device, turnId) => {
-          if (!notificationCenter.presence(device).visible) push?.answer(device, turnId, "");
+          if (!notificationCenter.pageVisible(device)) push?.answer(device, turnId, "");
         },
         log: (m) => logger.info(m),
       })

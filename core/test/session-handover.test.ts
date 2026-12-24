@@ -1114,6 +1114,43 @@ test("push: without a socket the answer goes out with its inbox item, not when t
   assert.deepEqual(h.pushed, [["phone", "t1", "Tamam."]]);
 });
 
+for (const visible of [false, true]) {
+  test(`push: an app that comes back within the grace, ${visible ? "in front: none" : "in the background: once it says so"}`, async (t) => {
+    const go = deferred();
+    const h = pushHarness(t, async (r, cb) => {
+      if (r.prompt.includes("bekle")) await go.promise;
+      cb.onDelta("Tamam.");
+    });
+    h.visible(true);
+    h.text("t1", "bekle");
+    await settle();
+    void h.session.drop();
+    go.resolve(); // done while no socket is there
+    await settle();
+    h.resume();
+    h.text("t2", "sonra"); // done before the app has said where it is
+    await settle();
+    assert.deepEqual(h.pushed, [], "not known yet");
+    h.visible(visible);
+    assert.deepEqual(h.pushed.map((p) => p[1]), visible ? [] : ["t1", "t2"]);
+    h.visible(false);
+    assert.equal(h.pushed.length, visible ? 0 : 2);
+  });
+}
+
+test("push: an app that comes back and goes again without a word gets it when the session ends", async (t) => {
+  const h = pushHarness(t, async (_r, cb) => {
+    cb.onDelta("Tamam.");
+  });
+  h.text("t1");
+  await settle();
+  void h.session.drop();
+  h.resume();
+  h.session.delivered(99); // the page confirmed it, in the background
+  await h.session.close("socket_closed");
+  assert.deepEqual(h.pushed, [["phone", "t1", "Tamam."]]);
+});
+
 test("push: not what the user stopped, a failure or an answer without text", async (t) => {
   const go = deferred();
   const h = pushHarness(t, async (r, cb) => {

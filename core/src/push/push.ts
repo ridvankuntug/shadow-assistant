@@ -4,10 +4,9 @@
  * that was finished after the user had left the app, to the device that asked. `notify()` is the one
  * way out for both, and for whatever is added later.
  *
- * No duplicates: the message says whether the app's page was connected; the phone shows nothing while
- * that page is in front, and shows one notification per `item` however it learns of it.
+ * No duplicates: the phone knows each thing by `item` and `raise`, whether it comes as a push or through
+ * the app's page, and takes it once. Only the phone decides that: the Core cannot tell a dead socket.
  */
-import { randomUUID } from "node:crypto";
 import type { Logger, NotificationCenterOptions } from "../session.js";
 import type { SendResult, FcmMessage } from "./fcm.js";
 import { parseRegistration, type PushRegistrations } from "./registrations.js";
@@ -28,6 +27,8 @@ export const ANSWER_PUSH_TITLE = "Yanıt hazır";
 export interface PushNotice {
   /** What a tap opens: an inbox item's id, or `turn:<turn id>`. */
   item: string;
+  /** Which raise of `item` this is (`NotificationItem.raised`; 1 for something sent once). A higher one alerts again. */
+  raise: number;
   title: string;
   body: string;
   urgent: boolean;
@@ -38,8 +39,6 @@ export interface PushOptions {
   client: { send(deviceToken: string, msg: FcmMessage, noRetry: AbortSignal, signal: AbortSignal): Promise<SendResult> };
   /** What the phone needs to receive (`GET /device/push`). */
   firebase: FirebaseClientValues;
-  /** Whether the device's app has a connection now. */
-  connected: (device: string) => boolean;
   logger: Logger;
   now?: () => number;
 }
@@ -48,7 +47,7 @@ export interface PushOptions {
 export function urgentItemPush(push: Pick<PushNotifier, "notify">): NonNullable<NotificationCenterOptions["onRaised"]> {
   return (item, how) => {
     if (item.urgency !== "urgent" || !(how.created || how.renotify)) return;
-    push.notify({ item: item.id, title: how.shown.title, body: how.shown.body, urgent: true });
+    push.notify({ item: item.id, raise: item.raised, title: how.shown.title, body: how.shown.body, urgent: true });
   };
 }
 
@@ -72,7 +71,7 @@ export class PushNotifier {
     if (this.answers.has(key) || !this.o.registrations.get(device)) return;
     this.answers.add(key);
     if (this.answers.size > MAX_SENT_ANSWERS) this.answers.delete(this.answers.values().next().value as string);
-    void this.toDevice(device, { item: `turn:${turnId}`, title: ANSWER_PUSH_TITLE, body: text.trim(), urgent: false }).then((sent) => {
+    void this.toDevice(device, { item: `turn:${turnId}`, raise: 1, title: ANSWER_PUSH_TITLE, body: text.trim(), urgent: false }).then((sent) => {
       if (!sent) this.answers.delete(key);
     });
   }
@@ -115,9 +114,7 @@ export class PushNotifier {
     }
     const run = (async () => {
       const data = sealPush(Buffer.from(r.key, "base64url"), r.keyId, {
-        id: randomUUID(),
         sentAt: (this.o.now ?? Date.now)(),
-        connected: this.o.connected(device),
         ...notice,
       });
       const result = await this.o.client.send(r.token, { data, ttlMs: PUSH_TTL_MS }, this.closing.signal, this.cut.signal);

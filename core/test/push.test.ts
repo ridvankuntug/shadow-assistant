@@ -102,7 +102,7 @@ test("settings: unusable input is off with a warning that quotes nothing of it",
 
 // ---------------------------------------------------------------- sealing
 
-const content = (o: Partial<PushContent> = {}): PushContent => ({ id: "m1", sentAt: 1, item: "n-1", title: "Kapı açık", body: "Örnek", urgent: true, connected: false, ...o });
+const content = (o: Partial<PushContent> = {}): PushContent => ({ sentAt: 1, item: "n-1", raise: 1, title: "Kapı açık", body: "Örnek", urgent: true, ...o });
 
 test("sealing: opens with the device's key and key id only; a changed byte is refused", () => {
   const data = sealPush(KEY, "key-id-0123456789", content());
@@ -256,7 +256,7 @@ test("registrations: kept in the file; a device without a token any more and the
 
 // ---------------------------------------------------------------- what is sent
 
-async function notifier(o: { result?: SendResult; connected?: string[] } = {}) {
+async function notifier(o: { result?: SendResult } = {}) {
   const registrations = new PushRegistrations({ dir: freshDir(), log: () => {} });
   await registrations.set("phone", registration());
   await registrations.set("tablet", registration({ token: "fcm-token-2" }));
@@ -273,7 +273,6 @@ async function notifier(o: { result?: SendResult; connected?: string[] } = {}) {
     registrations,
     client,
     firebase: FIREBASE,
-    connected: (d) => (o.connected ?? []).includes(d),
     logger: { info: (m) => lines.push(m), warn: (m) => lines.push(m) },
     now: () => 42,
   });
@@ -284,20 +283,19 @@ const settle = async () => {
 };
 
 test("urgent items go to every phone as often as they are spoken, normal ones never", async () => {
-  const h = await notifier({ connected: ["tablet"] });
+  const h = await notifier();
   const store = new NotificationStore({ dir: freshDir(), coalesceMs: 0, retryDelaysMs: [] });
   const center = new NotificationCenter({ store, logger: { info: () => {}, warn: () => {} }, titlePrefix: "[x] ", onRaised: urgentItemPush(h.push) });
   const r = await center.raise({ source: "ha", key: "door", urgency: "urgent", title: "Kapı açık", body: "Ön kapı" });
   await settle();
   const id = r.ok ? r.item.id : "";
   assert.deepEqual(
-    h.sent.map(({ to, c }) => [to, c.item, c.title, c.body, c.urgent, c.connected, c.sentAt]),
+    h.sent.map(({ to, c }) => [to, c.item, c.title, c.body, c.urgent, c.raise, c.sentAt]),
     [
-      ["fcm-token-1", id, "[x] Kapı açık", "Ön kapı", true, false, 42],
-      ["fcm-token-2", id, "[x] Kapı açık", "Ön kapı", true, true, 42],
+      ["fcm-token-1", id, "[x] Kapı açık", "Ön kapı", true, 1, 42],
+      ["fcm-token-2", id, "[x] Kapı açık", "Ön kapı", true, 1, 42],
     ],
   );
-  assert.notEqual(h.sent[0]?.c.id, h.sent[1]?.c.id);
   await center.raise({ source: "ha", key: "door", urgency: "urgent", title: "Kapı açık", body: "Hâlâ" }); // a text update
   await center.raise({ source: "ha", title: "Olağan" });
   await settle();
@@ -305,6 +303,7 @@ test("urgent items go to every phone as often as they are spoken, normal ones ne
   await center.raise({ source: "ha", key: "door", urgency: "urgent", title: "Kapı açık", renotify: true });
   await settle();
   assert.equal(h.sent.length, 4);
+  assert.equal(h.sent[3]?.c.raise, 3, "the item's own count, as the page gets it");
   assert.doesNotMatch(h.lines.join("\n"), /Kapı|fcm-token/);
 });
 
@@ -325,7 +324,7 @@ test("an answer goes to the device that asked, once; after a failed attempt it m
 
 test("a device FCM does not know any more is forgotten and gets nothing further", async () => {
   const h = await notifier({ result: "gone" });
-  h.push.notify({ item: "n-1", title: "a", body: "", urgent: true }, ["phone"]);
+  h.push.notify({ item: "n-1", raise: 1, title: "a", body: "", urgent: true }, ["phone"]);
   await settle();
   await h.push.close();
   assert.deepEqual(h.registrations.names(), ["tablet"]);

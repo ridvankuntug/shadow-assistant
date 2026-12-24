@@ -708,8 +708,14 @@ export class Session {
   private closed = false;
   /** T79.3: since when no socket is bound (epoch ms); undefined while one is. */
   private detachedAt: number | undefined;
-  /** T60: the app said it is not in front (`visibility`); kept over a lost socket, until the next one says otherwise. */
-  private pageHidden = false;
+  /**
+   * T60: whether the app is in front (`visibility`; a client that never says so counts as visible). Kept
+   * over a lost socket; `unknown` after an Android app came back, until it says: it may have reconnected
+   * in the background.
+   */
+  private page: "visible" | "hidden" | "unknown" = "visible";
+  /** T60: answers (turn id → text) that wait for `page` to be known: only a hidden page needs the push. */
+  private readonly heldPushes = new Map<string, string>();
   /** Counts the detaches: what came in under an older number came from an earlier socket. */
   private epoch = 0;
   private limitTimer: NodeJS.Timeout | undefined;
@@ -831,7 +837,7 @@ export class Session {
       speaks: () => this.speechPrefs !== undefined,
       // T80.1: the Android app says an urgent item with its own TextToSpeech when tts-svc cannot.
       nativeSpeech: this.info.client === "android",
-      visible: () => !this.pageHidden,
+      visible: () => this.page === "visible",
       deliver: (frame) => this.emit(frame),
     };
     this.detachNotifications = center.attach(this.notificationListener);
@@ -916,7 +922,7 @@ export class Session {
     const sameKind = client.client === this.client.client;
     this.clearDetachTimers();
     this.detachedAt = undefined;
-    this.pageHidden = false;
+    this.page = client.client === "android" ? "unknown" : "visible";
     this.client = { ...this.client, client: client.client, clientVersion: client.clientVersion };
     this.send = send;
     this.checkpoint = checkpoint;
@@ -924,6 +930,7 @@ export class Session {
     this.deps.logger.info(`[shadow-core] session ${this.info.sessionId} of device '${this.info.device}' resumed on a new socket`);
 
     for (const u of this.undelivered) {
+      if (!u.failed) this.pushAnswer(u.id, u.answer);
       if (u.transcript !== undefined) this.emit({ type: "transcript", id: u.id, text: u.transcript });
       for (const frame of u.frames) this.emit(frame);
       u.seq = ++this.checkpointSeq;
@@ -989,7 +996,7 @@ export class Session {
     this.emit(frame);
     if (turn) turn.finished = true;
     if (this.closing || turn?.abort.signal.aborted) return;
-    if (this.pageHidden && frame.type === "assistant_done" && !o.failed) this.pushAnswer(frame.id, frame.text);
+    if (frame.type === "assistant_done" && !o.failed) this.pushAnswer(frame.id, frame.text);
     if (!this.checkpoint && this.detachedAt === undefined) return;
     let u = this.undelivered[this.undelivered.length - 1];
     if (!u || !turn || u.turn !== turn) {
@@ -1005,9 +1012,17 @@ export class Session {
     this.checkpoint?.(u.seq);
   }
 
-  /** T60: an answer nobody is there to see also goes to the device as a push notification. */
-  private pushAnswer(id: string, text: string): void {
-    if (text.trim() !== "") safe(() => this.deps.push?.answer(this.info.device, id, text), undefined);
+  /**
+   * T60: an answer nobody is there to see also goes to the device as a push notification: not while the
+   * page is in front, later if that is not known. `gone`: nobody will say any more.
+   */
+  private pushAnswer(id: string, text: string, gone = false): void {
+    if (text.trim() === "" || (this.page === "visible" && !gone)) return;
+    if (this.page === "unknown" && !gone) {
+      if (this.deps.push) this.heldPushes.set(id, text);
+      return;
+    }
+    safe(() => this.deps.push?.answer(this.info.device, id, text), undefined);
   }
 
   /** While detached: ends the session once nothing runs and the reconnect grace is over (at once with nothing to hand over). */
@@ -1036,11 +1051,14 @@ export class Session {
   private raiseUndelivered(wakeTells: boolean): Promise<unknown> {
     const held = this.undelivered;
     this.undelivered = [];
+    const gone = this.detachedAt !== undefined || this.page === "unknown";
+    for (const u of held) if (!u.failed) this.heldPushes.set(u.id, u.answer);
+    for (const [id, text] of this.heldPushes) this.pushAnswer(id, text, gone);
+    this.heldPushes.clear();
     const items: Array<RaiseInput | Promise<RaiseInput>> = held.map((u) => {
       const wrote = u.turn?.wrote === true;
       if (u.failed) return handoverNotice("failed", wrote);
       if (u.answer.trim() === "") return handoverNotice("empty", wrote);
-      if (this.detachedAt !== undefined || this.pageHidden) this.pushAnswer(u.id, u.answer);
       // Asynchronous only after a failed write: at shutdown the item must be raised at once.
       if (!this.unlogged.has(u.id)) return handoverNotice("answer", wrote, u.id);
       return this.ensureLogged(u.id, u.answer).then((ok) => handoverNotice(ok ? "answer" : "lost", wrote, u.id));
@@ -1179,7 +1197,9 @@ export class Session {
         this.emit({ type: "pong" });
         return;
       case "visibility":
-        this.pageHidden = !frame.visible;
+        this.page = frame.visible ? "visible" : "hidden";
+        for (const [id, text] of this.heldPushes) this.pushAnswer(id, text);
+        this.heldPushes.clear();
         return;
       case "user_text":
         if (this.refuseRepeated(frame.id)) return;
@@ -4586,10 +4606,9 @@ export class NotificationCenter {
     };
   }
 
-  /** T60: whether `device` has a socket now, and whether one of them has its page in front. */
-  presence(device: string): { connected: boolean; visible: boolean } {
-    const own = [...this.listeners.keys()].filter((l) => l.device === device);
-    return { connected: own.length > 0, visible: own.some((l) => safe(() => l.visible?.() ?? true, true)) };
+  /** T60: whether `device` has a socket whose page is in front. */
+  pageVisible(device: string): boolean {
+    return [...this.listeners.keys()].some((l) => l.device === device && safe(() => l.visible?.() ?? true, true));
   }
 
   /** A turn started on `device` (socket `sessionId`): that device speaks the next urgent item. */

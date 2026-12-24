@@ -20,17 +20,15 @@ const MAX_TITLE_CHARS = 120;
 const MAX_BODY_CHARS = 1000;
 
 export interface PushContent {
-  /** Unique per message. */
-  id: string;
   /** Epoch ms. */
   sentAt: number;
   /** What a tap opens: an inbox item's id, or `turn:<turn id>` for an answer. */
   item: string;
+  /** Which raise of `item`: the phone takes each once, and none older than the last. */
+  raise: number;
   title: string;
   body: string;
   urgent: boolean;
-  /** The app's page had a connection when this was sent: in front, it shows the content itself. */
-  connected: boolean;
 }
 
 /** The first `max` UTF-16 units without half a surrogate pair at the end. */
