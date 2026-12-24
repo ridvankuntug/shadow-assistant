@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { returnFocus, type FocusTarget } from "./focusReturn.ts";
+import { moveFocusOut, returnFocus, type FocusTarget } from "./focusReturn.ts";
 
 function el(isConnected = true): FocusTarget & { focused: number } {
   return {
@@ -35,5 +35,25 @@ describe("returnFocus (T51)", () => {
     expect(gone.focused).toBe(0);
     expect(returnFocus(body, body, body)).toBe(false);
     expect(body.focused).toBe(0);
+  });
+});
+
+describe("moveFocusOut (T93)", () => {
+  const button = {};
+  const leaving = { contains: (n: unknown) => n === button };
+
+  it("the focus is on what goes away: it moves to the place that stays", () => {
+    const to = el();
+    expect(moveFocusOut(leaving, button, to)).toBe(true);
+    expect(to.focused).toBe(1);
+  });
+
+  it("never taken from elsewhere (the text field, nothing)", () => {
+    const to = el();
+    expect(moveFocusOut(leaving, {}, to)).toBe(false);
+    expect(moveFocusOut(leaving, null, to)).toBe(false);
+    expect(to.focused).toBe(0);
+    expect(moveFocusOut(leaving, button, null)).toBe(false);
+    expect(moveFocusOut(null, button, to)).toBe(false);
   });
 });

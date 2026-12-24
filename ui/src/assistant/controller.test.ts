@@ -3031,6 +3031,36 @@ describe("permission buttons on a refused PC command (T93)", () => {
     expect(cut.offer()?.state).toBe("open");
   });
 
+  it("a connection lost before the first frame of the pressed button: the next session is asked for its answer", () => {
+    const key = "t2:assistant";
+    const cut = () => {
+      const t = refused();
+      t.controller.grantPermission("o1", "once");
+      const answer = () => t.controller.getState().messages.find((m) => m.key === key);
+      expect(answer()).toMatchObject({ text: "", pending: true });
+      t.drop();
+      expect(t.offer()).toBeUndefined();
+      t.sent.length = 0;
+      t.connect(["pc_permission_offer", "conversation"]);
+      const ask = t.sent.find((m) => m.type === "turn_request");
+      expect(ask).toMatchObject({ turnId: "t2" });
+      return { ...t, answer, askId: ask?.type === "turn_request" ? ask.id : "" };
+    };
+    const known = cut();
+    known.receive({ type: "turn", id: known.askId, turnId: "t2", items: [{ id: "t2", role: "assistant", text: "Steam bilgisayarda açıldı.", ts: 1 }] });
+    expect(known.answer()).toMatchObject({ text: "Steam bilgisayarda açıldı.", pending: false });
+    expect(known.answer()?.unfinished).toBeUndefined();
+
+    // Not known: the usual mark. An inbox item that names the turn later still brings the answer.
+    const lost = cut();
+    lost.receive({ type: "turn", id: lost.askId, turnId: "t2", items: [] });
+    expect(lost.answer()).toMatchObject({ text: "", unfinished: "lost" });
+    lost.sent.length = 0;
+    const item: NotificationInfo = { id: "n-1", source: "turn", urgency: "normal", title: "x", body: "", createdAt: "", updatedAt: "", readAt: null, raised: 1, turnId: "t2" };
+    lost.receive({ type: "notification", item });
+    expect(lost.sent).toMatchObject([{ type: "turn_request", turnId: "t2" }]);
+  });
+
   it("an older Core never offers; an offer for an answer that is not on screen changes nothing", () => {
     expect(refused([]).controller.grantPermission("o1", "once")).toBe(false);
     const t = refused();

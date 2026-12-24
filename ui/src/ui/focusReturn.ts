@@ -9,6 +9,16 @@
 export type FocusTarget = { readonly isConnected: boolean; focus(): void };
 
 /**
+ * Called right before `leaving` is removed from the page (T93, the permission buttons): the focus moves to `to`,
+ * a place that stays, but only when it is inside `leaving` now; anywhere else it is left alone.
+ */
+export function moveFocusOut<T>(leaving: { contains(node: T): boolean } | null, active: T, to: { focus(o: FocusOptions): void } | null | undefined): boolean {
+  if (!to || !leaving?.contains(active)) return false;
+  to.focus({ preventScroll: true });
+  return true;
+}
+
+/**
  * Called when a drawer goes away. `opener` is what had the focus when it
  * opened, `active` what has it now (`document.activeElement`). The focus goes
  * back only when the opener is still on the page and the focus is nowhere

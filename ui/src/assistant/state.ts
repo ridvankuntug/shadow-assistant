@@ -1058,7 +1058,14 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
       return {
         ...s,
         activeTurn: { id: a.id, seen: false },
-        messages: updateOffers(s.messages, (o) => o.offerId === a.offerId, (o) => ({ ...o, state: "sent", grantId: a.id })),
+        // The turn has no words of the user, so its answer stands there from the start: a connection lost before
+        // its first frame leaves something to mark and to ask for (T88.5), as the question of a typed turn does.
+        messages: upsertMessage(
+          updateOffers(s.messages, (o) => o.offerId === a.offerId, (o) => ({ ...o, state: "sent", grantId: a.id })),
+          a.id,
+          "assistant",
+          (m) => m,
+        ),
         notice: null,
       };
 

@@ -39,7 +39,11 @@ export function Conversation({ messages, canGrant, onGrant }: Props) {
     <div className="conversation" role="log" aria-live="polite" aria-relevant="additions text">
       {messages.map((m, i) => (
         <Fragment key={m.key}>
-          <article className={`msg msg-${m.role}${m.pending ? " msg-pending" : ""}${m.failed ? " msg-failed" : ""}`}>
+          {/* Focusable by code only: the permission buttons leave the focus here when they are dropped. */}
+          <article
+            tabIndex={-1}
+            className={`msg msg-${m.role}${m.pending ? " msg-pending" : ""}${m.failed ? " msg-failed" : ""}`}
+          >
             {m.tools.length > 0 && (
               <ul className="tools" aria-label="Araçlar">
                 {m.tools.map((t) => (
