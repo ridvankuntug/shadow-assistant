@@ -22,8 +22,8 @@
  * - **Who may switch or delete:** `setEnabled()` is the only code that changes
  *   `enabled` and `deleteRow()` the only one that removes a row (T39); both
  *   check the device themselves (CORE_PC_PERMISSION_DEVICES; empty = nobody).
- *   Their only callers are the WebSocket handlers of `pc_permission_set` and
- *   `pc_permission_delete` (session.ts); `pcPermissionView()` hands out
+ *   Their only callers are the WebSocket handlers of `pc_permission_set`,
+ *   `pc_permission_delete` and `pc_permission_grant` ("Her zaman izin ver", T93; session.ts); `pcPermissionView()` hands out
  *   `lookup` + `recordRefusal` only, and `recordRefusal()` only ever creates a
  *   row **off** (so a deleted row comes back off on its next request).
  * - At most MAX_PC_PERMISSION_ROWS rows; at the limit no row is added.
@@ -523,7 +523,7 @@ export class PcPermissionStore {
 
   /**
    * Switches one row, by `device` (from the token). The ONLY code that sets
-   * `enabled`; the only caller is the `pc_permission_set` handler (session.ts).
+   * `enabled`; the only callers are the `pc_permission_set` and `pc_permission_grant` (T93) handlers (session.ts).
    * Order: device (not_allowed, also while unavailable, so nothing leaks to an
    * unlisted device) → store unavailable → unknown row → write. Idempotent:
    * the same value again answers ok without a write. A switched row counts as seen.

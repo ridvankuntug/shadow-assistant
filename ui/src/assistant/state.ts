@@ -53,6 +53,20 @@ export type ChatMessage = {
   unfinished?: "asking" | "lost";
   /** T88.1: shown again after a reload, but the model does not remember it. */
   forgotten?: true;
+  /** T93: this answer refused a PC command that can be allowed right here. */
+  permission?: PermissionOffer;
+};
+
+/**
+ * The permission buttons of a refused PC command (T93, Core feature `pc_permission_offer`). `open`: both can be
+ * pressed; `sent`: one was, in turn `grantId`. The rest is only a line of text, by the Core's word.
+ */
+export type PermissionOffer = {
+  offerId: string;
+  label: string;
+  action: string;
+  state: "open" | "sent" | "once" | "always" | "expired";
+  grantId?: string;
 };
 
 /** T88.4: the answer an inbox item points to, asked for with `turn_request`. */
@@ -358,6 +372,7 @@ export type Action =
   | { type: "server"; msg: ServerMessage }
   | { type: "user_text_sent"; id: string; text: string; queued?: boolean }
   | { type: "audio_sent"; id: string; queued?: boolean }
+  | { type: "pc_grant_sent"; id: string; offerId: string }
   | { type: "queued_turn_sent"; id: string }
   | { type: "queued_turn_dropped"; id: string }
   | { type: "capture"; state: CaptureState }
@@ -566,6 +581,23 @@ export function hasFeature(s: AssistantState, feature: CoreFeature): boolean {
 /** "Yeni sohbet" is offered (T88.6): there is something to clear, and the Core can start a new conversation. */
 export function canStartConversation(s: AssistantState): boolean {
   return s.connection.status === "connected" && hasFeature(s, "conversation_new") && s.messages.length > 0;
+}
+
+/**
+ * The permission buttons of an answer can be pressed (T93): nothing else runs, waits or is being recorded, so the
+ * refused command never starts next to another turn. An answer that is only being spoken is fine (it is stopped).
+ */
+export function canGrantPermission(s: AssistantState): boolean {
+  return (
+    s.connection.status === "connected" &&
+    hasFeature(s, "pc_permission_offer") &&
+    s.capture === "off" &&
+    s.serverState === "idle" &&
+    !confirmPending(s) &&
+    s.activeTurn === null &&
+    s.queuedTurn === null &&
+    s.voiceAnswer === null
+  );
 }
 
 /** The memory panel may be offered: connected to a Core with the `memory` feature. */
@@ -932,6 +964,25 @@ function failTurn(messages: ChatMessage[], turnId: string): ChatMessage[] {
   return messages.map((m) => (m.turnId === turnId ? { ...m, pending: false, failed: true } : m));
 }
 
+/** Changes the permission buttons that `match`; `undefined` takes them away. */
+function updateOffers(
+  messages: ChatMessage[],
+  match: (o: PermissionOffer) => boolean,
+  update: (o: PermissionOffer) => PermissionOffer | undefined,
+): ChatMessage[] {
+  if (!messages.some((m) => m.permission && match(m.permission))) return messages;
+  return messages.map((m) => {
+    if (!m.permission || !match(m.permission)) return m;
+    const { permission, ...rest } = m;
+    const next = update(permission);
+    return next ? { ...rest, permission: next } : rest;
+  });
+}
+
+/** Buttons not used yet end with their Core session; a Core that kept it offers them again. */
+const dropOffers = (messages: ChatMessage[]): ChatMessage[] =>
+  updateOffers(messages, (o) => o.state === "open" || o.state === "sent", () => undefined);
+
 /** A new user turn: active at once, or held back by the controller (queued). */
 function startTurn(s: AssistantState, id: string, queued?: boolean): Pick<AssistantState, "activeTurn" | "queuedTurn"> {
   return queued ? { activeTurn: s.activeTurn, queuedTurn: id } : { activeTurn: { id, seen: false }, queuedTurn: s.queuedTurn };
@@ -954,7 +1005,7 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
       const kept = s.queuedTurn ? failTurn(s.messages, s.queuedTurn) : s.messages;
       // The Core may have finished them: the controller asks after the next welcome (T88.5).
       const cut = kept.filter((m) => m.pending || m.turnId === s.activeTurn?.id).map((m) => m.turnId);
-      const messages = markCut(kept, cut);
+      const messages = dropOffers(markCut(kept, cut));
       return {
         ...next,
         voices: s.voices.status === "loading" ? initialState.voices : s.voices,
@@ -1002,6 +1053,14 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
         notice: null,
       };
     }
+
+    case "pc_grant_sent":
+      return {
+        ...s,
+        activeTurn: { id: a.id, seen: false },
+        messages: updateOffers(s.messages, (o) => o.offerId === a.offerId, (o) => ({ ...o, state: "sent", grantId: a.id })),
+        notice: null,
+      };
 
     case "queued_turn_sent":
       return s.queuedTurn === a.id ? { ...s, queuedTurn: null, activeTurn: { id: a.id, seen: false } } : s;
@@ -1355,6 +1414,22 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
         messages: upsertMessage(clearCut(s.messages, msg.id), msg.id, "assistant", (m) => ({ ...m, text: msg.text, pending: false })),
       };
 
+    case "pc_permission_offer":
+      // Not marked as turn activity: the turn is over. Without its answer on screen there is no place for the buttons.
+      return {
+        ...s,
+        messages: s.messages.map((m) =>
+          m.key === keyOf(msg.id, "assistant")
+            ? { ...m, permission: { offerId: msg.offerId, label: msg.label, action: msg.action, state: "open" as const } }
+            : m,
+        ),
+      };
+
+    case "pc_permission_offer_closed": {
+      const { by, offerId } = msg;
+      return { ...s, messages: updateOffers(s.messages, (o) => o.offerId === offerId, (o) => (by === "dropped" ? undefined : { ...o, state: by })) };
+    }
+
     case "tool":
       if (isCancelled(s, msg.id)) return s;
       return {
@@ -1509,7 +1584,8 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
         voiceAnswer: s.voiceAnswer === id ? null : s.voiceAnswer,
         activeTurn: s.activeTurn?.id === id ? null : s.activeTurn,
         awaitingSpeech: s.awaitingSpeech === id ? null : s.awaitingSpeech,
-        messages: s.messages.map((m) =>
+        // T93: refused by the Core (`busy`, `not_allowed`): the notice says why.
+        messages: updateOffers(s.messages, (o) => o.state === "sent" && o.grantId === id, () => undefined).map((m) =>
           m.turnId === id && m.pending ? { ...m, pending: false, failed: m.role === "user" ? !m.text : true } : m,
         ),
       };

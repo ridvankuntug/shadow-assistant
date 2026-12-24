@@ -22,6 +22,8 @@
 //               MOCK_JOBS_MANAGE=0 (canManage false: switches disabled, job_set gets not_allowed),
 //               MOCK_PC=off|no_session|full|dev (feature `pc_status` and that `pc` frame after welcome; T22.2),
 //               MOCK_GAME_MODE=1|fail (with MOCK_PC=full: game mode on; "Oyun modunu kapat" works or fails; T91).
+// Permission buttons (T93): a message with "steam" is refused and offers "Bir kez / Her zaman izin ver"
+// (MOCK_OFFER=0: an older Core without them; MOCK_OFFER_MS: how long they can be used, default 5 min).
 // Confirm cards: a message with "kilit"/"kilid" asks for the lock (Evet / Hayır only); one with
 // "pompa" asks with a "Evet, hep bu" offer (`confirm_request.remember`). Answering that card with
 // `confirm_response {approved: true, remember: true}` stores the name (shown by names_list).
@@ -54,6 +56,11 @@ const PC = ["off", "no_session", "full", "dev"].includes(process.env.MOCK_PC ?? 
 // Like the real Core: service tool names without the Agent SDK's mcp__<service>__ prefix.
 const LOCK_TOOL = "intent__HassTurnOff";
 const PUMP_TOOL = "intent__HassTurnOn";
+
+const OFFER = process.env.MOCK_OFFER !== "0";
+const OFFER_MS = Number(process.env.MOCK_OFFER_MS ?? 5 * 60_000);
+/** "Her zaman izin ver" was pressed: the mock's one permission row is on until it restarts. */
+let steamAllowed = false;
 
 // Shared across connections.
 const history = [];
@@ -219,7 +226,31 @@ function clearTimers(ctx) {
   ctx.timers.clear();
 }
 
-function streamAnswer(ctx, turn, text) {
+function closeOffer(ctx, by) {
+  if (!ctx.offer) return;
+  clearTimeout(ctx.offer.timer);
+  send(ctx.ws, { type: "pc_permission_offer_closed", offerId: ctx.offer.offerId, by });
+  ctx.offer = null;
+}
+
+/** "pc_permission_grant": once, for the offer this socket has open; anything else runs nothing. */
+function handleGrant(ctx, msg) {
+  if (ctx.turn) return sendError(ctx.ws, "busy", "Bir istek zaten işleniyor", msg.id);
+  if (msg.scope !== "once" && msg.scope !== "always") return sendError(ctx.ws, "bad_request", "scope geçersiz", msg.id);
+  const turn = { id: msg.id, confirm: null, streamed: "" };
+  ctx.turn = turn;
+  if (ctx.offer?.offerId !== msg.offerId) {
+    send(ctx.ws, { type: "pc_permission_offer_closed", offerId: msg.offerId, by: "dropped" });
+    return streamAnswer(ctx, turn, "Bu izin düğmesi artık geçerli değil; bir şey çalıştırmadım. Komutu yeniden söyle.");
+  }
+  send(ctx.ws, { type: "state", state: "thinking" });
+  closeOffer(ctx, msg.scope);
+  if (msg.scope === "always") steamAllowed = true;
+  streamAnswer(ctx, turn, "Steam bilgisayarda açıldı.");
+}
+
+/** `offer`: the answer is a refusal the user may allow with its buttons. */
+function streamAnswer(ctx, turn, text, offer = false) {
   const chunks = chunkText(text);
   const speech = createSpeech(ctx, turn, text);
   const step = (i) => {
@@ -234,6 +265,11 @@ function streamAnswer(ctx, turn, text) {
     feedSpeech(ctx, turn, speech, text.length, true);
     send(ctx.ws, { type: "assistant_done", id: turn.id, text });
     addHistory("assistant", text);
+    if (offer && OFFER) {
+      const offerId = randomUUID();
+      ctx.offer = { offerId, timer: setTimeout(() => closeOffer(ctx, "expired"), OFFER_MS) };
+      send(ctx.ws, { type: "pc_permission_offer", id: turn.id, offerId, label: "Steam", action: "open_app" });
+    }
     send(ctx.ws, { type: "state", state: "idle" });
     ctx.turn = null;
   };
@@ -278,8 +314,14 @@ function openConfirm(ctx, turn, { tool, summary, yes, no, remember }) {
 function runTurn(ctx, id, text) {
   const turn = { id, confirm: null, streamed: "" };
   ctx.turn = turn;
+  closeOffer(ctx, "dropped");
   addHistory("user", text);
   send(ctx.ws, { type: "state", state: "thinking" });
+
+  if (normalise(text).includes("steam")) {
+    if (steamAllowed) return streamAnswer(ctx, turn, "Steam bilgisayarda açıldı.");
+    return streamAnswer(ctx, turn, "Steam için bu komut izinli değil. İzni İzinler sayfasından açabilirsin.", true);
+  }
 
   if (/kili[td]/.test(normalise(text))) {
     later(ctx, 500, () =>
@@ -719,6 +761,7 @@ function handleFrame(ctx, msg) {
       return handleCancel(ctx, msg);
     case "conversation_new":
       if (ctx.turn) handleCancel(ctx, { id: ctx.turn.id });
+      closeOffer(ctx, "dropped");
       return send(ws, { type: "conversation", id: msg.id, items: [], forgotten: 0 });
     case "memory_list":
     case "memory_delete":
@@ -740,6 +783,9 @@ function handleFrame(ctx, msg) {
         send(ws, { type: "pc_game_mode_result", id: msg.id, ok, message });
       }, 1500);
       return;
+    case "pc_permission_grant":
+      if (!OFFER) return sendError(ws, "bad_request", `Bilinmeyen tür: ${msg.type}`, msg.id);
+      return handleGrant(ctx, msg);
     case "names_list":
     case "names_delete":
       return handleNames(ctx, msg);
@@ -788,7 +834,7 @@ function onMessage(ctx, raw) {
     ctx.authed = true;
     clearTimeout(ctx.authTimer);
     const welcome = { type: "welcome", protocol: 1, sessionId: randomUUID(), device: "browser" };
-    const features = ["conversation_new", ...(SPEECH_STREAM ? ["speech_stream", "speech_tuning", "usage_limit"] : []), ...(MEMORY ? ["memory"] : []), ...(DEV ? ["dev"] : []), ...(NOTIFICATIONS ? ["notifications"] : []), ...(NAMES ? ["names"] : []), ...(JOBS ? ["jobs"] : []), ...(PC ? ["pc_status", "pc_game_mode"] : [])];
+    const features = ["conversation_new", ...(SPEECH_STREAM ? ["speech_stream", "speech_tuning", "usage_limit"] : []), ...(MEMORY ? ["memory"] : []), ...(DEV ? ["dev"] : []), ...(NOTIFICATIONS ? ["notifications"] : []), ...(NAMES ? ["names"] : []), ...(JOBS ? ["jobs"] : []), ...(PC ? ["pc_status", "pc_game_mode"] : []), ...(OFFER ? ["pc_permission_offer"] : [])];
     if (features.length > 0) welcome.features = features;
     send(ctx.ws, welcome);
     send(ctx.ws, { type: "state", state: "idle" });
@@ -815,6 +861,7 @@ wss.on("connection", (ws) => {
     authedSockets.delete(ws);
     clearTimeout(ctx.authTimer);
     clearTimers(ctx);
+    clearTimeout(ctx.offer?.timer);
     ctx.turn = null;
     console.log("[mock-core] connection closed");
   });

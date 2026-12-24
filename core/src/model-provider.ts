@@ -38,6 +38,8 @@ export interface PcRefusedCall {
   rowId: string;
   /** The row's name on the "İzinler" page. */
   label: string;
+  /** The row's action (T93, shown next to the label). */
+  action: string;
 }
 
 /**

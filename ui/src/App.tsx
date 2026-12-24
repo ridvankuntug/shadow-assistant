@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  canGrantPermission,
   canPreviewVoice,
   canStartConversation,
   canStop,
@@ -756,7 +757,11 @@ export default function App({ adapter, controller }: Props) {
             </button>
           </Band>
         )}
-        <Conversation messages={state.messages} />
+        <Conversation
+          messages={state.messages}
+          canGrant={canGrantPermission(state)}
+          onGrant={(offerId, scope) => controller.grantPermission(offerId, scope)}
+        />
 
         {notice && (
           <div className="notice" role="alert">

@@ -74,7 +74,7 @@ describe("what is drawn", () => {
   it("the chat: \"Yarım kaldı\" only once the Core has no answer; one line after the forgotten part", () => {
     const m = (key: string, o: Partial<ChatMessage>): ChatMessage => ({ key, turnId: key, role: "assistant", text: key, pending: false, tools: [], ...o });
     const html = renderToStaticMarkup(
-      createElement(Conversation, { messages: [m("a", { forgotten: true }), m("b", { forgotten: true }), m("c", { unfinished: "asking" }), m("d", { unfinished: "lost" })] }),
+      createElement(Conversation, { messages: [m("a", { forgotten: true }), m("b", { forgotten: true }), m("c", { unfinished: "asking" }), m("d", { unfinished: "lost" })], canGrant: false, onGrant: () => {} }),
     );
     expect(html.match(/Yarım kaldı/g)).toHaveLength(1);
     expect(html.match(/Shadow buradan öncesini hatırlamıyor\./g)).toHaveLength(1);

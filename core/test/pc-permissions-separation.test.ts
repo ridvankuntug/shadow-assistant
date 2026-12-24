@@ -5,7 +5,7 @@
  * `pc_permission_delete` (T39) frames do.
  *
  * 1. Source pins: the store's switch (`setEnabled`) and delete (`deleteRow`)
- *    each have exactly one caller, the frame handler in session.ts; no turn,
+ *    are called only by the frame handlers in session.ts (the switch also by the "Her zaman izin ver" button, T93); no turn,
  *    router, gateway, tier-0 or learning module imports the permission store at
  *    all (the site tools only its host function and types).
  * 2. Behaviour: "Steam iznini aç" / "Steam iznini sil" and friends as typed
@@ -98,21 +98,31 @@ test("only session.ts and index.ts import the PC permission store (pc/tools.ts, 
   assert.match(readText(join(SRC, "session.ts")), /import type \{ PcPermissionStore \} from "\.\/pc\/permissions\.js";/);
 });
 
-test("setEnabled has exactly one caller: the pc_permission_set handler of the session", () => {
+test("setEnabled has exactly two callers: the pc_permission_set and the pc_permission_grant (T93) handler of the session", () => {
   const callers: string[] = [];
   for (const f of sourceFiles(SRC)) {
     const text = readText(f);
     for (const m of text.matchAll(/\.setEnabled\(/g)) callers.push(`${rel(f)}@${text.slice(0, m.index).split("\n").length}`);
   }
-  assert.equal(callers.length, 1, `callers: ${callers.join(", ")}`);
-  assert.match(callers[0] ?? "", /^session\.ts@/);
+  assert.equal(callers.length, 2, `callers: ${callers.join(", ")}`);
+  for (const c of callers) assert.match(c, /^session\.ts@/);
   const session = readText(join(SRC, "session.ts"));
-  const handler = session.slice(session.indexOf("private async handlePcPermissions("));
-  const body = handler.slice(0, handler.indexOf("\n  }\n") + 4);
+  const bodyOf = (name: string) => {
+    const from = session.slice(session.indexOf(`private async ${name}(`));
+    return from.slice(0, from.indexOf("\n  }\n") + 4);
+  };
+  const body = bodyOf("handlePcPermissions");
+  // T93: the button's switch: only on, with the token's device, for the row of the call the session kept.
+  assert.ok(bodyOf("runPcGrant").includes("setEnabled(this.info.device, call.rowId, true)"));
+  assert.equal([...session.matchAll(/this\.runPcGrant\(/g)].length, 1, "from a turn with a grant only");
+  assert.equal([...session.matchAll(/this\.handlePcGrant\(/g)].length, 1, "a grant comes from the frame only");
+  assert.match(session, /case "pc_permission_grant":\s*\n\s*await this\.handlePcGrant\(frame\.id, frame\.offerId, frame\.scope\);/);
+  assert.equal([...session.matchAll(/this\.startTurn\([^;]*offerId/g)].length, 1, "one place starts a turn with a grant");
+  assert.ok(bodyOf("handlePcGrant").includes("{ offerId, scope, call, at });"));
   assert.ok(body.includes("store.setEnabled(this.info.device, op.rowId, op.enabled)"), "the call sits in handlePcPermissions with the token's device");
   // The handler is reached only from the frame switch, for the four pc frames.
   assert.equal([...session.matchAll(/this\.handlePcPermissions\(/g)].length, 4, "four `case` calls (list, set, delete, seen)");
-  assert.equal([...session.matchAll(/deps\.pcPermissions/g)].length, 1, "the store is read only inside the handler");
+  assert.equal([...session.matchAll(/deps\.pcPermissions/g)].length, 4, "the handler, and T93: the offer and the press check the device, the button switches");
   assert.match(session, /case "pc_permission_set":\s*\n\s*await this\.handlePcPermissions\(frame\.id, \{ rowId: frame\.rowId, enabled: frame\.enabled \}\);/);
 });
 

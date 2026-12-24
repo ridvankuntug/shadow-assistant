@@ -38,7 +38,19 @@ import type { JobSetCode } from "./jobs/store.js";
 import type { PcPermissionStore } from "./pc/permissions.js";
 import { PC_DIRECT_TEXT, runPcDirectPlan, type PcCallReport } from "./pc/direct.js";
 import { PC_GAME_MODE_OFF_TOOL } from "./pc/game-mode.js";
-import { afterRetry, parsePermissionGranted, PC_RETRY_RULE, PC_RETRY_TEXT, PC_RETRY_WINDOW_MS, refusalToRetry, settleRefused, type PcRetry } from "./pc/permission-retry.js";
+import {
+  afterRetry,
+  parsePermissionGranted,
+  PC_GRANT_RULE,
+  PC_GRANT_TEXT,
+  PC_RETRY_RULE,
+  PC_RETRY_TEXT,
+  PC_RETRY_WINDOW_MS,
+  refusalToRetry,
+  settleRefused,
+  type PcGrantScope,
+  type PcRetry,
+} from "./pc/permission-retry.js";
 import { PC_SERVICE, pcToolVisible } from "./pc/tool-availability.js";
 import { WAKE_SERVICE, WAKE_TOOL } from "./pc/wake-tool.js";
 import { WEATHER_SERVICE, WEATHER_TOOL, runWeatherDirectPlan } from "./weather-tool.js";
@@ -357,7 +369,8 @@ export interface SessionDeps {
   /**
    * The PC permission list (T17.2, feature `pc_permissions`, docs/11 D3):
    * `pc_permissions_list` / `pc_permission_set` / `pc_permission_delete` (T39) /
-   * `pc_permissions_seen`; absent = `bad_request`. Only handlePcPermissions() uses
+   * `pc_permissions_seen`; absent = `bad_request`. Only handlePcPermissions() and the
+   * T93 buttons (`offerPcPermission`, `handlePcGrant`, `runPcGrant`) use
    * it: no turn, router rule, tool or learned rule reaches `setEnabled` or
    * `deleteRow` (pinned by test/pc-permissions-separation.test.ts).
    */
@@ -594,6 +607,20 @@ export const GAME_MODE_BUTTON_TEXT = {
   readOnly: "Çekirdek salt okunur kipte; oyun modu kapatılmadı.",
 } as const;
 
+/** T93: the open buttons of the last refused PC call, `frame` as sent. */
+interface PcOffer {
+  frame: Extract<ServerFrame, { type: "pc_permission_offer" }>;
+  call: PcRefusedCall;
+  /** End of the refused turn (as `PcRetry.at`). */
+  at: number;
+  timer: NodeJS.Timeout;
+}
+/** T93: a pressed button, taken from its offer. */
+interface PcGrant extends Pick<PcOffer, "call" | "at"> {
+  offerId: string;
+  scope: PcGrantScope;
+}
+
 /** Resolves with `p`, or after `ms`; leaves no timer behind. Never rejects. */
 async function atMost(p: Promise<unknown>, ms: number): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
@@ -636,8 +663,8 @@ type GateDeny = DenyReason | "tier_service" | "repeated_error";
 
 /** What the session needs to run a PC tier-0 plan (index.ts: the gateway and the PC state tracker). */
 export interface SessionPcDirect {
-  /** `McpGateway.call(PC_SERVICE, tool, args, gate, {signal})`; never throws. */
-  call(tool: string, args: Record<string, unknown>, gate: PermissionCallback, signal: AbortSignal, expectRowId?: string): Promise<GatewayToolResult>;
+  /** `McpGateway.call(PC_SERVICE, tool, args, gate, {signal, expectRowId, grantOnce})`; never throws. */
+  call(tool: string, args: Record<string, unknown>, gate: PermissionCallback, signal: AbortSignal, expectRowId?: string, grantOnce?: true): Promise<GatewayToolResult>;
   state(): PcStateName;
 }
 export interface SessionWeatherDirect {
@@ -725,6 +752,8 @@ export class Session {
   private lastCompleted: CompletedTurn | undefined;
   /** T87: the PC call "izin verdim" runs again (pc/permission-retry.ts), until the user's next words. */
   private pcRetry: PcRetry | undefined;
+  /** T93: the buttons for `pcRetry`, while they can be used. */
+  private pcOffer: PcOffer | undefined;
   /** T75: the learned-rule run of `lastCompleted`, until it is judged (docs/08 §Outcome tracking). */
   private learnedRun: RuleRun | undefined;
   /**
@@ -889,6 +918,7 @@ export class Session {
       u.seq = ++this.checkpointSeq;
     }
     if (this.undelivered.length > 0) checkpoint(this.checkpointSeq);
+    if (this.pcOffer) this.emit(this.pcOffer.frame); // T93: the client dropped its buttons with the old socket
 
     const turn = this.turn;
     // Accepted messages that are not a turn yet (audio being transcribed, a waiting barge-in): named like a
@@ -1230,6 +1260,9 @@ export class Session {
       case "pc_permissions_seen":
         await this.handlePcPermissions(frame.id, "seen");
         return;
+      case "pc_permission_grant":
+        await this.handlePcGrant(frame.id, frame.offerId, frame.scope);
+        return;
       case "jobs_list":
         await this.handleJobs(frame.id);
         return;
@@ -1286,7 +1319,7 @@ export class Session {
       this.notesFrom = this.noteSeq;
       this.utterances.length = 0;
       this.lastCompleted = undefined;
-      this.pcRetry = undefined;
+      this.setPcRetry(undefined);
       this.sdkSessionId = undefined;
       this.sentHere.clear();
       const { registry, maintenance } = this.deps;
@@ -1418,7 +1451,7 @@ export class Session {
    * this socket only, or an `error` with the request id. The device is the one
    * from the token (`info.device`), never `hello.client`; the store checks it
    * against CORE_PC_PERMISSION_DEVICES itself. This is the only caller of
-   * `setEnabled` and of `deleteRow`.
+   * `deleteRow`, and with `runPcGrant` (T93) of `setEnabled`.
    */
   private async handlePcPermissions(
     id: string,
@@ -1455,6 +1488,96 @@ export class Session {
       this.deps.logger.warn(`[shadow-core] pc permissions request failed: ${(err as Error)?.name ?? "error"}`);
       this.error("internal", "the pc permission list is unavailable", id);
     }
+  }
+
+  // ------------------------------------------------------------ permission buttons on a refused PC command (T93)
+
+  /** Replaces what "izin verdim" runs again (T87). Its buttons go with it (`closePcOffer`). */
+  private setPcRetry(next: PcRetry | undefined): void {
+    this.closePcOffer("dropped");
+    this.pcRetry = next;
+  }
+
+  /** Offers the buttons for the call turn `id` was refused; only to a device that may switch permissions. */
+  private offerPcPermission(id: string, call: PcRefusedCall, at: number): void {
+    if (!this.deps.pcDirect || !this.deps.pcPermissions?.canManage(this.info.device)) return;
+    const timer = setTimeout(() => this.closePcOffer("expired"), PC_RETRY_WINDOW_MS);
+    timer.unref?.();
+    const frame = { type: "pc_permission_offer", id, offerId: randomUUID(), label: call.label, action: call.action } as const;
+    this.pcOffer = { frame, call, at, timer };
+    this.emit(frame);
+  }
+
+  private closePcOffer(by: "expired" | "dropped"): void {
+    const offer = this.takePcOffer();
+    if (offer) this.emit({ type: "pc_permission_offer_closed", offerId: offer.frame.offerId, by });
+  }
+
+  private takePcOffer(): PcOffer | undefined {
+    const offer = this.pcOffer;
+    clearTimeout(offer?.timer);
+    this.pcOffer = undefined;
+    return offer;
+  }
+
+  /**
+   * `pc_permission_grant`: a button was pressed. The frame only names the offer; what runs is the call this
+   * session kept. The offer is taken in the same tick, so a second press finds none. Runs as a turn (`runPcGrant`);
+   * while another one runs it is `busy`, as a typed message.
+   */
+  private async handlePcGrant(id: string, offerId: string, scope: PcGrantScope): Promise<void> {
+    if (this.refuseRepeated(id)) return;
+    if (this.turn) {
+      this.error("busy", "a turn is already running", id);
+      return;
+    }
+    if (!this.deps.pcPermissions?.canManage(this.info.device)) {
+      this.error("not_allowed", PC_SET_MESSAGES.not_allowed, id);
+      return;
+    }
+    this.accept(id);
+    // The timer may be late (a machine that slept).
+    if (this.pcOffer && Date.now() - this.pcOffer.at > PC_RETRY_WINDOW_MS) this.closePcOffer("expired");
+    if (this.pcOffer?.frame.offerId !== offerId) {
+      this.emit({ type: "pc_permission_offer_closed", offerId, by: "dropped" });
+      this.fixedReply(id, PC_GRANT_TEXT.gone);
+      return;
+    }
+    const { call, at } = this.takePcOffer() as PcOffer;
+    this.pcRetry = undefined;
+    await this.startTurn(id, PC_GRANT_TEXT.pressed(scope, call.label), "text", { at: Date.now(), run: undefined }, { offerId, scope, call, at });
+  }
+
+  /**
+   * T93: the turn of a pressed button: the refused call once more as a tier-0 plan (same flow and gate, only for
+   * the refused row). `always` switches the row on first; `once` hands the grant to this one call and stores nothing.
+   * Never the model: what cannot run is said.
+   */
+  private async runPcGrant(turn: ActiveTurn, text: string, { offerId, scope, call }: PcGrant): Promise<void> {
+    await this.waitHold(turn);
+    const closed = (by: "once" | "always" | "dropped") => this.emit({ type: "pc_permission_offer_closed", offerId, by });
+    if (turn.abort.signal.aborted) closed("dropped"); // runDirect ends the turn as cancelled
+    else if (scope === "once") {
+      this.deps.logger.info(`[shadow-core] pc permission ${call.rowId} granted for one call by device ${this.info.device}`);
+      closed("once");
+    } else {
+      const switched = await this.deps.pcPermissions?.setEnabled(this.info.device, call.rowId, true).catch(() => undefined);
+      closed(switched?.ok ? "always" : "dropped");
+      if (!switched?.ok) return this.answerDirect(turn, text, PC_GRANT_TEXT.notSwitched);
+    }
+    const plan: DirectPlan = { ...pcCallPlan(PC_GRANT_RULE, call), ...(scope === "once" ? { pcGrantOnce: true as const } : {}) };
+    if (await this.runDirect(turn, text, { model: "none", tier: 0, rule: PC_GRANT_RULE, source: "static" }, plan)) return;
+    this.answerDirect(turn, text, PC_GRANT_TEXT.notRun);
+  }
+
+  /** Ends a model-free turn with `answer`; the model is told of the exchange. */
+  private answerDirect(turn: ActiveTurn, text: string, answer: string): void {
+    turn.text = "";
+    this.live(turn, answer);
+    this.sendFinal({ type: "assistant_done", id: turn.id, text: answer }, turn);
+    this.logAnswer(turn.id, answer);
+    // The model never saw this exchange; tell it.
+    this.addDirectNote(`Kullanıcı: ${text}\nShadow: ${answer}`);
   }
 
   // ------------------------------------------------------------ scheduled jobs (T72.3)
@@ -1900,13 +2023,14 @@ export class Session {
     text: string,
     source: "text" | "voice",
     heard: { at: number; run: RuleRun | undefined } = { at: Date.now(), run: this.learnedRun },
+    grant?: PcGrant,
   ): Promise<void> {
     // Second guard for paths that awaited (e.g. transcription) after handle()'s check.
     if (this.closing) return Promise.resolve();
     // The device with the latest turn speaks the next urgent notification.
     this.deps.notifications?.turnStarted(this.info.device, this.info.sessionId);
     this.announced.delete(id); // the turn sends its own states
-    const done = this.runTurn(id, text, source, heard);
+    const done = this.runTurn(id, text, source, heard, grant);
     this.turnDone = done;
     return done;
   }
@@ -1935,15 +2059,17 @@ export class Session {
     }
   }
 
+  /** `grant` (T93): a pressed button, not words: `text` describes it, nothing the user said is logged or counted. */
   private async runTurn(
     id: string,
     text: string,
     source: "text" | "voice",
     heard: { at: number; run: RuleRun | undefined },
+    grant?: PcGrant,
   ): Promise<void> {
     const utterance: UserUtterance = { text };
-    const retry = this.takePcRetry(text, heard.at);
-    this.pushUtterance(utterance);
+    const retry: PcRetry | undefined = grant ? { call: grant.call, at: grant.at } : this.takePcRetry(text, heard.at);
+    if (!grant) this.pushUtterance(utterance);
     let markOver!: () => void;
     const turn: ActiveTurn = {
       id,
@@ -1971,9 +2097,13 @@ export class Session {
     this.deps.maintenance?.turnStarted(this.info.device);
     turn.speech = this.openSpeech(turn);
     this.emit({ type: "state", state: "thinking" });
-    void this.slog.append({ kind: "user", id, text, source });
+    if (!grant) void this.slog.append({ kind: "user", id, text, source });
 
     try {
+      if (grant) {
+        await this.runPcGrant(turn, text, grant);
+        return;
+      }
       const decision = await this.deps.router.route({ text, source, device: this.info.device });
       const routeMs = Date.now() - turn.startedAt;
       if (retry) {
@@ -2013,16 +2143,20 @@ export class Session {
       this.noteUnknownName(turn, completed);
       // T87: what "izin verdim" right after this turn runs again (`afterRetry` for a retry that was not refused).
       const refused = refusalToRetry(turn.pcRefused ?? []);
-      if (turn.left) this.pcRetry = undefined;
-      else if (refused) this.pcRetry = { call: refused, at: Date.now() };
-      else if (retry && !turn.pcRefused) this.pcRetry = afterRetry(retry, turn.toolNames, Date.now());
+      if (turn.left) this.setPcRetry(undefined);
+      else if (refused) {
+        const at = Date.now();
+        this.setPcRetry({ call: refused, at });
+        // T93: only on an answer that is there; a cancelled or failed one has no place for the buttons.
+        if (completed) this.offerPcPermission(id, refused, at);
+      } else if (retry && !turn.pcRefused) this.setPcRetry(afterRetry(retry, turn.toolNames, Date.now()));
       // T75: this turn is the reaction to the learned rule used before the user spoke. One used since then
       // (typed during the transcription) got no reaction that can be told: it is not counted.
       this.judgeRun(heard.run, (run) =>
         judgeNextTurn(run, { text, heardAt: heard.at, completed, direct: turn.directDone === true, targets: turn.homeTargets }),
       );
       this.learnedRun = undefined;
-      if (turn.completed && completed) {
+      if (turn.completed && completed && !grant) {
         this.lastCompleted = {
           turnId: id,
           text,
@@ -2053,7 +2187,7 @@ export class Session {
 
   /** Adds one user utterance to the write gate's window (the last PROVENANCE_WINDOW are kept). */
   private pushUtterance(u: UserUtterance): void {
-    this.pcRetry = undefined; // T87: whatever else the user says ends it
+    this.setPcRetry(undefined); // T87, T93: whatever else the user says ends it and its buttons
     this.utterances.push(u);
     if (this.utterances.length > PROVENANCE_WINDOW) this.utterances.splice(0, this.utterances.length - PROVENANCE_WINDOW);
   }
@@ -2069,19 +2203,7 @@ export class Session {
 
   /** T87: runs the refused PC call once more as a tier-0 plan (same flow, row check and gate). False: the model takes the turn. */
   private runPcRetry(turn: ActiveTurn, text: string, routed: RouteDecision, retry: PcRetry): Promise<boolean> {
-    const plan: DirectPlan = {
-      rule: PC_RETRY_RULE,
-      service: PC_SERVICE,
-      tool: PC_OPEN_RULE_TOOL,
-      ...(retry.call ? { pcRetry: retry.call } : {}),
-      areaAliases: [],
-      domains: [],
-      keywords: [],
-      reply: "",
-      maxItems: 1,
-      messages: DEFAULT_DIRECT_MESSAGES,
-    };
-    return this.runDirect(turn, text, { model: routed.model, tier: 0, rule: PC_RETRY_RULE, source: "static" }, plan);
+    return this.runDirect(turn, text, { model: routed.model, tier: 0, rule: PC_RETRY_RULE, source: "static" }, pcCallPlan(PC_RETRY_RULE, retry.call));
   }
 
   /** Waits while maintenance holds the device (docs/06 §Trigger); a cancel stops the wait. */
@@ -2301,7 +2423,7 @@ export class Session {
         ? { kind: "reply", text: PC_RETRY_TEXT.already, status: "done" }
         : await this.runPcDirect(turn, plan, tools);
       // T87: the row of the retried call is still off.
-      if (plan.pcRetry && outcome.kind === "reply" && turn.pcRefused) outcome = { ...outcome, text: PC_RETRY_TEXT.stillOff(plan.pcRetry.label) };
+      if (plan.rule === PC_RETRY_RULE && plan.pcRetry && outcome.kind === "reply" && turn.pcRefused) outcome = { ...outcome, text: PC_RETRY_TEXT.stillOff(plan.pcRetry.label) };
     } else if (plan.service === WEATHER_SERVICE) {
       outcome = await this.runWeatherDirect(turn, plan, tools, decision.fallbackOnError === true);
     } else if (!client) {
@@ -2378,15 +2500,10 @@ export class Session {
       this.recordUsage(usage("cancelled"));
       return true;
     }
-    turn.text = "";
-    this.live(turn, outcome.text);
-    this.sendFinal({ type: "assistant_done", id, text: outcome.text }, turn);
-    this.logAnswer(id, outcome.text);
+    this.answerDirect(turn, text, outcome.text);
     // A tier-0 answer is a completed turn, also a short error text ("bulamadım"): it may be what was misunderstood.
     turn.completed = completedRoute(0, decision);
     turn.directDone = outcome.status === "done";
-    // The model never saw this exchange; tell it.
-    this.addDirectNote(`Kullanıcı: ${text}\nShadow: ${outcome.text}`);
     this.recordUsage(usage(outcome.status === "done" ? "done" : outcome.status));
     return true;
   }
@@ -2403,8 +2520,8 @@ export class Session {
     if (!pc || !this.deps.policy.serviceNames.includes(service)) return { kind: "fallback", reason: "service_disabled" };
     return runPcDirectPlan(plan, {
       state: () => pc.state(),
-      call: (tool, args, expectRowId) =>
-        this.gatewayDirectCall(turn, service, tool, tools, (gate) => pc.call(tool, args, gate, turn.abort.signal, expectRowId)),
+      call: (tool, args, expectRowId, grantOnce) =>
+        this.gatewayDirectCall(turn, service, tool, tools, (gate) => pc.call(tool, args, gate, turn.abort.signal, expectRowId, grantOnce)),
     });
   }
 
@@ -3621,6 +3738,7 @@ export class Session {
 
   private async doClose(reason: string, wakeTells: boolean): Promise<void> {
     this.clearDetachTimers();
+    this.takePcOffer();
     const raised = this.raiseUndelivered(wakeTells);
     this.detachNotifications?.();
     this.broker.cancelAll();
@@ -3798,6 +3916,22 @@ interface NoteLike {
   cause?: MisunderstoodCause;
   tier?: number;
   routeRule?: string;
+}
+
+/** A tier-0 plan the session builds itself: this refused PC call again (T87, T93); without one, its rule only answers. */
+function pcCallPlan(rule: string, call: PcRefusedCall | undefined): DirectPlan {
+  return {
+    rule,
+    service: PC_SERVICE,
+    tool: PC_OPEN_RULE_TOOL,
+    ...(call ? { pcRetry: call } : {}),
+    areaAliases: [],
+    domains: [],
+    keywords: [],
+    reply: "",
+    maxItems: 1,
+    messages: DEFAULT_DIRECT_MESSAGES,
+  };
 }
 
 /** T28.3: the final tier and the route of a completed turn (route values as the `wandering` note takes them). */

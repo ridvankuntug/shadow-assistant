@@ -22,7 +22,7 @@ import { GAMES_USER_TEXT, type GameInventorySource } from "../src/pc/games.js";
 import { SITES_USER_TEXT } from "../src/pc/sites.js";
 import { claimPcTarget, PC_DIRECT_TEXT, pcPlanCall, runPcDirectPlan, type PcCallReport, type PcRowTarget } from "../src/pc/direct.js";
 import { PcPermissionStore, pcPermissionView, type PcTargetRef } from "../src/pc/permissions.js";
-import { afterRetry, parsePermissionGranted, PC_RETRY_TEXT, PC_RETRY_WINDOW_MS } from "../src/pc/permission-retry.js";
+import { afterRetry, parsePermissionGranted, PC_GRANT_TEXT, PC_RETRY_TEXT, PC_RETRY_WINDOW_MS } from "../src/pc/permission-retry.js";
 import { PC_SERVICE, pcToolAvailability } from "../src/pc/tool-availability.js";
 import { pcService, PC_USER_TEXT, type PcCommandChannel } from "../src/pc/tools.js";
 import { WAKE_SERVICE, WAKE_TOOL, WAKE_USER_TEXT, wakeService, wakeToolAvailability } from "../src/pc/wake-tool.js";
@@ -351,7 +351,7 @@ const GAMES: GameInventorySource = {
 const WOW: PcTargetRef = { action: "play_game", kind: "battlenet", id: "WoW", label: "World of Warcraft Retail", alias: "wow" };
 
 async function harness(
-  o: { on?: PcTargetRef[]; off?: PcTargetRef[]; state?: "full" | "off"; approve?: boolean; apps?: AppInventorySource; games?: GameInventorySource; locked?: boolean; stt?: () => Promise<{ text: string }> } = {},
+  o: { on?: PcTargetRef[]; off?: PcTargetRef[]; state?: "full" | "off"; approve?: boolean; apps?: AppInventorySource; games?: GameInventorySource; locked?: boolean; fullscreen?: boolean; readOnly?: boolean; device?: string; stt?: () => Promise<{ text: string }> } = {},
 ) {
   const dir = join(base, `d${++counter}`);
   mkdirSync(dir, { recursive: true });
@@ -363,7 +363,7 @@ async function harness(
     if ((o.on ?? []).includes(ref)) assert.ok((await store.setEnabled(MANAGER, r.rowId, true)).ok);
   }
   const tracker = new PcStateTracker();
-  if ((o.state ?? "full") === "full") tracker.report({ session: "active", tray: true, pc: { locked: o.locked === true, fullscreen: false, gameMode: false } });
+  if ((o.state ?? "full") === "full") tracker.report({ session: "active", tray: true, pc: { locked: o.locked === true, fullscreen: o.fullscreen === true, gameMode: false } });
   const channel = new FakeChannel();
   const actions: PcActionRecord[] = [];
   const pc = pcService({
@@ -382,7 +382,7 @@ async function harness(
   const session: Session = new Session(
     {
       agent,
-      policy: new PermissionPolicy([...HA, pc.def]),
+      policy: new PermissionPolicy([...HA, pc.def], { readOnly: o.readOnly === true }),
       router,
       stt: { transcribe: o.stt ?? (async () => ({ text: "" })) },
       tts: { synthesize: async () => ({ mime: "audio/wav", data: Buffer.from("RIFF") }), voices: async () => ({ default: "v", voices: ["v"] }) },
@@ -390,11 +390,13 @@ async function harness(
       logger: { info: () => {}, warn: () => {} },
       confirmTimeoutMs: 200,
       pcDirect: {
-        call: (tool, args, gate, signal, expectRowId) => gateway.call(PC_SERVICE, tool, args, gate, { signal, ...(expectRowId ? { expectRowId } : {}) }),
+        call: (tool, args, gate, signal, expectRowId, grantOnce) =>
+          gateway.call(PC_SERVICE, tool, args, gate, { signal, ...(expectRowId ? { expectRowId } : {}), ...(grantOnce ? { grantOnce } : {}) }),
         state: () => tracker.state,
       },
+      pcPermissions: store,
     },
-    { sessionId: `s${counter}`, device: "phone" },
+    { sessionId: `s${counter}`, device: o.device ?? "phone" },
     (f) => {
       frames.push(f);
       if (f.type === "confirm_request" && o.approve !== undefined) {
@@ -421,8 +423,18 @@ async function harness(
     assert.ok(row, label);
     assert.ok((await store.setEnabled(MANAGER, row.rowId, true)).ok);
   };
-  return { store, channel, actions, agent, frames, say, session, modelCalls, allowRow, tracker, gateway };
+  /** T93: the last offer sent, and why it is over (undefined = still open). */
+  const offer = () => frames.filter((f): f is Offer => f.type === "pc_permission_offer").at(-1);
+  const closedBy = (offerId = offer()?.offerId) => frames.flatMap((f) => (f.type === "pc_permission_offer_closed" && f.offerId === offerId ? [f.by] : []));
+  const press = async (scope: "once" | "always", offerId = offer()?.offerId ?? "none") => {
+    const id = `g${++turn}`;
+    await session.handle({ type: "pc_permission_grant", id, offerId, scope });
+    const done = frames.find((f) => (f.type === "assistant_done" || f.type === "error") && f.id === id);
+    return done?.type === "assistant_done" ? done.text : done?.type === "error" ? done.code : undefined;
+  };
+  return { store, channel, actions, agent, frames, say, session, modelCalls, allowRow, tracker, gateway, offer, closedBy, press, dir };
 }
+type Offer = Extract<ServerFrame, { type: "pc_permission_offer" }>;
 
 const rowOf = async (store: PcPermissionStore, label: string) => (await store.list()).rows.find((r) => r.label === label);
 
@@ -799,6 +811,233 @@ test("T87: 'izin verdim' spoken before the refusal and transcribed after it goes
   await next;
   assert.equal(h.channel.sent.length, 1);
   assert.equal(h.agent.calls, 1);
+});
+
+// ------------------------------------------------------------------ T93: the permission buttons
+
+const OPENED = "Steam bilgisayarda açıldı.";
+const steamRow = async (h: Awaited<ReturnType<typeof harness>>) => rowOf(h.store, "Steam");
+
+test("T93: a refused command offers the buttons after its answer; only on a device that may switch permissions", async () => {
+  const h = await harness({ off: [STEAM], device: MANAGER });
+  await h.say("Steam'i aç");
+  assert.deepEqual({ ...h.offer(), offerId: "x" }, { type: "pc_permission_offer", id: "t1", offerId: "x", label: "Steam", action: "open_app" });
+  const types = h.frames.map((f) => f.type);
+  assert.ok(types.indexOf("assistant_done") < types.indexOf("pc_permission_offer"));
+  assert.ok(types.indexOf("pc_permission_offer") < types.lastIndexOf("state"), "before idle");
+
+  const phone = await harness({ off: [STEAM] });
+  await phone.say("Steam'i aç");
+  assert.equal(phone.offer(), undefined);
+  assert.equal(await phone.press("once", h.offer()?.offerId), "not_allowed", "checked again when the frame comes");
+  assert.equal(await phone.press("always", h.offer()?.offerId), "not_allowed");
+  assert.deepEqual(phone.channel.sent, []);
+  assert.equal((await steamRow(phone))?.enabled, false);
+
+  const ran = await harness({ on: [STEAM], device: MANAGER });
+  await ran.say("Steam'i aç");
+  assert.equal(ran.offer(), undefined, "nothing refused");
+});
+
+test("T93: 'bir kez' runs exactly that call, stores nothing and leaves nothing for the next one", async () => {
+  const h = await harness({ off: [STEAM], device: MANAGER });
+  await h.say("Steam'i aç");
+  const before = await steamRow(h);
+  assert.equal(await h.press("once"), OPENED);
+  assert.deepEqual(h.channel.sent, [{ op: "run", action: "pc_open_app", target: "Valve.Steam" }]);
+  assert.deepEqual(await steamRow(h), before, "the row is untouched, counter included");
+  assert.deepEqual(h.closedBy(), ["once"]);
+  assert.deepEqual(h.actions.map((a) => [a.decision, a.tier]), [["not_allowed", 0], ["done", 0]]);
+  assert.equal(h.agent.calls, 0);
+  // The same button again, then the same command in words, at tier 0 and by the model.
+  assert.equal(await h.press("once"), PC_GRANT_TEXT.gone);
+  assert.equal(await h.press("always"), PC_GRANT_TEXT.gone);
+  assert.equal((await steamRow(h))?.enabled, false);
+  assert.equal(await h.say("izin verdim"), PC_RETRY_TEXT.already);
+  assert.equal(await h.say("Steam'i aç"), "Steam için bu komut izinli değil.");
+  h.modelCalls(["pc_open_app", { app: "steam" }], ["pc_close_app", { app: "steam" }]);
+  await h.say("şu oyun şeyini hallet");
+  assert.equal(h.channel.sent.length, 1);
+});
+
+test("T93: 'her zaman' switches the row on and runs the call; the next command just runs", async () => {
+  const h = await harness({ device: MANAGER });
+  h.modelCalls(["pc_open_app", { app: "steam" }]);
+  assert.equal(await h.say("şu oyun şeyini aç"), "model");
+  assert.equal(await h.press("always"), OPENED);
+  assert.equal((await steamRow(h))?.enabled, true);
+  assert.deepEqual(h.closedBy(), ["always"]);
+  assert.equal(h.agent.calls, 1, "only the refused turn");
+  assert.equal(await h.say("Steam'i aç"), OPENED);
+  assert.equal(h.channel.sent.length, 2);
+});
+
+test("T93: two presses at once run it once", async () => {
+  for (const [first, second] of [["once", "once"], ["once", "always"], ["always", "once"]] as const) {
+    const h = await harness({ off: [STEAM], device: MANAGER });
+    await h.say("Steam'i aç");
+    assert.deepEqual(await Promise.all([h.press(first), h.press(second)]), [OPENED, "busy"]);
+    assert.equal(h.channel.sent.length, 1);
+    assert.equal((await steamRow(h))?.enabled, first === "always");
+  }
+});
+
+test("T93: an unknown id, another session's id and a late press run nothing and say so", async (t) => {
+  const a = await harness({ off: [STEAM], device: MANAGER });
+  const b = await harness({ off: [STEAM], device: MANAGER });
+  await a.say("Steam'i aç");
+  await b.say("Steam'i aç");
+  for (const id of ["none", a.offer()?.offerId ?? ""]) {
+    assert.equal(await b.press("always", id), PC_GRANT_TEXT.gone);
+    assert.deepEqual(b.closedBy(id), ["dropped"]);
+  }
+  assert.deepEqual(b.closedBy(), [], "its own offer is still open");
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now + PC_RETRY_WINDOW_MS + 1000);
+  assert.equal(await b.press("once"), PC_GRANT_TEXT.gone);
+  assert.ok(b.closedBy().includes("expired"));
+  assert.deepEqual([...a.channel.sent, ...b.channel.sent], []);
+  assert.equal((await steamRow(b))?.enabled, false);
+});
+
+test("T93: the offer is closed when its time is up", async (t) => {
+  const h = await harness({ off: [STEAM], device: MANAGER });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await h.say("Steam'i aç");
+  t.mock.timers.tick(PC_RETRY_WINDOW_MS - 1);
+  assert.deepEqual(h.closedBy(), []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(h.closedBy(), ["expired"]);
+});
+
+test("T93: words never press a button; any words, a retry, a newer refusal and a new conversation drop the offer", async () => {
+  for (const words of ["evet", "bir kez izin ver", "her zaman izin ver", "izin ver", "izin verdim", "neden olmadı"]) {
+    const h = await harness({ off: [STEAM], device: MANAGER });
+    await h.say("Steam'i aç");
+    const id = h.offer()?.offerId;
+    await h.say(words);
+    assert.deepEqual(h.closedBy(id), ["dropped"], words);
+    assert.deepEqual(h.channel.sent, [], words);
+    assert.equal((await steamRow(h))?.enabled, false, words);
+    assert.equal(await h.press("once", id), PC_GRANT_TEXT.gone, words);
+    assert.deepEqual(h.channel.sent, [], words);
+  }
+  const h = await harness({ off: [STEAM], device: MANAGER });
+  await h.say("Steam'i aç");
+  const old = h.offer()?.offerId;
+  await h.say("bilgisayarı kilitle");
+  assert.equal(h.offer()?.label, "Ekranı kilitle");
+  assert.equal(await h.press("once", old), PC_GRANT_TEXT.gone);
+  assert.deepEqual(h.closedBy(), [], "a wrong id does not cost the open offer");
+  await h.session.handle({ type: "conversation_new", id: "n1" });
+  assert.deepEqual(h.closedBy(), ["dropped"]);
+  assert.equal(await h.press("once"), PC_GRANT_TEXT.gone);
+  assert.deepEqual(h.channel.sent, []);
+});
+
+test("T93: several refused calls offer nothing; a still-off 'izin verdim' offers the buttons again", async () => {
+  const h = await harness({ device: MANAGER });
+  h.modelCalls(["pc_open_app", { app: "steam" }], ["pc_lock", {}]);
+  await h.say("Steam açılsın sonra kilitlensin");
+  assert.equal(h.offer(), undefined);
+  await h.say("Steam'i aç");
+  assert.equal(await h.say("izin verdim"), PC_RETRY_TEXT.stillOff("Steam"));
+  assert.equal(h.offer()?.id, "t3");
+  assert.equal(await h.press("once"), OPENED);
+});
+
+test("T93: a confirm action still asks after either button, and 'hayır' runs nothing", async () => {
+  for (const scope of ["once", "always"] as const) {
+    for (const approve of [true, false]) {
+      const h = await harness({ off: [SHUTDOWN], device: MANAGER, approve });
+      await h.say("bilgisayarı kapat");
+      await h.press(scope);
+      assert.equal(h.frames.filter((f) => f.type === "confirm_request").length, 1);
+      assert.equal(h.channel.sent.length, approve ? 1 : 0);
+      assert.equal((await rowOf(h.store, "Bilgisayarı kapat"))?.enabled, scope === "always");
+      assert.equal(await h.press("once"), PC_GRANT_TEXT.gone);
+      assert.equal(h.channel.sent.length, approve ? 1 : 0);
+    }
+  }
+});
+
+test("T93: every other check stays: fullscreen asks, read-only mode, the PC state, another target", async () => {
+  const full = await harness({ off: [STEAM], device: MANAGER, fullscreen: true, approve: false });
+  await full.say("Steam'i aç");
+  await full.press("once");
+  assert.equal(full.frames.filter((f) => f.type === "confirm_request").length, 1);
+  assert.deepEqual(full.channel.sent, []);
+
+  const ro = await harness({ off: [STEAM], device: MANAGER, readOnly: true });
+  await ro.say("Steam'i aç");
+  assert.equal(await ro.press("once"), cfg.direct.messages.read_only);
+  assert.deepEqual(ro.channel.sent, []);
+
+  const off = await harness({ off: [STEAM], device: MANAGER });
+  await off.say("Steam'i aç");
+  off.tracker.disconnected();
+  assert.equal(await off.press("once"), PC_DIRECT_TEXT.state("off"));
+  off.tracker.report({ session: "active", tray: true, pc: { locked: false, fullscreen: false, gameMode: false } });
+  assert.equal(await off.press("once"), PC_GRANT_TEXT.gone, "one use, whatever came of it");
+  assert.deepEqual(off.channel.sent, []);
+
+  let apps: Array<{ id: string; name: string; kind: "win32"; exe: string }> = [{ id: "Valve.Steam", name: "Steam", kind: "win32", exe: "steam.exe" }];
+  const moved = await harness({ off: [STEAM], device: MANAGER, apps: { list: async () => ({ ok: true, apps }) } });
+  await moved.say("Steam'i aç");
+  apps = [{ id: "Other", name: "Steam", kind: "win32", exe: "other.exe" }];
+  assert.equal(await moved.press("once"), PC_USER_TEXT.targetChanged);
+  assert.deepEqual(moved.channel.sent, []);
+});
+
+test("T93: the grant covers only the row it was given for, also at the gateway; an unavailable list refuses", async () => {
+  const h = await harness({ off: [STEAM, LOCK], device: MANAGER });
+  const steam = (await steamRow(h))?.rowId ?? "";
+  const gate = async (_n: string, input: Record<string, unknown>) => ({ behavior: "allow" as const, updatedInput: input });
+  const call = (tool: string, args: Record<string, unknown>, ctx: object) => h.gateway.call(PC_SERVICE, tool, args, gate, { signal: new AbortController().signal, ...ctx });
+  assert.equal((await call("pc_lock", {}, { grantOnce: true })).isError, true, "no row named");
+  assert.equal((await call("pc_lock", {}, { grantOnce: true, expectRowId: steam })).isError, true, "another row");
+  assert.equal((await call("pc_open_app", { app: "steam" }, { expectRowId: steam })).isError, true, "no grant");
+  assert.equal((await call("pc_open_app", { app: "steam", grantOnce: true, expectRowId: steam }, {})).isError, true, "arguments are no grant");
+  assert.deepEqual(h.channel.sent, []);
+  h.store.lookup = () => ({ state: "unavailable" });
+  assert.equal((await call("pc_open_app", { app: "steam" }, { grantOnce: true, expectRowId: steam })).isError, true);
+  assert.deepEqual(h.channel.sent, []);
+});
+
+test("T93: 'her zaman' that cannot switch the row on runs nothing and says so", async () => {
+  const h = await harness({ off: [STEAM], device: MANAGER });
+  await h.say("Steam'i aç");
+  await h.store.deleteRow(MANAGER, (await steamRow(h))?.rowId ?? "");
+  assert.equal(await h.press("always"), PC_GRANT_TEXT.notSwitched);
+  assert.deepEqual(h.closedBy(), ["dropped"]);
+  assert.deepEqual(h.channel.sent, []);
+});
+
+test("T93: a press is not logged as words of the user; the answer is, and the model is told", async () => {
+  const h = await harness({ off: [STEAM], device: MANAGER });
+  await h.say("Steam'i aç");
+  await h.press("once");
+  await h.session.handle({ type: "conversation_request", id: "c1" });
+  const shown = h.frames.find((f): f is Extract<ServerFrame, { type: "conversation" }> => f.type === "conversation");
+  assert.deepEqual(shown?.items.map((i) => [i.role, i.text]), [["user", "Steam'i aç"], ["assistant", "Steam için bu komut izinli değil."], ["assistant", OPENED]]);
+  let prompt = "";
+  h.agent.act = async (req) => void (prompt = JSON.stringify(req));
+  await h.say("az önce ne yaptın");
+  assert.ok(prompt.includes(PC_GRANT_TEXT.pressed("once", "Steam")));
+});
+
+test("T93: a resumed session offers the open buttons again on the new socket", async () => {
+  const h = await harness({ off: [STEAM], device: MANAGER });
+  // Lost while the refused turn runs: the session waits, the answer and the offer go to the next socket.
+  const turn = h.say("Steam'i aç");
+  void h.session.drop();
+  await turn;
+  const again: ServerFrame[] = [];
+  h.session.resume({ client: "browser" }, (f) => again.push(f), () => {});
+  const offer = again.find((f): f is Offer => f.type === "pc_permission_offer");
+  assert.ok(offer && again.findIndex((f) => f.type === "assistant_done") < again.indexOf(offer));
+  await h.session.handle({ type: "pc_permission_grant", id: "g1", offerId: offer.offerId, scope: "once" });
+  assert.equal(h.channel.sent.length, 1);
 });
 
 // ------------------------------------------------------------------ T36.1: waking end to end

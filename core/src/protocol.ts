@@ -273,6 +273,20 @@ export interface PcPermissionsSeenFrame {
   id: string;
 }
 
+/**
+ * A button of a `pc_permission_offer` was pressed (T93, feature `pc_permission_offer`). It names nothing but
+ * the offer: which command and which row that is, only the Core knows. `id` is the id of the turn that runs
+ * the refused call (answer frames as for `user_text`). Only from a device in CORE_PC_PERMISSION_DEVICES.
+ */
+export interface PcPermissionGrantFrame {
+  type: "pc_permission_grant";
+  id: string;
+  /** `offerId` of the `pc_permission_offer`. */
+  offerId: string;
+  /** `once`: run the call, the row stays off. `always`: switch the row on, then run the call. */
+  scope: "once" | "always";
+}
+
 /** Asks for the scheduled jobs (feature `jobs`, docs/19 D11); answered by `jobs` or `error`. */
 export interface JobsListFrame {
   type: "jobs_list";
@@ -360,6 +374,7 @@ export type ClientFrame =
   | PcPermissionSetFrame
   | PcPermissionDeleteFrame
   | PcPermissionsSeenFrame
+  | PcPermissionGrantFrame
   | JobsListFrame
   | JobSetFrame
   | NamesListFrame
@@ -460,6 +475,8 @@ export type ProtocolFeature =
    * the button only to a Core that understands the frame (an older Core answers it `bad_request`).
    */
   | "pc_permissions_delete"
+  /** T93: buttons on a refused PC command (`pc_permission_offer`, `pc_permission_grant`, `pc_permission_offer_closed`). */
+  | "pc_permission_offer"
   /** T4.4b: confirmed device names (`names_list` / `names_delete` → `names`; docs/14 Decision 8). */
   | "names"
   /** T11.5: the Core runs with CORE_REHEARSAL on (notification producers and urgent speech off); clients show a "prova" band. */
@@ -931,6 +948,32 @@ export interface PcGameModeResultFrame {
   message: string;
 }
 
+/**
+ * The answer of turn `id` refused one PC command because its row is off: the client may show "Bir kez izin
+ * ver" / "Her zaman izin ver" on it (T93, feature `pc_permission_offer`). After the turn's `assistant_done`, to
+ * the turn's own socket only and only to a device in CORE_PC_PERMISSION_DEVICES; sent again after a resume.
+ */
+export interface PcPermissionOfferFrame {
+  type: "pc_permission_offer";
+  /** The refused turn. */
+  id: string;
+  /** Opaque, usable once; ends with `pc_permission_offer_closed`. */
+  offerId: string;
+  /** The refused target and action, as in a `pc_permissions` row. */
+  label: string;
+  action: string;
+}
+
+/**
+ * The offer can no longer be used (T93). `once` / `always`: that button was carried out; `expired`: the time is
+ * up; `dropped`: anything else (other words of the user, a newer refusal, a new conversation, a failed switch).
+ */
+export interface PcPermissionOfferClosedFrame {
+  type: "pc_permission_offer_closed";
+  offerId: string;
+  by: "once" | "always" | "expired" | "dropped";
+}
+
 /** The PC permission badge count changed; to every authenticated socket (feature `pc_permissions`). */
 export interface PcPermissionsCountFrame {
   type: "pc_permissions_count";
@@ -982,6 +1025,8 @@ export type ServerFrame =
   | NotificationRemovedFrame
   | PcPermissionsFrame
   | PcPermissionsCountFrame
+  | PcPermissionOfferFrame
+  | PcPermissionOfferClosedFrame
   | PcFrame
   | PcWakeResultFrame
   | PcGameModeResultFrame
@@ -1194,6 +1239,11 @@ export function parseClientFrame(raw: string): ParseResult {
     case "pc_permissions_seen":
       if (!isId(data.id)) return bad("pc_permissions_seen.id must be a non-empty string");
       return { ok: true, frame: { type: "pc_permissions_seen", id: data.id } };
+    case "pc_permission_grant":
+      if (!isId(data.id)) return bad("pc_permission_grant.id must be a non-empty string");
+      if (!isId(data.offerId)) return bad("pc_permission_grant.offerId must be a non-empty string");
+      if (data.scope !== "once" && data.scope !== "always") return bad("pc_permission_grant.scope must be once or always");
+      return { ok: true, frame: { type: "pc_permission_grant", id: data.id, offerId: data.offerId, scope: data.scope } };
     case "jobs_list":
       if (!isId(data.id)) return bad("jobs_list.id must be a non-empty string");
       return { ok: true, frame: { type: "jobs_list", id: data.id } };

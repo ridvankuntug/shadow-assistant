@@ -665,6 +665,8 @@ export interface DirectPlan {
   pcTarget?: PcOpenTarget;
   /** T87: the refused PC call to run again (built by the session, never by a rule); it replaces the rule's own call. */
   pcRetry?: PcRefusedCall;
+  /** T93: "Bir kez izin ver" was pressed for `pcRetry`: this one call runs although its row is off. */
+  pcGrantOnce?: true;
   /** `pc_media` / `pc_volume` rules (T77): the tool's arguments, the rule's fixed `op` and, for `set`, `percent` from `<sayi>`. */
   pcArgs?: { op: string; percent?: number };
   /** router.yaml `direct.area_aliases`: other names tried when the spoken name is not found. */

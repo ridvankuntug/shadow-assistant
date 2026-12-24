@@ -493,6 +493,19 @@ input:focus-visible {
   font-size: var(--font-xs);
   color: var(--muted);
 }
+/* The permission buttons on a refused PC command (T93): side by side, below each other where they do not fit. */
+.permission-offer:focus {
+  outline: none;
+}
+.permission-offer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  margin-top: var(--space-sm);
+}
+.permission-offer-actions .btn {
+  flex: 1 1 auto;
+}
 .tools {
   list-style: none;
   margin: 0 0 var(--space-sm);

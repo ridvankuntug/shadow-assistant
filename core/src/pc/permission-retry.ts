@@ -14,6 +14,11 @@
  * Words spoken before the refusal (transcribed meanwhile) are not about it. A refused call that ran later in the
  * same turn is no refusal any more (`settleRefused`).
  * A turn that was refused for several targets keeps none; the model has them in its conversation.
+ *
+ * **The buttons (T93, docs/11 "T93").** With the kept refusal the session offers "Bir kez izin ver" and "Her
+ * zaman izin ver" on the refused answer, to a device that may switch permissions. The offer lives at most as
+ * long as the kept refusal: whatever drops or replaces that closes it too. Only the frame `pc_permission_grant`
+ * uses it, never words.
  */
 import type { PcRefusedCall } from "../model-provider.js";
 import { cleanTurkish, fold } from "../turkish.js";
@@ -29,6 +34,22 @@ export const PC_RETRY_TEXT = {
   /** Said again after the retry. */
   already: "O komutu az önce yeniden denedim. Bir daha istersen komutu söyle.",
 } as const;
+
+/** The route rule id of a turn started by an offer's button (T93). */
+export const PC_GRANT_RULE = "pc-permission-grant";
+
+export const PC_GRANT_TEXT = {
+  /** The offer was used, is too old or was never this session's. */
+  gone: "Bu izin düğmesi artık geçerli değil; bir şey çalıştırmadım. Komutu yeniden söyle.",
+  /** "Her zaman izin ver", but the row could not be switched on. */
+  notSwitched: "İzni açamadım, o yüzden komutu çalıştırmadım. İzinler sayfasından deneyebilirsin.",
+  /** The PC flow ended without an answer for the user. */
+  notRun: "Komutu çalıştıramadım. Yeniden söyler misin?",
+  /** What the model (and a dev note) reads as the user's side of the turn. */
+  pressed: (scope: PcGrantScope, label: string) => `(sohbetteki düğmeye bastı: ${label} için ${scope === "once" ? "bir kez izin ver; izin kapalı kalır" : "her zaman izin ver"})`,
+} as const;
+
+export type PcGrantScope = "once" | "always";
 
 /** What the session keeps between two turns. `call` absent: it has been retried. */
 export interface PcRetry {

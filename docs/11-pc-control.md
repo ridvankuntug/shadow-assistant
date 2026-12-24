@@ -346,14 +346,14 @@ tray can show "İzinler (N)" (same rule as `dev`).
   the device (D9).
 - **Structural separation** (the guarantee, not a convention):
   1. The only code that can set `enabled: true` is
-     `PcPermissionStore.setEnabled()`, and the only caller is the WebSocket
-     handler of `pc_permission_set`. The same holds for deleting a row (T39):
+     `PcPermissionStore.setEnabled()`, and the only callers are the WebSocket
+     handlers of `pc_permission_set` and `pc_permission_grant` ([T93](#t93-permission-buttons-in-the-chat-as-built-2026-12-24)). The same holds for deleting a row (T39):
      `PcPermissionStore.deleteRow()`, only from the `pc_permission_delete`
      handler. The PC coordinator (model tools and tier 0)
      receives a narrower interface, `PcPermissionView`: `lookup(row)` and
      `recordRefusal(row)` (creates a row **off** or bumps its counter). It has no
      way to switch or delete.
-  2. `pc_permission_set` and `pc_permission_delete` are frames, not turns.
+  2. `pc_permission_set`, `pc_permission_delete` and `pc_permission_grant` are frames, not words.
      `user_text` and `audio` only start turns; no router rule, tool or learned
      rule produces these frames.
   3. No gateway tool reads or changes the list (the model only sees "not
@@ -1504,6 +1504,37 @@ Core does it (`pc/permission-retry.ts`, session.ts `takePcRetry`):
 - **Otherwise the words go to the model** (nothing refused, too late, several
   refusals, a named target); the refusal text above lets it call the tool again.
 
+## T93 Permission buttons in the chat (as built, 2026-12-24)
+
+The answer of a refused PC command shows "Bir kez izin ver" and "Her zaman izin
+ver", so the user need not leave the chat (session.ts `offerPcPermission`,
+`handlePcGrant`, `runPcGrant`; frames in docs/02 *Permission buttons*).
+
+- **When.** Exactly when T87 keeps a refused call, the turn ended with an answer
+  and the device is in `CORE_PC_PERMISSION_DEVICES`. Several different refused
+  calls: no buttons.
+- **Bir kez izin ver.** The stored call runs once with a grant in its own call
+  context (`LocalCallContext.grantOnce`). It counts only for the row the call was
+  refused for (`expectRowId`), covers only the row check (`prepare` and the
+  re-check in the handler), and is gone with the call: nothing is written, the
+  counter does not move, and a later call, by the model or in words, is refused
+  again. An unavailable list still refuses.
+- **Her zaman izin ver.** `setEnabled` with the token's device, then the call. If
+  the row cannot be switched on, nothing runs and the answer says so.
+- **Unchanged:** PC state, target resolution, lock, fullscreen question (D8), the
+  gate, `confirm` actions (they ask after either button), read-only mode, action
+  log. The model never takes such a turn.
+- **Touch only** (decision 2). No spoken or typed text reaches the grant; "bir kez
+  izin ver" as words is an ordinary message. As for `pc_permission_set`, the Core
+  cannot prove a physical tap (D3 "Limit").
+- **What ends the offer:** a button was pressed (whatever came of it, also a
+  declined confirmation or a PC that is off); 5 minutes after the refused turn
+  (`PC_RETRY_WINDOW_MS`); "izin verdim" (still off: that answer gets new buttons);
+  a newer refusal; a new conversation; the end of the session; and **any other
+  message of the user**. The last one is T87's own rule: the offer and the kept
+  call are one state, so a button never belongs to an older command than the last.
+- After a press "izin verdim" answers as after a retry (T87 "Once").
+
 ## Progress log
 
 - 2026-11-13: design written (software-architect, after a Codex review of the
@@ -1809,3 +1840,4 @@ Core does it (`pc/permission-retry.ts`, session.ts `takePcRetry`):
   answer. Live check with the installed tray open.
 - 2026-12-24: T92 trials repeated with the user's input recorded (table in "T92
   Windows to the front"); a Control Panel window no longer counts as File Explorer.
+- 2026-12-24: T93 built (see "T93 Permission buttons in the chat"): Core and UI only.

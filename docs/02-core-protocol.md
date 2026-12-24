@@ -555,6 +555,7 @@ variants of one message type (variants are counted together; today only
 | `{"type":"pc_permission_set","id":"p2","rowId":"p-3f9a1c2e5b7d0a11","enabled":true}` | Switch one PC permission row (feature `pc_permissions`; only devices in `CORE_PC_PERMISSION_DEVICES`). See *PC permissions*. |
 | `{"type":"pc_permission_delete","id":"p4","rowId":"p-3f9a1c2e5b7d0a11"}` | Delete one PC permission row ("Kaldır"; feature `pc_permissions_delete`, T39; only devices in `CORE_PC_PERMISSION_DEVICES`). See *PC permissions*. |
 | `{"type":"pc_permissions_seen","id":"p3"}` | Mark every PC permission row seen (feature `pc_permissions`). See *PC permissions*. |
+| `{"type":"pc_permission_grant","id":"t2","offerId":"…","scope":"once"\|"always"}` | A button of a `pc_permission_offer` was pressed (feature `pc_permission_offer`; only devices in `CORE_PC_PERMISSION_DEVICES`); answered by a turn under `id`. See *Permission buttons*. |
 | `{"type":"jobs_list","id":"j1"}` | Ask for the scheduled jobs (feature `jobs`). See *Scheduled jobs*. |
 | `{"type":"job_set","id":"j2","jobId":"evening-check","enabled":true,"time":"23:00"}` | Set one job's switch and time (feature `jobs`; only `CORE_DEV_DEVICES`); optional `office` for its office days. See *Scheduled jobs*. |
 | `{"type":"names_list","id":"n1"}` | Ask for the confirmed device names (feature `names`). See *Device names*. |
@@ -583,6 +584,8 @@ variants of one message type (variants are counted together; today only
 | `{"type":"notification","item":{…},"speak"?:true}` | A notification was raised or changed (every authenticated socket; `speak` on at most one). See *Notifications*. |
 | `{"type":"notification_removed","notificationId":"n-…"}` | A notification was deleted or resolved (every authenticated socket). See *Notifications*. |
 | `{"type":"pc_permissions","id":"p1","rows":[…],"unseen":1,"canManage":true,"available":true}` | Reply to `pc_permissions_list` / `pc_permission_set` / `pc_permission_delete` / `pc_permissions_seen`. See *PC permissions*. |
+| `{"type":"pc_permission_offer","id":"t1","offerId":"…","label":"Steam","action":"open_app"}` | The answer of turn `id` refused this PC command; the client may offer to allow it (feature `pc_permission_offer`). See *Permission buttons*. |
+| `{"type":"pc_permission_offer_closed","offerId":"…","by":"once"\|"always"\|"expired"\|"dropped"}` | That offer is over. See *Permission buttons*. |
 | `{"type":"pc_permissions_count","unseen":1}` | The PC permission badge count changed (every authenticated socket; feature `pc_permissions`). See *PC permissions*. |
 | `{"type":"pc","state":"off"\|"no_session"\|"full"\|"dev","since":<epoch ms>,"gameMode"?:true}` | The PC state (feature `pc_status`): after `welcome` + `state` (+ `services`) and to every authenticated socket on change. See *PC state*. |
 | `{"type":"pc_game_mode_result","id":"g1","ok":true,"message":"…"}` | Reply to `pc_game_mode_off`, to the requesting socket only. See *PC state*. |
@@ -621,6 +624,7 @@ The protocol number stays 1.
 | `ha_urgency_feedback` | Learned urgency of Home Assistant alerts (T7.w.11.10): `notification_action` also accepts `urgent_yes` / `urgent_no` ("Bu acildi" / "Acil değildi") on `source:"ha"` items, and the Development tab may list `kind:"ha_urgency"` suggestions that take `dev_action` `accept` ("Kabul") or `ignore` ("Yok say"). Without it clients offer neither (an older Core answers both actions with `bad_request`). |
 | `pc_permissions` | The PC permission list (T17.2, docs/11 D3): `pc_permissions_list` / `pc_permission_set` / `pc_permissions_seen` are answered and `pc_permissions_count` is sent. Without it clients hide the İzinler page and its count. |
 | `pc_permissions_delete` | `pc_permission_delete` is answered (T39, a row's "Kaldır"; see *PC permissions*). Without it clients show no "Kaldır" (an older Core answers the frame with `bad_request`). Listed together with `pc_permissions`. |
+| `pc_permission_offer` | Permission buttons on a refused PC command (T93): `pc_permission_offer` / `pc_permission_offer_closed` are sent and `pc_permission_grant` is taken. Listed only while PC commands can run without a model. An older client ignores the frames; without the feature no offer ever comes. See *Permission buttons*. |
 | `names` | Confirmed device names (T4.4b, docs/14 Decisions 6-8): `names_list` / `names_delete` are answered with `names`. Without it clients hide the "Cihaz adları" panel. (`confirm_request.remember` needs no feature: it is optional and old clients ignore it.) |
 | `jobs` | Scheduled jobs (T72.3, docs/19): `jobs_list` / `job_set` are answered with `jobs`. Without it clients hide "Zamanlanmış işler". Not listed in role dev and rehearsal, where no job runs. |
 | `conversation` | The device's own conversation can be read back (T88): `conversation_request` / `turn_request` are answered with `conversation` / `turn`. Without it a reloaded page starts empty and a cut message stays as it is. See *Conversation restore*. |
@@ -1156,7 +1160,8 @@ Rows are sorted most recently requested first.
 - `pc_permissions_list` and `pc_permissions_seen` are open to every authenticated
   device (they do not change what the PC does).
 - The device is the one from the token, never `hello.client`.
-- **Only these frames switch or delete a row.** `user_text` and `audio` only
+- **Only these frames switch or delete a row**, and `pc_permission_grant` with
+  `scope:"always"` (T93, *Permission buttons*). `user_text` and `audio` only
   start turns; no router rule, model tool or learned rule produces
   `pc_permission_set` / `pc_permission_delete` or reaches the store's switch or
   delete (docs/11 D3 "Structural separation", pinned by core tests). A stolen
@@ -1172,6 +1177,41 @@ Rows are sorted most recently requested first.
   unavailable after a restart while the file is missing and a `.corrupt-<ts>`
   copy is next to it. Recovery is by hand (restore the quarantined copy or a
   backup; delete the copies to start empty on purpose) and a restart.
+
+### Permission buttons (T93)
+
+Feature `pc_permission_offer`. A PC command refused because its row is off or
+missing can be allowed on its own answer:
+
+```
+→ assistant_done {id:"t1", text:"Steam için bu komut izinli değil. …"}
+→ pc_permission_offer {id:"t1", offerId, label, action}      then state idle
+← pc_permission_grant {id:"t2", offerId, scope:"once"|"always"}
+→ state thinking, pc_permission_offer_closed {offerId, by:"once"}
+→ assistant_done {id:"t2", text:"Steam bilgisayarda açıldı."}, state idle
+```
+
+- The offer goes to the turn's own socket, only to a device in
+  `CORE_PC_PERMISSION_DEVICES`, and only when the turn ended with an answer and
+  refused exactly one call. `label` and `action` are display values, as in a
+  `pc_permissions` row.
+- The grant carries the opaque `offerId` and the button, nothing else. The Core
+  checks the device again (`not_allowed`), refuses it with `busy` while a turn
+  runs, and takes the offer at once: one use, whatever comes of it.
+- `once` runs the refused call although its row is off and changes nothing in the
+  list. `always` switches the row on (as `pc_permission_set`) and then runs it.
+  Confirmations, the fullscreen question and all other checks are unchanged.
+- The run is a turn under the grant's `id`: `confirm_request`, `tool`, `cancel`
+  and the turn handover work as for `user_text`. The press is not logged as words
+  of the user; only the answer is in the history.
+- An unknown, used, foreign or late `offerId` runs nothing: a normal answer says
+  that the button is no longer valid, with `pc_permission_offer_closed`.
+- An offer ends with `by:"once"` / `"always"` (carried out), `"expired"` (5
+  minutes) or `"dropped"`: any other message of the user, a newer refusal, a new
+  conversation, a row that could not be switched on (docs/11 *T93*).
+- It lives in the Core session. A client removes unused buttons when its
+  connection drops; a resumed session (*Turn handover*) sends an offer that is
+  still open again. After a page reload the restored answer has no buttons.
 
 ## Scheduled jobs
 

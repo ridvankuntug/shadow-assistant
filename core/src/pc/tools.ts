@@ -43,6 +43,8 @@
  *       D5 "Abuse limits" / D9: further refusals of that turn add nothing),
  *       (decision 2: a refusal is terminal; a "shall I?" card would let a voice
  *       "evet" bypass the switch). Store unavailable: refused, nothing written.
+ *       A call the user granted once with the chat button (T93, `ctx.grantOnce`)
+ *       passes this check here and in the handler, for its own row only.
  *    Then a plan for the gate: the confirmation text (if any) and the resolved
  *    target, which the handler runs.
  * 3. The Core's gate (`Session.gate`): `write` runs, `confirm` asks (button or
@@ -96,7 +98,7 @@ import { EXTERNAL_SOURCES, externalText } from "../external-text.js";
 import type { PcSnapshot } from "../pc-state.js";
 import type { ServiceDef } from "../services.js";
 import type { PcActionConfirm, PcActionDecision, PcActionSink } from "./action-log.js";
-import type { PcAction, PcPermissionView, PcTargetRef } from "./permissions.js";
+import type { PcAction, PcLookup, PcPermissionView, PcTargetRef } from "./permissions.js";
 import { appToolSpecs, NO_APP_INVENTORY, PcAppInventory, type AppInventorySource, type PcAppInventoryOptions } from "./apps.js";
 import { gameForAppName, gameToolSpecs, NO_GAME_INVENTORY, PcGameInventory, type GameInventorySource } from "./games.js";
 import { gameModeToolSpecs, PcGameMode, type PcGameModeOptions } from "./game-mode.js";
@@ -252,7 +254,7 @@ export interface PcToolSpec {
 export interface PcRunIo {
   /** Sends the tool's `pc_request` (action = the tool name, no target) and resolves with its answer; never rejects. */
   request(timeoutMs: number): Promise<PcResponse>;
-  /** Whether the permission row is on now. */
+  /** Whether the permission row is on now (or was granted for this one call, T93). */
   allowed(): boolean;
   record(decision: PcActionDecision): void;
 }
@@ -564,10 +566,13 @@ export function pcTools(
         return Promise.resolve();
       }
     };
+    /** On, or off / missing but granted by hand for exactly this call and this row (T93, `ctx.grantOnce`). An unavailable list never is. */
+    const rowAllows = (ctx: LocalCallContext, row: PcLookup): boolean =>
+      row.state === "on" || (ctx.grantOnce === true && (row.state === "off" || row.state === "missing") && row.rowId === ctx.expectRowId);
     /** The permission row of `ref`: undefined when on, otherwise the refusal (recorded when `refusal`). */
     const rowRefusal = async (ctx: LocalCallContext, ref: PcTargetRef, confirm: PcActionConfirm, refusal: boolean): Promise<LocalToolResult | undefined> => {
       const row = o.permissions.lookup(ref);
-      if (row.state === "on") return undefined;
+      if (rowAllows(ctx, row)) return undefined;
       if (row.state === "unavailable" || row.state === "invalid") {
         log("warn", `${spec.name}: refused, permission list ${row.state}`);
         void record(ctx, "unavailable", ref, confirm, null);
@@ -636,7 +641,7 @@ export function pcTools(
         if (refused) {
           // T87: only a row that is off ("denied"), never an unavailable list.
           const row = refused.user?.status === "denied" ? o.permissions.lookup(res.ref) : undefined;
-          if (row && "rowId" in row) ctx.origin.pcRefused?.({ tool: spec.name, args, rowId: row.rowId, label: res.ref.label });
+          if (row && "rowId" in row) ctx.origin.pcRefused?.({ tool: spec.name, args, rowId: row.rowId, label: res.ref.label, action: spec.action });
           return refused;
         }
         const prepared: PcPrepared = {
@@ -691,7 +696,7 @@ export function pcTools(
               log(r.ok ? "info" : "warn", `${spec.name}: ${r.requestId} -> ${r.ok ? "ok" : "not ok"} ${r.code}`);
               return r;
             },
-            allowed: () => o.permissions.lookup(prepared.ref).state === "on",
+            allowed: () => rowAllows(ctx, o.permissions.lookup(prepared.ref)),
             record: (decision) => void record(ctx, decision, prepared.ref, prepared.confirm),
           });
           return ran(result);

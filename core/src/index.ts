@@ -921,8 +921,12 @@ export async function main(): Promise<void> {
           ...(pcToolService && direct
             ? {
                 pcDirect: {
-                  call: (tool: string, args: Record<string, unknown>, gate: PermissionCallback, signal: AbortSignal, expectRowId?: string) =>
-                    gateway.call(pcToolService.def.name, tool, args, gate, { signal, ...(expectRowId !== undefined ? { expectRowId } : {}) }),
+                  call: (tool: string, args: Record<string, unknown>, gate: PermissionCallback, signal: AbortSignal, expectRowId?: string, grantOnce?: true) =>
+                    gateway.call(pcToolService.def.name, tool, args, gate, {
+                      signal,
+                      ...(expectRowId !== undefined ? { expectRowId } : {}),
+                      ...(grantOnce ? { grantOnce } : {}),
+                    }),
                   state: () => pcState.state,
                 },
               }
@@ -987,6 +991,8 @@ export async function main(): Promise<void> {
       "ha_urgency_feedback",
       "pc_permissions",
       "pc_permissions_delete",
+      // T93: only where a refused PC call can be run again without a model (`pcDirect` above).
+      ...(pcToolService && direct ? (["pc_permission_offer"] as ProtocolFeature[]) : []),
       "names",
       "conversation",
       "conversation_new",

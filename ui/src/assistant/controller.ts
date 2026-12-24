@@ -13,6 +13,7 @@ import type {
   JobOfficeDays,
   NotificationAction,
   NotificationInfo,
+  PcGrantScope,
   NotificationMessage,
   PageStart,
   ServerMessage,
@@ -25,6 +26,7 @@ import { announcementsOverflowText } from "../ui/strings.ts";
 import { isAnswered, turnsToAsk } from "./restore.ts";
 import {
   bargeInTarget,
+  canGrantPermission,
   canPreviewVoice,
   canStartConversation,
   confirmPending,
@@ -473,6 +475,23 @@ export class AssistantController {
     const sent = this.sendTurn({ type: "user_text", id, text: t });
     if (!sent) return false;
     this.dispatch({ type: "user_text_sent", id, text: t, queued: sent === "queued" });
+    return true;
+  }
+
+  /**
+   * "Bir kez izin ver" / "Her zaman izin ver" on a refused PC command (T93). Only the buttons call this: no word,
+   * typed or spoken, does. Sends the Core's own offer id; never while a turn runs (`canGrantPermission`).
+   * The Core answers with a turn of its own. False: nothing was sent.
+   */
+  grantPermission(offerId: string, scope: PcGrantScope): boolean {
+    const open = this.state.messages.some((m) => m.permission?.offerId === offerId && m.permission.state === "open");
+    if (!open || !canGrantPermission(this.state) || this.cancelling) return false;
+    this.adapter.playback.unlock();
+    this.bargeIn(); // the refusal may still be spoken
+    const id = this.newId();
+    if (!this.send({ type: "pc_permission_grant", id, offerId, scope })) return false;
+    this.dispatch({ type: "pc_grant_sent", id, offerId });
+    this.adapter.vibrate([10]);
     return true;
   }
 

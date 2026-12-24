@@ -304,6 +304,18 @@
       "type": "pc_permissions_seen",
       "id": "p4"
     },
+    "pc_permission_grant: once": {
+      "type": "pc_permission_grant",
+      "id": "t2",
+      "offerId": "example-offer",
+      "scope": "once"
+    },
+    "pc_permission_grant: always": {
+      "type": "pc_permission_grant",
+      "id": "t2",
+      "offerId": "example-offer",
+      "scope": "always"
+    },
     "jobs_list": {
       "type": "jobs_list",
       "id": "j1"
@@ -421,6 +433,7 @@
         "ha_urgency_feedback",
         "pc_permissions",
         "pc_permissions_delete",
+        "pc_permission_offer",
         "names",
         "rehearsal",
         "dev_core",
@@ -1142,6 +1155,33 @@
     "pc_permissions_count": {
       "type": "pc_permissions_count",
       "unseen": 1
+    },
+    "pc_permission_offer": {
+      "type": "pc_permission_offer",
+      "id": "t1",
+      "offerId": "example-offer",
+      "label": "Örnek",
+      "action": "open_app"
+    },
+    "pc_permission_offer_closed: once": {
+      "type": "pc_permission_offer_closed",
+      "offerId": "example-offer",
+      "by": "once"
+    },
+    "pc_permission_offer_closed: always": {
+      "type": "pc_permission_offer_closed",
+      "offerId": "example-offer",
+      "by": "always"
+    },
+    "pc_permission_offer_closed: expired": {
+      "type": "pc_permission_offer_closed",
+      "offerId": "example-offer",
+      "by": "expired"
+    },
+    "pc_permission_offer_closed: dropped": {
+      "type": "pc_permission_offer_closed",
+      "offerId": "example-offer",
+      "by": "dropped"
     },
     "pc: off": {
       "type": "pc",

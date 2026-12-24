@@ -121,6 +121,13 @@ export type PcPermissionSetMessage = { type: "pc_permission_set"; id: string; ro
 export type PcPermissionDeleteMessage = { type: "pc_permission_delete"; id: string; rowId: string };
 /** Marks every PC permission row seen (the page was opened). */
 export type PcPermissionsSeenMessage = { type: "pc_permissions_seen"; id: string };
+/** How a refused PC command is allowed with a button of its answer (T93): this once, or its row is switched on. */
+export type PcGrantScope = "once" | "always";
+/**
+ * A button of a `pc_permission_offer` was pressed (T93). Names only the offer: the Core knows the command.
+ * `id` is the id of the turn that runs it. Only ever sent for a tap, a click or a key on the button.
+ */
+export type PcPermissionGrantMessage = { type: "pc_permission_grant"; id: string; offerId: string; scope: PcGrantScope };
 /** Asks for the scheduled jobs (Core feature `jobs`, docs/02 §Scheduled jobs). */
 export type JobsListMessage = { type: "jobs_list"; id: string };
 /**
@@ -169,6 +176,7 @@ export type ClientMessage =
   | PcPermissionSetMessage
   | PcPermissionDeleteMessage
   | PcPermissionsSeenMessage
+  | PcPermissionGrantMessage
   | JobsListMessage
   | JobSetMessage
   | NamesListMessage
@@ -191,6 +199,8 @@ export type CoreFeature =
   | "pc_permissions"
   /** T39: the Core understands `pc_permission_delete`: the İzinler page shows "Kaldır" only with it. */
   | "pc_permissions_delete"
+  /** T93: a refused PC command can be allowed on its answer (`pc_permission_offer` -> `pc_permission_grant`). */
+  | "pc_permission_offer"
   | "names"
   /** T11.5: the Core runs in rehearsal mode (notification producers and urgent speech off): the UI shows the "prova" band. */
   | "rehearsal"
@@ -468,6 +478,11 @@ export type DevWriteResultMessage =
   | { type: "dev_write_result"; id: string; ok: true }
   | { type: "dev_write_result"; id: string; ok: false; code: DevWriteErrorCode; message: string; reason?: string };
 export type DevWriteErrorCode = "bad_request" | "rejected" | "unknown_item" | "unsupported" | "unavailable" | "internal";
+/** The answer of turn `id` refused this PC command: the buttons "Bir kez / Her zaman izin ver" go on it (T93). */
+export type PcPermissionOfferMessage = { type: "pc_permission_offer"; id: string; offerId: string; label: string; action: string };
+/** Why an offer is over; `dropped` covers everything but a used button and the time limit. */
+export type PcPermissionOfferClosedBy = PcGrantScope | "expired" | "dropped";
+export type PcPermissionOfferClosedMessage = { type: "pc_permission_offer_closed"; offerId: string; by: PcPermissionOfferClosedBy };
 /** PC permission badge count change, broadcast to every authenticated socket. */
 export type PcPermissionsCountMessage = { type: "pc_permissions_count"; unseen: number };
 /**
@@ -544,6 +559,8 @@ export type ServerMessage =
   | NotificationMessage
   | NotificationRemovedMessage
   | PcPermissionsMessage
+  | PcPermissionOfferMessage
+  | PcPermissionOfferClosedMessage
   | PcPermissionsCountMessage
   | PcMessage
   | DevLinkMessage
@@ -573,6 +590,7 @@ const TOOL_STATUSES = ["started", "done", "denied", "error"] as const;
 const RESOLVED_BY = ["button", "voice", "timeout"] as const;
 const SERVICE_STATUSES = ["ok", "loading", "down", "disabled"] as const;
 const DEV_ITEM_TYPES = ["rule", "note"] as const;
+const OFFER_CLOSED_BY = ["once", "always", "expired", "dropped"] as const;
 const PC_STATES = ["off", "no_session", "full", "dev"] as const;
 const PC_WAKE_RESULTS = ["sent", "locked", "rate_limited", "unreachable", "not_configured", "rejected", "failed", "read_only"] as const;
 
@@ -1124,6 +1142,19 @@ export function parseServerMessage(raw: string): ServerMessage | null {
         : null;
     case "pc_permissions":
       return toPcPermissions(o);
+    case "pc_permission_offer":
+      return str(o, "id") && str(o, "offerId") && str(o, "label") && str(o, "action")
+        ? { type: "pc_permission_offer", id: o.id as string, offerId: o.offerId as string, label: o.label as string, action: o.action as string }
+        : null;
+    case "pc_permission_offer_closed":
+      // An unknown reason still ends the offer.
+      return str(o, "offerId")
+        ? {
+            type: "pc_permission_offer_closed",
+            offerId: o.offerId as string,
+            by: oneOf(o, "by", OFFER_CLOSED_BY) ? (o.by as PcPermissionOfferClosedBy) : "dropped",
+          }
+        : null;
     case "pc_permissions_count":
       return isCount(o.unseen) ? { type: "pc_permissions_count", unseen: o.unseen } : null;
     case "pc":

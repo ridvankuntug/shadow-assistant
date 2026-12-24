@@ -593,6 +593,15 @@ export function pcPermissionLabel(label: string, action: string): string {
   return `${label} · ${PC_ACTION_VERB[action] ?? action}`;
 }
 
+/** The buttons on a refused PC command (T93) and the quiet line that takes their place. */
+export const PERMISSION_OFFER_LABEL = { once: "Bir kez izin ver", always: "Her zaman izin ver" } as const;
+export const PERMISSION_OFFER_DONE = {
+  sent: "Gönderiliyor…",
+  once: "Bir kez izin verildi",
+  always: "Her zaman izin verildi",
+  expired: "İzin düğmelerinin süresi doldu",
+} as const;
+
 /** "3 kez istendi"; a row that is on from the start (T91, game mode) may never have been asked for. */
 export function pcPermissionRequestsText(requests: number): string {
   if (requests === 0) return "henüz istenmedi";

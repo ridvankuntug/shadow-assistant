@@ -78,6 +78,12 @@ export interface LocalCallContext {
    * another row runs nothing. Absent for model calls.
    */
   expectRowId?: string;
+  /**
+   * T93 "Bir kez izin ver": the user granted this one call by hand, so the PC flow takes the row `expectRowId`
+   * for on although it is off or missing. It lives in this call's context only; every other check stays.
+   * Set by the session's button handler alone, never for model calls.
+   */
+  grantOnce?: true;
 }
 
 /**
@@ -616,7 +622,7 @@ export class McpGateway {
     tool: string,
     args: Record<string, unknown>,
     turnGate: GatewayGate,
-    ctx: { signal: AbortSignal; toolUseID?: string; timeoutMs?: number; expectRowId?: string },
+    ctx: { signal: AbortSignal; toolUseID?: string; timeoutMs?: number; expectRowId?: string; grantOnce?: true },
   ): Promise<GatewayToolResult> {
     if (!switchRetryArgs(tool, args ?? {})) return this.callOnce(service, tool, args, turnGate, ctx);
     // Both passes belong to the turn running now: bound once, so a late "not found" never lets the
@@ -652,7 +658,7 @@ export class McpGateway {
     tool: string,
     args: Record<string, unknown>,
     turnGate: GatewayGate,
-    ctx: { signal: AbortSignal; toolUseID?: string; timeoutMs?: number; expectRowId?: string; switchRetry?: boolean },
+    ctx: { signal: AbortSignal; toolUseID?: string; timeoutMs?: number; expectRowId?: string; grantOnce?: true; switchRetry?: boolean },
   ): Promise<GatewayToolResult> {
     // The caller's (SDK's) time limit for this call, counted from now. A call
     // that cannot finish forwarding before it is not forwarded (see step 2).
@@ -706,6 +712,7 @@ export class McpGateway {
           }
         : {}),
       ...(ctx.expectRowId !== undefined ? { expectRowId: ctx.expectRowId } : {}),
+      ...(ctx.grantOnce ? { grantOnce: true as const } : {}),
     };
     const notRun = (reason: LocalNotRunReason): void => {
       if (!local?.notRun) return;

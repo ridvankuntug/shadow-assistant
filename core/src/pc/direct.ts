@@ -74,15 +74,18 @@ export interface PcCallReport {
 }
 
 export interface PcDirectDeps {
-  /** `McpGateway.call("shadow-pc", tool, args, <the turn's gate>, {expectRowId})`; never throws. */
-  call(tool: string, args: Record<string, unknown>, expectRowId?: string): Promise<PcCallReport>;
+  /** `McpGateway.call("shadow-pc", tool, args, <the turn's gate>, {expectRowId, grantOnce})`; never throws. */
+  call(tool: string, args: Record<string, unknown>, expectRowId?: string, grantOnce?: true): Promise<PcCallReport>;
   /** The PC state now (docs/13 §2.1). */
   state(): PcStateName;
 }
 
 /** The tool and arguments of a PC plan; undefined when a `pc_open` plan has no claimed target. */
-export function pcPlanCall(plan: DirectPlan): { tool: string; args: Record<string, unknown>; expectRowId?: string } | undefined {
-  if (plan.pcRetry) return { tool: plan.pcRetry.tool, args: { ...plan.pcRetry.args }, expectRowId: plan.pcRetry.rowId };
+export function pcPlanCall(plan: DirectPlan): { tool: string; args: Record<string, unknown>; expectRowId?: string; grantOnce?: true } | undefined {
+  if (plan.pcRetry) {
+    const { tool, args, rowId } = plan.pcRetry;
+    return { tool, args: { ...args }, expectRowId: rowId, ...(plan.pcGrantOnce ? { grantOnce: true as const } : {}) };
+  }
   if (plan.tool === PC_OPEN_RULE_TOOL || plan.tool === PC_FOCUS_RULE_TOOL) {
     return plan.pcTarget ? { tool: plan.pcTarget.tool, args: { ...plan.pcTarget.args }, expectRowId: plan.pcTarget.rowId } : undefined;
   }
@@ -105,7 +108,7 @@ export async function runPcDirectPlan(plan: DirectPlan, deps: PcDirectDeps): Pro
   } else if (!pcToolVisible(call.tool, state)) {
     return { kind: "reply", text: PC_DIRECT_TEXT.state(state), status: "error" };
   }
-  const r = await deps.call(call.tool, call.args, call.expectRowId);
+  const r = await deps.call(call.tool, call.args, call.expectRowId, call.grantOnce);
   if (r.aborted) return { kind: "cancelled" };
   const user = userTextOf(r.result);
   // Nothing ran and no row changed: the name is another app's, or none's, by now (header).

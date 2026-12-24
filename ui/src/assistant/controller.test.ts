@@ -2939,3 +2939,103 @@ describe("scheduled jobs in the settings (docs/19 D11, feature jobs)", () => {
     ]);
   });
 });
+
+describe("permission buttons on a refused PC command (T93)", () => {
+  const refused = (features = ["pc_permission_offer"]) => {
+    const t = setup(undefined, features);
+    t.controller.setVoiceReplies(false);
+    t.controller.sendText("steam'i aç");
+    t.receive({ type: "state", state: "thinking" });
+    t.receive({ type: "assistant_done", id: "t1", text: "Steam için bu komut izinli değil." });
+    t.receive({ type: "pc_permission_offer", id: "t1", offerId: "o1", label: "Steam", action: "open_app" });
+    const beforeIdle = t.controller.grantPermission("o1", "once");
+    t.receive({ type: "state", state: "idle" });
+    t.sent.length = 0;
+    const offer = () => t.controller.getState().messages.find((m) => m.key === "t1:assistant")?.permission;
+    return { ...t, offer, beforeIdle };
+  };
+
+  it("one press sends the offer id and the button, nothing else; a second press sends nothing", () => {
+    const t = refused();
+    expect(t.beforeIdle).toBe(false); // the refused turn is not over yet
+    expect(t.offer()).toEqual({ offerId: "o1", label: "Steam", action: "open_app", state: "open" });
+    expect(t.controller.grantPermission("other", "once")).toBe(false);
+    expect(t.controller.grantPermission("o1", "always")).toBe(true);
+    expect(t.controller.grantPermission("o1", "always")).toBe(false);
+    expect(t.controller.grantPermission("o1", "once")).toBe(false);
+    expect(t.sent).toEqual([{ type: "pc_permission_grant", id: "t2", offerId: "o1", scope: "always" }]);
+    expect(t.offer()).toMatchObject({ state: "sent", grantId: "t2" });
+    expect(t.phase()).toBe("thinking");
+    t.receive({ type: "state", state: "thinking" });
+    t.receive({ type: "pc_permission_offer_closed", offerId: "o1", by: "always" });
+    t.receive({ type: "assistant_done", id: "t2", text: "Steam bilgisayarda açıldı." });
+    t.receive({ type: "state", state: "idle" });
+    expect(t.offer()?.state).toBe("always");
+    expect(t.controller.getState().messages.map((m) => m.key)).toEqual(["t1:user", "t1:assistant", "t2:assistant"]);
+    expect(t.controller.getState().activeTurn).toBeNull();
+    expect(t.controller.grantPermission("o1", "once")).toBe(false);
+  });
+
+  it("typed words never press a button, and nothing is sent while another turn runs", () => {
+    const t = refused();
+    t.controller.sendText("evet");
+    expect(t.sentTypes()).toEqual(["user_text"]);
+    expect(t.controller.grantPermission("o1", "once")).toBe(false);
+    t.receive({ type: "pc_permission_offer_closed", offerId: "o1", by: "dropped" });
+    expect(t.offer()).toBeUndefined();
+    expect(t.sentTypes()).toEqual(["user_text"]);
+  });
+
+  it("not while the user is speaking", async () => {
+    const t = refused();
+    await t.controller.startTalk();
+    expect(t.controller.grantPermission("o1", "once")).toBe(false);
+    await t.controller.stopTalk();
+    expect(t.controller.grantPermission("o1", "once")).toBe(false);
+    expect(t.sentTypes()).toEqual(["audio"]);
+  });
+
+  it("stops the refusal that is still being spoken", () => {
+    const t = setup(undefined, ["pc_permission_offer"]);
+    t.controller.sendText("steam'i aç");
+    t.receive({ type: "state", state: "thinking" });
+    t.receive({ type: "assistant_done", id: "t1", text: "İzinli değil." });
+    t.receive({ type: "pc_permission_offer", id: "t1", offerId: "o1", label: "Steam", action: "open_app" });
+    t.receive({ type: "state", state: "idle" });
+    t.sent.length = 0;
+    expect(t.controller.grantPermission("o1", "once")).toBe(true);
+    expect(t.sent).toEqual([
+      { type: "cancel", id: "t1" },
+      { type: "pc_permission_grant", id: "t2", offerId: "o1", scope: "once" },
+    ]);
+  });
+
+  it("expired leaves a quiet line; a refusal by the Core or a lost connection takes the buttons away", () => {
+    const late = refused();
+    late.receive({ type: "pc_permission_offer_closed", offerId: "o1", by: "expired" });
+    expect(late.offer()?.state).toBe("expired");
+    expect(late.controller.grantPermission("o1", "once")).toBe(false);
+
+    const busy = refused();
+    busy.controller.grantPermission("o1", "once");
+    busy.receive({ type: "error", id: "t2", code: "busy", message: "" });
+    expect(busy.offer()).toBeUndefined();
+    expect(busy.controller.getState().activeTurn).toBeNull();
+
+    const cut = refused();
+    cut.drop();
+    expect(cut.offer()).toBeUndefined();
+    // A Core that kept the session offers them again.
+    cut.connect(["pc_permission_offer"]);
+    cut.receive({ type: "pc_permission_offer", id: "t1", offerId: "o1", label: "Steam", action: "open_app" });
+    expect(cut.offer()?.state).toBe("open");
+  });
+
+  it("an older Core never offers; an offer for an answer that is not on screen changes nothing", () => {
+    expect(refused([]).controller.grantPermission("o1", "once")).toBe(false);
+    const t = refused();
+    const before = t.controller.getState().messages;
+    t.receive({ type: "pc_permission_offer", id: "gone", offerId: "o2", label: "Steam", action: "open_app" });
+    expect(t.controller.getState().messages).toEqual(before);
+  });
+});
