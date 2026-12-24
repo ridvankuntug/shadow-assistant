@@ -2,21 +2,25 @@ using System.Text.Json;
 
 namespace ShadowTray;
 
-/// <summary>What started a talk; for the log. The wake word (T42) will be a third one.</summary>
+/// <summary>What started a talk; for the log.</summary>
 public enum TalkSource
 {
     Hotkey,
     Menu,
+    WakeWord,
 }
 
-/// <summary>
-/// How the recording ends. The wake word (T42) adds an end by silence here, in <see cref="MiniTalk"/>'s message and in
-/// the page (ui/src/mini/trayHost.ts, which starts nothing for an end it does not know).
-/// </summary>
+/// <summary>How the recording ends.</summary>
 public enum TalkEnd
 {
-    /// <summary>The next press sends it.</summary>
+    /// <summary>The next press sends it. The page records.</summary>
     Press,
+
+    /// <summary>
+    /// A silence ends it (T42). The tray records (<see cref="WakeListener"/>), because the command follows the wake word in
+    /// the same breath, and hands it over with <see cref="MiniTalk.WakeEnded"/>.
+    /// </summary>
+    Silence,
 }
 
 /// <summary>How the page wants its window (ui/src/mini/trayHost.ts <c>MiniView</c>).</summary>
@@ -57,11 +61,12 @@ public interface IMiniWindow : IDisposable
 /// <summary>
 /// "Shadow'a konuş" (T41.2, docs/13 §3.3): the Pi's UI in a small window of the tray. <see cref="Talk"/> is the one way
 /// in for every source. The page records, sends and decides what is shown; the tray opens, places and closes the
-/// window, and holds no token and no audio. UI thread only.
+/// window, and holds no token. Only the recording of a wake word turn comes from the tray. UI thread only.
 /// </summary>
 public sealed class MiniTalk : IDisposable
 {
     public const string GameModeText = "Oyun modu açık, konuşma servisleri kapalı. Shadow'a konuşmak için önce oyun modunu kapatın.";
+    public const string WakeUnknownText = "Pi'deki arayüz \"Hey Shadow\"u tanımıyor (Pi'yi güncelleyin). Bu düzelene kadar dinlenmiyor.";
     public const string NoAnswerText = "Mini pencere açılamadı: Pi'deki arayüz yanıt vermedi ya da mini pencereyi tanımıyor (Pi'yi güncelleyin).";
 
     /// <summary>A window not used this long is closed, to give its memory back.</summary>
@@ -78,6 +83,7 @@ public sealed class MiniTalk : IDisposable
     private readonly Action<string> _balloon;
     private readonly Action<string> _log;
     private readonly TimeProvider _time;
+    private readonly Action _dropWake;
 
     private IMiniWindow? _window;
     private IDisposable? _esc;
@@ -96,12 +102,42 @@ public sealed class MiniTalk : IDisposable
     private bool _pointerOver;
     /// <summary>When the wait for the page began, or since when nothing is shown.</summary>
     private long _since;
+    /// <summary>The tray records a wake word turn.</summary>
+    private bool _waking;
+    /// <summary>The last talk was started by the wake word.</summary>
+    private bool _wakeTurn;
+    /// <summary>The page was told of that turn and has not shown it yet.</summary>
+    private bool _wakeDue;
+    /// <summary>That turn's recording, ready before the page was.</summary>
+    private byte[]? _wakeAudio;
+    /// <summary>The page says that it records or speaks.</summary>
+    private bool _busy;
+    /// <summary>The window was only opened for the personal head and shows nothing (<see cref="Preload"/>).</summary>
+    private bool _preload, _preloadDone;
+    /// <summary>What the page wanted to show meanwhile.</summary>
+    private MiniMessage.View? _held;
+    /// <summary>The user knows that the window does not open: no balloon for every wake word.</summary>
+    private bool _wakeFailed;
+    private bool _wasBusy;
+
+    /// <summary><see cref="Busy"/> changed.</summary>
+    public event Action? BusyChanged;
+
+    /// <summary>The personal head of the page; null: none.</summary>
+    public event Action<WakeHead?>? WakeProfile;
+
+    /// <summary>The user is talking or being talked to: nobody listens for the wake word.</summary>
+    public bool Busy => _busy || _listening || _waking || _wanted is not null || _answerDue;
+
+    /// <summary>The page did not answer the wake word: the Pi's UI is older than it. Until a page shows that it knows it.</summary>
+    public bool WakeUnknown { get; private set; }
 
     /// <param name="create">Makes the window for the Pi's UI address; it starts loading at once.</param>
     /// <param name="holdEsc">Registers the global Esc key; null when Windows refuses it.</param>
     /// <param name="openUi">Opens the full UI ("Büyüt").</param>
+    /// <param name="dropWake">Ends the tray's recording of a wake word turn; <see cref="WakeEnded"/> is not expected any more.</param>
     public MiniTalk(Func<Uri, IMiniWindow> create, Func<bool> gameMode, Func<Action, IDisposable?> holdEsc, Action openUi, Action<string> balloon,
-        Action<string> log, TimeProvider? time = null)
+        Action<string> log, Action dropWake, TimeProvider? time = null)
     {
         _create = create ?? throw new ArgumentNullException(nameof(create));
         _gameMode = gameMode ?? throw new ArgumentNullException(nameof(gameMode));
@@ -109,43 +145,100 @@ public sealed class MiniTalk : IDisposable
         _openUi = openUi ?? throw new ArgumentNullException(nameof(openUi));
         _balloon = balloon ?? throw new ArgumentNullException(nameof(balloon));
         _log = log ?? throw new ArgumentNullException(nameof(log));
+        _dropWake = dropWake ?? throw new ArgumentNullException(nameof(dropWake));
         _time = time ?? TimeProvider.System;
     }
 
     /// <summary>
     /// Starts to listen; with <see cref="TalkEnd.Press"/> the next call sends. Before the page is up, a second call
-    /// takes the first one back.
+    /// takes the first one back. While the tray records (<see cref="Waking"/>) a press belongs to that recording.
     /// </summary>
     public void Talk(Uri uiBase, TalkSource source, TalkEnd end)
     {
         ArgumentNullException.ThrowIfNull(uiBase);
         _log($"talk: {source}");
+        Start(uiBase, end);
+        Notify();
+    }
+
+    private void Start(Uri uiBase, TalkEnd end)
+    {
+        var wake = end == TalkEnd.Silence;
         if (_gameMode())
         {
-            _balloon(GameModeText);
+            if (wake) _dropWake();
+            else _balloon(GameModeText);
             return;
+        }
+        // Raced with a press, or there is no connection to send it over.
+        if (wake && (Busy || _view == MiniView.Setup))
+        {
+            _dropWake();
+            return;
+        }
+        if (_preload)
+        {
+            _preload = false;
+            if (_held is { } held) Apply(held);
         }
         if (_window is not null && _ready)
         {
             if (_answerDue) TakeBack();
-            else PostTalk(end);
+            else
+            {
+                _waking = wake;
+                PostTalk(end);
+                if (wake) HoldEsc(true);
+            }
             return;
         }
-        if (_window is null)
-        {
-            _window = _create(uiBase);
-            _window.Message += OnMessage;
-            _window.Failed += Fail;
-            _since = _time.GetTimestamp();
-        }
+        if (_window is null) OpenWindow(uiBase);
         else if (_wanted is not null)
         {
             TakeBack();
             return;
         }
+        _waking = wake;
         _wanted = end;
+        _since = _time.GetTimestamp();
         HoldEsc(true);
-        _window.ShowOpening();
+        _window!.ShowOpening();
+    }
+
+    /// <summary>The tray records a wake word turn now.</summary>
+    public bool Waking => _waking;
+
+    /// <summary>The recording of the wake word turn: a WAV file, or null when nothing was said.</summary>
+    public void WakeEnded(byte[]? wav)
+    {
+        if (!_waking) return;
+        _waking = false;
+        if (wav is null) CancelTalk();
+        else if (_ready) PostAudio(wav);
+        else _wakeAudio = wav;
+        Notify();
+    }
+
+    /// <summary>
+    /// Loads the page once without showing it, so that the personal head arrives before the user opens the window. Closed as
+    /// soon as it did, or when it does not come.
+    /// </summary>
+    public void Preload(Uri uiBase)
+    {
+        ArgumentNullException.ThrowIfNull(uiBase);
+        if (_window is not null || _gameMode()) return;
+        OpenWindow(uiBase);
+        _preload = true;
+        _preloadDone = false;
+        _held = null;
+        _since = _time.GetTimestamp();
+    }
+
+    private void OpenWindow(Uri uiBase)
+    {
+        _window = _create(uiBase);
+        _window.Message += OnMessage;
+        _window.Failed += Fail;
     }
 
     /// <summary>
@@ -156,7 +249,14 @@ public sealed class MiniTalk : IDisposable
     {
         if (_window is null) return;
         var waited = _time.GetElapsedTime(_since);
-        if ((!_ready && waited >= OpenWait) || (_answerDue && waited >= AnswerWait)) Fail(NoAnswerText);
+        if (_preload)
+        {
+            // Not from inside the page's message: the window goes with the call.
+            if (_preloadDone || waited >= OpenWait || _gameMode()) Close(_preloadDone ? "loaded once for the wake word" : "no wake word profile");
+            return;
+        }
+        if (_wakeDue && waited >= AnswerWait) FailWake();
+        else if ((!_ready && waited >= OpenWait) || (_answerDue && waited >= AnswerWait)) Fail(NoAnswerText);
         else if (_gameMode()) EndForGameMode();
         else if (_ready && !_answerDue && _view == MiniView.Hidden && waited >= UnusedFor) Close("not used");
         if (_window is null || _view == MiniView.Hidden || _window.PointerOver == _pointerOver) return;
@@ -174,6 +274,7 @@ public sealed class MiniTalk : IDisposable
         else if (_listening)
         {
             _cancelled = true;
+            DropWake();
             PostCancel();
         }
     }
@@ -185,10 +286,25 @@ public sealed class MiniTalk : IDisposable
             case MiniMessage.Open:
                 _openUi();
                 break;
+            case MiniMessage.WakeProfile m:
+                WakeUnknown = false;
+                _preloadDone = true;
+                WakeProfile?.Invoke(m.Head);
+                break;
+            case MiniMessage.WakeBusy m:
+                WakeUnknown = false;
+                _busy = m.Busy;
+                break;
+            case MiniMessage.View m when _preload:
+                // Nothing the user asked for: a connection form or a card waits for the next talk.
+                _ready = true;
+                _held = m;
+                break;
             case MiniMessage.View m:
                 if (!_ready)
                 {
                     _ready = true;
+                    _wakeFailed = false;
                     _view = MiniView.Hidden;
                     _since = _time.GetTimestamp();
                     if (_wanted is { } end)
@@ -196,6 +312,11 @@ public sealed class MiniTalk : IDisposable
                         _wanted = null;
                         // The page answers with the view of this talk: until then "opening" stays.
                         PostTalk(end);
+                        if (_wakeAudio is { } wav)
+                        {
+                            _wakeAudio = null;
+                            PostAudio(wav);
+                        }
                         if (m.Kind == MiniView.Hidden)
                         {
                             _answerDue = true;
@@ -209,12 +330,16 @@ public sealed class MiniTalk : IDisposable
                 _log("warning: talk: unknown message of the page ignored");
                 break;
         }
+        Notify();
     }
 
     private void Apply(MiniMessage.View m)
     {
         _answerDue = false;
         _listening = m.Listening;
+        // Closed in the page, or it has no connection yet: nobody takes the recording.
+        if (m.Kind == MiniView.Setup || (m.Kind == MiniView.Hidden && !_wakeDue)) DropWake();
+        if (m.Kind != MiniView.Hidden) _wakeDue = false;
         if (!m.Listening) _cancelled = false;
         if (m.Kind == MiniView.Hidden)
         {
@@ -224,12 +349,32 @@ public sealed class MiniTalk : IDisposable
         }
         else _window?.ShowView(m.Kind, m.Height);
         _view = m.Kind;
-        HoldEsc(m.Listening);
+        HoldEsc(m.Listening || _waking);
     }
 
-    private void PostTalk(TalkEnd end) => _window?.Post(JsonSerializer.Serialize(new { type = "talk", end = end == TalkEnd.Press ? "press" : "" }));
+    private void PostTalk(TalkEnd end)
+    {
+        _wakeTurn = _wakeDue = end == TalkEnd.Silence;
+        if (_wakeDue) _since = _time.GetTimestamp();
+        _window?.Post(_wakeTurn ? """{"type":"wake","state":"listening"}""" : """{"type":"talk","end":"press"}""");
+    }
 
-    private void PostCancel() => _window?.Post("""{"type":"cancel"}""");
+    private void PostAudio(byte[] wav) =>
+        _window?.Post(JsonSerializer.Serialize(new { type = "wake", state = "audio", mime = "audio/wav", data = Convert.ToBase64String(wav) }));
+
+    /// <summary>Stops the tray's recording of a wake word turn.</summary>
+    private void DropWake()
+    {
+        if (!_waking) return;
+        _waking = false;
+        _dropWake();
+    }
+
+    private void PostCancel()
+    {
+        _wakeDue = false;
+        _window?.Post(_wakeTurn ? """{"type":"wake","state":"cancel"}""" : """{"type":"cancel"}""");
+    }
 
     /// <summary>Esc belongs to the other programs except while the user is talking.</summary>
     private void HoldEsc(bool hold)
@@ -244,8 +389,21 @@ public sealed class MiniTalk : IDisposable
 
     private void OnEsc()
     {
-        if (_ready && !_answerDue) PostCancel();
-        else TakeBack();
+        DropWake();
+        CancelTalk();
+        Notify();
+    }
+
+    private void CancelTalk()
+    {
+        if (!_ready || _answerDue) TakeBack();
+        else
+        {
+            var shown = !_wakeDue;
+            PostCancel();
+            // The page's next view gives Esc back; without one it would stay taken.
+            if (!shown) HoldEsc(false);
+        }
     }
 
     /// <summary>The talk is taken back before the page shows it. The page goes on loading, for the next press.</summary>
@@ -254,14 +412,42 @@ public sealed class MiniTalk : IDisposable
         if (_answerDue) PostCancel();
         _answerDue = false;
         _wanted = null;
+        _wakeAudio = null;
         HoldEsc(false);
         _window?.HideView();
     }
 
     private void Fail(string text)
     {
+        var wake = _waking || _wakeAudio is not null;
+        var quiet = _preload || (wake && _wakeFailed);
+        _wakeFailed = wake;
         Close("failed");
-        _balloon(text);
+        if (!quiet) _balloon(text);
+    }
+
+    /// <summary>The page is up and says nothing to the wake word.</summary>
+    private void FailWake()
+    {
+        _log("warning: talk: the page does not know the wake word (the Pi's UI is older)");
+        WakeUnknown = true;
+        // A card on screen stays.
+        if (_view == MiniView.Hidden) Close("no answer");
+        else
+        {
+            _wakeDue = false;
+            DropWake();
+            HoldEsc(_listening);
+        }
+        Notify();
+        _balloon(WakeUnknownText);
+    }
+
+    private void Notify()
+    {
+        if (Busy == _wasBusy) return;
+        _wasBusy = !_wasBusy;
+        BusyChanged?.Invoke();
     }
 
     private void Close(string why)
@@ -278,9 +464,13 @@ public sealed class MiniTalk : IDisposable
         _window = null;
         _ready = false;
         _wanted = null;
-        _answerDue = _listening = _cancelled = _pointerOver = false;
+        _wakeAudio = null;
+        _held = null;
+        _answerDue = _listening = _cancelled = _pointerOver = _busy = _preload = _wakeDue = false;
+        DropWake();
         _view = MiniView.Hidden;
         window?.Dispose();
+        Notify();
     }
 }
 
@@ -290,6 +480,12 @@ public abstract record MiniMessage
     public sealed record View(MiniView Kind, int Height, bool Listening) : MiniMessage;
 
     public sealed record Open : MiniMessage;
+
+    /// <summary>The personal head of the wake word; null: there is none.</summary>
+    public sealed record WakeProfile(WakeHead? Head) : MiniMessage;
+
+    /// <summary>The page records or Shadow speaks.</summary>
+    public sealed record WakeBusy(bool Busy) : MiniMessage;
 
     /// <summary>Null for anything else.</summary>
     public static MiniMessage? Parse(string json)
@@ -303,6 +499,9 @@ public abstract record MiniMessage
             return Text(root, "type") switch
             {
                 "open" => new Open(),
+                "wakeBusy" when root.TryGetProperty("busy", out var b) && b.ValueKind is JsonValueKind.True or JsonValueKind.False => new WakeBusy(b.GetBoolean()),
+                "wakeProfile" when root.TryGetProperty("head", out var head) =>
+                    head.ValueKind == JsonValueKind.Null ? new WakeProfile(null) : WakeHead.Parse(head) is { } own ? new WakeProfile(own) : null,
                 "view" when ViewOf(Text(root, "view")) is { } kind
                             && root.TryGetProperty("height", out var h) && h.ValueKind == JsonValueKind.Number && h.TryGetInt32(out var height)
                             && root.TryGetProperty("listening", out var l) && l.ValueKind is JsonValueKind.True or JsonValueKind.False

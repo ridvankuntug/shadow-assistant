@@ -41,6 +41,18 @@ public sealed class SettingsTests : IDisposable
         Assert.Empty(bad.Problems);
     }
 
+    [Theory]
+    [InlineData(null, true, false)]
+    [InlineData("On", true, false)]
+    [InlineData("off", false, false)]
+    [InlineData("0", false, true)] // meant as off, surely not as on
+    public void The_wake_word_is_allowed_unless_switched_off(string? value, bool allowed, bool warns)
+    {
+        var s = TraySettings.Resolve(["--repo-root", _root], value is null ? Env() : Env((TraySettings.WakeWordKey, value)), _root);
+        Assert.Equal(allowed, s.WakeWord);
+        Assert.Equal(warns, s.Warnings.Any(w => w.Contains(TraySettings.WakeWordKey, StringComparison.Ordinal)));
+    }
+
     [Fact]
     public void Finds_the_repo_root_by_walking_up_from_the_exe()
     {

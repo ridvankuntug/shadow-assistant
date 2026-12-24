@@ -34,6 +34,8 @@ public sealed class TrayApp : ApplicationContext
     private static readonly TimeSpan ExitSendWait = TimeSpan.FromSeconds(3);
     /// <summary>At dispose, how long each pipe-side component gets to stop.</summary>
     private static readonly TimeSpan DisposeWait = TimeSpan.FromSeconds(3);
+    /// <summary>After the start, when signing in no longer keeps the PC busy.</summary>
+    private static readonly TimeSpan WakePreloadAfter = TimeSpan.FromMinutes(1);
 
     private readonly TraySettings _settings;
     private readonly RotatingLog _log;
@@ -58,7 +60,12 @@ public sealed class TrayApp : ApplicationContext
     private readonly MiniTalk _talk;
     /// <summary>Null: off, not usable, or refused by Windows.</summary>
     private readonly HotkeyWindow? _talkHotkey;
-    private readonly ToolStripMenuItem _uiItem, _talkItem, _devUiItem, _devItem, _notificationsItem, _permissionsItem, _devSwitchItem,
+    /// <summary>"Hey Shadow" (T42).</summary>
+    private readonly WakeService _wake;
+    private readonly WakeStore _wakeStore;
+    /// <summary>When the page is loaded once for its personal head (<see cref="MiniTalk.Preload"/>); null: done.</summary>
+    private long? _wakePreloadAt = Environment.TickCount64 + (long)WakePreloadAfter.TotalMilliseconds;
+    private readonly ToolStripMenuItem _uiItem, _talkItem, _wakeItem, _devUiItem, _devItem, _notificationsItem, _permissionsItem, _devSwitchItem,
         _dockerUpItem, _dockerDownItem, _gameModeItem;
     private readonly ToolStripSeparator _statusEnd;
     private readonly System.Windows.Forms.Timer _timer;
@@ -102,6 +109,7 @@ public sealed class TrayApp : ApplicationContext
         _statusEnd = new ToolStripSeparator();
         _uiItem = new ToolStripMenuItem("Arayüzü aç", null, (_, _) => OpenPiUi()) { Font = new Font(_menu.Font, FontStyle.Bold) };
         _talkItem = new ToolStripMenuItem("Shadow'a konuş", null, (_, _) => Talk(TalkSource.Menu));
+        _wakeItem = new ToolStripMenuItem("", null, (_, _) => ToggleWake());
         _devUiItem = new ToolStripMenuItem("Geliştirme arayüzü", null, (_, _) => OpenDevUi()) { Visible = false };
         // Counts from the service's core_status (docs/13 §3.3); the actions happen in the Pi's
         // UI, which has a device token. The tray has none.
@@ -121,6 +129,7 @@ public sealed class TrayApp : ApplicationContext
             _statusEnd,
             _uiItem,
             _talkItem,
+            _wakeItem,
             _devItem,
             _notificationsItem,
             _permissionsItem,
@@ -178,7 +187,13 @@ public sealed class TrayApp : ApplicationContext
         // "Shadow'a konuş" (T41.2).
         _talk = new MiniTalk(ui => new MiniForm(ui, settings.MiniProfileDir, OpenUrl, _log.Info), () => _gameMode.On,
             esc => HotkeyWindow.Register(Hotkey.Escape, esc, _log.Info), () => OpenPiUi(),
-            text => _notify.ShowBalloonTip(5000, "Shadow Assistant", text, ToolTipIcon.Warning), _log.Info);
+            text => _notify.ShowBalloonTip(5000, "Shadow Assistant", text, ToolTipIcon.Warning), _log.Info, () => _wake?.Cancel());
+        // "Hey Shadow" (T42): the service's thread reports, the UI thread acts.
+        _wakeStore = new WakeStore(settings.WakeFile, _log.Info);
+        _wake = new WakeService(() => new WakeModel(Path.Combine(AppContext.BaseDirectory, "wakeword"), () => _wakeStore.Head), WasapiMicrophone.Open,
+            () => Post(OnWoke), wav => Post(() => _talk.WakeEnded(wav)), _log.Info);
+        _talk.WakeProfile += _wakeStore.SetHead;
+        _talk.BusyChanged += () => _wake.Paused = _talk.Busy;
         _dispatcher = new PcRequestDispatcher(_pipe, executor, _log.Info);
         _reporter = new TrayStateReporter(_pipe, _pcState, _log.Info);
         _mirror = MirrorCoordinator.Connect(_pipe, new MirrorWriter(mirrorTarget, _log.Info), _log.Info);
@@ -188,6 +203,8 @@ public sealed class TrayApp : ApplicationContext
         {
             if (inbound.Message is PipeDevSwitchResult result) Post(() => OnDevSwitchResult(result, inbound.Connection));
         };
+        // Locking or a game takes the microphone at once, not at the next tick.
+        _pcState.Changed += _ => Post(() => Refresh(force: false));
         _pipe.Attached += connection => Post(() => OnAttached(connection));
         _pcState.Start();
         _pipe.Start();
@@ -282,6 +299,11 @@ public sealed class TrayApp : ApplicationContext
             _ = ApplyAsync(step);
         }
         _talk.Tick();
+        if (_wake.On && _wakePreloadAt <= Environment.TickCount64 && _settings.PiUiUrl is { } ui)
+        {
+            _wakePreloadAt = null;
+            _talk.Preload(ui);
+        }
         Refresh(force: false);
     }
 
@@ -524,6 +546,7 @@ public sealed class TrayApp : ApplicationContext
         _notificationsItem.ToolTipText = TrayInbox.ItemToolTip(TrayInbox.NotificationsProblemText(status.Counts), status.Development);
         _permissionsItem.Text = TrayInbox.PermissionsMenuText(status.Counts, status.Development);
         _permissionsItem.ToolTipText = TrayInbox.ItemToolTip(null, status.Development);
+        RefreshWake();
         _devSwitchItem.Text = menu.DevSwitchText;
         _devSwitchItem.Checked = menu.DevSwitchChecked;
         _devSwitchItem.Enabled = menu.DevSwitchEnabled;
@@ -578,8 +601,38 @@ public sealed class TrayApp : ApplicationContext
     private void Talk(TalkSource source)
     {
         if (_exiting) return;
-        if (_settings.PiUiUrl is { } baseUrl) _talk.Talk(baseUrl, source, TalkEnd.Press);
+        // A press while the wake word turn is recorded sends it, like the second press of the key.
+        if (_talk.Waking) _wake.Finish();
+        else if (_settings.PiUiUrl is { } baseUrl) _talk.Talk(baseUrl, source, TalkEnd.Press);
         else OpenPiUi(); // says why it cannot
+    }
+
+    private void OnWoke()
+    {
+        if (_wake.On && _settings.PiUiUrl is { } baseUrl) _talk.Talk(baseUrl, TalkSource.WakeWord, TalkEnd.Silence);
+        else _wake.Cancel();
+    }
+
+    private void ToggleWake()
+    {
+        _wakeStore.SetEnabled(!_wakeStore.Enabled);
+        _log.Info($"wake word switched {(_wakeStore.Enabled ? "on" : "off")}");
+        Refresh(force: true);
+    }
+
+    /// <summary>
+    /// Whether to listen for the wake word now. Not on a locked session: the window could not be seen, and anyone in the
+    /// room could talk to it. The microphone is closed whenever this is off.
+    /// </summary>
+    private void RefreshWake()
+    {
+        var possible = _settings.WakeWord && _settings.PiUiUrl is not null;
+        var wanted = possible && _wakeStore.Enabled;
+        _wake.On = wanted && !_gameMode.On && !_pcState.Current.Locked && !_talk.WakeUnknown && !_exiting;
+        _wakeItem.Checked = wanted;
+        _wakeItem.Enabled = possible;
+        _wakeItem.Text = WakeText.Menu(wanted, _gameMode.On, _talk.WakeUnknown, _wake.State);
+        _wakeItem.ToolTipText = _settings.WakeWord ? _settings.PiUiProblem ?? "" : $"{TraySettings.WakeWordKey} ile kapatıldı";
     }
 
     private void OpenDevUi()
@@ -784,6 +837,7 @@ public sealed class TrayApp : ApplicationContext
             _timer.Dispose();
             _talkHotkey?.Dispose();
             _talk.Dispose();
+            _wake.Dispose();
             _notify.Visible = false;
             _notify.Dispose();
             _menu.Dispose();

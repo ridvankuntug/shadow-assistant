@@ -16,6 +16,9 @@ public sealed class MiniTalkTests
     private bool _gameMode;
     private bool _escRefused;
     private int _opened;
+    private int _dropped;
+    private readonly List<WakeHead?> _heads = [];
+    private readonly List<bool> _busy = [];
     private Action? _esc;
 
     public MiniTalkTests()
@@ -31,7 +34,9 @@ public sealed class MiniTalkTests
             Assert.Null(_esc);
             _esc = pressed;
             return new Undo(() => _esc = null);
-        }, () => _opened++, _balloons.Add, _ => { }, _clock);
+        }, () => _opened++, _balloons.Add, _ => { }, () => _dropped++, _clock);
+        _talk.WakeProfile += _heads.Add;
+        _talk.BusyChanged += () => _busy.Add(_talk.Busy);
     }
 
     private FakeWindow Window => _windows[^1];
@@ -343,6 +348,278 @@ public sealed class MiniTalkTests
         // Never larger than the screen, never a sliver.
         Assert.Equal(1040 - 24, MiniPlacement.Bounds(area, 96, MiniView.Panel, 5000).Height);
         Assert.Equal(40, MiniPlacement.Bounds(area, 96, MiniView.Panel, 0).Height);
+    }
+
+    // ------------------------------------------------------------------ the wake word (T42)
+
+    private const string WakeListening = """{"type":"wake","state":"listening"}""", WakeCancel = """{"type":"wake","state":"cancel"}""";
+    private const string WakeAudio = """{"type":"wake","state":"audio","mime":"audio/wav","data":"AQID"}""";
+    private static readonly byte[] Recording = [1, 2, 3];
+
+    private void Wake() => _talk.Talk(Ui, TalkSource.WakeWord, TalkEnd.Silence);
+
+    [Fact]
+    public void The_wake_word_shows_the_open_page_listening_and_hands_over_the_recording()
+    {
+        Open();
+        Wake();
+        Assert.True(_talk.Waking);
+        Assert.NotNull(_esc);
+        Assert.Equal([WakeListening], Window.Posted);
+        Page("bubble", listening: true);
+        _talk.WakeEnded(Recording);
+        Assert.False(_talk.Waking);
+        Assert.Equal([WakeListening, WakeAudio], Window.Posted);
+        Page("bubble"); // thinking
+        Assert.Null(_esc);
+        Assert.False(_talk.Busy);
+        Assert.Equal(0, _dropped);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_recording_waits_for_a_page_that_still_loads(bool endsBefore)
+    {
+        Wake();
+        Assert.Equal("opening", Window.Shown);
+        if (endsBefore) _talk.WakeEnded(Recording);
+        Page("hidden");
+        if (!endsBefore) _talk.WakeEnded(Recording);
+        Assert.Equal([WakeListening, WakeAudio], Window.Posted);
+        Assert.Equal("opening", Window.Shown);
+        Page("bubble", listening: true);
+        Assert.Equal("Bubble 100", Window.Shown);
+        Assert.Equal(2, Window.Posted.Count);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Nothing_said_closes_it_silently(bool loaded)
+    {
+        if (loaded) Open();
+        Wake();
+        if (loaded) Page("bubble", listening: true);
+        _talk.WakeEnded(null);
+        if (loaded) Page("hidden");
+        Assert.Equal(loaded ? [WakeListening, WakeCancel] : [], Window.Posted);
+        Assert.Null(Window.Shown);
+        Assert.Null(_esc);
+        Assert.Empty(_balloons);
+        Assert.False(_talk.Busy);
+        if (!loaded) Page("hidden"); // the page that goes on loading starts nothing
+        Assert.DoesNotContain(WakeListening, loaded ? [] : Window.Posted);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Esc_drops_the_recording(bool loaded)
+    {
+        if (loaded) Open();
+        Wake();
+        if (loaded) Page("bubble", listening: true);
+        _esc!();
+        Assert.Equal(1, _dropped);
+        Assert.False(_talk.Waking);
+        Assert.Equal(loaded ? [WakeListening, WakeCancel] : [], Window.Posted);
+        _talk.WakeEnded(Recording); // raced: not sent
+        Assert.DoesNotContain(WakeAudio, Window.Posted);
+        Page("hidden");
+        Assert.Null(_esc);
+        Assert.Null(Window.Shown);
+    }
+
+    [Fact]
+    public void Esc_after_the_recording_but_before_the_page_is_up_sends_nothing()
+    {
+        Wake();
+        _talk.WakeEnded(Recording);
+        _esc!();
+        Page("hidden");
+        Assert.Empty(Window.Posted);
+        Assert.Null(_esc);
+    }
+
+    [Fact]
+    public void Closing_it_in_the_page_ends_the_recording()
+    {
+        Open();
+        Wake();
+        Page("hidden"); // sent before it heard of the wake word
+        Assert.Equal(0, _dropped);
+        Page("bubble", listening: true);
+        Page("hidden");
+        Assert.Equal(1, _dropped);
+        Assert.Null(_esc);
+    }
+
+    [Fact]
+    public void Without_a_connection_the_form_shows_and_nothing_is_recorded()
+    {
+        Wake();
+        Page("setup");
+        Assert.Equal("Setup 100", Window.Shown);
+        Assert.Equal(1, _dropped);
+        Wake(); // still the form
+        Assert.Equal(2, _dropped);
+        Assert.False(_talk.Waking);
+        Assert.Single(Window.Posted);
+    }
+
+    [Fact]
+    public void A_wake_word_during_a_talk_is_dropped()
+    {
+        Open();
+        Press();
+        Page("bubble", listening: true);
+        Window.Posted.Clear();
+        Wake();
+        Assert.Equal(1, _dropped);
+        Assert.Empty(Window.Posted);
+        Assert.False(_talk.Waking);
+    }
+
+    [Fact]
+    public void Busy_from_the_press_or_the_wake_word_until_sent_and_while_the_page_says_so()
+    {
+        Press();
+        Assert.True(_talk.Busy);
+        Page("hidden");
+        Page("bubble", listening: true);
+        Assert.True(_talk.Busy);
+        Page("bubble");
+        Assert.False(_talk.Busy);
+        Window.Send("""{"type":"wakeBusy","busy":true}""");
+        Assert.True(_talk.Busy);
+        Window.Send("""{"type":"wakeBusy","busy":true}""");
+        Window.Send("""{"type":"wakeBusy","busy":false}""");
+        Assert.Equal([true, false, true, false], _busy);
+        Window.Send("""{"type":"wakeBusy","busy":true}""");
+        _talk.Dispose(); // the page is gone, and with it what it said
+        Assert.False(_talk.Busy);
+        Assert.False(_busy[^1]);
+    }
+
+    [Fact]
+    public void Game_mode_ends_a_wake_word_turn()
+    {
+        Open();
+        Wake();
+        Page("bubble", listening: true);
+        _gameMode = true;
+        _talk.Tick();
+        Assert.True(Window.Disposed);
+        Assert.Equal(1, _dropped);
+        Wake();
+        Assert.Equal(2, _dropped);
+        Assert.Empty(_balloons);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void An_old_page_is_noticed_once_and_gives_Esc_back(bool sent)
+    {
+        Open();
+        Wake();
+        if (sent) _talk.WakeEnded(Recording);
+        _clock.Advance(MiniTalk.AnswerWait);
+        _talk.Tick();
+        Assert.True(_talk.WakeUnknown);
+        Assert.Null(_esc);
+        Assert.False(_talk.Waking);
+        Assert.False(_talk.Busy);
+        Assert.Equal([MiniTalk.WakeUnknownText], _balloons);
+        Press();
+        Page("hidden");
+        Assert.True(_talk.WakeUnknown);
+        Window.Send("""{"type":"wakeProfile","head":null}"""); // updated
+        Assert.False(_talk.WakeUnknown);
+    }
+
+    [Fact]
+    public void A_window_that_does_not_open_says_so_only_for_the_first_wake_word()
+    {
+        for (var i = 0; i < 3; i++)
+        {
+            Wake();
+            Window.Fail(MiniForm.UnreachableText);
+        }
+        Assert.Equal([MiniForm.UnreachableText], _balloons);
+        Assert.Equal(3, _dropped);
+        Press();
+        Window.Fail(MiniForm.UnreachableText);
+        Assert.Equal(2, _balloons.Count);
+    }
+
+    [Fact]
+    public void The_personal_head_of_the_page_is_passed_on()
+    {
+        Open();
+        Window.Send("""{"type":"wakeProfile","head":{"version":"1","sha256":"ab","weights":[1,-2.5],"bias":0.5,"threshold":0.7,"trainedAt":"x","recordings":3}}""");
+        Window.Send("""{"type":"wakeProfile","head":{"version":"1","sha256":"ab","weights":[1,"2"],"bias":0.5,"threshold":0.7}}""");
+        Window.Send("""{"type":"wakeProfile","head":null}""");
+        Assert.Equal(2, _heads.Count);
+        Assert.Equal([1f, -2.5f], _heads[0]!.Weights);
+        Assert.Equal((0.5f, 0.7), (_heads[0]!.Bias, _heads[0]!.Threshold));
+        Assert.Null(_heads[1]);
+    }
+
+    [Fact]
+    public void Loaded_once_for_the_head_the_page_is_never_shown()
+    {
+        _talk.Preload(Ui);
+        Page("setup");
+        Assert.Null(Window.Shown);
+        Window.Send("""{"type":"wakeProfile","head":null}""");
+        Assert.False(Window.Disposed); // not inside the page's message
+        _talk.Tick();
+        Assert.True(Window.Disposed);
+
+        _talk.Preload(Ui);
+        Window.Fail(MiniForm.UnreachableText);
+        _talk.Preload(Ui);
+        _clock.Advance(MiniTalk.OpenWait);
+        _talk.Tick();
+        Assert.True(Window.Disposed);
+        Assert.Empty(_balloons);
+        Assert.Equal(3, _windows.Count);
+        Assert.False(_talk.WakeUnknown);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_press_while_it_loads_for_the_head_shows_it(bool up)
+    {
+        _talk.Preload(Ui);
+        if (up) Page("setup", height: 520);
+        _clock.Advance(MiniTalk.OpenWait - TimeSpan.FromSeconds(1));
+        Press();
+        Assert.Equal(up ? "Setup 520" : "opening", Window.Shown);
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        _talk.Tick();
+        Assert.False(Window.Disposed);
+        if (!up) Page("hidden");
+        Assert.Single(Window.Posted);
+        Assert.Single(_windows);
+    }
+
+    [Fact]
+    public void Nothing_is_loaded_for_the_head_in_game_mode_or_beside_an_open_window()
+    {
+        _gameMode = true;
+        _talk.Preload(Ui);
+        Assert.Empty(_windows);
+        _gameMode = false;
+        Open();
+        _talk.Preload(Ui);
+        _clock.Advance(MiniTalk.OpenWait);
+        _talk.Tick();
+        Assert.False(Window.Disposed);
+        Assert.Single(_windows);
     }
 
     private sealed class FakeWindow : IMiniWindow
