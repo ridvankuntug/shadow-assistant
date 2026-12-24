@@ -20,6 +20,7 @@ Project documentation and plans.
 - [`17-voice-measurements.md`](17-voice-measurements.md): voice measurement sets and steps: speech services before sign-in (20 Turkish samples, M1 headings) and the Android recognizer (30 commands with placeholders, M2 headings) (T7.1 and T8.1; measurements not started).
 - [`18-external-text.md`](18-external-text.md): the wrapper for text from outside that goes to the model, and the inventory of those paths (T71).
 - [`19-scheduled-jobs.md`](19-scheduled-jobs.md): scheduled read-only jobs (morning summary, evening check), one card per topic and the spoken sentence of a card (T72, T76; built, live check open).
+- [`20-wake-word.md`](20-wake-word.md): "Hey Shadow": who listens when, the command behind it, recordings and personal training (T42; built, live check open).
 
 Archive (completed plans, kept for history):
 

@@ -565,6 +565,7 @@ variants of one message type (variants are counted together; today only
 | `{"type":"pc_game_mode_off","id":"g1"}` | Turn game mode on the PC off (feature `pc_game_mode`); answered by `pc_game_mode_result`. See *PC state*. |
 | `{"type":"visibility","visible":false}` | Whether the page is in front (feature `push`): sent after `welcome` and on each change; no answer. Until the first one the Core takes the page as visible. See *Push notifications*. |
 | `{"type":"pc_wake","id":"w1"}` | Wake the PC through the Core (feature `pc_wake`); answered by `pc_wake_result`. See *Waking the PC*. |
+| `{"type":"wakeword_list","id":"w1"}`, `wakeword_add` `{kind, data}`, `wakeword_get` / `wakeword_delete` `{recordingId}`, `wakeword_clear`, `wakeword_set_head` `{head}` | The "Hey Shadow" recordings and personal head (feature `wakeword`). See *Hey Shadow*. |
 
 ## Core → Client
 
@@ -595,6 +596,10 @@ variants of one message type (variants are counted together; today only
 | `{"type":"pc_wake_result","id":"w1","result":"sent"\|"locked"\|"rate_limited"\|"unreachable"\|"not_configured"\|"rejected"\|"failed"\|"read_only","message":"…","retryAfterS"?:30,"waitS"?:240}` | Reply to `pc_wake`, to the requesting socket only. See *Waking the PC*. |
 | `{"type":"dev_link","connected":false}` | Only from the development Core (feature `dev_core`): whether its link to the Pi is up; after `welcome` + `state` (+ `services`, `pc`) and to every authenticated socket on change. `false`: the UI shows "[dev] Pi'ye ulaşılamıyor, yazmalar yerelde kaydediliyor". See *Development Core link*. |
 | `{"type":"jobs","id":"j1","canManage":true,"items":[…]}` | Reply to `jobs_list` / `job_set`. See *Scheduled jobs*. |
+| `{"type":"wakeword","id":"w1","recordings":[…],"head":{…}\|null}` | Reply to every `wakeword_*` but `wakeword_get`. See *Hey Shadow*. |
+| `{"type":"wakeword_recording","id":"w2","recordingId":"…","mime":"audio/wav","data":"<base64>"}` | Reply to `wakeword_get`. See *Hey Shadow*. |
+| `{"type":"wakeword_profile","head":{…}\|null}` | The personal head: after `welcome` and to every client when it changes (feature `wakeword`). See *Hey Shadow*. |
+| `{"type":"wake_empty","id":"t2"}` | An `audio` with `wake` held nothing but "Hey Shadow": no transcript and no turn follow. See *Hey Shadow*. |
 | `{"type":"names","id":"n1","items":[…]}` | Reply to `names_list` / `names_delete`. See *Device names*. |
 | `{"type":"voices","id":"v1","default":"tr_TR-dfki-medium","voices":[{"id":"tr_TR-dfki-medium","label":"DFKI (orta kalite)","quality"?:"medium","engine"?:"supertonic"}]}` | Reply to a `voices` request. Added in protocol 1 without a version bump. |
 | `{"type":"history","items":[{"id":"…","role":"user"\|"assistant","text":"…","ts":<epoch ms>}]}` | Oldest first. |
@@ -639,6 +644,7 @@ The protocol number stays 1.
 | `pc_game_mode` | `pc` frames carry `gameMode` and `pc_game_mode_off` is answered with `pc_game_mode_result` (T91). Listed together with `pc_status`. See *PC state*. |
 | `pc_wake` | The Core wakes the PC (T65.1, docs/13 §4.4 option C): `pc_wake` is answered with `pc_wake_result`. Listed only while CORE_WAKE_URL and CORE_WAKE_TOKEN_FILE are set and valid; without it a client keeps its own wake path (an older Core answers `pc_wake` with `bad_request`, a Core without the settings with `result:"not_configured"`). See *Waking the PC*. |
 | `push` | The Core sends push notifications (T60) and takes `visibility`. Listed only while they are configured; not in role dev and rehearsal. See *Push notifications*. |
+| `wakeword` | "Hey Shadow" (T42, docs/20): `audio.wake`, the `wakeword_*` frames and `wakeword_profile`. Not listed in role dev. |
 
 Old clients ignore `features`. A Core sends `speech_chunk` only after the
 client's first `speech_prefs`, so clients that never send it see no change.
@@ -1304,6 +1310,23 @@ and put one card into the inbox (source `job`). Every job is off by default.
   `bad_request`; the file cannot be read or written → `internal` (nothing changed).
 - Only `job_set` changes a job: no turn, router rule, tool or learned rule does.
 - Store: `<SHADOW_DATA_DIR>/jobs/jobs.json`, written on every change.
+
+## Hey Shadow
+
+With the feature `wakeword` (T42). Design: [`docs/20-wake-word.md`](20-wake-word.md).
+
+- `audio.wake: true` (optional): recorded because the phrase was heard. The Core removes the
+  leading phrase from the transcript. Nothing left (or nothing recognised) → `wake_empty`
+  instead of `transcript`, no error; the last conversation turn stays as it was.
+- `wakeword_add` `{kind: "phrase"|"other", data}`: a base64 WAV, 16 kHz mono 16-bit, 0.3 to
+  180 s. `phrase`: "Hey Shadow" is said in it; `other`: it is not.
+- `wakeword_set_head` `{head}`: the personal head, or `null` for none: `{version, sha256,
+  weights, bias, threshold, trainedAt, recordings}`. `recordings: 0`: the model's own weights
+  with another threshold. `wakeword_clear` deletes the recordings **and** the head.
+- `recordings[]`: `{recordingId, kind, durationMs, addedAt}`, newest first.
+- Every authenticated device may use them. Errors (with `id`): another audio format, a length
+  out of range or no room (300 recordings, 40 MB) → `bad_request`; unknown recording →
+  `unknown_item` (deleting one that is gone is no error); a file error → `internal`.
 
 ## Device names
 

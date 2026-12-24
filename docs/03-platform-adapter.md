@@ -358,6 +358,10 @@ recommended so the WebView throttles timers.
   answer the callback after the user decides: `{"ok":true}` or
   `permission_denied`. If the user chose "don't ask again", answer
   `permission_denied` immediately (the UI explains how to enable it).
+- "Hey Shadow" (T42, docs/20) does not go through the bridge: the page uses
+  `getUserMedia`. The shell grants it only to the bundled page, in front, with
+  `RECORD_AUDIO` already granted, and never asks from there. It also opens the file
+  chooser for `<input type="file">` (sound files).
 - Audio focus: request transient focus while recording/playing/speaking;
   losing focus while playing should stop playback and answer the pending
   `playAudio`/`speak` callback with `{"ok":true}`.

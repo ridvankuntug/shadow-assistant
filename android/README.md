@@ -16,8 +16,11 @@ role (opens from the assist gesture / power key).
   never to Home Assistant or a model; the Firebase library also talks to Google once
   the Core offers push notifications (below). The WebSocket and `hello`/token flow are the UI's own,
   identical to the browser (`client: "android"`).
-- No wake word, nothing listens in the background. The microphone is only open
-  while you hold/latch the talk button in the foreground. Two background
+- Nothing listens in the background. The microphone is only open in the foreground:
+  while you hold/latch the talk button, and for "Hey Shadow" (T42,
+  [docs/20](../docs/20-wake-word.md); on by default, off in Ayarlar), which the page
+  does itself. The WebView gets the microphone only for the bundled page and only if
+  the app already has the permission (`WebAsk.kt`). Two background
   exceptions (below): the Buds case battery, a manifest broadcast receiver and
   a one-off WorkManager job, and push notifications, for which Google Play
   services start the app. No persistent notification, no periodic work.
@@ -270,7 +273,7 @@ app refuses it.
   bundle.
 - **Content-Security-Policy** on every bundle response
   (`UiOrigin.pagePolicy`, fixed per page load): scripts only from the bundle
-  (no inline, no eval), no frames/plugins, and `connect-src` limited to the
+  (no inline, no eval; WebAssembly and the bundle's own worker for "Hey Shadow"), no frames/plugins, and `connect-src` limited to the
   bundle, `wss:` and plain `ws://<ip>:<port>` only for the exact configured
   Core address(es) that pass the cleartext gate (plus `ws://<host>:*` for a
   development build's Core host). WebSocket handshakes do not pass through
