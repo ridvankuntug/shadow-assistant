@@ -48,6 +48,8 @@ export interface ShadowAndroidBridge {
    * notification, keyed by `id`, on the quiet or (`urgent`) the urgent channel.
    */
   notifyItem?(id: string, title: string, body: string, urgent: boolean): void;
+  /** Optional (shells from T60 on): the page has raise `raise` of item `id`; false = the phone had it already. */
+  claimItem?(id: string, raise: number): boolean;
   /** Optional (shells from T15 on): whether a Gemini target exists on this device. */
   canOpenGemini?(): boolean;
   /** Optional (shells from T15 on): opens Gemini (a fixed target picked by the shell). */
@@ -604,6 +606,13 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
         else bridge.notify?.(title, body);
       } catch {
         // ignore
+      }
+    },
+    claimItem(id, raise) {
+      try {
+        return bridge.claimItem?.(id, raise) !== false;
+      } catch {
+        return true; // rather shown twice than not at all
       }
     },
     deviceClass: () => info.deviceClass ?? "phone",

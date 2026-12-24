@@ -122,6 +122,9 @@ export const CATCH_UP_SUMMARY_ID = "summary";
 /** `NotifyItem.id` of a finished answer: this and its turn id (as core/src/push/push.ts sends it). */
 export const TURN_ITEM_PREFIX = "turn:";
 
+/** T60: an answer has the id its push notification has too, so the phone takes them as one. */
+const notifyId = (item: NotificationInfo): string => (item.turnId ? TURN_ITEM_PREFIX + item.turnId : item.id);
+
 /** Title / body of the catch-up summary notification. */
 export function catchUpSummaryText(count: number): { title: string; body: string } {
   return { title: `${count} yeni bildirim`, body: "Ayrıntılar Bildirimler panelinde." };
@@ -299,6 +302,8 @@ export class AssistantController {
   private speech: SpeechQueue | null = null;
   /** Last turn with `assistant_done`, for a queue whose first chunk comes later. */
   private lastDoneTurn: string | null = null;
+  /** T60: the last answer the page got, until it was in front with it (`claimAnswer`). */
+  private unseenAnswer: string | null = null;
   /** Its answer text (for the native fallback when synthesis fails after `assistant_done`). */
   private lastDoneText = "";
   /** The reply text of the last `speak` sent after `assistant_done` (native fallback when it fails). */
@@ -389,7 +394,10 @@ export class AssistantController {
       },
     });
     this.client = client;
-    this.offVisibility ??= this.adapter.onVisibilityChange(() => this.syncVisibility());
+    this.offVisibility ??= this.adapter.onVisibilityChange(() => {
+      this.syncVisibility();
+      this.claimAnswer();
+    });
     client.start();
   }
 
@@ -1364,6 +1372,8 @@ export class AssistantController {
         if (msg.text === "" && isCancelled(this.state, msg.id) && this.sendCancel(msg.id)) this.awaitCancelled();
         break;
       case "assistant_done":
+        this.unseenAnswer = msg.id;
+        this.claimAnswer();
         if (this.speechStreaming()) {
           // The Core speaks this turn through speech_chunk; a `speak` now would say it twice.
           this.speechTurnEnded(msg.id, msg.text);
@@ -1443,14 +1453,14 @@ export class AssistantController {
    * goes to the system notification while the app is not visible; in front
    * the inbox badge shows it, so it only counts as shown. Read items count as
    * shown too, so marking one unread again (here or elsewhere) never pops a
-   * notification. Being spoken or shown never marks an item read.
+   * notification. The device may have it already as a push (`claim`). Being spoken or shown never marks an item read.
    */
   private onNotification(msg: NotificationMessage): void {
     const item = msg.item;
     if (msg.speak) this.announce(item);
     const shown = this.loadShown();
     if (shown[item.id] === item.raised) return;
-    if (item.readAt === null && !this.adapter.isVisible()) this.showItem(item);
+    if (this.claim(item) && item.readAt === null && !this.adapter.isVisible()) this.showItem(item);
     shown[item.id] = item.raised;
     this.saveShown(shown);
   }
@@ -1470,7 +1480,7 @@ export class AssistantController {
     const next: Record<string, number> = {};
     const fresh: NotificationInfo[] = [];
     for (const item of [...items].reverse()) {
-      if (item.readAt === null && shown[item.id] !== item.raised) fresh.push(item);
+      if (shown[item.id] !== item.raised && this.claim(item) && item.readAt === null) fresh.push(item);
       next[item.id] = item.raised;
     }
     const normal = fresh.filter((i) => i.urgency !== "urgent");
@@ -1485,8 +1495,19 @@ export class AssistantController {
   }
 
   private showItem(item: NotificationInfo): void {
-    // T60: an answer has the id its push notification has too, so the phone shows it once.
-    this.adapter.notify(item.title, item.body, { id: item.turnId ? TURN_ITEM_PREFIX + item.turnId : item.id, urgent: item.urgency === "urgent" });
+    this.adapter.notify(item.title, item.body, { id: notifyId(item), urgent: item.urgency === "urgent" });
+  }
+
+  /** T60: tells the device that this raise of the item is here; false = it showed it already, as a push notification. */
+  private claim(item: NotificationInfo): boolean {
+    return this.adapter.claimItem?.(notifyId(item), item.turnId ? 1 : item.raised) ?? true;
+  }
+
+  /** T60: an answer the page has while it is in front needs no push notification any more. */
+  private claimAnswer(): void {
+    if (this.unseenAnswer === null || !this.adapter.isVisible()) return;
+    this.adapter.claimItem?.(TURN_ITEM_PREFIX + this.unseenAnswer, 1);
+    this.unseenAnswer = null;
   }
 
   /** `{ id: raised }` of items already shown here; anything unreadable reads as none. */

@@ -169,6 +169,18 @@ describe("Android adapter", () => {
     expect(old.notify).toHaveBeenCalledWith("Başlık", "Metin");
   });
 
+  it("claimItem: the shell's answer; an older shell or a failing call counts as not had yet (T60)", () => {
+    const claimItem = vi.fn(() => false);
+    const claim = (bridge: ShadowAndroidBridge) => createAndroidAdapter({ ShadowAndroid: bridge }).claimItem?.("n-1", 2);
+    expect(claim({ ...fakeBridge(), claimItem })).toBe(false);
+    expect(claimItem).toHaveBeenCalledWith("n-1", 2);
+    expect(claim(fakeBridge())).toBe(true);
+    const broken = () => {
+      throw new Error("boom");
+    };
+    expect(claim({ ...fakeBridge(), claimItem: broken })).toBe(true);
+  });
+
   it("gemini: only with a shell that has both methods; availability is asked each time", () => {
     // Older shell without the methods (or half a pair): no Gemini hand-off at all.
     expect(createAndroidAdapter({ ShadowAndroid: fakeBridge() }).gemini).toBeUndefined();

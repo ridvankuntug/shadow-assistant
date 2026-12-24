@@ -122,6 +122,11 @@ export interface PlatformAdapter {
    * changes the item.
    */
   notify(title: string, body: string, item?: NotifyItem): void;
+  /**
+   * Optional (T60, Android): the page has raise `raise` of the item `id` (as in `NotifyItem`), in front or
+   * not. False = this device had it already, as a push notification: it is not notified again.
+   */
+  claimItem?(id: string, raise: number): boolean;
   deviceClass(): DeviceClass;
   prefersReducedMotion(): boolean;
   isVisible(): boolean;

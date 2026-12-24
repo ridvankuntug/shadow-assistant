@@ -2263,6 +2263,42 @@ describe("notification inbox (T7.w.5c)", () => {
     expect(t.notified()[0]?.[2]).toEqual({ id: "turn:t9", urgent: false });
   });
 
+  it("an item the phone had as a push is not notified again; one in front is claimed so its push is not shown (T60)", () => {
+    const had = new Map([["n-1", 1]]);
+    const claims: Array<[string, number]> = [];
+    const t = inbox([]);
+    t.adapter.claimItem = (id, raise) => {
+      claims.push([id, raise]);
+      if ((had.get(id) ?? 0) >= raise) return false;
+      had.set(id, raise);
+      return true;
+    };
+    t.setVisible(false);
+    t.receive({ type: "notification", item: item("n-1", { urgency: "urgent" }) });
+    expect(t.notified()).toHaveLength(0);
+    t.receive({ type: "notification", item: item("n-1", { urgency: "urgent", raised: 2 }) });
+    expect(t.notified()).toHaveLength(1);
+    t.setVisible(true);
+    t.receive({ type: "notification", item: item("n-2") });
+    expect(t.notified()).toHaveLength(1);
+    expect(claims).toEqual([["n-1", 1], ["n-1", 2], ["n-2", 1]]);
+    had.set("n-3", 1);
+    had.set("turn:t9", 1);
+    t.reconnect([item("n-3"), item("n-4", { source: "turn", turnId: "t9" }), item("n-5")]);
+    expect(t.notified().slice(1).map((c) => c[2]?.id)).toEqual(["n-5"]);
+  });
+
+  it("an answer is claimed when the page is in front with it, not while it is hidden (T60)", () => {
+    const t = inbox([]);
+    const claimItem = vi.fn(() => true);
+    t.adapter.claimItem = claimItem;
+    t.receive({ type: "assistant_done", id: "t1", text: "Tamam." });
+    expect(claimItem.mock.calls).toEqual([["turn:t1", 1]]);
+    t.setVisible(false);
+    t.receive({ type: "assistant_done", id: "t2", text: "Tamam." });
+    expect(claimItem).toHaveBeenCalledTimes(1);
+  });
+
   it("visibility: only the Android app, only to a Core with push; after welcome and on each change (T60)", () => {
     const a = fakeAdapter();
     let visible = true;
@@ -2272,6 +2308,7 @@ describe("notification inbox (T7.w.5c)", () => {
       ...a.adapter,
       kind: "android" as const,
       isVisible: () => visible,
+      claimItem: vi.fn(() => true),
       onVisibilityChange: (l: (v: boolean) => void) => {
         changed = () => l(visible);
         return unsubscribe;
@@ -2297,6 +2334,11 @@ describe("notification inbox (T7.w.5c)", () => {
     set(false); // nothing to send it on
     c.connect(["push"]);
     expect(sent()).toEqual([false, true, false]);
+    c.receive({ type: "assistant_done", id: "t1", text: "Tamam." });
+    expect(adapter.claimItem).not.toHaveBeenCalled();
+    set(true); // the user is back and sees the answer
+    changed();
+    expect(adapter.claimItem.mock.calls).toEqual([["turn:t1", 1]]);
     controller.dispose();
     expect(unsubscribe).toHaveBeenCalledTimes(1);
 
