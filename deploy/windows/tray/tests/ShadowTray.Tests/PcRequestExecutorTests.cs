@@ -363,6 +363,41 @@ public sealed class PcRequestExecutorTests
         Assert.DoesNotContain(_log, l => l.Contains("sezon", StringComparison.Ordinal));
     }
 
+    // T35.2: a title of the user's list; made-up ids.
+    [Theory]
+    [InlineData("""{"service":"anizium","titleId":"12345"}""", "https://anizium.co/anime/12345")]
+    [InlineData("""{"service":"anizium","titleId":"12345","season":2,"episode":3}""", "https://anizium.co/watch/12345?season=2&episode=3")]
+    [InlineData("""{"service":"anizium","titleId":"12345","season":2}""", "https://anizium.co/anime/12345")]
+    [InlineData("""{"service":"prime_video","titleId":"0TESTTESTTEST01"}""", "https://www.primevideo.com/detail/0TESTTESTTEST01")]
+    [InlineData("""{"service":"prime_video","titleId":"0TESTTESTTEST01","resume":false}""", "https://www.primevideo.com/detail/0TESTTESTTEST01")]
+    [InlineData("""{"service":"prime_video","titleId":"0TESTTESTTEST01","resume":true}""", "https://www.primevideo.com/detail/0TESTTESTTEST01?autoplay=1")]
+    public async Task A_title_id_opens_the_page_built_here(string parameters, string expected)
+    {
+        var answer = await SiteExecutor().ExecuteAsync(Run("pc_watch", "dizi", parameters));
+        Assert.Equal(new PipePcResponse("r-1", true, "done"), answer);
+        Assert.Equal([expected], _opener.Opened);
+        Assert.DoesNotContain(_log, l => l.Contains("12345", StringComparison.Ordinal) || l.Contains("TESTTEST", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("""{"service":"hbo_max","titleId":"12345"}""")]
+    [InlineData("""{"service":"prime_video","titleId":"12345"}""")]
+    [InlineData("""{"service":"prime_video","titleId":"0testtesttest01"}""")]
+    [InlineData("""{"service":"anizium","titleId":"1/../x"}""")]
+    [InlineData("""{"service":"anizium","titleId":"1?u=2"}""")]
+    [InlineData("""{"service":"anizium","titleId":"1%2F2"}""")]
+    [InlineData("""{"service":"anizium","titleId":"12345\n"}""")]
+    [InlineData("""{"service":"anizium","titleId":"https://example.org/"}""")]
+    [InlineData("""{"service":"anizium","titleId":""}""")]
+    [InlineData("""{"service":"anizium","titleId":12345}""")]
+    [InlineData("""{"service":"prime_video","titleId":"0TESTTESTTEST01","resume":1}""")]
+    public async Task A_bad_title_id_is_rejected_and_opens_nothing(string parameters)
+    {
+        var answer = await SiteExecutor().ExecuteAsync(Run("pc_watch", "dizi", parameters));
+        Assert.Equal(new PipePcResponse("r-1", false, "rejected"), answer);
+        Assert.Empty(_opener.Opened);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]

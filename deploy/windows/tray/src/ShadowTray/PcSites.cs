@@ -65,6 +65,34 @@ public static partial class PcSites
         ["anizium"] = new("https://anizium.co/search?value=", Enabled: true),
     };
 
+    [GeneratedRegex(@"^[A-Za-z0-9_-]{1,64}\z")]
+    private static partial Regex AniziumIdRe();
+
+    [GeneratedRegex(@"^[A-Z0-9]{10,40}\z")]
+    private static partial Regex PrimeIdRe();
+
+    /// <summary>
+    /// The page of one title (T35.2, docs/11 D6; addresses verified 2026-12-10), or null when the service has no
+    /// stable title page (HBO Max) or the id is not of its form (the Core checks the same, series.ts).
+    /// Anizium: the episode only with both numbers (<c>/watch</c> without them is an error page), else the
+    /// series page. Prime Video: <paramref name="resume"/> starts playing where the user left off.
+    /// </summary>
+    public static string? TitleUrl(string service, string? titleId, int? season, int? episode, bool resume)
+    {
+        if (titleId is null) return null;
+        switch (service)
+        {
+            case "anizium" when AniziumIdRe().IsMatch(titleId):
+                return season is > 0 && episode is > 0
+                    ? FormattableString.Invariant($"https://anizium.co/watch/{titleId}?season={season}&episode={episode}")
+                    : "https://anizium.co/anime/" + titleId;
+            case "prime_video" when PrimeIdRe().IsMatch(titleId):
+                return "https://www.primevideo.com/detail/" + titleId + (resume ? "?autoplay=1" : "");
+            default:
+                return null;
+        }
+    }
+
     /// <summary>Private-use or special names (docs/11 D5), the same list as the Core's.</summary>
     private static readonly string[] PrivateSuffixes = ["local", "lan", "internal", "home.arpa", "localhost", "localdomain", "arpa", "home", "corp"];
 

@@ -63,9 +63,10 @@ or calls a model is missing here.
 | `case_battery` | `device-state.ts` | values sent by the phone | a sentence | wrapped, `telefon` |
 | App and game names (several match, "is a game"; the app an answer or a refusal is about, T86) | `pc/apps.ts`, `pc/games.ts`, `pc/tools.ts` | names from the PC | nothing | the names wrapped, `bilgisayar` |
 | `pc_status` | `pc/status-tool.ts` | agent version string | nothing | the version wrapped, `bilgisayar` |
-| Other PC tools and waking | `pc/media.ts`, `pc/game-mode.ts`, `pc/sites.ts`, `pc/wake-tool.ts` | none: fixed texts and numbers | - | not wrapped |
+| Other PC tools and waking | `pc/media.ts`, `pc/game-mode.ts`, `pc/wake-tool.ts` | none: fixed texts and numbers | - | not wrapped |
 | `weather` | `weather-tool.ts` | none: conditions are mapped to the Core's words, the rest is numbers | - | not wrapped |
 | `vacuum` | `vacuum-tool.ts` | the names of the exposed vacuums, only in "which one?" | `home-assistant` | wrapped |
+| Series list | `series-tool.ts`, `pc/sites.ts` | the names in the user's list (`pc_watch`: only in "which one?") | `dizi listesi` | wrapped |
 | Tier-0 records | `turn-envelope.ts` | the user's words and Shadow's answers (can name devices) | `<bilgi>`, reserved tags inert | unchanged; `system.md` says a record is no new request |
 | Conversation summary: input | `memory/lifecycle.ts` | conversation log (answers can quote external text) | nothing | wrapped, `konuşma`; rule in its prompt |
 | Conversation summary: result in the new conversation | `device-registry.ts` | the summary | a bare note when stored at once | always in `<bilgi>` |

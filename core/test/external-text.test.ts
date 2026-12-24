@@ -252,7 +252,8 @@ const INVENTORY: Record<string, "wraps" | "fixed"> = {
   "weather-tool.ts": "fixed", // HA conditions become Turkish words of weather.ts, the rest is numbers
   "pc/media.ts": "fixed",
   "pc/game-mode.ts": "fixed",
-  "pc/sites.ts": "fixed",
+  "pc/sites.ts": "wraps", // only the series names in "which one?"
+  "series-tool.ts": "wraps",
   "pc/tools.ts": "wraps",
   "pc/wake-tool.ts": "fixed",
   "memory/extractor.ts": "fixed", // its own <kayitlar>/<konusma> blocks, every angle bracket inert

@@ -37,6 +37,7 @@ import {
   WATCH_BLOCK_START,
   watchServicesBlock,
 } from "../src/pc/sites.js";
+import { SeriesStore } from "../src/series.js";
 import { PC_SERVICE, pcToolAvailability } from "../src/pc/tool-availability.js";
 import { MAX_NEW_PC_ROWS_PER_TURN, PC_TOOLS_TEXT, PC_USER_TEXT, pcTools, type PcCommandChannel } from "../src/pc/tools.js";
 
@@ -81,8 +82,11 @@ class FakeDns {
 class FakeChannel implements PcCommandChannel {
   sent: PcRequest[] = [];
   answer: Omit<PcResponse, "requestId"> = { ok: true, code: "done" };
+  /** A tray or service from before T35.2: it does not know `titleId`. */
+  old = false;
   async request(req: PcRequest): Promise<PcResponse> {
     this.sent.push(req);
+    if (this.old && req.params && "titleId" in req.params) return { requestId: `r-${this.sent.length}`, ok: false, code: "rejected" };
     return { requestId: `r-${this.sent.length}`, ...this.answer };
   }
 }
@@ -94,7 +98,7 @@ class MemorySink {
   }
 }
 
-async function setup(o: { state?: AgentStateReport; services?: Record<string, SearchService>; openWhileLocked?: boolean } = {}) {
+async function setup(o: { state?: AgentStateReport; services?: Record<string, SearchService>; openWhileLocked?: boolean; series?: SeriesStore } = {}) {
   const dir = join(base, `d${++dirs}`);
   mkdirSync(dir, { recursive: true });
   const store = new PcPermissionStore({ dir, managers: [MANAGER] });
@@ -111,7 +115,7 @@ async function setup(o: { state?: AgentStateReport; services?: Record<string, Se
     state: () => tracker.snapshot(),
     actions: sink,
     log: (level, m) => logs.push(`${level} ${m}`),
-    sites: { lookup: dns.lookup, timeoutMs: 50, ...(o.services ? { searchServices: o.services } : {}) },
+    sites: { lookup: dns.lookup, timeoutMs: 50, ...(o.services ? { searchServices: o.services } : {}), ...(o.series ? { series: o.series } : {}) },
     ...(o.openWhileLocked !== undefined ? { openWhileLocked: o.openWhileLocked } : {}),
   });
   const gw = new McpGateway({ availability: pcToolAvailability(tracker), sources: [{ kind: "local", service: PC_SERVICE, tools }] });
@@ -607,4 +611,95 @@ test("the pc_watch text: use the open services of <dizi_film>, never offer a clo
   assert.match(watch.description, /orada olmayan \(kapalı\) bir hizmeti önerme/);
   assert.match(watch.description, /açık dizi\/film hizmeti yok/);
   assert.match(PC_TOOLS_TEXT.notAllowed(false), /bu komut izinli değil/);
+});
+
+// ------------------------------------------------------------------ the series list (T35.2, made-up names and ids)
+
+const PRIME_ID = "0TESTTESTTEST01";
+async function listed() {
+  const series = new SeriesStore({ dir: join(base, `series${++dirs}`) });
+  await series.save({ name: "Yıldız Yolcusu", service: "anizium", titleId: "12345" });
+  await series.save({ name: "Ay Işığı", service: "prime_video", titleId: PRIME_ID });
+  await series.save({ name: "Deniz Feneri", service: "hbo_max" });
+  await series.save({ name: "Kaya", service: "anizium" });
+  await series.save({ name: "Kayan", service: "anizium" });
+  const s = await setup({ series });
+  for (const [i, service] of WATCH_SERVICES.entries()) {
+    s.turn(`allow${i}`);
+    await s.allow("pc_watch", { query: "x", service });
+  }
+  return s;
+}
+
+test("pc_watch of a listed series: every branch sends service + id (never a URL) and says what was opened", async () => {
+  const s = await listed();
+  const page = "Dizinin sayfasını bilgisayarda açtım.";
+  const search = "Arama sayfasını bilgisayarda açtım.";
+  const cases: Array<[Record<string, unknown>, string, Record<string, unknown>, string]> = [
+    [{ query: "yıldız yolcusunu" }, "Yıldız Yolcusu", { service: "anizium", titleId: "12345" }, page],
+    [{ query: "Yıldız Yolcusu", service: "anizium", resume: true }, "Yıldız Yolcusu", { service: "anizium", titleId: "12345" }, page],
+    [{ query: "Yıldız Yolcusu", season: 2, episode: 3 }, "Yıldız Yolcusu 2. sezon 3. bölüm", { service: "anizium", titleId: "12345", season: 2, episode: 3 }, "Bölümün sayfasını bilgisayarda açtım."],
+    [{ query: "Yıldız Yolcusu", episode: 3 }, "Yıldız Yolcusu 3. bölüm", { service: "anizium", titleId: "12345" }, page],
+    [{ query: "Yıldız Yolcusu", service: "prime_video", season: 2 }, "Yıldız Yolcusu 2. sezon", { service: "prime_video" }, search],
+    [{ query: "Ay Işığı" }, "Ay Işığı", { service: "prime_video", titleId: PRIME_ID }, page],
+    [{ query: "Ay Işığı", resume: true }, "Ay Işığı", { service: "prime_video", titleId: PRIME_ID, resume: true }, "Diziyi kaldığın yerden bilgisayarda açtım."],
+    [{ query: "Ay Işığı", season: 1, episode: 2, resume: true }, "Ay Işığı 1. sezon 2. bölüm", { service: "prime_video", titleId: PRIME_ID }, page],
+    [{ query: "Deniz Feneri", season: 1 }, "Deniz Feneri 1. sezon", { service: "hbo_max" }, search],
+    [{ query: "Yıldız", service: "anizium" }, "Yıldız", { service: "anizium" }, search],
+  ];
+  for (const [args, target, params, said] of cases) {
+    s.channel.sent = [];
+    assert.equal(textOf(await s.call("pc_watch", args)), said, JSON.stringify(args));
+    assert.deepEqual(s.channel.sent, [{ op: "run", action: "pc_watch", target, params }]);
+  }
+  assert.ok(s.logs.every((l) => !/yıldız|12345|TESTTEST/i.test(l)));
+});
+
+test("pc_watch: not listed without a service, or a name of several entries, opens nothing; bad numbers are refused", async () => {
+  const s = await listed();
+  const none = textOf(await s.call("pc_watch", { query: "Bilinmeyen Dizi" }));
+  assert.match(none, /hiçbir şey açılmadı/);
+  for (const id of WATCH_SERVICES) assert.ok(none.includes(`(${id})`), id);
+  const several = textOf(await s.call("pc_watch", { query: "kayanı", service: "anizium" }));
+  assert.match(several, /birden çok diziye/);
+  assert.match(several, /Kaya, Kayan/);
+  for (const bad of [{ season: 0 }, { episode: 1000 }, { season: 1.5 }]) assert.equal((await s.call("pc_watch", { query: "Yıldız Yolcusu", ...bad })).isError, true);
+  assert.deepEqual(s.channel.sent, []);
+  assert.match(textOf(await (await setup()).call("pc_watch", { query: "x" })), /Açık dizi\/film hizmeti yok/);
+});
+
+test("pc_watch: a closed service stays closed for a listed series", async () => {
+  const series = new SeriesStore({ dir: join(base, `series${++dirs}`) });
+  await series.save({ name: "Yıldız Yolcusu", service: "anizium", titleId: "12345" });
+  const s = await setup({ series });
+  assert.equal(textOf(await s.call("pc_watch", { query: "Yıldız Yolcusu" })), PC_TOOLS_TEXT.notAllowed(true));
+  assert.deepEqual((await s.store.list()).rows.map((r) => [r.label, r.enabled]), [["Anizium araması", false]]);
+  assert.deepEqual(s.channel.sent, []);
+});
+
+test("pc_watch: an older tray refuses the id, the search page is opened instead and named so; once only", async () => {
+  const s = await listed();
+  s.channel.old = true;
+  assert.equal(textOf(await s.call("pc_watch", { query: "Yıldız Yolcusu", season: 2, episode: 3 })), "Arama sayfasını bilgisayarda açtım.");
+  assert.deepEqual(s.channel.sent.map((r) => r.params), [{ service: "anizium", titleId: "12345", season: 2, episode: 3 }, { service: "anizium" }]);
+  assert.equal(s.channel.sent[1]?.target, "Yıldız Yolcusu 2. sezon 3. bölüm");
+  // Any other answer is not repeated, and a refused search neither.
+  s.channel.old = false;
+  for (const [code, sent] of [["failed", 1], ["timeout", 1], ["rejected", 2]] as const) {
+    s.channel.sent = [];
+    s.channel.answer = { ok: false, code };
+    assert.equal((await s.call("pc_watch", { query: "Yıldız Yolcusu" })).isError, true);
+    assert.equal(s.channel.sent.length, sent, code);
+  }
+});
+
+test("pc_watch window place: the page texts stay true when the browser is not seen in front", async () => {
+  const s = await listed();
+  const said = async (args: Record<string, unknown>, place: string) => {
+    s.channel.answer = { ok: true, code: "done", data: { window: place } };
+    return textOf(await s.call("pc_watch", args));
+  };
+  assert.match(await said({ query: "Yıldız Yolcusu" }, "behind"), /^Dizinin sayfasını bilgisayarda açtım ama tarayıcı arkada kaldı/);
+  assert.match(await said({ query: "Yıldız Yolcusu", season: 1, episode: 1 }, "unknown"), /^Bölümün sayfasını açma komutunu gönderdim/);
+  assert.match(await said({ query: "Ay Işığı", resume: true }, "unknown"), /^Diziyi kaldığın yerden açma komutunu gönderdim/);
 });

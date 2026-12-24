@@ -73,7 +73,7 @@ public static class PcCodes
 /// <c>target</c>): <c>pc_volume</c> <c>{op: set|up|down|mute|unmute, percent: 0-100 with set
 /// only and then required}</c>; <c>pc_media</c> <c>{op: pause|play|next|previous}</c> (docs/11 T77: SMTC; the toggle and stop are gone);
 /// <c>pc_youtube</c> <c>{service: youtube|youtube_music}</c>; <c>pc_watch</c> <c>{service:
-/// prime_video|hbo_max|anizium, season?: 1-999, episode?: 1-9999}</c>; every other action and the
+/// prime_video|hbo_max|anizium, season?: 1-999, episode?: 1-9999, titleId?, resume?}</c> (T35.2: an id, never a URL); every other action and the
 /// <c>apps</c> / <c>games</c> ops: no parameters (an empty object counts as none). Power and
 /// lock take no <c>target</c> either: nothing (no delay, no message, no "force") passes through.
 /// A key given twice is refused (JSON readers disagree on which one wins).
@@ -99,6 +99,9 @@ public static partial class PcCommandRules
     private abstract record ParamRule(bool Required);
     private sealed record EnumParam(bool Required, params string[] Values) : ParamRule(Required);
     private sealed record IntParam(bool Required, int Min, int Max) : ParamRule(Required);
+    private sealed record BoolParam(bool Required) : ParamRule(Required);
+    /// <summary>A service's title id (T35.2): never a URL or a part of one.</summary>
+    private sealed record TitleIdParam(bool Required) : ParamRule(Required);
 
     private sealed record ActionRule(PcActionKind Kind, TargetRule Target, IReadOnlyDictionary<string, ParamRule> Params);
 
@@ -129,6 +132,8 @@ public static partial class PcCommandRules
             ["service"] = new EnumParam(true, "prime_video", "hbo_max", "anizium"),
             ["season"] = new IntParam(false, 1, 999),
             ["episode"] = new IntParam(false, 1, 9999),
+            ["titleId"] = new TitleIdParam(false),
+            ["resume"] = new BoolParam(false),
         }),
         ["pc_volume"] = Desktop(TargetRule.None, new Dictionary<string, ParamRule>
         {
@@ -160,6 +165,9 @@ public static partial class PcCommandRules
     // \z, not $: $ also matches before a final newline.
     [GeneratedRegex(@"^[A-Za-z0-9_-]{1,128}\z")]
     private static partial Regex RequestIdRe();
+
+    [GeneratedRegex(@"^[A-Za-z0-9_-]{1,64}\z")]
+    private static partial Regex TitleIdRe();
 
     /// <summary>Whether <paramref name="requestId"/> is usable as a key and an answer address (§8.5).</summary>
     public static bool ValidRequestId(string? requestId) => requestId is not null && RequestIdRe().IsMatch(requestId);
@@ -229,6 +237,13 @@ public static partial class PcCommandRules
                 case IntParam i:
                     if (prop.Value.ValueKind != JsonValueKind.Number || !prop.Value.TryGetInt32(out var n) || n < i.Min || n > i.Max)
                         return $"params.{prop.Name} must be an integer {i.Min}-{i.Max}";
+                    break;
+                case BoolParam:
+                    if (prop.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return $"params.{prop.Name} must be true or false";
+                    break;
+                case TitleIdParam:
+                    if (prop.Value.ValueKind != JsonValueKind.String || !TitleIdRe().IsMatch(prop.Value.GetString()!))
+                        return $"params.{prop.Name} must be 1-64 characters [A-Za-z0-9_-]";
                     break;
             }
         }

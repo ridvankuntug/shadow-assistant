@@ -1613,6 +1613,11 @@ The robot vacuum has a tool of the Core's own (`shadow-vacuum` / `vacuum`, T94, 
 `write`, fixed in code): start, stop, return to base, nothing else
 ([04](04-router.md#vacuum-rules-t94)). `call_action` on a vacuum still asks.
 
+The series list has its own tools too (`shadow-series`: `series_list` `read`,
+`series_save` and `series_remove` `write`, fixed in code, T35.2). The two changes ask
+unless the user's current sentence says exactly this
+([11](11-pc-control.md#d6-searches-youtube-youtube-music-prime-video-hbo-max-anizium), "Series list").
+
 ### Core MCP gateway (T7.y)
 
 The model never talks to a service directly. The Core runs one MCP gateway

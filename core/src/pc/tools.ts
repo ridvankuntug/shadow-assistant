@@ -171,8 +171,13 @@ export type PcResolution =
       ref: PcTargetRef;
       /** `pc_request.target` (e.g. a normalized host); absent for fixed system targets. */
       target?: string;
-      /** `pc_request.params`: numbers and enums only (docs/11 D9). */
+      /** `pc_request.params`: numbers, enums and a checked title id only (docs/11 D9). */
       params?: Record<string, unknown>;
+      /**
+       * Sent instead, once, when the PC answers `rejected` to `params` (T35.2: an older tray or service does not
+       * know a param and has done nothing); the `done` text is then the one of these.
+       */
+      fallbackParams?: Record<string, unknown>;
       /** The confirmation text naming the target, if the call asks (Turkish). */
       summary?: string;
       /**
@@ -423,6 +428,7 @@ interface PcPrepared {
   ref: PcTargetRef;
   target?: string;
   params?: Record<string, unknown>;
+  fallbackParams?: Record<string, unknown>;
   confirm: PcActionConfirm;
 }
 
@@ -501,7 +507,7 @@ function listOptions(o: PcToolsOptions): PcAppInventoryOptions {
 export function pcTools(
   o: PcToolsOptions,
   specs: readonly PcToolSpec[] = pcToolSpecs({
-    ...(o.sites ? { sites: o.sites } : {}),
+    sites: { permissions: o.permissions, ...o.sites },
     apps: o.apps ?? new PcAppInventory(listOptions(o)),
     games: o.games ?? new PcGameInventory(listOptions(o)),
     gameMode: new PcGameMode({ state: () => o.state?.(), ...(o.log ? { log: o.log } : {}), ...o.gameMode }),
@@ -650,6 +656,7 @@ export function pcTools(
           confirm,
           ...(res.target !== undefined ? { target: res.target } : {}),
           ...(res.params !== undefined ? { params: res.params } : {}),
+          ...(res.fallbackParams !== undefined ? { fallbackParams: res.fallbackParams } : {}),
         };
         const summary = fullscreen ? (spec.fullscreenAsk ?? PC_TOOLS_TEXT.fullscreenAsk)(res.ref.label) : res.summary;
         return { plan: { data: prepared, ...(summary !== undefined ? { summary } : {}), ...(fullscreen || res.confirm === true ? { confirm: true } : {}) } };
@@ -718,17 +725,26 @@ export function pcTools(
             return { text: PC_TOOLS_TEXT.turnGone, isError: true };
           }
         }
-        const r = await channel.request({
-          op: "run",
-          action: spec.name,
-          ...(prepared.target !== undefined ? { target: prepared.target } : {}),
-          ...(prepared.params !== undefined ? { params: prepared.params } : {}),
-        });
+        let params = prepared.params;
+        const send = () =>
+          channel.request({
+            op: "run",
+            action: spec.name,
+            ...(prepared.target !== undefined ? { target: prepared.target } : {}),
+            ...(params !== undefined ? { params } : {}),
+          });
+        let r = await send();
+        // `rejected` is a refusal before anything ran, so this one repeat cannot open two pages.
+        if (r.code === "rejected" && prepared.fallbackParams && ctx.signal?.aborted !== true) {
+          log("info", `${spec.name}: ${r.requestId} -> rejected, sent again in the older form`);
+          params = prepared.fallbackParams;
+          r = await send();
+        }
         log(r.ok ? "info" : "warn", `${spec.name}: ${r.requestId} -> ${r.ok ? "ok" : "not ok"} ${r.code}`);
         const decision = pcAnswerDecision(r);
         // A power action that went through, or whose PC dropped the channel while going down, is already logged.
         if (!power || (decision !== "done" && r.code !== "interrupted")) void record(ctx, decision, prepared.ref, prepared.confirm);
-        const result = ran(pcResponseText(spec, r, prepared.params, prepared.ref.label));
+        const result = ran(pcResponseText(spec, r, params, prepared.ref.label));
         // docs/11 D8 (T31.1): opened while the PC is (still) locked; the user only sees it after unlocking.
         if (spec.opensWindow && decision === "done" && !result.isError && desktop()?.locked === true) {
           const locked = (text: string) => `${text} ${PC_USER_TEXT.openedWhileLocked}`;

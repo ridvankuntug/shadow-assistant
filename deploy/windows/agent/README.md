@@ -129,8 +129,8 @@ token) and checks hello -> welcome, ping -> pong, `agent_bye`, a wrong token
   required for app / site / search / title / game actions, absent for power,
   lock, volume and media; `params` only the action's keys, typed and bounded
   (`pc_volume` `{op, percent 0-100 with set only}`, `pc_media` `{op}`,
-  `pc_youtube` `{service}`, `pc_watch` `{service, season?, episode?}`, nothing
-  else); a key given twice is refused. A failure is `rejected` and runs
+  `pc_youtube` `{service}`, `pc_watch` `{service, season?, episode?, titleId?, resume?}`,
+  nothing else); a key given twice is refused. A failure is `rejected` and runs
   nothing. Every `requestId` is remembered 10 min (at most 4096): a repeat
   gets the first answer. The tray gets a message rebuilt from the checked
   fields, never the Core's frame.

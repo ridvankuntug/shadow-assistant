@@ -308,6 +308,7 @@ export async function main(): Promise<void> {
         channel: () => pcChannel.current,
         permissions: pcPermissionView(pcPermissions),
         state: () => pcState.snapshot(),
+        sites: { series: seriesStore },
         ...(pcActions ? { actions: pcActions } : {}),
         gameMode: {
           notify: async (notice) => gameModeInbox.center?.raise(notice),

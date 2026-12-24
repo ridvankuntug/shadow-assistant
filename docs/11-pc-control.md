@@ -210,7 +210,7 @@ must not be able to lower a level). The **row** is the permission-list key
 | `pc_open_site` | `site` (name or host) | write | `open_site · site:<host>` | Opens `https://<host>/` only; see D5. |
 | `pc_web_search` | `query` (≤ 200) | write | `web_search · search:web` | Default engine's results page (decision Q12). |
 | `pc_youtube` | `query`, `service` (`youtube`\|`youtube_music`) | write | `media_search · search:youtube` / `search:youtube-music` | Opens the search results page (D6). |
-| `pc_watch` | `query` (≤ 200; "‹dizi› ‹sezon› ‹bölüm›" text), `service` (`prime_video`\|`hbo_max`\|`anizium`) | write | `media_search · search:prime-video` / `search:hbo-max` / `search:anizium` | v1 = search page; episode links only after verification (D6). T35: `query` instead of `title` + `season?` / `episode?` (season and episode go in the text, like the other search tools); the service / tray schema still accepts `season?` / `episode?`, unused. T35.1: with no service named, the model uses only the open services (row on and template on), given read-only in the user message of each model turn (`<dizi_film>` block, D3 "Who may switch"). |
+| `pc_watch` | `query` (≤ 200, the title), `service?` (`prime_video`\|`hbo_max`\|`anizium`), `season?`, `episode?` (1-999), `resume?` | write | `media_search · search:prime-video` / `search:hbo-max` / `search:anizium` | The page of a title in the series list, else the search page (D6 "Series list", T35.2). T35: `query` instead of `title` + `season?` / `episode?` (season and episode go in the text, like the other search tools); since T35.2 `season?` / `episode?` are arguments again and the Core adds them to the search text. T35.1: with no service named, the model uses only the open services (row on and template on), given read-only in the user message of each model turn (`<dizi_film>` block, D3 "Who may switch"). |
 | `pc_volume` | `op` (`set`\|`up`\|`down`\|`mute`\|`unmute`), `percent?` (0–100, `set` only) | write; `up`/`down` **confirm** (T77) | `volume · system:volume` | Core Audio on the default output; `up`/`down` = ±10. T77: relative asks (T38 rule). **As built (T77.2).** |
 | `pc_media` | `op` (`pause`\|`play`\|`next`\|`previous`) (T77; the original `play_pause` / `stop` were dropped) | write | `media · system:media` | SMTC, no media keys ([T77](#t77-pc-media-and-volume-pc_media-pc_volume--design)). **As built (T77.2).** |
 | `pc_game_mode_on` / `pc_game_mode_off` | – | write | `game_mode_on · system:game_mode_on` / `game_mode_off · system:game_mode_off` | T91: the tray's game mode (docker stop / up of whisper-svc and tts-svc). Two rows, **on by default** (D3 "Rows that start on"). "On" answers first and stops the services after the reply was spoken ([T91](#t91-game-mode-from-shadow-as-built-2026-12-23)). |
@@ -623,7 +623,8 @@ What is **not** known and must not be assumed:
 - **Episode links.** Prime Video titles have detail pages (`/detail/<id>/`),
   historically per season; whether an episode can be opened or auto-played by
   URL, and with which parameters, is unverified. HBO Max episode URLs carry
-  opaque ids. **No episode URL is ever built from a series name.** v1 opens the
+  opaque ids. **No episode URL is ever built from a series name** (T35.2 uses only an id from
+  a link the user gave, "Series list" below). v1 opens the
   search page with "‹dizi› ‹sezon› ‹bölüm›" text, and Shadow says "arama
   sayfasını açtım", never "oynatıyorum".
 - **"Not on Prime" detection.** There is no public catalogue API. v1 does not
@@ -645,6 +646,44 @@ season, or the series page; does it start playing? (3) repeat after a browser
 restart (session kept?). Results go into this section with the date; only
 templates that passed are enabled. Episode links, if they work, can be stored
 per title from a link the user shares (never constructed).
+
+**Series list (T35.2, 2026-12-24).** The user's own list,
+`<SHADOW_DATA_DIR>/series/list.json` (name, folded key, service, optional title
+id; at most 200, nothing evicted; an invalid file is moved aside; names never
+logged). The Core's own service `shadow-series` keeps it, also with the PC off:
+
+| Tool | Arguments | Level |
+|---|---|---|
+| `series_save` | `name`, `service`, `link?` | write |
+| `series_list` | none | read |
+| `series_remove` | `name` | write |
+
+- **Links.** Only `https://anizium.co/anime/<id>`, `https://anizium.co/watch/<id>…`
+  and `https://www.primevideo.com/[region/…/][-/…/]detail/<id>[/ref=…]` (with or
+  without `www.`); the query part is ignored. Only the id is kept (`u=`, an
+  account number, is dropped). HBO Max has no stable page address: search only.
+- **Card.** Save and remove run without a card only when the user's current
+  sentence names the series, wishes for exactly this change (not negated, not
+  quoted, not a question) and, with a link, holds the same link; otherwise they
+  ask (`seriesGate`, reason `not_own_words`).
+- **Opening** (`pc_watch`). The whole name is looked up (case suffixes allowed, no
+  similar names; a name that fits several entries opens nothing). The permission
+  row stays the service's own, so a closed service stays closed.
+
+| Entry | Asked | Opened (addresses verified 2026-12-10) |
+|---|---|---|
+| Anizium with id | season and episode | `https://anizium.co/watch/<id>?season=S&episode=N` |
+| Anizium with id | anything else ("son bölüm") | `https://anizium.co/anime/<id>` |
+| Prime Video with id | `resume`, no season / episode | `https://www.primevideo.com/detail/<id>?autoplay=1` |
+| Prime Video with id | anything else | `https://www.primevideo.com/detail/<id>` |
+| no id, HBO Max, another service named, not listed | | the service's search page |
+| not listed, no service named | | nothing; the model gets the open services |
+
+- **PC side.** The Core sends `params` `{service, titleId, season?, episode?,
+  resume?}`, never a URL; service and tray check the id's characters and the
+  tray builds the address (`PcSites.TitleUrl`). A tray or service from before
+  T35.2 answers the unknown param with `rejected` and opens nothing; the Core
+  then sends the search once and says "arama sayfasını açtım".
 
 #### D6 verification checklist (T35 / T17.9, one evening with the user)
 
@@ -1843,3 +1882,5 @@ ver", so the user need not leave the chat (session.ts `offerPcPermission`,
 - 2026-12-24: T92 trials repeated with the user's input recorded (table in "T92
   Windows to the front"); a Control Panel window no longer counts as File Explorer.
 - 2026-12-24: T93 built (see "T93 Permission buttons in the chat"): Core and UI only.
+- 2026-12-24: T35.2 built (see D6 "Series list"): Core, service and tray. With an
+  older tray or service a listed title still opens the search page.

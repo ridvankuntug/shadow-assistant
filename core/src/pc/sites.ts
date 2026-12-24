@@ -8,7 +8,7 @@
  * | `pc_open_site`  | `site` (name or host)          | `open_site · site:<host without www.>`             |
  * | `pc_web_search` | `query`                        | `web_search · search:web`                          |
  * | `pc_youtube`    | `query`, `service`             | `media_search · search:youtube` / `youtube-music`  |
- * | `pc_watch`      | `query`, `service`             | `media_search · search:prime-video` / `hbo-max` / `anizium` |
+ * | `pc_watch`      | `query`, `service?`, `season?`, `episode?`, `resume?` | `media_search · search:prime-video` / `hbo-max` / `anizium` |
  *
  * All four open a window (docs/11 D8: tried while locked (T31.1), ask while a game is
  * fullscreen; the flow does that). The model never passes a URL: the Core sends
@@ -35,9 +35,10 @@
  * after the D6 verification evening of 2026-12-10 (T35; docs/11 D6 "Verification
  * checklist"); the off path stays for any service added later.
  *
- * **Series and films** (`pc_watch`, T35): only the service's search page with the
- * user's text ("‹dizi› ‹sezon› ‹bölüm›"). No episode or title address is ever built
- * from a name, and there is no "not on this service" check: the model uses the
+ * **Series and films** (`pc_watch`, T35): the service's search page with the
+ * user's text ("‹dizi› ‹sezon› ‹bölüm›"), or, for a title in the user's series list
+ * with a page id (T35.2, series.ts), that page (`resolveWatch`): the Core sends the id, the
+ * tray builds the address. No address is ever built from a name, and there is no "not on this service" check: the model uses the
  * service the user named, otherwise one of the services that are open (T35.1:
  * `watchServicesBlock`, read-only, in the user message of each model turn) and
  * never a closed one. One row per service (a Prime grant does not cover HBO Max).
@@ -49,7 +50,9 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
 import { domainToUnicode } from "node:url";
 import { z } from "zod";
+import { externalText } from "../external-text.js";
 import { canonicalHost, type PcAction, type PcPermissionView } from "./permissions.js";
+import type { SeriesLookup } from "../series.js";
 import type { PcResolution, PcToolSpec } from "./tools.js";
 import { windowPlace } from "./window-place.js";
 
@@ -282,6 +285,10 @@ export const SITES_TEXT = {
   badQuery: "Aranacak metin boş. Ask the user what to search for.",
   serviceOff:
     "Bu hizmetin arama adresi henüz doğrulanmadı; arama yapılmadı. Tell the user exactly this; do not use another search tool or a site instead.",
+  /** T35.2: nothing says which service. `open`: the open ones. */
+  noService: (open: string) =>
+    `Bu ad dizi listesinde yok ve hizmet söylenmedi; hiçbir şey açılmadı. ${open === "" ? "Açık dizi/film hizmeti yok; kullanıcıya bunu söyle." : `Açık hizmetler: ${open}. Tek hizmet varsa onunla yeniden çağır, birden çoksa kullanıcıya hangisi olduğunu sor.`}`,
+  ambiguousSeries: (names: string) => `Bu ad dizi listesinde birden çok diziye uyuyor; hiçbir şey açılmadı. Tahmin etme, kullanıcıya hangisi olduğunu sor: ${names}`,
 } as const;
 
 export interface SiteResolveOptions {
@@ -289,6 +296,10 @@ export interface SiteResolveOptions {
   timeoutMs?: number;
   /** The search service table (default `SEARCH_SERVICES`); tests pass one with other flags. */
   searchServices?: Readonly<Record<string, SearchService>>;
+  /** The user's series list (T35.2); absent = nothing is listed. */
+  series?: { lookup(spoken: string): SeriesLookup };
+  /** The permission list, to name the open services when none was given (`pcTools` passes its own). */
+  permissions?: Pick<PcPermissionView, "lookup">;
 }
 
 /** The target of `pc_open_site` (docs/11 D5): catalogue, else a public host that resolves. */
@@ -437,6 +448,40 @@ export function resolveSearch(service: string, query: string, services: Readonly
   };
 }
 
+/** One `pc_watch` call: the listed page when the list has its id for this service, else the search page (T35.2). */
+export function resolveWatch(args: Record<string, unknown>, o: SiteResolveOptions = {}): PcResolution {
+  const query = normalizeQuery(String(args.query ?? ""));
+  if (query === undefined) return { ok: false, decision: "not_found", text: SITES_TEXT.badQuery };
+  const isWatch = (v: unknown): v is WatchServiceId => (WATCH_SERVICES as readonly unknown[]).includes(v);
+  // Only a watch service, never `web` / `youtube` even if the schema check were bypassed.
+  if (args.service !== undefined && !isWatch(args.service)) return { ok: false, decision: "unavailable", text: SITES_TEXT.serviceOff };
+  const hit = o.series?.lookup(query) ?? { status: "none" as const };
+  if (hit.status === "ambiguous") return { ok: false, decision: "ambiguous", text: SITES_TEXT.ambiguousSeries(externalText("dizi listesi", hit.names.join(", "))) };
+  const entry = hit.status === "ok" ? hit.entry : undefined;
+  const service = args.service ?? entry?.service;
+  if (service === undefined) {
+    const open = o.permissions ? openWatchServices(o.permissions, o.searchServices) : [];
+    return { ok: false, decision: "ambiguous", text: SITES_TEXT.noService(open.map((id) => `${WATCH_SERVICE_NAMES[id]} (${id})`).join(", ")) };
+  }
+  const { season, episode } = args as { season?: number; episode?: number };
+  const text = [entry?.name ?? query, ...(season !== undefined ? [`${season}. sezon`] : []), ...(episode !== undefined ? [`${episode}. bölüm`] : [])].join(" ");
+  const search = resolveSearch(service, normalizeQuery(text) ?? query, o.searchServices);
+  if (!search.ok || entry?.titleId === undefined || entry.service !== service) return search;
+  const page: Record<string, unknown> = { service, titleId: entry.titleId };
+  if (service === "anizium" && season !== undefined && episode !== undefined) Object.assign(page, { season, episode });
+  // Prime opens the title where the user is; a named episode must not start another one.
+  if (service === "prime_video" && args.resume === true && season === undefined && episode === undefined) page.resume = true;
+  // A tray or service without title pages refuses the id (`rejected`, nothing opened): then the search page.
+  return { ...search, params: page, fallbackParams: search.params };
+}
+
+/** What `pc_watch` opened, by the params that were sent (T35.2). */
+function watchDone(data: unknown, params: Record<string, unknown> | undefined): string {
+  if (params?.titleId === undefined) return pageDone("Arama sayfasını")(data);
+  if (params.resume === true) return pageDone("Diziyi kaldığın yerden")(data);
+  return pageDone(params.episode !== undefined ? "Bölümün sayfasını" : "Dizinin sayfasını")(data);
+}
+
 // ------------------------------------------------------------------ tool specs
 
 const NOT_HA_SITES = "Bilgisayarda açmak için yalnız bu aracı kullan; Home Assistant'taki 'Bilgisayar' adlı cihazı bunun için asla kullanma.";
@@ -511,30 +556,30 @@ export function siteToolSpecs(o: SiteResolveOptions = {}): PcToolSpec[] {
       label: "Dizi / film araması",
       level: "write",
       description:
-        "Kullanıcının Windows bilgisayarında Prime Video, HBO Max ya da Anizium'un arama sonuçları sayfasını açar. " +
+        "Kullanıcının Windows bilgisayarında Prime Video, HBO Max ya da Anizium'da bir dizi ya da film açar: kullanıcının dizi " +
+        "listesinde sayfası kayıtlıysa o sayfayı, değilse hizmetin arama sonuçlarını. 'X'i aç', " +
         "'Bilgisayarda Prime'da X'i aç', 'HBO'da X'in 2. sezon 3. bölümünü aç', 'Anizium'da X'i aç' için. `service`: " +
-        "kullanıcının söylediği hizmet (kapalı olsa da onu ver; sistem izinli olmadığını söyler). Söylemediyse yalnız " +
+        "kullanıcının söylediği hizmet (kapalı olsa da onu ver; sistem izinli olmadığını söyler). Söylemediyse önce hizmetsiz " +
+        "çağır: dizi listedeyse hizmeti sistem bilir. Listede yok yanıtı gelirse yalnız " +
         "mesajdaki <dizi_film> satırında açık görünen hizmetleri kullan: tek açık hizmet varsa onu, birden çoksa yalnız " +
         "onlar arasından sor; orada olmayan (kapalı) bir hizmeti önerme ya da kullanma; açık hizmet yoksa kullanıcıya " +
-        "'açık dizi/film hizmeti yok' de ve bu aracı çağırma. " +
-        "`query`: dizi ya da film adı, istendiyse sezon ve bölümle ('X 2. sezon 3. bölüm'). Bölümü ya da filmi kendisi " +
-        "açmaz ve oynatmaz, içeriğin o hizmette olup olmadığını da bilmez; açıldıysa kullanıcıya 'arama sayfasını açtım' " +
-        `de, asla 'oynatıyorum' deme. ${NOT_HA_SITES}`,
+        "'açık dizi/film hizmeti yok' de. " +
+        "`query`: yalnız dizi ya da film adı, ek almadan; sezon ve bölümü `season` / `episode` ile ver, yalnız kullanıcı " +
+        "sayı söylediyse; bölüm numarasını asla uydurma ('son bölüm' için numara verme, dizinin sayfası açılır). `resume`: yalnız " +
+        "'kaldığım yerden devam et' gibi isteklerde. İçeriğin o hizmette olup olmadığını bilmez; açıldıysa kullanıcıya sonuçta " +
+        `yazanı söyle (arama sayfası, dizinin ya da bölümün sayfası), asla 'oynatıyorum' deme. ${NOT_HA_SITES}`,
       done: "Arama sayfasını bilgisayarda açtım.",
-      doneText: pageDone("Arama sayfasını"),
+      doneText: watchDone,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       shape: {
-        query: z.string().min(1).max(MAX_QUERY_CHARS).describe("Dizi ya da film adı, istenirse sezon ve bölümle."),
-        service: z.enum(WATCH_SERVICES).describe("'prime_video', 'hbo_max' ya da 'anizium': kullanıcının söylediği hizmet."),
+        query: z.string().min(1).max(MAX_QUERY_CHARS).describe("Dizi ya da film adı."),
+        service: z.enum(WATCH_SERVICES).optional().describe("'prime_video', 'hbo_max' ya da 'anizium': kullanıcının söylediği hizmet."),
+        season: z.number().int().min(1).max(999).optional().describe("Kullanıcının söylediği sezon."),
+        episode: z.number().int().min(1).max(999).optional().describe("Kullanıcının söylediği bölüm."),
+        resume: z.boolean().optional().describe("Kullanıcı kaldığı yerden devam etmek istedi."),
       },
       opensWindow: true,
-      // Only a watch service, never `web` / `youtube` even if the schema check were bypassed.
-      resolve: (args) =>
-        resolveSearch(
-          (WATCH_SERVICES as readonly unknown[]).includes(args.service) ? String(args.service) : "",
-          String(args.query ?? ""),
-          o.searchServices,
-        ),
+      resolve: (args) => resolveWatch(args, o),
     },
   ];
 }

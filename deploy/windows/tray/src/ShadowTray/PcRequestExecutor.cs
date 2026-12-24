@@ -113,7 +113,7 @@ public enum PcRequestKind
 /// bounded (the same schema as the service: <c>pc_volume</c> <c>{op, percent with set only and
 /// then required}</c>, <c>pc_media</c> <c>{op: pause|play|next|previous}</c> (docs/11 T77; the old
 /// <c>play_pause</c> / <c>stop</c> are refused), <c>pc_youtube</c> <c>{service}</c>,
-/// <c>pc_watch</c> <c>{service, season?, episode?}</c>); an empty object counts as none; a key
+/// <c>pc_watch</c> <c>{service, season?, episode?, titleId?, resume?}</c>); an empty object counts as none; a key
 /// given twice is refused.
 /// </para>
 /// <para>
@@ -133,6 +133,9 @@ public static partial class PcRequestRules
     private abstract record ParamRule(bool Required);
     private sealed record EnumParam(bool Required, params string[] Values) : ParamRule(Required);
     private sealed record IntParam(bool Required, int Min, int Max) : ParamRule(Required);
+    private sealed record BoolParam(bool Required) : ParamRule(Required);
+    /// <summary>A service's title id (T35.2): never a URL or a part of one.</summary>
+    private sealed record TitleIdParam(bool Required) : ParamRule(Required);
 
     private sealed record ActionRule(PcRequestKind Kind, TargetRule Target, IReadOnlyDictionary<string, ParamRule> Params);
 
@@ -153,13 +156,15 @@ public static partial class PcRequestRules
         {
             ["service"] = new EnumParam(true, "youtube", "youtube_music"),
         }),
-        // T35: the service's search page only (season / episode are accepted, not used: the Core puts
-        // them in the query text; no episode address is built).
+        // T35: the service's search page; with a titleId (T35.2) that title's page (PcSites.TitleUrl), where
+        // season / episode / resume apply. Without one they are not used: the Core puts them in the query text.
         ["pc_watch"] = new(PcRequestKind.Search, TargetRule.Required, new Dictionary<string, ParamRule>
         {
             ["service"] = new EnumParam(true, "prime_video", "hbo_max", "anizium"),
             ["season"] = new IntParam(false, 1, 999),
             ["episode"] = new IntParam(false, 1, 9999),
+            ["titleId"] = new TitleIdParam(false),
+            ["resume"] = new BoolParam(false),
         }),
         ["pc_volume"] = new(PcRequestKind.Volume, TargetRule.None, new Dictionary<string, ParamRule>
         {
@@ -178,6 +183,9 @@ public static partial class PcRequestRules
     // \z, not $: $ also matches before a final newline.
     [GeneratedRegex(@"^[A-Za-z0-9_-]{1,128}\z")]
     private static partial Regex RequestIdRe();
+
+    [GeneratedRegex(@"^[A-Za-z0-9_-]{1,64}\z")]
+    private static partial Regex TitleIdRe();
 
     public static bool ValidRequestId(string? requestId) => requestId is not null && RequestIdRe().IsMatch(requestId);
 
@@ -241,6 +249,13 @@ public static partial class PcRequestRules
                 case IntParam i:
                     if (prop.Value.ValueKind != JsonValueKind.Number || !prop.Value.TryGetInt32(out var n) || n < i.Min || n > i.Max)
                         return $"params.{prop.Name} must be an integer {i.Min}-{i.Max}";
+                    break;
+                case BoolParam:
+                    if (prop.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return $"params.{prop.Name} must be true or false";
+                    break;
+                case TitleIdParam:
+                    if (prop.Value.ValueKind != JsonValueKind.String || !TitleIdRe().IsMatch(prop.Value.GetString()!))
+                        return $"params.{prop.Name} must be 1-64 characters [A-Za-z0-9_-]";
                     break;
             }
         }
@@ -559,6 +574,17 @@ public sealed class PcRequestExecutor
                 case PcSites.SearchProblem.EmptyQuery:
                     _log($"warning: pc_request {r.RequestId} {what} rejected: {(problem == PcSites.SearchProblem.Unknown ? "no template for the service" : "empty query")}");
                     return Answer(r.RequestId, false, PcResponseCodes.Rejected);
+            }
+            if (what == "pc_watch" && r.Params!.Value.TryGetProperty("titleId", out var id))
+            {
+                var p = r.Params.Value;
+                int? Number(string name) => p.TryGetProperty(name, out var v) ? v.GetInt32() : null;
+                url = PcSites.TitleUrl(service, id.GetString(), Number("season"), Number("episode"), p.TryGetProperty("resume", out var resume) && resume.GetBoolean());
+                if (url is null)
+                {
+                    _log($"warning: pc_request {r.RequestId} {what} rejected: no title page for the service or a bad title id");
+                    return Answer(r.RequestId, false, PcResponseCodes.Rejected);
+                }
             }
         }
         var started = _time.GetTimestamp();
