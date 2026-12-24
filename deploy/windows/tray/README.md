@@ -71,17 +71,22 @@ Menu (right click):
   runs the tray inside a job object and kills the whole job when the task ends; a
   browser started by the tray would die with it. Without a desktop shell the tray
   starts the browser itself (logged).
-- **Shadow'a konuş** (T41), also with the global hotkey shown next to it
-  (`SHADOW_TALK_HOTKEY`, default Alt+Shift+Space): the first press starts a recording
-  in the Pi's UI, the next one sends it. If a window of the default browser shows the
-  page, it comes to the front and gets one F24 key press as the signal, and only while
-  it really is in front (otherwise its taskbar button flashes; press again). If not,
-  the UI opens at `#ptt`: an app window with Chrome, Edge and Brave, a normal page
-  with another browser. The page records and sends; the tray has no audio and no token.
-  In game mode a balloon says that voice is off. Allow the microphone once in that
-  browser. The focus must be in the page: with the cursor in the address bar the
-  browser keeps the key. Any link to `#ptt` on the UI's address starts the microphone
-  if the browser already allows it there; the recording goes only to the Core.
+- **Shadow'a konuş** (T41.2), also with the global hotkey shown next to it
+  (`SHADOW_TALK_HOTKEY`, default Alt+Shift+Space): the first press listens, the next
+  one sends. The **mini window** opens at the bottom right of the main monitor, on top
+  of everything and without taking the keyboard: the Pi's UI at `?mini` in a WebView2.
+  It closes 8 s after the answer (not while the pointer is over it or a card waits);
+  Esc cancels while it listens; "Büyüt" opens the full UI. The page records, sends and
+  speaks; the tray has no audio and no token.
+  - *First use:* the window asks for the device token once. It is kept in the window's
+    own browser profile, `%LOCALAPPDATA%\ShadowAssistant\webview` (separate from the
+    browser's, so voice settings made in the browser do not apply here). Delete that
+    folder while the tray is closed to forget it. Windows' microphone privacy setting
+    must allow desktop apps.
+  - It is closed completely after 10 minutes without use and in game mode (there a
+    press only shows a balloon).
+  - It needs the Microsoft Edge WebView2 Runtime (part of Windows 11); without it a
+    balloon says so and the rest of the tray works.
 - **Geliştirme (N)** / **Bildirimler (M)** / **İzinler (K)**: open the Pi's UI at
   `#dev` / `#notifications` / `#permissions`. N, M, K are the `core_status` counts
   the service forwards (docs/13 §1.8: numbers only, no titles or contents). When M
@@ -198,7 +203,7 @@ Read the same way (environment, else `.env`):
 | Setting | Meaning |
 | --- | --- |
 | `SHADOW_PI_UI_URL` | The Pi's UI for "Arayüzü aç" and the count items, e.g. `https://pi.example:8443/`. Only an absolute `https://` address with a host, without user info or `#fragment`; anything else disables the items (status line and log say why). |
-| `SHADOW_TALK_HOTKEY` | Global key of "Shadow'a konuş", default `Alt+Shift+Space`; `off` = none. Ctrl, Alt, Shift, Win and one key: a letter, a digit, F1-F23, Space, Pause, Insert, Delete, Home, End, PageUp, PageDown or an arrow. Only F keys and Pause work without Ctrl, Alt or Win. AltGr counts as Ctrl+Alt, so avoid Ctrl+Alt with a key that types a character. An invalid value gives a warning in the log and no hotkey; a key another program has gives a balloon. The menu item always works. Read at start. |
+| `SHADOW_TALK_HOTKEY` | Global key of "Shadow'a konuş", default `Alt+Shift+Space`; `off` = none. Ctrl, Alt, Shift, Win and one key: a letter, a digit, F1-F24, Space, Pause, Insert, Delete, Home, End, PageUp, PageDown or an arrow. Only F keys and Pause work without Ctrl, Alt or Win. AltGr counts as Ctrl+Alt, so avoid Ctrl+Alt with a key that types a character. An invalid value gives a warning in the log and no hotkey; a key another program has gives a balloon. The menu item always works. Read at start. |
 | `SHADOW_MIRROR_TARGET` | Mirror target `rehearsal` (default) or `live` (docs/13 §7.5, changed by hand in T23.2). |
 
 The tray starts the development Core with `SHADOW_ROLE=dev`, `CORE_HOST=127.0.0.1`,
