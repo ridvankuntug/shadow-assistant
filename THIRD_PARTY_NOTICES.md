@@ -174,6 +174,10 @@ None of openWakeWord's own wake word models are used or included.
 - License: MIT
 - Usage: runs the wake word models: `onnxruntime-web` (WebAssembly) in the UI
   bundle and the Android app, the native library in the Windows tray.
+  The tray's packages: `Microsoft.ML.OnnxRuntime` 1.32.0 (its own third-party
+  notices: `ThirdPartyNotices.txt` in the package and the repository above) and
+  `System.Numerics.Tensors` 9.0.0 (MIT, the same text with "Copyright (c) .NET
+  Foundation and Contributors"), unchanged.
 
 ```
 MIT License
