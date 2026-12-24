@@ -628,6 +628,20 @@ a small window of its own. After the move it shows:
   - *Memory:* the hidden window stays loaded for the next press. It is closed
     completely after 10 minutes without use and in game mode (an answer or a card on
     screen ends first, a recording is dropped at once); then a press only shows a balloon.
+- **"Hey Shadow" (T42)**: the tray listens to the default microphone and runs a small
+  model on the CPU (`WakeModel`, files in `wakeword/`); no audio leaves the PC, is
+  stored or logged before the phrase. When it is heard, the mini window opens as for a
+  press, but **the tray records** (`WakeListener`), because the command follows in the
+  same breath: from 0.8 s before the detection until 1.5 s of silence, at most 30 s;
+  nothing said within 5 s closes the window silently.
+  - *Messages:* `wake` with `listening`, `audio` (the WAV, base64) or `cancel` to the
+    page; `wakeProfile` (the personal head, kept in
+    `%LOCALAPPDATA%\ShadowAssistant\wake.json`) and `wakeBusy` back. One minute after
+    the start the tray loads the page once, hidden, to get the profile. A page that does
+    not answer `wake` (older UI) ends the listening until one does.
+  - *Not listening:* switched off (menu, `SHADOW_WAKE_WORD=off`), game mode, locked
+    session (nobody could see the window, anyone could talk to it): the microphone is
+    closed. While the user talks or Shadow speaks it stays open and its sound is dropped.
   - *One voice:* an answer goes only to the connection that asked. For an urgent
     notification the Core picks one connection (docs/08), so the mini window and a
     browser tab never both speak it. If it picks the mini window, that opens with the

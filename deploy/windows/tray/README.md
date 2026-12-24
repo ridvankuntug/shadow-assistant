@@ -77,7 +77,7 @@ Menu (right click):
   of everything and without taking the keyboard: the Pi's UI at `?mini` in a WebView2.
   It closes 8 s after the answer (not while the pointer is over it or a card waits);
   Esc cancels while it listens; "Büyüt" opens the full UI. The page records, sends and
-  speaks; the tray has no audio and no token.
+  speaks; the tray has no token, and audio only for "Hey Shadow" (below).
   - *First use:* the window asks for the device token once. It is kept in the window's
     own browser profile, `%LOCALAPPDATA%\ShadowAssistant\webview` (separate from the
     browser's, so voice settings made in the browser do not apply here). Delete that
@@ -87,6 +87,25 @@ Menu (right click):
     press only shows a balloon).
   - It needs the Microsoft Edge WebView2 Runtime (part of Windows 11); without it a
     balloon says so and the rest of the tray works.
+- **"Hey Shadow" ile uyandır** (T42, on by default; kept per PC): say "Hey Shadow" and the
+  command, in one breath or after a pause. The mini window opens as for the hotkey and
+  sends by itself after 1.5 s of silence. A press of the hotkey sends at once, Esc
+  cancels; if nothing is said for 5 s it closes silently.
+  - The item says whether it listens: "dinliyor", or why not (no microphone, refused by
+    Windows, game mode, the Pi's UI is too old). It uses the default microphone and
+    follows a change of it; without one it tries again every 5 s (one log line per cause).
+  - **The microphone is open all the time it listens**, so Windows shows its microphone
+    sign, and an open microphone can keep the PC from going to sleep by itself. A
+    Bluetooth headset that is the default microphone stays in its call mode (poorer
+    sound). It is closed when the item is off, in game mode and while the session is locked.
+  - The sound is checked on this PC (model in `wakeword\` next to the exe, onnxruntime on
+    the CPU, one thread) and kept in memory for a second. Nothing is stored, sent or logged
+    before the phrase; then the command goes to the page, and the log gets one line
+    (`talk: WakeWord`).
+  - The personal training and the sensitivity are made in the UI's settings. The tray gets
+    them from the mini window's page whenever it is open, and once, hidden, a minute after
+    its own start; it keeps them in `%LOCALAPPDATA%\ShadowAssistant\wake.json` with the
+    switch.
 - **Geliştirme (N)** / **Bildirimler (M)** / **İzinler (K)**: open the Pi's UI at
   `#dev` / `#notifications` / `#permissions`. N, M, K are the `core_status` counts
   the service forwards (docs/13 §1.8: numbers only, no titles or contents). When M
@@ -204,6 +223,7 @@ Read the same way (environment, else `.env`):
 | --- | --- |
 | `SHADOW_PI_UI_URL` | The Pi's UI for "Arayüzü aç" and the count items, e.g. `https://pi.example:8443/`. Only an absolute `https://` address with a host, without user info or `#fragment`; anything else disables the items (status line and log say why). |
 | `SHADOW_TALK_HOTKEY` | Global key of "Shadow'a konuş", default `Alt+Shift+Space`; `off` = none. Ctrl, Alt, Shift, Win and one key: a letter, a digit, F1-F24, Space, Pause, Insert, Delete, Home, End, PageUp, PageDown or an arrow. Only F keys and Pause work without Ctrl, Alt or Win. AltGr counts as Ctrl+Alt, so avoid Ctrl+Alt with a key that types a character. An invalid value gives a warning in the log and no hotkey; a key another program has gives a balloon. The menu item always works. Read at start. |
+| `SHADOW_WAKE_WORD` | `off`: never listen for "Hey Shadow", whatever the menu says. Default `on`: the menu switch decides. Anything else counts as `off`, with a warning in the log. Read at start. |
 | `SHADOW_MIRROR_TARGET` | Mirror target `rehearsal` (default) or `live` (docs/13 §7.5, changed by hand in T23.2). |
 
 The tray starts the development Core with `SHADOW_ROLE=dev`, `CORE_HOST=127.0.0.1`,
