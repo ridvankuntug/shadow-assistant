@@ -206,13 +206,28 @@ public sealed class GameModeTests : IDisposable
         var runner = new FakeRunner();
         var gm = new GameModeController(runner, Store(), _log.Add);
 
-        Assert.True(gm.ServicesStartedFromMenu(ok: true));
+        Assert.Equal((true, false, "Oyun modu kapandı."), gm.ServicesStartedFromMenu(ok: true) is { } r ? (r.Ok, r.NotSaved, r.Message) : default);
 
         Assert.False(gm.On);
         Assert.Equal(new TrayState(false), Store().Load(_log.Add));
-        Assert.False(gm.ServicesStartedFromMenu(ok: true));
+        Assert.Null(gm.ServicesStartedFromMenu(ok: true));
         Assert.True((await gm.SetAsync(false)).Already);
         Assert.Empty(runner.Commands);
+    }
+
+    [Fact]
+    public void Ending_game_mode_from_the_menu_says_when_it_could_not_be_saved()
+    {
+        Store().TrySave(new TrayState(true), _log.Add);
+        var gm = new GameModeController(new FakeRunner(), Store(), _log.Add);
+        // The state path is a directory now: the move over it fails.
+        File.Delete(StatePath);
+        Directory.CreateDirectory(StatePath);
+
+        var r = gm.ServicesStartedFromMenu(ok: true);
+
+        Assert.True(r!.NotSaved);
+        Assert.Contains("kaydedilemedi", r.Message);
     }
 
     [Fact]
@@ -222,7 +237,7 @@ public sealed class GameModeTests : IDisposable
         var runner = new FakeRunner();
         var gm = new GameModeController(runner, Store(), _log.Add);
 
-        Assert.False(gm.ServicesStartedFromMenu(ok: false));
+        Assert.Null(gm.ServicesStartedFromMenu(ok: false));
 
         Assert.True(gm.On);
         Assert.False((await gm.SetAsync(true)).Already);

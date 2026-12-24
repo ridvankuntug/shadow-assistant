@@ -250,20 +250,20 @@ public sealed class GameModeController
     /// After the menu's "Konuşma servisleri → Başlat" (serialised with the other calls): with the services
     /// running again game mode is over. A failed start may have started one of them, so game mode stays on, unsure.
     /// </summary>
-    /// <returns>true when this ended game mode.</returns>
-    public bool ServicesStartedFromMenu(bool ok)
+    /// <returns>Null unless this ended game mode; its message also says when that could not be saved.</returns>
+    public GameModeResult? ServicesStartedFromMenu(bool ok)
     {
         var was = _on;
         if (!ok)
         {
             if (was) MarkUnsure();
-            return false;
+            return null;
         }
-        if (!was && !_servicesUnsure) return false;
+        if (!was && !_servicesUnsure) return null;
         _servicesUnsure = false;
         if (was) _log("game mode off: speech services were started from the menu");
-        Commit(false, "");
-        return was;
+        var result = Commit(false, "Oyun modu kapandı.");
+        return was ? result : null;
     }
 
     /// <summary>Saved too, so a tray that ends in the middle of a docker command still knows at its next start.</summary>

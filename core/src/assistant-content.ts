@@ -339,7 +339,8 @@ export async function readDayActivity(conversationsDir: string, day: string): Pr
             else a.userText++;
             break;
           case "assistant":
-            a.replies++;
+            // A model turn that ended without text has a line too (session.ts), but is no reply.
+            if (e.text !== "" || e.cancelled) a.replies++;
             break;
           case "tool_call":
             a.toolCalls++;

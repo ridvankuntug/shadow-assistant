@@ -251,7 +251,8 @@ test("readDayActivity: counts the day's records across the day folder and the on
     line({ kind: "session_start", device: "phone", ts: at(2026, 12, 7, 23, 50), sessionId: "s1" }) +
       line({ kind: "user", id: "u1", text: "x", source: "voice", ts: at(2026, 12, 7, 23, 55), sessionId: "s1" }) +
       line({ kind: "user", id: "u2", text: "y", source: "voice", ts: at(2026, 12, 8, 0, 5), sessionId: "s1" }) +
-      line({ kind: "assistant", id: "a2", text: "z", ts: at(2026, 12, 8, 0, 6), sessionId: "s1" }),
+      line({ kind: "assistant", id: "a2", text: "z", ts: at(2026, 12, 8, 0, 6), sessionId: "s1" }) +
+      line({ kind: "assistant", id: "a3", text: "", ts: at(2026, 12, 8, 0, 7), sessionId: "s1" }),
   );
   writeFileSync(
     join(conv, "2026-12-08", "s2.jsonl"),

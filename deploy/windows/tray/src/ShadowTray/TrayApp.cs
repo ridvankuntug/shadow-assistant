@@ -614,10 +614,10 @@ public sealed class TrayApp : ApplicationContext
                     $"Konuşma servisleri: {what} zamanında bitmedi ve durduruldu; sonucu bilinmiyor. Docker Desktop'ı kontrol edin.", ToolTipIcon.Warning);
                 return;
             }
-            var gameModeEnded = verb == "up" && _gameMode.ServicesStartedFromMenu(ok: code == 0);
-            if (gameModeEnded) _pcState.Refresh();
+            var gameModeEnded = verb == "up" ? _gameMode.ServicesStartedFromMenu(ok: code == 0) : null;
+            if (gameModeEnded is not null) _pcState.Refresh();
             _notify.ShowBalloonTip(5000, "Shadow Assistant",
-                code == 0 ? $"Konuşma servisleri: {what} tamam." + (gameModeEnded ? " Oyun modu kapandı." : "") : $"Konuşma servisleri: {what} başarısız (kod {code}); core.log'a bakın.",
+                code == 0 ? $"Konuşma servisleri: {what} tamam." + (gameModeEnded is null ? "" : " " + gameModeEnded.Message) : $"Konuşma servisleri: {what} başarısız (kod {code}); core.log'a bakın.",
                 code == 0 ? ToolTipIcon.Info : ToolTipIcon.Warning);
         });
     }
