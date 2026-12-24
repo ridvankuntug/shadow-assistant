@@ -223,6 +223,8 @@ dependencies {
     implementation("androidx.webkit:webkit:1.18.0")
     // One-off, network-constrained job that forwards the Buds case battery to the Core (T11).
     implementation("androidx.work:work-runtime-ktx:2.12.0")
+    // Push notifications (T60). Without the google-services plugin and analytics; the values come from the Core.
+    implementation("com.google.firebase:firebase-messaging:26.0.3")
 
     testImplementation("junit:junit:4.13.2")
     // Real org.json for JVM unit tests (android.jar only has stubs).

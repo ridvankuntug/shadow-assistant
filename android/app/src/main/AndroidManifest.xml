@@ -44,6 +44,7 @@
 
     <!-- The token blob is useless elsewhere (its Keystore key never leaves the device): no backups. -->
     <application
+        android:name=".ShadowApp"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="false"
@@ -134,6 +135,20 @@
                 android:name="android.speech"
                 android:resource="@xml/recognition_service" />
         </service>
+
+        <!-- Push notifications (T60). Firebase is started by ShadowApp with values from the Core, not by
+             its own provider from build resources. -->
+        <service
+            android:name=".ShadowMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+        <provider
+            android:name="com.google.firebase.provider.FirebaseInitProvider"
+            android:authorities="${applicationId}.firebaseinitprovider"
+            tools:node="remove" />
 
         <!-- Buds Case Widget change broadcast (T11). Sent explicitly to this package with
              sendBroadcast(intent, READ_CASE_BATTERY), so only a holder of the permission gets it.

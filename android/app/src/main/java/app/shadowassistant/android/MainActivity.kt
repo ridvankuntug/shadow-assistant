@@ -492,7 +492,10 @@ class MainActivity : Activity() {
                 if (key == BridgeStorage.CORE_URL_KEY || key == BridgeStorage.TOKEN_KEY) checkCore()
                 // Connecting: the UI writes the address first and the token last, so trigger on the
                 // token only (the job then finds a matching address/token pair).
-                if (key == BridgeStorage.TOKEN_KEY) CaseBatterySync.syncIfAllowed(this)
+                if (key == BridgeStorage.TOKEN_KEY) {
+                    CaseBatterySync.syncIfAllowed(this)
+                    PushWorker.enqueue(this)
+                }
             },
             geminiAvailable = gemini::available,
             // Leaving pauses this activity: onPause stops playback/speech and cuts a running recording.
@@ -683,6 +686,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        AppFront.resumed = true
         webView.onResume()
         capture.onResume()
         sendEvent("visibility", BridgeJs.visibility(true))
@@ -695,9 +699,12 @@ class MainActivity : Activity() {
         // Opening the app (also a return from Settings or a permission dialog): send the provider's
         // current value, catching up on a missed broadcast. No-op without the permission; REPLACE keeps one job.
         CaseBatterySync.syncIfAllowed(this)
+        // T60: registers for push notifications if the Core offers them and does not have this phone's key.
+        PushWorker.enqueue(this)
     }
 
     override fun onPause() {
+        AppFront.resumed = false
         sendEvent("visibility", BridgeJs.visibility(false))
         // docs/03 §4.5: stop playback/speech (answering them), cut a running recording.
         player.stop()

@@ -72,13 +72,17 @@ object CaseBattery {
      * plain HTTP would go to a host the network security config does not allow
      * (every host unless the build has a development [cleartextHost]).
      */
-    fun deviceStateUrl(coreUrl: String?, cleartextHost: String = CoreAddress.CLEARTEXT_HOST): String? {
+    fun deviceStateUrl(coreUrl: String?, cleartextHost: String = CoreAddress.CLEARTEXT_HOST): String? =
+        deviceUrl(coreUrl, DEVICE_STATE_PATH, cleartextHost)
+
+    /** The same for another device route of the Core ([PushSync.PATH]). */
+    fun deviceUrl(coreUrl: String?, path: String, cleartextHost: String = CoreAddress.CLEARTEXT_HOST): String? {
         val endpoint = CoreAddress.parse(coreUrl) ?: return null
         if (!CoreAddress.cleartextAllowed(endpoint, cleartextHost)) return null
         val scheme = if (endpoint.secure) "https" else "http"
         return try {
             // The multi-argument constructor adds the brackets around an IPv6 literal.
-            URI(scheme, null, endpoint.host, endpoint.port, DEVICE_STATE_PATH, null, null).toASCIIString()
+            URI(scheme, null, endpoint.host, endpoint.port, path, null, null).toASCIIString()
         } catch (_: URISyntaxException) {
             null
         }

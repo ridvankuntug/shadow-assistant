@@ -29,6 +29,13 @@ object AppStorage {
         )
     }
 
+    /** What push notifications keep (T60), next to the device token and under the same Keystore key. */
+    fun push(context: Context, log: (String) -> Unit): PushStore = PushStore(
+        SharedPrefsStore(context.applicationContext.getSharedPreferences(PREFS_SECRET, Context.MODE_PRIVATE)),
+        AesGcmTokenCipher({ AndroidKeystoreKey.getOrCreate(KEY_ALIAS) }, PushStore.REGISTRATION_KEY.toByteArray()),
+        log,
+    )
+
     /**
      * T65.2: deletes the old wake settings (wake-svc addresses and the encrypted wake token) once,
      * silently; see [LegacyWakeSettings]. [log] never receives a value from them.

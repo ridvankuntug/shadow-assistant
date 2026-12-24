@@ -16,8 +16,6 @@ import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 
 /**
  * Platform side of [CaseBattery]: permission checks, the one-off unique WorkManager
@@ -149,7 +147,7 @@ class CaseBatteryWorker(context: Context, params: WorkerParameters) : Worker(con
         if (isStopped) return Result.success()
 
         val code = try {
-            post(url, token, CaseBattery.body(reading))
+            CoreHttp.request(url, token, CaseBattery.body(reading)).code
         } catch (e: IOException) {
             Log.w(TAG, "case battery: send failed (${e.javaClass.simpleName})")
             null
@@ -164,29 +162,7 @@ class CaseBatteryWorker(context: Context, params: WorkerParameters) : Worker(con
         }
     }
 
-    /** Returns the HTTP status. Redirects are not followed, so the bearer token only ever goes to the configured Core. */
-    private fun post(url: String, token: String, body: String): Int {
-        val bytes = body.toByteArray(Charsets.UTF_8)
-        val conn = URL(url).openConnection() as HttpURLConnection
-        try {
-            conn.instanceFollowRedirects = false
-            conn.useCaches = false
-            conn.connectTimeout = TIMEOUT_MS
-            conn.readTimeout = TIMEOUT_MS
-            conn.requestMethod = "POST"
-            conn.doOutput = true
-            conn.setFixedLengthStreamingMode(bytes.size)
-            conn.setRequestProperty("Authorization", "Bearer $token")
-            conn.setRequestProperty("Content-Type", "application/json")
-            conn.outputStream.use { it.write(bytes) }
-            return conn.responseCode
-        } finally {
-            conn.disconnect()
-        }
-    }
-
     private companion object {
         const val TAG = "Shadow"
-        const val TIMEOUT_MS = 10_000
     }
 }

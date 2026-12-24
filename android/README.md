@@ -10,16 +10,17 @@ role (opens from the assist gesture / power key).
   implements the `window.ShadowAndroid` bridge exactly as specified in
   [docs/03-platform-adapter.md §4](../docs/03-platform-adapter.md#4-android-bridge-contract-windowshadowandroid)
   (`bridgeVersion` 1).
-- The app talks **only to the Core** (over `wss://`, e.g.
+- The app itself talks **only to the Core** (over `wss://`, e.g.
   `wss://<box>.<tailnet>.ts.net/ws` through the always-on box, or at home over
   `ws://` to the PC's private LAN address, see "Network"),
-  never to Home Assistant or a model. The WebSocket and `hello`/token flow are the UI's own,
+  never to Home Assistant or a model; the Firebase library also talks to Google once
+  the Core offers push notifications (below). The WebSocket and `hello`/token flow are the UI's own,
   identical to the browser (`client: "android"`).
 - No wake word, nothing listens in the background. The microphone is only open
-  while you hold/latch the talk button in the foreground. The one background
-  exception is the Buds case battery (below): a manifest broadcast receiver and
-  a one-off WorkManager job — no service, no persistent notification, no
-  periodic work.
+  while you hold/latch the talk button in the foreground. Two background
+  exceptions (below): the Buds case battery, a manifest broadcast receiver and
+  a one-off WorkManager job, and push notifications, for which Google Play
+  services start the app. No persistent notification, no periodic work.
 
 | | |
 |---|---|
@@ -43,7 +44,9 @@ role (opens from the assist gesture / power key).
 | `LocalNetworkPermission.kt` | When the Android 17 local network permission is needed / asked at startup |
 | `LegacyWakeSettings.kt` | T65.2: deletes the old wake settings (wake-svc addresses, wake token and its Keystore key) once at start |
 | `CaseBattery.kt`, `CaseBatterySync.kt` | Buds case battery: validation, Core request, receiver + WorkManager job |
-| `AppStorage.kt` | Opens the stores (shared by the activity and the background job) |
+| `PushService.kt`, `PushSync.kt`, `PushStore.kt`, `PushMessage.kt` | Push notifications: `ShadowApp` (starts Firebase), FCM service and WorkManager job; registration; storage; opening a message and showing it once |
+| `CoreHttp.kt` | The background jobs' requests to the Core |
+| `AppStorage.kt` | Opens the stores (shared by the activity and the background jobs) |
 | `Updater.kt`, `UpdateController.kt`, `UpdateFlow.kt`, `UpdateShortcutActivity.kt` | In-app update from GitHub Releases: checks (`UpdateRules`), download, `PackageInstaller`; the flow without a view (the page draws the screen, event `updateState`, T64.6) and the launcher shortcut's trampoline |
 | `assist/AssistServices.kt` | `VoiceInteractionService` + session + recognition stub |
 | `src/debug/` (`t8/`) | **Debug builds only:** the T8 measurement screen for the Android `SpeechRecognizer`, with its own launcher icon ([docs/17](../docs/17-voice-measurements.md#using-the-test-screen)); tests in `src/testDebug/` |
@@ -229,6 +232,17 @@ up quietly without the local network permission, token or address, retries
 network errors/5xx at most 5 times and gives up on other answers (any 4xx). The
 broadcast's extras are ignored (any app could send it): the value always
 comes from the provider, whose owner is checked.
+
+**Push notifications (T60).** Urgent items and answers that end after you left the
+app arrive through Firebase Cloud Messaging, encrypted by the Core for this phone
+([docs/02](../docs/02-core-protocol.md#push-notifications)). The build has only
+`firebase-messaging`: no google-services plugin, no `google-services.json`, no
+analytics. The app gets Firebase's client values from the Core (`GET /device/push`) when
+it comes to the foreground and stores them; before that, or with a Core without push,
+Firebase does not start. If the values change while the app runs, they count from its
+next start. Setup: [docs/05 §7](../docs/05-deploy.md#push-notifications-t60).
+A debug build has another package name, so a Firebase API key restricted to the released
+app refuses it.
 
 ## Security notes
 

@@ -20,6 +20,9 @@ import android.os.Build
  *   sound or vibration;
  * - urgent inbox items: "Acil bildirimler", high importance with the default sound.
  *
+ * Inbox items also come as push notifications ([ShadowMessagingService], T60); [ShownNotices] keeps one
+ * that arrives both ways from showing twice. Their text is hidden on the lock screen.
+ *
  * Every inbox item is its own notification (tag from the item id), so two
  * items show as two and raising one again replaces only that one. Tapping
  * brings the app back, an item's also with its id ([NotificationIntents]); dismissing only removes the system notification and
@@ -57,7 +60,14 @@ class Notifier(private val context: Context) {
             .setClassName(context, NotificationIntents.ENTRY)
             .addFlags(NotificationIntents.FLAGS)
         val builder = build(itemChannel(urgent), title, body, open) ?: return
+        if (!shown.first(itemId, title, body)) return
         if (urgent) builder.setCategory(Notification.CATEGORY_REMINDER)
+        builder.setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(
+            Notification.Builder(context, itemChannel(urgent))
+                .setSmallIcon(R.drawable.ic_stat_shadow)
+                .setContentTitle(context.getString(R.string.notification_hidden))
+                .build(),
+        )
         manager.notify(itemTag(itemId), ITEM_NOTIFICATION_ID, builder.build())
     }
 
@@ -95,8 +105,11 @@ class Notifier(private val context: Context) {
          * or another item, whatever its id.
          */
         const val ITEM_NOTIFICATION_ID = 2
-        /** Core item ids are `n-` + 16 hex characters; anything longer is refused. */
-        const val MAX_ITEM_ID = 128
+        /** Core item ids are `n-` + 16 hex characters, an answer's `turn:` + its id of up to 128; anything longer is refused. */
+        const val MAX_ITEM_ID = 160
+
+        /** One for the process: the activity and the push service have their own [Notifier]. */
+        private val shown = ShownNotices(System::currentTimeMillis)
 
         fun itemChannel(urgent: Boolean): String = if (urgent) URGENT_CHANNEL else ITEMS_CHANNEL
 
