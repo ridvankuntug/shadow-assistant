@@ -636,12 +636,14 @@ a small window of its own. After the move it shows:
   nothing said within 5 s closes the window silently.
   - *Messages:* `wake` with `listening`, `audio` (the WAV, base64) or `cancel` to the
     page; `wakeProfile` (the personal head, kept in
-    `%LOCALAPPDATA%\ShadowAssistant\wake.json`) and `wakeBusy` back. One minute after
-    the start the tray loads the page once, hidden, to get the profile. A page that does
-    not answer `wake` (older UI) ends the listening until one does.
+    `%LOCALAPPDATA%\ShadowAssistant\wake.json`) and `wakeBusy` back. The tray loads
+    the page hidden to get the profile (1 min after the start, then 5 min, 30 min and
+    every 4 h until it comes). A page that does not answer `wake` (older UI) ends the
+    listening until one does; the hidden load looks for that too.
   - *Not listening:* switched off (menu, `SHADOW_WAKE_WORD=off`), game mode, locked
     session (nobody could see the window, anyone could talk to it): the microphone is
     closed. While the user talks or Shadow speaks it stays open and its sound is dropped.
+  - *Needs* the Visual C++ runtime on the PC (tray README).
   - *One voice:* an answer goes only to the connection that asked. For an urgent
     notification the Core picks one connection (docs/08), so the mini window and a
     browser tab never both speak it. If it picks the mini window, that opens with the

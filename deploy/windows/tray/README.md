@@ -90,7 +90,9 @@ Menu (right click):
 - **"Hey Shadow" ile uyandır** (T42, on by default; kept per PC): say "Hey Shadow" and the
   command, in one breath or after a pause. The mini window opens as for the hotkey and
   sends by itself after 1.5 s of silence. A press of the hotkey sends at once, Esc
-  cancels; if nothing is said for 5 s it closes silently.
+  cancels; if nothing is said for 5 s it closes silently. Clicks and sound much quieter
+  than the voice (a television further away) do not count as speech; with one that is
+  about as loud it may take up to 30 s, so press the hotkey.
   - The item says whether it listens: "dinliyor", or why not (no microphone, refused by
     Windows, game mode, the Pi's UI is too old). It uses the default microphone and
     follows a change of it; without one it tries again every 5 s (one log line per cause).
@@ -103,9 +105,10 @@ Menu (right click):
     before the phrase; then the command goes to the page, and the log gets one line
     (`talk: WakeWord`).
   - The personal training and the sensitivity are made in the UI's settings. The tray gets
-    them from the mini window's page whenever it is open, and once, hidden, a minute after
-    its own start; it keeps them in `%LOCALAPPDATA%\ShadowAssistant\wake.json` with the
-    switch.
+    them from the mini window's page whenever it is open, and loads it hidden a minute after
+    its own start (without an answer again after 5 and 30 minutes, then every 4 hours; so it
+    also notices that a Pi whose UI was too old has been updated). It keeps them in
+    `%LOCALAPPDATA%\ShadowAssistant\wake.json` with the switch.
 - **Geliştirme (N)** / **Bildirimler (M)** / **İzinler (K)**: open the Pi's UI at
   `#dev` / `#notifications` / `#permissions`. N, M, K are the `core_status` counts
   the service forwards (docs/13 §1.8: numbers only, no titles or contents). When M
@@ -271,7 +274,10 @@ is still entered once on the connect screen (it is kept for that page's origin).
 ## Build and test
 
 Needs the .NET 10 SDK to build; running needs the .NET 10 Desktop Runtime and
-ASP.NET Core Runtime (both come with the SDK). From this folder:
+ASP.NET Core Runtime (both come with the SDK). "Hey Shadow" also needs the Microsoft
+Visual C++ Redistributable 2015-2022 (x64), for `onnxruntime.dll`; it is not part of the
+package, most PCs have it. Without it the menu item says "çalışmıyor, loga bakın", the log
+names it, and the rest of the tray works. From this folder:
 
 ```powershell
 dotnet build ShadowTray.slnx
