@@ -706,6 +706,8 @@ credential_lines() {
     fi
     # The vault deploy key has its own drop-in, vault.conf (setup-vault.sh, T18.1).
     [[ "$name" != vault-deploy-key ]] || continue
+    # The push notification key (T60) has its LoadCredential= in the unit itself.
+    [[ "$name" != fcm-key ]] || continue
     if [[ ! "$name" =~ $SECRET_NAME_RE ]]; then
       info "credstore: ${f#"$ROOT"} is neither a Core secret (DEVICE_TOKEN_<NAME>, HA_CORE_TOKEN, CORE_AGENT_TOKEN) nor the TLS key ($TLS_KEY_ID); not listed in local.conf" >&2
       continue

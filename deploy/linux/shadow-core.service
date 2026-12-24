@@ -7,6 +7,8 @@
 #   /etc/shadow-assistant/core.env                 settings, no secret (root:root 0644)
 #   /etc/credstore/shadow-core.<VARIABLE>          one secret per file (root:root 0600,
 #       dir 0700): HA_CORE_TOKEN, DEVICE_TOKEN_<NAME>, CORE_AGENT_TOKEN (/agent)
+#   /etc/credstore/shadow-core.fcm-key             optional: the Firebase service account
+#       key for push notifications (docs/05 section 7 "Push notifications")
 #   /etc/systemd/system/shadow-core.service.d/local.conf
 #       machine-specific drop-in (root:root 0644), see below
 # State: /var/lib/shadow-assistant/ (StateDirectory, owned by <user>) with data/
@@ -73,6 +75,11 @@ Environment=DISABLE_AUTOUPDATER=1
 # Home Assistant token -> $CREDENTIALS_DIRECTORY/HA_CORE_TOKEN. The start fails
 # with status=243/CREDENTIALS while the file is missing. Device tokens: local.conf.
 LoadCredential=HA_CORE_TOKEN:/etc/credstore/shadow-core.HA_CORE_TOKEN
+# Push notifications (T60), optional: while the file is missing systemd delivers
+# the SetCredential= text instead and the start goes on; the Core reads "none"
+# as "no key" (core/src/push/settings.ts) and leaves push off.
+LoadCredential=fcm-key:/etc/credstore/shadow-core.fcm-key
+SetCredential=fcm-key:none
 Restart=on-failure
 RestartSec=15s
 # The Core's own graceful stop is bounded by 5 s (core/src/shutdown.ts); the
