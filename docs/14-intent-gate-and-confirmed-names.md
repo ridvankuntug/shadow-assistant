@@ -748,10 +748,18 @@ the repeated mistake.
 
 15. **Robot süpürge komutları onaysız çalışır.** Yalnız Core'un kendi `vacuum`
     aracının üç işlemi (başlat, durdur, istasyona dön). `vacuumGate`
-    (`core/src/vacuum.ts`) yalnız yükseltir. Soru turu, kullanıcının sözünü etmediği
-    süpürge ("sohbeti temizle" dahil), yasaklı ad sözcüğü ve son cümlede olumsuzluk,
-    zaman ya da (başlatmada) oda varsa kart çıkar (`not_as_said`: araç oda ya da
-    zaman seçemez). Hızlı yol da aynı denetimden geçer.
+    (`core/src/vacuum.ts`) bir izin listesidir ve yalnız yükseltir; hızlı yol da
+    aynı denetimden geçer. Kartsız çalışması için:
+    - **Son cümle tam bu işlemi istemeli.** Önceki cümle bir işleme izin vermez;
+      "süpürgeyi durdur" denince başlatma sorar. Başlatmada en az bir yan cümle
+      tanınan sözcüklerden ibaret olmalı (istek kipi, süpürge, tüm ev, küçük
+      sözcükler) ve cümlede durdurma isteği bulunmamalı. Durdurma ve dönüşte
+      ikisinden birinin isteği yeter.
+    - **Süpürge** son cümlede ya da son üç cümlede geçmeli ("artık çalışsın").
+      Başka bir cihazın adındaki "süpürge" sayılmaz ("süpürge prizi").
+    - Son cümlede olumsuzluk, zaman ya da (başlatmada) oda olmamalı.
+
+    Tanınmayan her şey, soru turu ve yasaklı ad sözcüğü sorar.
     `homeassistant__call_action` hep sorar.
 
 ## Implementation tasks

@@ -331,8 +331,8 @@ function clip(s: string, max: number): string {
  * `unknown_target`, which wins over the named-target checks of decisions 9 and 14 (T4.8, T4.13):
  * `sensitive_target` (a lock, a non-outlet switch, a deny-name or `confirm_inputs`
  * target) and `unverified_target` (no usable live context, or the name reaches no
- * entity or several). `not_as_said` (T94, vacuum commands only): the user's sentence has a
- * negation, a time or a room, which the command cannot express.
+ * entity or several). `not_as_said` (T94, vacuum commands only): the user's sentence is not
+ * recognised as a wish for exactly this command.
  */
 export type GateRaise = "question_turn" | "unknown_target" | "sensitive_target" | "unverified_target" | "not_as_said";
 
@@ -342,7 +342,7 @@ export const GATE_SUMMARY_SUFFIX: Record<GateRaise, string> = {
   unknown_target: "Bu cihazın adını söylemedin.",
   sensitive_target: "Bu cihaz için her zaman onay gerekiyor.",
   unverified_target: "Cihaz canlı listede doğrulanamadı.",
-  not_as_said: "Oda ya da zaman seçilemez; komut hemen ve tüm ev için çalışır.",
+  not_as_said: "Söylediğin bundan farklı olabilir; komut hemen ve tüm ev için geçerli.",
 };
 
 const MAX_SUMMARY_CHARS = 300;

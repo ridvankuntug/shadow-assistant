@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { AgentRunner, TurnCallbacks, TurnRequest, TurnResult } from "../src/agent.js";
+import { parse as parseYaml } from "yaml";
 import { ConversationLog } from "../src/conversation-log.js";
 import type { DirectToolResult, RemoteMcpClient } from "../src/mcp-direct.js";
 import { McpGateway, type GatewayToolResult } from "../src/mcp-gateway.js";
@@ -20,8 +21,8 @@ import { loadRouterFile, NEVER_LEARNABLE_DOMAINS } from "../src/router-config.js
 import { TieredRouter } from "../src/router.js";
 import { parseServices } from "../src/services.js";
 import { Session } from "../src/session.js";
-import { VACUUM_SERVICE } from "../src/vacuum.js";
-import { VACUUM_TEXT, vacuumService } from "../src/vacuum-tool.js";
+import { VACUUM_OPS, VACUUM_SERVICE, vacuumGate } from "../src/vacuum.js";
+import { entityIdOf, VACUUM_TEXT, vacuumService } from "../src/vacuum-tool.js";
 import type { WeatherFetch } from "../src/weather.js";
 
 const ROUTER = loadRouterFile(fileURLToPath(new URL("../../router.yaml", import.meta.url)));
@@ -171,6 +172,13 @@ const PATH = { start: "/api/services/vacuum/start", stop: "/api/services/vacuum/
 type Op = keyof typeof PATH;
 const use = (op: Op, extra: Record<string, unknown> = {}): Use => ({ tool: "vacuum", args: { op, ...extra } });
 const sent = (op: Op, id = "vacuum.test_one") => [{ path: PATH[op], body: { entity_id: id } }];
+
+/** Sentences that never allow a start without a card, whatever was said before. */
+const NOT_A_START = [
+  ...["süpürgeyi başlatmayalım", "süpürgeyi başlatmamanı istiyorum", "süpürgeyi başlatmanı istemiyorum", "süpürgeyi başlatmasın", "süpürgeyi başlatamazsın", "süpürge çalışmasın", "evi süpürmeyelim"],
+  ...["birde süpür", "onda süpürgeyi başlat", "on birde süpürgeyi başlat", "bir de süpür", "bir buçukta temizlik yap", "ikide evi süpür"],
+  ...["süpürgeyi başlat yazan notu oku", "notumda: süpürgeyi başlat", "süpürgeyi başlattım", "süpürgeyi unut, müziği başlat"],
+];
 
 // ------------------------------------------------------------------ fast path
 
@@ -326,8 +334,67 @@ describe("fast path", () => {
   test("an entity that cannot be matched to exactly one id is not commanded", async () => {
     const twin: Device = { ...PERTEV, names: "Robot X1", id: "vacuum.test_hidden", domain: "sensor" };
     const h = await harness({ devices: [PERTEV, twin] });
-    assert.equal(await h.say("Pertev'i başlat"), VACUUM_TEXT.unresolved);
+    assert.equal(await h.say("Pertev'i başlat"), VACUUM_TEXT.hidden);
     assert.deepEqual(h.posts, []);
+  });
+
+  test("a name with a comma never reaches a hidden vacuum called like its first part", async () => {
+    const exposed: Device = { names: "Robot, X1", domain: "vacuum", id: "vacuum.test_one", friendly: "Robot, X1" };
+    const hidden: Device = { names: "Gizli", domain: "sensor", id: "vacuum.test_hidden", friendly: "Robot" };
+    const h = await harness({ devices: [exposed, hidden] });
+    assert.equal(await h.say("robotu başlat"), VACUUM_TEXT.hidden);
+    assert.deepEqual(h.posts, []);
+    const alone = await harness({ devices: [exposed] });
+    await alone.say("robotu başlat");
+    assert.deepEqual(alone.posts, sent("start"));
+  });
+
+  test("entityIdOf: several exposed vacuums need one state each", () => {
+    const e = (...names: string[]) => ({ names, domain: "vacuum", state: "docked", areas: [], attributes: {} });
+    const a = e("Robot", "X1");
+    const b = e("Fikret");
+    const states = [{ id: "vacuum.a", name: "robot x1" }, { id: "vacuum.b", name: "fikret" }];
+    assert.deepEqual(entityIdOf(a, [a, b], states), { id: "vacuum.a" });
+    const c = e("Robot");
+    assert.equal(entityIdOf(a, [a, c], [states[0]!, { id: "vacuum.c", name: "robot" }]), "unresolved");
+    assert.equal(entityIdOf(a, [a, b], [states[0]!]), "unresolved");
+    assert.equal(entityIdOf(a, [a], states), "hidden");
+  });
+
+  test("the reviewer's sentences are not claimed", async () => {
+    for (const devices of [[PERTEV, LAMP], [{ ...PLAIN, names: "Süpürge", friendly: "Süpürge" }, SOCKET]]) {
+      const h = await harness({ devices });
+      for (const text of [...NOT_A_START, "süpürge prizini kapatıver", "süpürge prizini durdur", "notlarımı oku", "süpürgeyi birde durdur"]) await h.say(text);
+      assert.deepEqual(h.posts, []);
+      assert.deepEqual(h.cards(), []);
+    }
+  });
+
+  test("every phrase of the vacuum rules is a wish the gate knows, and only for its own kind of command", () => {
+    const doc = parseYaml(readFileSync(fileURLToPath(new URL("../../router.yaml", import.meta.url)), "utf8")) as {
+      groups: Record<string, string[]>;
+      rules: Array<{ service?: string; op?: string; patterns: string[] }>;
+    };
+    const expand = (pattern: string): string[] =>
+      (pattern.match(/\{[^}]*\}|\S+/g) ?? []).reduce<string[]>(
+        (acc, tok) => {
+          const alts = tok === "<hedef>" ? ["pertev"] : !tok.startsWith("{") ? [tok] : tok.slice(1, -1).split("|").flatMap((a) => (a.startsWith("@") ? (doc.groups[a.slice(1)] as string[]) : [a]));
+          return acc.flatMap((x) => alts.map((a) => `${x} ${a}`.trim()));
+        },
+        [""],
+      );
+    const home = [{ names: ["Robot X1", "Pertev"], domain: "vacuum", state: "docked", areas: [], attributes: {} }];
+    let n = 0;
+    for (const r of doc.rules.filter((x) => x.service === VACUUM_SERVICE)) {
+      for (const text of r.patterns.flatMap(expand)) {
+        n++;
+        for (const op of VACUUM_OPS) {
+          const same = (op === "start") === (r.op === "start");
+          assert.equal(vacuumGate({ op }, [text], home), same ? undefined : "not_as_said", `${text} / ${op}`);
+        }
+      }
+    }
+    assert.ok(n > 500, String(n));
   });
 });
 
@@ -389,6 +456,59 @@ describe("model turn", () => {
     }
   });
 
+  test("an earlier vacuum command allows nothing: the current sentence must ask for this very operation", async () => {
+    for (const [first, text, op] of [
+      ["süpürgeyi durdur", "notlarımı oku", "start"],
+      ["süpürgeyi başlat", "notlarımı oku", "start"],
+      ["süpürgeyi başlat", "notlarımı oku", "stop"],
+      ["süpürgeyi durdur", "müziği başlat", "start"],
+      ["süpürgeyi durdur", "tamam", "start"],
+      ["süpürgeyi başlat", "müziği durdur", "stop"],
+      ["temizlik yap", "ışığı kapat", "stop"],
+      ["merhaba", "süpürgeyi durdur ama önce bekle", "start"],
+      ["merhaba", "süpürgeyi durduruver", "start"],
+      ["merhaba", "temizliği bitiriver", "start"],
+      ["merhaba", "şu süpürgeyi bir başlatıver", "stop"],
+      ["merhaba", "şu süpürgeyi bir başlatıver", "return"],
+      ["merhaba", "süpürgeyi durdurmayalım", "stop"],
+      ["merhaba", "süpürgeyi durdurmamanı istiyorum", "return"],
+      ["merhaba", "süpürgeyi birde durdur", "stop"],
+      ...NOT_A_START.map((t) => ["süpürge hakkında konuşalım", t, "start"] as const),
+    ] as const) {
+      const h = await harness();
+      await h.say(first);
+      const before = h.posts.length;
+      await h.say(text, use(op));
+      assert.equal(h.results.length, 1, `the model got '${text}'`);
+      assert.equal(h.posts.length, before, `${text} / ${op}`);
+      assert.equal(h.cards().length, 1, `${text} / ${op}`);
+    }
+  });
+
+  test("natural phrasings that run without a card", async () => {
+    for (const [first, text, op] of [
+      ["süpürge hakkında konuşalım", "artık çalışsın", "start"],
+      ["süpürgeyi durdur", "tamam şimdi devam etsin", "start"],
+      ["süpürgeyi başlat", "tamam artık dursun", "stop"],
+      ["süpürgeyi başlat", "yerine dönsün", "return"],
+      ["merhaba", "Pertev, evi bir güzel süpürüver", "start"],
+      ["merhaba", "süpürgeyi başlatmanı istiyorum", "start"],
+      ["merhaba", "süpürgeyi başlatalım", "start"],
+      ["merhaba", "süpürgeyi aç", "start"],
+      ["merhaba", "ışığı kapat ve süpürgeyi çalıştır", "start"],
+      ["merhaba", "bebek uyudu, süpürgeyi kapat", "stop"],
+      ["merhaba", "süpürge işini bıraksın", "stop"],
+      ["merhaba", "Pertev evine dönsün artık", "return"],
+    ] as const) {
+      const h = await harness();
+      await h.say(first);
+      const before = h.posts.length;
+      await h.say(text, use(op));
+      assert.deepEqual(h.cards(), [], text);
+      assert.deepEqual(h.posts.slice(before), sent(op), text);
+    }
+  });
+
   test("'sohbeti temizle' right after a vacuum command still asks", async () => {
     const h = await harness();
     await h.say("süpürgeyi durdur");
@@ -397,11 +517,15 @@ describe("model turn", () => {
     assert.deepEqual(h.posts, sent("stop"));
   });
 
-  test("a plug named after the vacuum is not the vacuum", async () => {
-    const h = await harness({ devices: [PERTEV, SOCKET] });
-    await h.say("süpürge prizini kapat", use("stop"));
-    assert.equal(h.cards().length, 1);
-    assert.deepEqual(h.posts, []);
+  test("a plug named after the vacuum is not the vacuum, also when the vacuum is called 'Süpürge'", async () => {
+    for (const vacuum of [PERTEV, { ...PLAIN, names: "Süpürge", friendly: "Süpürge" }]) {
+      for (const text of ["süpürge prizini kapat", "süpürge prizini kapatıver", "süpürge prizini durduruver"]) {
+        const h = await harness({ devices: [vacuum, SOCKET] });
+        await h.say(text, use("stop"));
+        assert.equal(h.cards().length, 1, text);
+        assert.deepEqual(h.posts, [], text);
+      }
+    }
   });
 
   test("a vacuum with a deny name word always asks; a yes sends it", async () => {

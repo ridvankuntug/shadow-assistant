@@ -10,8 +10,8 @@
  * - Level `write`, code-fixed (reserved name), behind the write gate: a question turn, a vacuum the
  *   user did not speak of, and a room / time / negation ask first (vacuum.ts `vacuumGate`).
  * - Target: the live context gives the exposed vacuums with their names and aliases, but no entity
- *   id. The id is read from `GET /api/states` for that one entity: the `vacuum.*` state whose
- *   friendly name is among its names. Not exactly one: nothing is sent.
+ *   id. The id is read from `GET /api/states`, and only when it is proven to be the exposed one
+ *   (`entityIdOf`); otherwise nothing is sent.
  * - Then one `POST /api/services/vacuum/<service>` with only `entity_id`. No retry, no redirect.
  *   HA answers an error status when the device does not support or refuses the command.
  * - Logs and texts never hold the URL, the token, an entity id or HA's error text.
@@ -55,6 +55,7 @@ export const VACUUM_TEXT = {
   auth: "Home Assistant erişim anahtarını reddetti; süpürgeye komut gönderilmedi.",
   offline: "Robot süpürge şu an çevrimdışı görünüyor; komut gönderilmedi.",
   unresolved: "Robot süpürgeyi Home Assistant'ta kesin olarak eşleştiremedim; komut gönderilmedi.",
+  hidden: "Home Assistant'ta bana açılmamış başka bir süpürge de var; yanlış cihaza gitmesin diye komut göndermedim.",
   refused: "Home Assistant bu komutu kabul etmedi; süpürge komutu uygulamadı.",
   unknown: "Home Assistant'tan yanıt gelmedi; komutun süpürgeye ulaşıp ulaşmadığını bilmiyorum.",
   sent: (label: string, op: VacuumOp) => `Tamam, ${label} için ${DONE[op]}.`,
@@ -147,12 +148,30 @@ class VacuumHa {
 
 const nameKey = (v: unknown) => (typeof v === "string" ? fold(cleanTurkish(v)) : "");
 
-/** The id behind one exposed vacuum: the only `vacuum.*` state with one of its names, or the only vacuum there is. */
-function entityIdOf(entity: LiveEntity, exposed: number, states: ReadonlyArray<{ id: string; name: string }>): string | undefined {
-  const names = new Set(entity.names.map(nameKey));
-  const hits = states.filter((s) => s.name !== "" && names.has(s.name));
-  if (hits.length === 1) return hits[0]?.id;
-  return hits.length === 0 && states.length === 1 && exposed === 1 ? states[0]?.id : undefined;
+/**
+ * The id behind one exposed vacuum, or why it is not proven. The live context has names but no
+ * ids, `/api/states` has ids but not which entities are exposed. Every exposed vacuum has a state,
+ * so only when there are as many states as exposed vacuums is each of them surely an exposed one;
+ * with a hidden vacuum in the home nothing is sent (names alone prove nothing: "Robot, X1" may be
+ * one name or a name and an alias). Then one vacuum needs no name, and several need one state each.
+ */
+export function entityIdOf(
+  entity: LiveEntity,
+  exposed: readonly LiveEntity[],
+  states: ReadonlyArray<{ id: string; name: string }>,
+): { id: string } | "hidden" | "unresolved" {
+  if (states.length > exposed.length) return "hidden";
+  if (states.length < exposed.length) return "unresolved";
+  if (states.length === 1) return states[0] as { id: string };
+  // A friendly name with commas arrives split: compare it with every run of the entity's names.
+  const idsOf = (e: LiveEntity) => {
+    const names = e.names.map(nameKey);
+    const runs = new Set(names.flatMap((_, i) => names.slice(i).map((_n, j) => names.slice(i, i + j + 1).join(" "))));
+    return states.filter((s) => s.name !== "" && runs.has(s.name)).map((s) => s.id);
+  };
+  const all = exposed.map(idsOf);
+  if (all.some((ids) => ids.length !== 1) || new Set(all.flat()).size !== exposed.length) return "unresolved";
+  return { id: idsOf(entity)[0] as string };
 }
 
 /** The exposed devices as last read, for the router's synchronous claim. The tool never trusts it: it reads again. */
@@ -238,9 +257,9 @@ export function vacuumTool(o: { live: (signal?: AbortSignal) => Promise<readonly
       const op = args.op as VacuumOp;
       const label = entity.names[0] as string;
       try {
-        const id = entityIdOf(entity, vacuumsOf(entities).length, await ha.states(ctx.signal));
-        if (id === undefined) return say(VACUUM_TEXT.unresolved);
-        return { plan: { summary: `${label} ${ASK[op]}`, data: { op, id, label } satisfies Prepared } };
+        const target = entityIdOf(entity, vacuumsOf(entities), await ha.states(ctx.signal));
+        if (typeof target === "string") return say(VACUUM_TEXT[target]);
+        return { plan: { summary: `${label} ${ASK[op]}`, data: { op, id: target.id, label } satisfies Prepared } };
       } catch (err) {
         return failed(err);
       }

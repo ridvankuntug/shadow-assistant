@@ -78,100 +78,223 @@ export function genericNameTaken(entities: readonly LiveEntity[]): boolean {
 /**
  * Why a vacuum call must ask: `unknown_target` = the user did not speak of (this) vacuum,
  * `unverified_target` = no live context or no single vacuum, `not_as_said` = the user's last
- * sentence has a negation, a time or (start) a room, which these commands cannot express.
+ * sentence is not recognised as a wish for exactly this command (another command, a negation, a
+ * time, a room, words the gate does not know).
  */
 export type VacuumRaise = "unknown_target" | "unverified_target" | "not_as_said";
+
+// All expressions below run on folded words (turkish.ts `fold`): "ı" is "i", "ü" is "u".
+
+/** Endings that make a verb stem a wish by itself: "başlat", "-ın", "-sın", "-sana", "-alım", "-ıver(sin)". */
+const WISH = "(?:y?[iu]n(?:[iu]z)?|s[iu]n(?:l[ae]r)?|s[ae]n[ae]|y?[ae]l[iu]m|y?[iu]ver(?:s[iu]n|in)?)?";
+/** Endings that need "mısın" after them: "başlatır", "başlatabilir", "başlatıverir". */
+const POLITE = "(?:[aeiu]?r|y?[ae]bilir|y?[iu]verir)";
+/** "başlatmanı", "başlatmanızı": a wish only before "istiyorum". */
+const WANTED = "m[ae]n[iu](?:z[iu])?";
+const YOU = /^m[iu]s[iu]n(?:[iu]z)?$/;
+
+interface Verb {
+  wish: RegExp;
+  polite: RegExp;
+  wanted: RegExp;
+}
+const verb = (stems: string): Verb => ({
+  wish: new RegExp(`^(?:${stems})${WISH}$`),
+  polite: new RegExp(`^(?:${stems})${POLITE}$`),
+  wanted: new RegExp(`^(?:${stems})${WANTED}$`),
+});
+
+const START_STEMS = "baslat|basla|calistir|calis|supur|temizle";
+const STOP_STEMS = "durdur|duraklat|dur|beklet|bekle|kes|birak";
+const RETURN_STEMS = "bitir|bit|sonlandir|dondur|don|gonder|gi[td]|gec";
+const START = verb(START_STEMS);
+const SETTLE = verb(`${STOP_STEMS}|${RETURN_STEMS}`);
+const DO = verb("yap");
+/** "aç" / "kapat": a vacuum command only with the vacuum in the same clause. */
+const OPEN = verb("ac");
+const SHUT = verb("kapat");
+/** "devam et", "ara ver": the helper verb after its noun. */
+const GO_ON = verb("e[td]");
+const GIVE = verb("ver");
+
+/** The word at `i` is a wish form of `v` (a polite or "istiyorum" form only with the word that makes it one). */
+function wishes(words: readonly string[], i: number, v: Verb): boolean {
+  const w = words[i] ?? "";
+  const next = words[i + 1] ?? "";
+  return v.wish.test(w) || (v.polite.test(w) && YOU.test(next)) || (v.wanted.test(w) && next === "istiyorum");
+}
+
+const ALL_STEMS = `${START_STEMS}|${STOP_STEMS}|${RETURN_STEMS}|yap|ac|kapat|et|ver`;
+/** Any "-ma / -me / -mı(yor)" of a command verb, "-ama" included: "başlatma", "başlatmayalım", "başlatmamanı", "başlatamazsın". */
+const NEGATED = new RegExp(`^(?:${ALL_STEMS})y?[ae]?m[aeiu]`);
+/** Its positive look-alikes: "süpürmeye", "süpürmeyi", "durdurmak", "başlatmanı". */
+const VERB_NOUN = new RegExp(`^(?:${ALL_STEMS})m(?:[ae](?:y[aeiu]|k)|[ae]n[iu](?:z[iu])?)$`);
+/** "süpürme işini": the word before it is a noun, not "don't sweep". */
+const WORK = /^is(?:i|ini|lemi|lemini)$/;
+const REFUSALS: ReadonlySet<string> = new Set(["istemiyorum", "istemem", "gerek", "sakin", "asla", "degil", "vazgec", "vazgectim", "yok", "bosver", "iptal"]);
 
 /** "süpür", "süpürge", "süpürmeyi" …; not "süpürgelik" (a baseboard). */
 const SWEEP = /^supur(?!gelik)/;
 const CLEANING = /^temizli[kg]/;
 const WIPE = /^temizle/;
 /** Command verbs that make a "temizlik" next to them a command, not a topic ("temizlik listesi"). */
-const COMMAND = /^(?:basla|yap|dur|bekle|bitir|bitsin|sonlandir|calistir)/;
+const COMMAND = /^(?:basla|yap|dur|bekle|bitir|bitsin|sonlandir|calis)/;
 const DOCK = /^(?:istasyon|sarj)/;
 const GO = /^(?:don|git|gonder)/;
-/** Words that may stand around a command without changing what it is about (folded). */
-const ADVERBS: ReadonlySet<string> = new Set(["lutfen", "hadi", "hemen", "simdi", "artik", "bir", "tekrar", "yeniden", "bana", "tamam", "evet"]);
-/** The whole home as an object: "evi", "her yeri", "ortalığı" (folded). */
+/** Words that may stand around a command without changing what it is about. */
+const ADVERBS: ReadonlySet<string> = new Set([
+  ...["lutfen", "hadi", "haydi", "acaba", "bakalim", "hemen", "simdi", "artik", "bir", "biraz", "tekrar", "yeniden", "yine", "bana", "tamam", "evet", "peki"],
+  ...["guzel", "guzelce", "iyice", "soyle", "su", "bu", "o", "onu", "sunu", "bizim", "komple", "tamamen", "canim", "sen"],
+]);
+/** The whole home as an object: "evi", "her yeri", "ortalığı". */
 const WHOLE_HOME: ReadonlySet<string> = new Set(["ev", "evi", "evin", "evde", "icini", "tum", "butun", "tamamini", "her", "yeri", "yerini", "heryeri", "ortaligi", "etrafi", "yerleri"]);
-
-const NEGATION = /^(?:basla(?:t)?|calis(?:tir)?|supur|temizle|dur(?:dur)?|duraklat|bekle(?:t)?|bitir|don|gonder|git|yap)m[ae](?:y[ie]n(?:[ie]z)?|s[ie]n(?:ler)?)?$/;
-const REFUSALS: ReadonlySet<string> = new Set(["istemiyorum", "gerek", "sakin", "degil", "vazgec", "vazgectim"]);
+/** The vacuum and its work as plain words of a command. */
+const VACUUM_WORD = /^(?:supurge(?:yi|ye|si|sini|m|mi|miz|mizi)?|robot(?:u|unu|um|umu|umuz|umuzu)?|temizli(?:k|gi|ge|gini)|(?:supur|temizle|calis)m[ae]y[aeiu]|devam|istiyorum)$/;
 
 const TIME_WORDS: ReadonlySet<string> = new Set([
   ...["yarin", "sonra", "once", "aksam", "gece", "sabah", "ogle", "ogleden", "ikindi", "dakika", "dk", "saat", "gun", "gunde", "gunluk", "hafta", "haftada", "haftalik", "haftaya", "ay", "ayda"],
   ...["birazdan", "pazartesi", "sali", "carsamba", "persembe", "cuma", "cumartesi", "pazar"],
 ]);
-/** "beşte", "altıda" (folded): an hour without the word "saat". */
-const HOUR = /^(?:iki|uc|dort|bes|alti|yedi|sekiz|dokuz)[dt][ae]$/;
-/** "ben çıkınca", "çıkarken", "çıktığımda" (folded): a condition, not now. */
+const NUMBER = "bir|iki|uc|dort|bes|alti|yedi|sekiz|dokuz|on|yarim|bucuk";
+/** "beşte", "birde", "onda", "buçukta": an hour without the word "saat" ("onda" may mean "on it": then it asks once too often). */
+const HOUR = new RegExp(`^(?:${NUMBER})[dt][ae]$`);
+/** The same as two words, as speech recognition writes it: "bir de". */
+const HOUR_SPLIT = new RegExp(`(?:^| )(?:${NUMBER}) [dt][ae](?: |$)`);
+/** "ben çıkınca", "çıkarken", "çıktığımda": a condition, not now. */
 const CONDITION = /(?:.[iu]nc[ae]|.ken|[dt][iu]g[iu][a-z]*d[ae])$/;
 const ROOM = /^(?:oda|salon|mutfa[kg]|banyo|koridor|antre|balkon|teras|tuvalet|kiler|ofis|bodrum)/;
 const ROOM_WORDS: ReadonlySet<string> = new Set(["hol", "kat"]);
+/** Things that are stopped or closed too: with one of them in the clause the command is not surely the vacuum's. */
+const OTHER_THING = /^(?:priz|isi[kg]|lamba|televizyon|tv|muzi[kg]|sarki|video|film|ses|bilgisayar|alarm|zamanlayici|radyo)/;
 
-const folded = (u: Utterance) => u.words.map(fold);
+/** One clause of an utterance: folded words, where the vacuum's and other devices' names are marked. */
+interface Clause {
+  /** `VAC` / `OTHER` stand for every word of a vacuum's / another device's name. */
+  words: string[];
+  /** The unmarked words, with their stem forms. */
+  rest: Utterance;
+  named: ReadonlySet<LiveEntity>;
+}
+const VAC = "<vacuum>";
+const OTHER = "<other>";
+
+/** Marks the names said in one clause; of overlapping names the longest counts, and of equals the other device's. */
+function markNames(text: string, entities: readonly LiveEntity[]): Clause {
+  const u = prepareUtterance(text);
+  const runs = entities
+    .flatMap((e) =>
+      e.names.flatMap((n) => {
+        const words = key(n).split(" ").filter(Boolean);
+        return runStarts(u, words).map((at) => ({ e, at, len: words.length }));
+      }),
+    )
+    .sort((a, b) => b.len - a.len || Number(a.e.domain === VACUUM_DOMAIN) - Number(b.e.domain === VACUUM_DOMAIN));
+  const owner = new Map<number, (typeof runs)[number]>();
+  const named = new Set<LiveEntity>();
+  for (const r of runs) {
+    const at = Array.from({ length: r.len }, (_, i) => r.at + i);
+    const taken = at.map((i) => owner.get(i)).filter((o) => o !== undefined);
+    // The same words may name several vacuums: all of them count as named.
+    const shared = taken.length === r.len && taken.every((o) => o.at === r.at && o.len === r.len && o.e.domain === VACUUM_DOMAIN);
+    if (taken.length > 0 && !(shared && r.e.domain === VACUUM_DOMAIN)) continue;
+    if (taken.length === 0) at.forEach((i) => owner.set(i, r));
+    if (r.e.domain === VACUUM_DOMAIN) named.add(r.e);
+  }
+  const free = u.words.map((_, i) => !owner.has(i));
+  return {
+    words: u.words.map((w, i) => (free[i] ? fold(w) : owner.get(i)?.e.domain === VACUUM_DOMAIN ? VAC : OTHER)),
+    rest: { words: u.words.filter((_, i) => free[i]), forms: u.forms.filter((_, i) => free[i]) },
+    named,
+  };
+}
+
+/** The clauses of a raw utterance: at sentence marks, commas and "ve". A colon or a quote does not split: what it introduces is a quotation. */
+const clausesOf = (text: string, entities: readonly LiveEntity[]) =>
+  text
+    .split(/[.,;!?\n]+|\sve\s/iu)
+    .filter((c) => c.trim() !== "")
+    .map((c) => markNames(c, entities));
+
 const hasForm = (u: Utterance, set: ReadonlySet<string>) => u.forms.some((f) => [...f].some((x) => set.has(x)));
 
-/** `u` without every run that is one of `names` (all of them, not only the first). */
-function without(u: Utterance, names: readonly string[]): Utterance {
-  const drop = new Set<number>();
-  for (const n of names) {
-    const words = key(n).split(" ").filter(Boolean);
-    for (const s of runStarts(u, words)) for (let i = 0; i < words.length; i++) drop.add(s + i);
-  }
-  return { words: u.words.filter((_, i) => !drop.has(i)), forms: u.forms.filter((_, i) => !drop.has(i)) };
-}
-
-const says = (u: Utterance, e: LiveEntity) => e.names.some((n) => runStarts(u, key(n).split(" ").filter(Boolean)).length > 0);
-
-/** A clear sign of the vacuum without its name: "süpür…", "robot", "temizliği başlat", "evi temizle", "istasyona dön". */
-function genericSign(u: Utterance, op: VacuumOp): boolean {
-  const words = folded(u);
-  if (words.some((w) => SWEEP.test(w)) || hasForm(u, new Set(["robot"]))) return true;
+/** The clause speaks of the vacuum: its name, or "süpür…", "robot", "temizliği başlat", "evi temizle", "istasyona dön". */
+function speaksOfVacuum(c: Clause): boolean {
+  const { words } = c;
+  if (c.named.size > 0 || words.some((w) => SWEEP.test(w)) || hasForm(c.rest, new Set(["robot"]))) return true;
   const plain = words.filter((w) => !ADVERBS.has(w));
-  if (plain.some((w, i) => CLEANING.test(w) && [plain[i - 1], plain[i + 1]].some((n) => n !== undefined && COMMAND.test(n)))) return true;
-  if (plain.some((w) => WIPE.test(w)) && plain.every((w) => WIPE.test(w) || WHOLE_HOME.has(w) || COMMAND.test(w) || /^m[iu]s[iu]n/.test(w))) return true;
-  return op === "return" && plain.some((w, i) => DOCK.test(w) && GO.test(plain[i + 1] ?? ""));
+  const near = plain.filter((w) => !WHOLE_HOME.has(w) && !YOU.test(w));
+  if (near.some((w, i) => CLEANING.test(w) && [near[i - 1], near[i + 1]].some((n) => n !== undefined && COMMAND.test(n)))) return true;
+  if (plain.some((w) => WIPE.test(w)) && plain.every((w) => WIPE.test(w) || WHOLE_HOME.has(w) || COMMAND.test(w) || YOU.test(w))) return true;
+  return plain.some((w, i) => DOCK.test(w) && GO.test(plain[i + 1] ?? ""));
 }
 
-/** The words after which the command is not "now, the whole home, yes". */
-function notAsSaid(u: Utterance, op: VacuumOp, areas: readonly string[]): boolean {
-  const words = folded(u);
-  if (words.some((w) => NEGATION.test(w) || REFUSALS.has(w) || HOUR.test(w) || CONDITION.test(w) || /^\d/.test(w)) || hasForm(u, TIME_WORDS)) return true;
-  if (op !== "start") return false;
-  if (words.some((w) => ROOM.test(w)) || hasForm(u, ROOM_WORDS)) return true;
-  // An area that is itself a word for the whole home ("Ev") is no single room.
-  return areas.some((a) => !WHOLE_HOME.has(key(a)) && runStarts(u, key(a).split(" ").filter(Boolean)).length > 0);
+/** The words of the clause that make it a wish to start (`start`) or to stop / send home (`settle`). */
+function wishAt(c: Clause, kind: "start" | "settle"): boolean[] {
+  const { words } = c;
+  const here = speaksOfVacuum(c);
+  return words.map((w, i) =>
+    kind === "start"
+      ? wishes(words, i, START) || (wishes(words, i, DO) && words.some((x) => CLEANING.test(x))) || (here && wishes(words, i, OPEN)) || (words[i - 1] === "devam" && wishes(words, i, GO_ON))
+      : wishes(words, i, SETTLE) || (here && wishes(words, i, SHUT)) || (words[i - 1] === "ara" && wishes(words, i, GIVE)),
+  );
+}
+
+/** Nothing in the clause but the command itself: a wish, the vacuum, the whole home and small words. */
+function onlyCommand(c: Clause, kind: "start" | "settle"): boolean {
+  const wish = wishAt(c, kind);
+  return (
+    wish.includes(true) &&
+    c.words.every((w, i) => wish[i] || w === VAC || VACUUM_WORD.test(w) || ADVERBS.has(w) || WHOLE_HOME.has(w) || YOU.test(w) || (kind === "settle" && (w === "ara" || DOCK.test(w) || w === "yerine")))
+  );
+}
+
+/**
+ * The utterance is a wish for exactly this command. `start` is the strict one: a clause with
+ * nothing in it but the command, and no wish to stop anywhere. For `stop` and `return` a wish for
+ * either will do, also between other words when the same clause speaks of the vacuum.
+ */
+function wishesFor(clauses: readonly Clause[], op: VacuumOp): boolean {
+  if (op === "start") return clauses.some((c) => onlyCommand(c, "start")) && !clauses.some((c) => wishAt(c, "settle").includes(true));
+  return clauses.some(
+    (c) => onlyCommand(c, "settle") || (speaksOfVacuum(c) && wishAt(c, "settle").includes(true) && !c.words.some((w) => w === OTHER || OTHER_THING.test(w))),
+  );
+}
+
+/** A negation, a time or (start) a room anywhere in the utterance. */
+function limited(clauses: readonly Clause[], op: VacuumOp, areas: readonly string[]): boolean {
+  return clauses.some(({ words, rest }) => {
+    if (words.some((w, i) => (NEGATED.test(w) && !VERB_NOUN.test(w) && !WORK.test(words[i + 1] ?? "")) || REFUSALS.has(w) || HOUR.test(w) || CONDITION.test(w) || /^\d/.test(w))) return true;
+    if (HOUR_SPLIT.test(words.join(" ")) || hasForm(rest, TIME_WORDS)) return true;
+    if (op !== "start") return false;
+    if (words.some((w) => ROOM.test(w)) || hasForm(rest, ROOM_WORDS)) return true;
+    // An area that is itself a word for the whole home ("Ev") is no single room.
+    return areas.some((a) => !WHOLE_HOME.has(key(a)) && runStarts(rest, key(a).split(" ").filter(Boolean)).length > 0);
+  });
 }
 
 /**
  * Whether a vacuum call may run without a card, from the user's own words (`utterances`: the
- * gate's window, oldest first, the current turn last; never assistant or tool text). The
- * question lock runs before this. Only ever raises.
+ * gate's window, oldest first, the current turn last; never assistant or tool text). An allow
+ * list: the current utterance must be a wish for this very command (`wishesFor`), and the vacuum
+ * must be named in it or in the window. Whatever is not recognised asks. The question lock runs
+ * before this. Only ever raises.
  */
 export function vacuumGate(input: { op?: unknown; name?: unknown }, utterances: readonly string[], snapshot: readonly LiveEntity[] | undefined): VacuumRaise | undefined {
   const op = VACUUM_OPS.find((o) => o === input.op);
   if (!snapshot || op === undefined || (input.name !== undefined && typeof input.name !== "string")) return "unverified_target";
   const pick = pickVacuum(snapshot, input.name);
   if (pick.status !== "ok") return "unverified_target";
-  const vacuums = vacuumsOf(snapshot);
-  // "süpürge prizini kapat" speaks of the plug of that name, not of the vacuum.
-  const others = snapshot.filter((e) => e.domain !== VACUUM_DOMAIN).flatMap((e) => e.names);
-  const said = utterances.map((t) => {
-    const u = prepareUtterance(t);
-    const rest = without(u, others);
-    return { u, rest, named: vacuums.filter((e) => says(u, e)) };
-  });
-  const last = said[said.length - 1];
-  if (!last) return "unknown_target";
-  const speaksOf = (s: typeof last) => s.named.length > 0 || genericSign(s.rest, op);
+  const said = utterances.map((t) => clausesOf(t, snapshot));
+  const last = said[said.length - 1] ?? [];
+  const speaksNow = last.some(speaksOfVacuum);
   // "sohbeti temizle" is about something else, also right after a vacuum command.
-  if (!speaksOf(last) && folded(last.u).some((w) => WIPE.test(w))) return "unknown_target";
-  const naming = [...said].reverse().find((s) => s.named.length > 0);
-  if (naming && !naming.named.includes(pick.entity)) return "unknown_target";
-  // With several vacuums only a name will do; with one, any clear sign.
-  if (vacuums.length > 1 ? !naming : !said.some(speaksOf)) return "unknown_target";
-  const about = without(last.u, pick.entity.names);
+  if (!speaksNow && last.some((c) => c.words.some((w) => WIPE.test(w)))) return "unknown_target";
+  // The latest utterance with a vacuum's name decides which one is meant; with several vacuums only a name will do.
+  const naming = [...said].reverse().find((cs) => cs.some((c) => c.named.size > 0));
+  if (naming && !naming.some((c) => c.named.has(pick.entity))) return "unknown_target";
+  if (vacuumsOf(snapshot).length > 1 ? !naming : !said.some((cs) => cs.some(speaksOfVacuum))) return "unknown_target";
   const areas = [...new Set(snapshot.flatMap((e) => e.areas))];
-  return notAsSaid(about, op, areas) ? "not_as_said" : undefined;
+  if (limited(last, op, areas)) return "not_as_said";
+  if (wishesFor(last, op)) return undefined;
+  return speaksNow ? "not_as_said" : "unknown_target";
 }
