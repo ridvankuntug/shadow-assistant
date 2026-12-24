@@ -32,6 +32,11 @@ describe("notificationTarget (T88.4)", () => {
     expect(notificationTarget(state(), "summary")).toEqual({ panel: "notifications" });
   });
 
+  it("the notification of an answer names its turn, also without an inbox item (T60)", () => {
+    expect(notificationTarget(state({}, { status: "loading", items: null }), "turn:t7")).toEqual({ panel: "answer", turnId: "t7" });
+    expect(notificationTarget(state({ connection: { status: "connecting", attempt: 0 } }), "turn:t7")).toBeNull();
+  });
+
   it("an answer without an id (older Core) or an item that is gone: the history", () => {
     expect(notificationTarget(state(), "n-2")).toEqual({ panel: "answer", turnId: "" });
     expect(notificationTarget(state(), "n-9")).toEqual({ panel: "answer", turnId: "" });

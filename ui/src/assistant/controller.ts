@@ -119,6 +119,9 @@ export const MAX_SEPARATE_CATCH_UP = 3;
  * it never replaces an item; the next summary replaces this one.
  */
 export const CATCH_UP_SUMMARY_ID = "summary";
+/** `NotifyItem.id` of a finished answer: this and its turn id (as core/src/push/push.ts sends it). */
+export const TURN_ITEM_PREFIX = "turn:";
+
 /** Title / body of the catch-up summary notification. */
 export function catchUpSummaryText(count: number): { title: string; body: string } {
   return { title: `${count} yeni bildirim`, body: "Ayrıntılar Bildirimler panelinde." };
@@ -290,6 +293,9 @@ export class AssistantController {
    * replies are spoken from chunks or with `speak` after `assistant_done`.
    */
   private sentPrefs: SpeechPrefsMessage | null = null;
+  /** T60: the last `visibility` this connection sent, null before the first one. */
+  private sentVisible: boolean | null = null;
+  private offVisibility: (() => void) | null = null;
   private speech: SpeechQueue | null = null;
   /** Last turn with `assistant_done`, for a queue whose first chunk comes later. */
   private lastDoneTurn: string | null = null;
@@ -383,6 +389,7 @@ export class AssistantController {
       },
     });
     this.client = client;
+    this.offVisibility ??= this.adapter.onVisibilityChange(() => this.syncVisibility());
     client.start();
   }
 
@@ -414,6 +421,7 @@ export class AssistantController {
     // No more chunks can come: play what arrived, then end. The next Core
     // session needs its own speech_prefs; old turn ids are meaningless there.
     this.sentPrefs = null;
+    this.sentVisible = null;
     this.endSpeechStream();
     this.pendingSpeech.clear();
     this.droppedSpeech.clear();
@@ -431,6 +439,8 @@ export class AssistantController {
 
   dispose(): void {
     this.disconnect();
+    this.offVisibility?.();
+    this.offVisibility = null;
     this.cancelTalk();
     this.resetCancelling();
     this.clearVoicesTimer();
@@ -1277,6 +1287,8 @@ export class AssistantController {
         this.catchUpPending = true;
         this.sentPrefs = null; // a new Core session: opt in again
         this.syncSpeechPrefs();
+        this.sentVisible = null;
+        this.syncVisibility();
         this.pageStart = undefined;
         this.requestHistory();
         this.resendNewConversation();
@@ -1473,7 +1485,8 @@ export class AssistantController {
   }
 
   private showItem(item: NotificationInfo): void {
-    this.adapter.notify(item.title, item.body, { id: item.id, urgent: item.urgency === "urgent" });
+    // T60: an answer has the id its push notification has too, so the phone shows it once.
+    this.adapter.notify(item.title, item.body, { id: item.turnId ? TURN_ITEM_PREFIX + item.turnId : item.id, urgent: item.urgency === "urgent" });
   }
 
   /** `{ id: raised }` of items already shown here; anything unreadable reads as none. */
@@ -1583,6 +1596,13 @@ export class AssistantController {
     const last = this.sentPrefs;
     if (last && last.enabled === prefs.enabled && last.mode === prefs.mode && last.voice === prefs.voice && last.speed === prefs.speed && last.steps === prefs.steps) return;
     if (this.client?.send(prefs)) this.sentPrefs = prefs;
+  }
+
+  /** T60: tells a Core that sends push notifications whether the Android app is in front (they go to that app only). */
+  private syncVisibility(): void {
+    if (this.adapter.kind !== "android" || !this.connected || !hasFeature(this.state, "push")) return;
+    const visible = this.adapter.isVisible();
+    if (visible !== this.sentVisible && this.client?.send({ type: "visibility", visible })) this.sentVisible = visible;
   }
 
   /**

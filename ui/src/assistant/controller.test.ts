@@ -2256,6 +2256,56 @@ describe("notification inbox (T7.w.5c)", () => {
     expect(t.notified()).toHaveLength(3); // all of them were shown here already
   });
 
+  it("the notification of a finished answer has its turn's id, as the push of the same answer (T60)", () => {
+    const t = inbox([]);
+    t.setVisible(false);
+    t.receive({ type: "notification", item: item("n-1", { source: "turn", turnId: "t9" }) });
+    expect(t.notified()[0]?.[2]).toEqual({ id: "turn:t9", urgent: false });
+  });
+
+  it("visibility: only the Android app, only to a Core with push; after welcome and on each change (T60)", () => {
+    const a = fakeAdapter();
+    let visible = true;
+    let changed = () => {};
+    const unsubscribe = vi.fn();
+    const adapter = {
+      ...a.adapter,
+      kind: "android" as const,
+      isVisible: () => visible,
+      onVisibilityChange: (l: (v: boolean) => void) => {
+        changed = () => l(visible);
+        return unsubscribe;
+      },
+    };
+    const c = fakeClient();
+    const controller = new AssistantController({ adapter, clientVersion: "x", createClient: c.create });
+    const sent = () => c.sent.filter((m) => m.type === "visibility").map((m) => m.visible);
+    const set = (v: boolean) => {
+      visible = v;
+      changed();
+    };
+    controller.connect("ws://localhost:8700/ws", "tok");
+    c.connect([]);
+    set(false);
+    expect(sent()).toEqual([]); // a Core without push
+    c.drop();
+    c.connect(["push"]);
+    changed(); // the shell's event and the document's: one change
+    set(true);
+    changed();
+    c.drop();
+    set(false); // nothing to send it on
+    c.connect(["push"]);
+    expect(sent()).toEqual([false, true, false]);
+    controller.dispose();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+
+    const web = setup(undefined, ["push"]);
+    web.drop();
+    web.connect(["push"]);
+    expect(web.sentTypes()).not.toContain("visibility");
+  });
+
   it("catch-up on connect: each unread item not yet shown here, once, oldest first", () => {
     const store = new Map<string, string>();
     const items = [item("n-3"), item("n-2", { readAt: READ }), item("n-1", { urgency: "urgent" })];

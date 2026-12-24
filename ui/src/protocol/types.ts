@@ -65,6 +65,8 @@ export type ConversationNewMessage = { type: "conversation_new"; id: string };
 /** T88 (feature `conversation`): one turn of this device by its message id. */
 export type TurnRequestMessage = { type: "turn_request"; id: string; turnId: string };
 export type PingMessage = { type: "ping" };
+/** Whether the app is in front (T60, only the Android app and only to a Core with the `push` feature). */
+export type VisibilityMessage = { type: "visibility"; visible: boolean };
 /** How streamed speech is delivered: tts-svc clips (`audio`) or sentence text for native TTS (`text`). */
 export type SpeechMode = "audio" | "text";
 /**
@@ -165,6 +167,7 @@ export type ClientMessage =
   | ConversationNewMessage
   | TurnRequestMessage
   | PingMessage
+  | VisibilityMessage
   | SpeechPrefsMessage
   | MemoryListMessage
   | MemoryDeleteMessage
@@ -223,7 +226,9 @@ export type CoreFeature =
   /** T88: the Core gives this device's last conversation and single turns back (`conversation_request`, `turn_request`). */
   | "conversation"
   /** T88.6: the Core takes `conversation_new`: "Yeni sohbet" is shown only with it. */
-  | "conversation_new";
+  | "conversation_new"
+  /** T60: the Core sends push notifications to the Android app: it wants to know whether the app is in front. */
+  | "push";
 export type WelcomeMessage = {
   type: "welcome";
   protocol: number;

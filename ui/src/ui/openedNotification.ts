@@ -2,7 +2,7 @@
  * Where a tapped notification leads (T88.4): an inbox item that announces an answer opens that answer,
  * any other one the inbox. The item carries only the turn's id, never its text (T82.1). Pure functions.
  */
-import { CATCH_UP_SUMMARY_ID } from "../assistant/controller.ts";
+import { CATCH_UP_SUMMARY_ID, TURN_ITEM_PREFIX } from "../assistant/controller.ts";
 import type { AssistantState } from "../assistant/state.ts";
 import { hasFeature } from "../assistant/state.ts";
 import type { NotificationInfo } from "../protocol/types.ts";
@@ -23,6 +23,8 @@ export function announcedTurn(item: NotificationInfo): string | null {
  */
 export function notificationTarget(state: AssistantState, id: string): OpenTarget | null {
   if (state.connection.status !== "connected") return null;
+  // T60: the notification of an answer names its turn; it may have no inbox item.
+  if (id.startsWith(TURN_ITEM_PREFIX)) return { panel: "answer", turnId: id.slice(TURN_ITEM_PREFIX.length) };
   if (!hasFeature(state, "notifications")) return { panel: "answer", turnId: "" };
   const { items, status } = state.notifications;
   const item = items?.find((i) => i.id === id);
