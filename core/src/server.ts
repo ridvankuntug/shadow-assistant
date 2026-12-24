@@ -62,6 +62,7 @@ import type { PcSnapshot } from "./pc-state.js";
 import type { Logger, Session, SessionInfo } from "./session.js";
 import { createStaticHandler } from "./static-files.js";
 import { readCoreVersion, versionBaseDiffers } from "./version.js";
+import type { WakewordStore } from "./wakeword.js";
 import { probe, watchLiveness } from "./ws-liveness.js";
 
 export const HELLO_TIMEOUT_MS = 5_000;
@@ -122,6 +123,8 @@ export interface CoreServerOptions {
   serviceHealth?: ServiceHealthSource;
   /** Store of `POST /device/state` readings; absent = the route answers 404 like any unknown path. */
   deviceState?: DeviceStateSink;
+  /** The personal "Hey Shadow" head (T42): sent as `wakeword_profile` after `welcome` and on every change. Absent = no frame. */
+  wakeword?: Pick<WakewordStore, "head" | "subscribe">;
   /** Registration of phones for push notifications (T60); absent (not configured) = `/device/push` answers 404. */
   push?: PushEndpoint;
   /** Body timeout of `POST /device/state` and `/device/push`; default DEVICE_STATE_BODY_TIMEOUT_MS. */
@@ -580,6 +583,10 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
     for (const send of authed) send({ type: "dev_link", connected });
   });
 
+  const unsubscribeWakeword = opts.wakeword?.subscribe((head) => {
+    for (const send of authed) send({ type: "wakeword_profile", head });
+  });
+
   /**
    * WebSocket upgrade on any listener: only the listener's own paths; with
    * `origins` (the TLS listener) the Origin rule is checked before the
@@ -804,6 +811,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
       if (items) send({ type: "services", items });
       if (opts.pcState) send(pcFrame(opts.pcState.snapshot()));
       if (opts.devLink) send({ type: "dev_link", connected: opts.devLink.connected });
+      if (opts.wakeword) send({ type: "wakeword_profile", head: opts.wakeword.head });
       authed.add(send);
       startLiveness();
     };
@@ -997,6 +1005,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
       unsubscribePc?.();
       unsubscribePcState?.();
       unsubscribeDevLink?.();
+      unsubscribeWakeword?.();
       authed.clear();
       opts.agent?.close();
       for (const client of wss.clients) client.close(1001, "server shutting down");

@@ -67,6 +67,9 @@ export const CONTENT_TYPES: Readonly<Record<string, string>> = {
   ".woff2": "font/woff2",
   ".ttf": "font/ttf",
   ".wasm": "application/wasm",
+  // The wake word models (T42).
+  ".onnx": "application/octet-stream",
+  ".i8": "application/octet-stream",
   ".mp3": "audio/mpeg",
   ".wav": "audio/wav",
   ".ogg": "audio/ogg",

@@ -23,10 +23,21 @@ import {
   type ServerFrame,
   type ServerState,
   type ToolStatus,
+  type WakewordHead,
 } from "../src/protocol.js";
 
 /** The committed file, at the repository root because both packages read it. */
 export const EXAMPLES_FILE = new URL("../../protocol/examples.json", import.meta.url);
+
+const WAKEWORD_HEAD: WakewordHead = {
+  version: "1.0",
+  sha256: "0".repeat(64),
+  weights: [0.5, -0.25],
+  bias: 0.1,
+  threshold: 0.6,
+  trainedAt: "2026-01-02T03:04:05.000Z",
+  recordings: 12,
+};
 
 const TIME = "2030-01-02T03:04:05.000Z";
 const LATER = "2030-01-02T04:05:06.000Z";
@@ -49,6 +60,7 @@ const clientToCore: Record<string, ClientFrame> = {
   ),
   user_text: { type: "user_text", id: "t1", text: "Örnek lambayı aç" },
   audio: { type: "audio", id: "t2", mime: "audio/webm;codecs=opus", data: "AAAA" },
+  "audio: after Hey Shadow": { type: "audio", id: "t2", mime: "audio/wav", data: "AAAA", wake: true },
   "confirm_response: yes": { type: "confirm_response", requestId: "c1", approved: true },
   "confirm_response: no": { type: "confirm_response", requestId: "c1", approved: false },
   "confirm_response: yes, always this one": { type: "confirm_response", requestId: "c1", approved: true, remember: true },
@@ -86,6 +98,14 @@ const clientToCore: Record<string, ClientFrame> = {
   "job_set: off": { type: "job_set", id: "j2", jobId: "example-job", enabled: false, time: "23:00" },
   "job_set: office days": { type: "job_set", id: "j2", jobId: "example-job", enabled: true, time: "09:00", office: { time: "07:45", days: [1, 3, 5] } },
   names_list: { type: "names_list", id: "n1" },
+  wakeword_list: { type: "wakeword_list", id: "w1" },
+  "wakeword_add: with the phrase": { type: "wakeword_add", id: "w2", kind: "phrase", data: "AAAA" },
+  "wakeword_add: without it": { type: "wakeword_add", id: "w3", kind: "other", data: "AAAA" },
+  wakeword_get: { type: "wakeword_get", id: "w4", recordingId: "p-mhx1abcd-0a1b2c3d" },
+  wakeword_delete: { type: "wakeword_delete", id: "w5", recordingId: "n-mhx1abcd-0a1b2c3d" },
+  wakeword_clear: { type: "wakeword_clear", id: "w6" },
+  "wakeword_set_head: trained": { type: "wakeword_set_head", id: "w7", head: WAKEWORD_HEAD },
+  "wakeword_set_head: none": { type: "wakeword_set_head", id: "w8", head: null },
   names_delete: { type: "names_delete", id: "n2", ids: ["n-0a1b2c", "n-3d4e5f"] },
   pc_wake: { type: "pc_wake", id: "w1" },
   pc_game_mode_off: { type: "pc_game_mode_off", id: "g1" },
@@ -186,6 +206,7 @@ const coreToClient: Record<string, ServerFrame> = {
       "conversation",
       "conversation_new",
       "push",
+      "wakeword",
     ],
     version: "1.2.3",
     warnings: ["version_base"],
@@ -378,6 +399,20 @@ const coreToClient: Record<string, ServerFrame> = {
     canManage: false,
     items: [{ jobId: "example-job", title: "Örnek iş", hint: "Örnek açıklama", enabled: true, time: "23:00", last: { day: "2026-01-02", outcome } }],
   })),
+  wakeword: {
+    type: "wakeword",
+    id: "w1",
+    recordings: [
+      { recordingId: "p-mhx1abcd-0a1b2c3d", kind: "phrase", durationMs: 1200, addedAt: 1_760_000_000_000 },
+      { recordingId: "n-mhx1abcd-0a1b2c3d", kind: "other", durationMs: 79_000, addedAt: 1_760_000_000_000 },
+    ],
+    head: WAKEWORD_HEAD,
+  },
+  "wakeword: nothing stored": { type: "wakeword", id: "w1", recordings: [], head: null },
+  wakeword_recording: { type: "wakeword_recording", id: "w4", recordingId: "p-mhx1abcd-0a1b2c3d", mime: "audio/wav", data: "AAAA" },
+  wakeword_profile: { type: "wakeword_profile", head: WAKEWORD_HEAD },
+  "wakeword_profile: none": { type: "wakeword_profile", head: null },
+  wake_empty: { type: "wake_empty", id: "t2" },
   names: {
     type: "names",
     id: "n1",

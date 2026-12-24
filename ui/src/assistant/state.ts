@@ -8,6 +8,7 @@
 import type { StatusEvent } from "../protocol/client.ts";
 import { applyTurn, clearCut, markCut, markLost, restoreConversation } from "./restore.ts";
 import type {
+  WakewordHead,
   ConfirmRemember,
   ConfirmResolvedBy,
   ConversationItem,
@@ -364,6 +365,8 @@ export type AssistantState = {
   names: NamesView;
   pcWake: PcWakeView;
   gameModeOff: GameModeView;
+  /** The personal "Hey Shadow" head of the Core (T42); undefined before one was named (or from a Core without the feature). */
+  wakewordHead: WakewordHead | null | undefined;
   /** The open `conversation_request` of this page (T88.1). */
   restoreId: string | null;
   answer: AnswerView | null;
@@ -495,6 +498,7 @@ export const initialState: AssistantState = {
   names: { status: "idle", requestId: null, deleting: null, items: null, errorCode: null, errorMessage: null, staleIds: [] },
   pcWake: { pending: false, requestId: null, shown: null },
   gameModeOff: { pending: false, requestId: null, shown: null },
+  wakewordHead: undefined,
   restoreId: null,
   answer: null,
 };
@@ -1356,6 +1360,7 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
         // A (possibly different) Core sends its own `pc` right after welcome, if it has the feature.
         pcState: null,
         pcGameMode: false,
+        wakewordHead: undefined,
         // Same for `dev_link` (role dev only).
         devLinkConnected: null,
         serverState: "idle",
@@ -1622,6 +1627,20 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
       if (msg.id !== s.voices.requestId || s.voices.status === "ready") return s;
       return { ...s, voices: { status: "ready", requestId: msg.id, defaultVoice: msg.default, voices: msg.voices } };
 
+    case "wakeword_profile":
+      return { ...s, wakewordHead: msg.head };
+
+    case "wake_empty":
+      // T42: only "Hey Shadow" was said, or it was a false alarm: as if nothing had been sent.
+      return {
+        ...s,
+        activeTurn: s.activeTurn?.id === msg.id ? null : s.activeTurn,
+        voiceAnswer: s.voiceAnswer === msg.id ? null : s.voiceAnswer,
+        messages: s.messages.filter((m) => m.turnId !== msg.id),
+      };
+
+    case "wakeword": // answers of the settings section, taken by the controller
+    case "wakeword_recording":
     case "pong":
     case "dev_write_result": // only on the development Core's link
       return s;

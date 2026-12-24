@@ -71,6 +71,11 @@ export interface AudioFrame {
   mime: string;
   /** base64 encoded audio bytes (one complete utterance). */
   data: string;
+  /**
+   * T42 (feature `wakeword`): recorded because "Hey Shadow" was heard. The Core takes the leading phrase off the
+   * words; with nothing left it answers `wake_empty` instead of an error.
+   */
+  wake?: true;
 }
 
 export interface ConfirmResponseFrame {
@@ -359,6 +364,70 @@ export interface PcGameModeOffFrame {
   id: string;
 }
 
+/**
+ * T42 (feature `wakeword`, docs/20): the user's "Hey Shadow" recordings and the personal head. Every request but
+ * `wakeword_get` is answered with a fresh `wakeword` frame to this socket, or with `error` and the request id.
+ */
+export interface WakewordListFrame {
+  type: "wakeword_list";
+  id: string;
+}
+
+/** `phrase`: "Hey Shadow" is said in it. `other`: it is not; used as something that must not wake. */
+export type WakewordKind = "phrase" | "other";
+
+export interface WakewordAddFrame {
+  type: "wakeword_add";
+  id: string;
+  kind: WakewordKind;
+  /** base64 of a 16 kHz mono 16-bit WAV, 0.3 s to 3 minutes. */
+  data: string;
+}
+
+/** Answered by `wakeword_recording`. */
+export interface WakewordGetFrame {
+  type: "wakeword_get";
+  id: string;
+  recordingId: string;
+}
+
+export interface WakewordDeleteFrame {
+  type: "wakeword_delete";
+  id: string;
+  recordingId: string;
+}
+
+/** Deletes every recording and the personal head. */
+export interface WakewordClearFrame {
+  type: "wakeword_clear";
+  id: string;
+}
+
+/** Stores the personal head for every device (null = the model's own); they get `wakeword_profile`. */
+export interface WakewordSetHeadFrame {
+  type: "wakeword_set_head";
+  id: string;
+  head: WakewordHead | null;
+}
+
+/**
+ * The last layer of the wake word model (wakeword/README.md). Used only while `version` and `sha256` name the model
+ * a device has. `recordings` 0: the model's own weights with another `threshold`.
+ */
+export interface WakewordHead {
+  version: string;
+  /** Of `hey_shadow.onnx`, 64 lower-case hex digits. */
+  sha256: string;
+  weights: number[];
+  bias: number;
+  /** Heard at or above this score, between 0 and 1. */
+  threshold: number;
+  /** ISO 8601. */
+  trainedAt: string;
+  /** How many recordings it was trained with. */
+  recordings: number;
+}
+
 export type ClientFrame =
   | HelloFrame
   | UserTextFrame
@@ -390,7 +459,13 @@ export type ClientFrame =
   | NamesListFrame
   | NamesDeleteFrame
   | PcWakeFrame
-  | PcGameModeOffFrame;
+  | PcGameModeOffFrame
+  | WakewordListFrame
+  | WakewordAddFrame
+  | WakewordGetFrame
+  | WakewordDeleteFrame
+  | WakewordClearFrame
+  | WakewordSetHeadFrame;
 
 // ------------------------------------------------- role dev session (T21.3)
 
@@ -518,7 +593,9 @@ export type ProtocolFeature =
   /** T88.6: `conversation_new` starts a new conversation of the device (an older Core answers it `bad_request`). */
   | "conversation_new"
   /** T60: push notifications are configured: the Core takes `visibility` and serves `/device/push`. */
-  | "push";
+  | "push"
+  /** T42: "Hey Shadow": `audio.wake`, `wakeword_*` and `wakeword_profile` (docs/20); not listed in role dev. */
+  | "wakeword";
 
 export interface HistoryItem {
   id: string;
@@ -992,6 +1069,44 @@ export interface PcPermissionsCountFrame {
   unseen: number;
 }
 
+export interface WakewordRecording {
+  recordingId: string;
+  kind: WakewordKind;
+  durationMs: number;
+  /** Epoch ms. */
+  addedAt: number;
+}
+
+/** Reply to the `wakeword_*` requests (feature `wakeword`), to the requesting socket only. Newest recording first. */
+export interface WakewordFrame {
+  type: "wakeword";
+  id: string;
+  recordings: WakewordRecording[];
+  head: WakewordHead | null;
+}
+
+/** Reply to `wakeword_get`. */
+export interface WakewordRecordingFrame {
+  type: "wakeword_recording";
+  id: string;
+  recordingId: string;
+  mime: "audio/wav";
+  /** base64 */
+  data: string;
+}
+
+/** The head every device uses (feature `wakeword`): after `welcome` and to every authenticated socket when it changes. */
+export interface WakewordProfileFrame {
+  type: "wakeword_profile";
+  head: WakewordHead | null;
+}
+
+/** An `audio` with `wake` that held nothing but "Hey Shadow": there is no turn and nothing to show. */
+export interface WakeEmptyFrame {
+  type: "wake_empty";
+  id: string;
+}
+
 export type ServerFrame =
   | {
       type: "welcome";
@@ -1045,6 +1160,10 @@ export type ServerFrame =
   | DevLinkFrame
   | JobsFrame
   | NamesFrame
+  | WakewordFrame
+  | WakewordRecordingFrame
+  | WakewordProfileFrame
+  | WakeEmptyFrame
   | DevWriteResultFrame
   /** `retryAt` (epoch ms): only on `usage_limit`, when the reset time is known. */
   | { type: "error"; id?: string; code: ErrorCode; message: string; retryAt?: number }
@@ -1060,6 +1179,27 @@ export type ParseResult =
 
 /** `pc_permission_set.rowId` / `pc_permission_delete.rowId`: `p-` + 16 lower-case hex digits (core/src/pc/permissions.ts pcRowId). */
 const PC_ROW_ID_RE = /^p-[0-9a-f]{16}$/;
+
+const isFiniteNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+/** `wakeword_*.recordingId`: `p-` (phrase) or `n-`, the time in base 36, 8 hex digits (core/src/wakeword.ts). */
+export const WAKEWORD_ID_RE = /^([pn])-([0-9a-z]{6,12})-[0-9a-f]{8}$/;
+/** More than any model of this kind has. */
+const MAX_WAKEWORD_WEIGHTS = 512;
+
+export function isWakewordHead(v: unknown): v is WakewordHead {
+  if (!isObj(v)) return false;
+  const { version, sha256, weights, bias, threshold, trainedAt, recordings } = v;
+  return (
+    typeof version === "string" && /^[\w.+-]{1,32}$/.test(version) &&
+    typeof sha256 === "string" && /^[0-9a-f]{64}$/.test(sha256) &&
+    Array.isArray(weights) && weights.length > 0 && weights.length <= MAX_WAKEWORD_WEIGHTS && weights.every(isFiniteNumber) &&
+    isFiniteNumber(bias) &&
+    isFiniteNumber(threshold) && threshold > 0 && threshold < 1 &&
+    typeof trainedAt === "string" && trainedAt.length <= 40 && !Number.isNaN(Date.parse(trainedAt)) &&
+    Number.isInteger(recordings) && (recordings as number) >= 0
+  );
+}
 
 /** `job_set.jobId`, and `job_set.time` (as core/src/jobs/schedule.ts isJobTime; this file imports nothing). */
 const JOB_ID_RE = /^[a-z][a-z0-9-]{0,63}$/;
@@ -1149,7 +1289,8 @@ export function parseClientFrame(raw: string): ParseResult {
         return bad("audio.mime must be an audio/* mime type");
       }
       if (typeof data.data !== "string" || data.data.length === 0) return bad("audio.data must be base64");
-      return { ok: true, frame: { type: "audio", id: data.id, mime: data.mime, data: data.data } };
+      if (data.wake !== undefined && typeof data.wake !== "boolean") return bad("audio.wake must be a boolean");
+      return { ok: true, frame: { type: "audio", id: data.id, mime: data.mime, data: data.data, ...(data.wake ? { wake: true as const } : {}) } };
     case "confirm_response":
       if (!isId(data.requestId)) return bad("confirm_response.requestId must be a string");
       if (typeof data.approved !== "boolean") return bad("confirm_response.approved must be a boolean");
@@ -1300,6 +1441,30 @@ export function parseClientFrame(raw: string): ParseResult {
       if (!isId(data.id)) return bad("turn_request.id must be a non-empty string");
       if (!isId(data.turnId)) return bad("turn_request.turnId must be a non-empty string");
       return { ok: true, frame: { type: "turn_request", id: data.id, turnId: data.turnId } };
+    case "wakeword_list":
+      if (!isId(data.id)) return bad("wakeword_list.id must be a non-empty string");
+      return { ok: true, frame: { type: "wakeword_list", id: data.id } };
+    case "wakeword_clear":
+      if (!isId(data.id)) return bad("wakeword_clear.id must be a non-empty string");
+      return { ok: true, frame: { type: "wakeword_clear", id: data.id } };
+    case "wakeword_add":
+      if (!isId(data.id)) return bad("wakeword_add.id must be a non-empty string");
+      if (data.kind !== "phrase" && data.kind !== "other") return bad("wakeword_add.kind must be phrase or other");
+      if (typeof data.data !== "string" || data.data.length === 0) return bad("wakeword_add.data must be base64");
+      return { ok: true, frame: { type: "wakeword_add", id: data.id, kind: data.kind, data: data.data } };
+    case "wakeword_get":
+    case "wakeword_delete":
+      if (!isId(data.id)) return bad(`${data.type}.id must be a non-empty string`);
+      if (typeof data.recordingId !== "string" || !WAKEWORD_ID_RE.test(data.recordingId)) return bad(`${data.type}.recordingId must be a recording id`);
+      return { ok: true, frame: { type: data.type, id: data.id, recordingId: data.recordingId } };
+    case "wakeword_set_head": {
+      if (!isId(data.id)) return bad("wakeword_set_head.id must be a non-empty string");
+      const head = data.head;
+      if (head === null) return { ok: true, frame: { type: "wakeword_set_head", id: data.id, head } };
+      if (!isWakewordHead(head)) return bad("wakeword_set_head.head must be a head or null");
+      const { version, sha256, weights, bias, threshold, trainedAt, recordings } = head;
+      return { ok: true, frame: { type: "wakeword_set_head", id: data.id, head: { version, sha256, weights, bias, threshold, trainedAt, recordings } } };
+    }
     case "pc_wake":
       if (!isId(data.id)) return bad("pc_wake.id must be a non-empty string");
       return { ok: true, frame: { type: "pc_wake", id: data.id } };

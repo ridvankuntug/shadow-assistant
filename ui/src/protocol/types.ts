@@ -29,7 +29,8 @@ export type HelloMessage = {
 export type PageStart = "cold" | "recreated" | "renderer_gone" | "address_home" | "address_away" | "policy" | "permission" | "retry";
 export const PAGE_STARTS: readonly PageStart[] = ["cold", "recreated", "renderer_gone", "address_home", "address_away", "policy", "permission", "retry"];
 export type UserTextMessage = { type: "user_text"; id: string; text: string };
-export type AudioMessage = { type: "audio"; id: string; mime: string; data: string };
+/** `wake`: recorded because "Hey Shadow" was heard (T42); only to a Core with the feature `wakeword`. */
+export type AudioMessage = { type: "audio"; id: string; mime: string; data: string; wake?: true };
 export type ConfirmResponseMessage = {
   type: "confirm_response";
   requestId: string;
@@ -154,6 +155,28 @@ export type PcWakeMessage = { type: "pc_wake"; id: string };
  */
 export type PcGameModeOffMessage = { type: "pc_game_mode_off"; id: string };
 
+/** "Hey Shadow" (T42, feature `wakeword`, docs/20): the last layer of the wake word model, trained with the user's recordings. */
+export type WakewordHead = {
+  version: string;
+  sha256: string;
+  weights: number[];
+  bias: number;
+  threshold: number;
+  /** ISO 8601. */
+  trainedAt: string;
+  /** 0: the model's own weights with another threshold. */
+  recordings: number;
+};
+/** `phrase`: "Hey Shadow" is said in it; `other`: it is not. */
+export type WakewordKind = "phrase" | "other";
+export type WakewordRequest =
+  | { type: "wakeword_list"; id: string }
+  | { type: "wakeword_add"; id: string; kind: WakewordKind; data: string }
+  | { type: "wakeword_get"; id: string; recordingId: string }
+  | { type: "wakeword_delete"; id: string; recordingId: string }
+  | { type: "wakeword_clear"; id: string }
+  | { type: "wakeword_set_head"; id: string; head: WakewordHead | null };
+
 export type ClientMessage =
   | HelloMessage
   | UserTextMessage
@@ -185,7 +208,8 @@ export type ClientMessage =
   | NamesListMessage
   | NamesDeleteMessage
   | PcWakeMessage
-  | PcGameModeOffMessage;
+  | PcGameModeOffMessage
+  | WakewordRequest;
 
 // ---------------------------------------------------------------------------
 // Core -> Client
@@ -228,7 +252,8 @@ export type CoreFeature =
   /** T88.6: the Core takes `conversation_new`: "Yeni sohbet" is shown only with it. */
   | "conversation_new"
   /** T60: the Core sends push notifications to the Android app: it wants to know whether the app is in front. */
-  | "push";
+  | "push"
+  | "wakeword";
 export type WelcomeMessage = {
   type: "welcome";
   protocol: number;
@@ -523,6 +548,15 @@ export type DeviceNameItem = {
   uses: number;
 };
 /** Answer to `names_list` / `names_delete` (only to the requesting socket). */
+export type WakewordRecording = { recordingId: string; kind: WakewordKind; durationMs: number; addedAt: number };
+/** Reply to every `wakeword_*` request but `wakeword_get`. */
+export type WakewordMessage = { type: "wakeword"; id: string; recordings: WakewordRecording[]; head: WakewordHead | null };
+export type WakewordRecordingMessage = { type: "wakeword_recording"; id: string; recordingId: string; mime: "audio/wav"; data: string };
+/** The head for every device: after `welcome` and when it changes. */
+export type WakewordProfileMessage = { type: "wakeword_profile"; head: WakewordHead | null };
+/** An `audio` with `wake` held nothing but "Hey Shadow". */
+export type WakeEmptyMessage = { type: "wake_empty"; id: string };
+
 export type NamesMessage = { type: "names"; id: string; items: DeviceNameItem[] };
 /** The outcomes of a `pc_wake` this client knows (docs/02); any other value is kept as `failed`. */
 export type PcWakeResult = "sent" | "locked" | "rate_limited" | "unreachable" | "not_configured" | "rejected" | "failed" | "read_only";
@@ -572,6 +606,10 @@ export type ServerMessage =
   | DevWriteResultMessage
   | JobsMessage
   | NamesMessage
+  | WakewordMessage
+  | WakewordRecordingMessage
+  | WakewordProfileMessage
+  | WakeEmptyMessage
   | PcWakeResultMessage
   | PcGameModeResultMessage
   | PongMessage;
@@ -1052,6 +1090,16 @@ function toNotification(o: Obj): NotificationMessage | null {
  * known v1 server message (unknown types are ignored for forward
  * compatibility).
  */
+/** Null for anything that is no usable head: the device then keeps to the model's own. */
+function toWakewordHead(v: unknown): WakewordHead | null {
+  if (!isObj(v) || !str(v, "version") || !str(v, "sha256") || !str(v, "trainedAt")) return null;
+  if (!num(v, "bias") || !num(v, "threshold") || !num(v, "recordings")) return null;
+  return Array.isArray(v.weights) && v.weights.every((w) => typeof w === "number") ? (v as WakewordHead) : null;
+}
+
+const isWakewordRecording = (v: unknown): v is WakewordRecording =>
+  isObj(v) && str(v, "recordingId") && oneOf(v, "kind", ["phrase", "other"]) && num(v, "durationMs") && num(v, "addedAt");
+
 export function parseServerMessage(raw: string): ServerMessage | null {
   let o: unknown;
   try {
@@ -1177,6 +1225,16 @@ export function parseServerMessage(raw: string): ServerMessage | null {
       return toDevWriteResult(o);
     case "jobs":
       return toJobs(o);
+    case "wakeword":
+      return str(o, "id") && Array.isArray(o.recordings)
+        ? { type: "wakeword", id: o.id as string, recordings: o.recordings.filter(isWakewordRecording), head: toWakewordHead(o.head) }
+        : null;
+    case "wakeword_recording":
+      return str(o, "id") && str(o, "recordingId") && str(o, "mime") && str(o, "data") ? (o as WakewordRecordingMessage) : null;
+    case "wakeword_profile":
+      return { type: "wakeword_profile", head: toWakewordHead(o.head) };
+    case "wake_empty":
+      return str(o, "id") ? (o as WakeEmptyMessage) : null;
     case "names":
       return toNames(o);
     case "pc_wake_result":

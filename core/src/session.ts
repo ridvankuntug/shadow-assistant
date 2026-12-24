@@ -33,6 +33,7 @@ import {
 } from "./dev-notes.js";
 import type { DeviceRegistry } from "./device-registry.js";
 import type { JobRunner } from "./jobs/runner.js";
+import { stripWakePhrase, WakewordError, type WakewordStore } from "./wakeword.js";
 import { jobTimesText, type OfficeDays } from "./jobs/schedule.js";
 import type { JobSetCode } from "./jobs/store.js";
 import type { PcPermissionStore } from "./pc/permissions.js";
@@ -383,6 +384,8 @@ export interface SessionDeps {
    * `bad_request`. Only handleJobs() uses it: no turn, router rule or tool changes a job.
    */
   jobs?: Pick<JobRunner, "available" | "canManage" | "list" | "set">;
+  /** T42 (feature `wakeword`): the "Hey Shadow" recordings and the personal head; absent = `wakeword_*` is `bad_request`. */
+  wakeword?: Pick<WakewordStore, "head" | "list" | "add" | "get" | "delete" | "clear" | "setHead">;
   /**
    * T35.1: a short read-only block for the user message of every model turn (the turn envelope,
    * after the memory block), today the PC's open series / film services (pc/sites.ts
@@ -1218,7 +1221,7 @@ export class Session {
         await this.startTurn(frame.id, frame.text, "text");
         return;
       case "audio":
-        await this.handleAudio(frame.id, frame.mime, frame.data);
+        await this.handleAudio(frame.id, frame.mime, frame.data, frame.wake === true);
         return;
       case "confirm_response":
         // Unknown or already-resolved ids are ignored: the button may lose the race to voice/timeout.
@@ -1303,6 +1306,14 @@ export class Session {
         return;
       case "pc_permission_grant":
         await this.handlePcGrant(frame.id, frame.offerId, frame.scope);
+        return;
+      case "wakeword_list":
+      case "wakeword_add":
+      case "wakeword_get":
+      case "wakeword_delete":
+      case "wakeword_clear":
+      case "wakeword_set_head":
+        await this.handleWakeword(frame);
         return;
       case "jobs_list":
         await this.handleJobs(frame.id);
@@ -1658,6 +1669,50 @@ export class Session {
     }
   }
 
+  // ------------------------------------------------------------ "Hey Shadow" (T42)
+
+  /** The `wakeword_*` requests (docs/20): a fresh `wakeword` frame, the recording, or an `error` with the request id. */
+  private async handleWakeword(frame: Extract<ClientFrame, { type: `wakeword_${string}` }>): Promise<void> {
+    const { id } = frame;
+    const store = this.deps.wakeword;
+    if (!store) {
+      this.error("bad_request", "the wake word is disabled", id);
+      return;
+    }
+    try {
+      switch (frame.type) {
+        case "wakeword_get": {
+          const file = await store.get(frame.recordingId);
+          if (file) this.emit({ type: "wakeword_recording", id, recordingId: frame.recordingId, mime: "audio/wav", data: file.toString("base64") });
+          else this.error("unknown_item", "no such recording", id);
+          return;
+        }
+        case "wakeword_add":
+          await store.add(frame.kind, Buffer.from(frame.data, "base64"));
+          break;
+        case "wakeword_delete":
+          await store.delete(frame.recordingId);
+          break;
+        case "wakeword_clear":
+          await store.clear();
+          this.deps.logger.info(`[shadow-core] wake word: recordings and personal head deleted by device ${this.info.device}`);
+          break;
+        case "wakeword_set_head":
+          await store.setHead(frame.head);
+          this.deps.logger.info(`[shadow-core] wake word: personal head ${frame.head ? "stored" : "removed"} by device ${this.info.device}`);
+          break;
+      }
+      this.emit({ type: "wakeword", id, recordings: await store.list(), head: store.head });
+    } catch (err) {
+      if (err instanceof WakewordError) {
+        this.error(err.code, err.message, id);
+        return;
+      }
+      this.deps.logger.warn(`[shadow-core] wake word request failed: ${(err as NodeJS.ErrnoException)?.code ?? "error"}`);
+      this.error("internal", "the wake word recordings are unavailable", id);
+    }
+  }
+
   // ------------------------------------------------------------ notifications (T7.w.5)
 
   /**
@@ -1821,10 +1876,10 @@ export class Session {
     }
   }
 
-  private async handleAudio(id: string, mime: string, data: string): Promise<void> {
+  private async handleAudio(id: string, mime: string, data: string, wake: boolean): Promise<void> {
     if (this.refuseRepeated(id)) return;
     try {
-      await this.runAudio(id, mime, data);
+      await this.runAudio(id, mime, data, wake);
     } finally {
       this.releaseRuns(id);
       this.endAnnounced(id);
@@ -1832,7 +1887,7 @@ export class Session {
     }
   }
 
-  private async runAudio(id: string, mime: string, data: string): Promise<void> {
+  private async runAudio(id: string, mime: string, data: string, wake: boolean): Promise<void> {
     const heardAt = Date.now();
     // T75: during a turn (an answer to its card) that turn is the reaction to the rule used before it.
     const heardRun = this.turn ? undefined : this.learnedRun;
@@ -1882,6 +1937,14 @@ export class Session {
     if (abort.signal.aborted || this.closed) {
       this.forgetCompleted(pinned); // T28.3: as above (cancelled while transcribed)
       return;
+    }
+    if (wake) {
+      text = stripWakePhrase(text);
+      if (text === "") {
+        // T42: only "Hey Shadow", or a false alarm: nothing to say about it, and the turn before is still the last one.
+        this.emit({ type: "wake_empty", id });
+        return;
+      }
     }
     this.emit({ type: "transcript", id, text });
     if (text === "") {

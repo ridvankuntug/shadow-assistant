@@ -74,6 +74,7 @@ import { vacuumService } from "./vacuum-tool.js";
 import { weatherService } from "./weather-tool.js";
 import { webSearchRunner, webSearchService, webSearchSettings, webSearchSystemPrompt } from "./web-search.js";
 import { loadWakeConfig, WakeClient } from "./wake.js";
+import { WAKEWORD_DIR, WakewordStore } from "./wakeword.js";
 import { checkRouterServices, LEARNABLE_SERVICE, LIVE_CONTEXT_TOOL, type PcTargetClaim } from "./router-config.js";
 import { rehearsalFeatures, startNotificationProducers } from "./rehearsal.js";
 import { prefixLines, roleFeatures, roleLogPrefix, roleNotificationTitlePrefix, urgentSpeechEnabled } from "./role.js";
@@ -940,6 +941,11 @@ export async function main(): Promise<void> {
         });
   await jobs?.load();
 
+  // "Hey Shadow" (T42, docs/20). Not in role dev: the tray keeps the head it was given last, and that is the live Core's.
+  const wakeword =
+    cfg.role === "dev" ? undefined : new WakewordStore({ dir: join(layout.stateDir, WAKEWORD_DIR), log: (m) => logger.warn(m) });
+  await wakeword?.load();
+
   const server = createCoreServer({
     tokens,
     ...(devRole ? { devRole } : {}),
@@ -1024,6 +1030,7 @@ export async function main(): Promise<void> {
               }
             : {}),
           ...(jobs ? { jobs } : {}),
+          ...(wakeword ? { wakeword } : {}),
           names: confirmedNames,
           gateWords,
           modelLogin: claudeLogin,
@@ -1073,12 +1080,14 @@ export async function main(): Promise<void> {
       // T21.3: only while the write link can be accepted.
       ...(devRole?.enabled ? (["dev_role"] as ProtocolFeature[]) : []),
       ...(push ? (["push"] as ProtocolFeature[]) : []),
+      ...(wakeword ? (["wakeword"] as ProtocolFeature[]) : []),
     ],
     serviceHealth: monitor,
     ...(agentConfig.config ? { pcState } : {}),
     // Role dev (T21.4): `dev_link` frames for the "[dev] Pi'ye ulaşılamıyor" band.
     ...(devWrites ? { devLink: devWrites } : {}),
     deviceState,
+    ...(wakeword ? { wakeword } : {}),
     ...(push ? { push } : {}),
   });
   const { port } = await server.listen(cfg.port, cfg.host);

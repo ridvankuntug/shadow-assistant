@@ -94,6 +94,13 @@
       "mime": "audio/webm;codecs=opus",
       "data": "AAAA"
     },
+    "audio: after Hey Shadow": {
+      "type": "audio",
+      "id": "t2",
+      "mime": "audio/wav",
+      "data": "AAAA",
+      "wake": true
+    },
     "confirm_response: yes": {
       "type": "confirm_response",
       "requestId": "c1",
@@ -361,6 +368,57 @@
       "type": "names_list",
       "id": "n1"
     },
+    "wakeword_list": {
+      "type": "wakeword_list",
+      "id": "w1"
+    },
+    "wakeword_add: with the phrase": {
+      "type": "wakeword_add",
+      "id": "w2",
+      "kind": "phrase",
+      "data": "AAAA"
+    },
+    "wakeword_add: without it": {
+      "type": "wakeword_add",
+      "id": "w3",
+      "kind": "other",
+      "data": "AAAA"
+    },
+    "wakeword_get": {
+      "type": "wakeword_get",
+      "id": "w4",
+      "recordingId": "p-mhx1abcd-0a1b2c3d"
+    },
+    "wakeword_delete": {
+      "type": "wakeword_delete",
+      "id": "w5",
+      "recordingId": "n-mhx1abcd-0a1b2c3d"
+    },
+    "wakeword_clear": {
+      "type": "wakeword_clear",
+      "id": "w6"
+    },
+    "wakeword_set_head: trained": {
+      "type": "wakeword_set_head",
+      "id": "w7",
+      "head": {
+        "version": "1.0",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "weights": [
+          0.5,
+          -0.25
+        ],
+        "bias": 0.1,
+        "threshold": 0.6,
+        "trainedAt": "2026-01-02T03:04:05.000Z",
+        "recordings": 12
+      }
+    },
+    "wakeword_set_head: none": {
+      "type": "wakeword_set_head",
+      "id": "w8",
+      "head": null
+    },
     "names_delete": {
       "type": "names_delete",
       "id": "n2",
@@ -454,7 +512,8 @@
         "speech_tuning",
         "conversation",
         "conversation_new",
-        "push"
+        "push",
+        "wakeword"
       ],
       "version": "1.2.3",
       "warnings": [
@@ -1491,6 +1550,72 @@
           }
         }
       ]
+    },
+    "wakeword": {
+      "type": "wakeword",
+      "id": "w1",
+      "recordings": [
+        {
+          "recordingId": "p-mhx1abcd-0a1b2c3d",
+          "kind": "phrase",
+          "durationMs": 1200,
+          "addedAt": 1760000000000
+        },
+        {
+          "recordingId": "n-mhx1abcd-0a1b2c3d",
+          "kind": "other",
+          "durationMs": 79000,
+          "addedAt": 1760000000000
+        }
+      ],
+      "head": {
+        "version": "1.0",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "weights": [
+          0.5,
+          -0.25
+        ],
+        "bias": 0.1,
+        "threshold": 0.6,
+        "trainedAt": "2026-01-02T03:04:05.000Z",
+        "recordings": 12
+      }
+    },
+    "wakeword: nothing stored": {
+      "type": "wakeword",
+      "id": "w1",
+      "recordings": [],
+      "head": null
+    },
+    "wakeword_recording": {
+      "type": "wakeword_recording",
+      "id": "w4",
+      "recordingId": "p-mhx1abcd-0a1b2c3d",
+      "mime": "audio/wav",
+      "data": "AAAA"
+    },
+    "wakeword_profile": {
+      "type": "wakeword_profile",
+      "head": {
+        "version": "1.0",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "weights": [
+          0.5,
+          -0.25
+        ],
+        "bias": 0.1,
+        "threshold": 0.6,
+        "trainedAt": "2026-01-02T03:04:05.000Z",
+        "recordings": 12
+      }
+    },
+    "wakeword_profile: none": {
+      "type": "wakeword_profile",
+      "head": null
+    },
+    "wake_empty": {
+      "type": "wake_empty",
+      "id": "t2"
     },
     "names": {
       "type": "names",
