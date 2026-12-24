@@ -144,3 +144,57 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+---
+
+## openWakeWord feature models and Google speech_embedding
+
+- Source: https://github.com/dscripka/openWakeWord (release v0.5.1)
+- License: Apache License 2.0, http://www.apache.org/licenses/LICENSE-2.0
+- Files, unchanged: `wakeword/model/melspectrogram.onnx` (Copyright David
+  Scripka) and `wakeword/model/embedding_model.onnx`, the ONNX conversion of
+  Google's `speech_embedding` model (Copyright Google LLC,
+  https://www.kaggle.com/models/google/speech-embedding, Apache-2.0)
+- Usage: turn microphone audio into features for the "Hey Shadow" wake word
+  (`wakeword/README.md`), on the PC tray, in the Android app and in the settings.
+
+Licensed under the Apache License, Version 2.0 (the "License"); you may not use
+these files except in compliance with the License. You may obtain a copy of the
+License at the address above. Unless required by applicable law or agreed to in
+writing, software distributed under the License is distributed on an "AS IS"
+BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and limitations
+under the License.
+
+None of openWakeWord's own wake word models are used or included.
+
+## ONNX Runtime
+
+- Source: https://github.com/microsoft/onnxruntime
+- License: MIT
+- Usage: runs the wake word models: `onnxruntime-web` (WebAssembly) in the UI
+  bundle and the Android app, the native library in the Windows tray.
+
+```
+MIT License
+
+Copyright (c) Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
