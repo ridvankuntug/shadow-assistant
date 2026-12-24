@@ -91,7 +91,7 @@ case battery reminder of T11-B).
   [`Notifier.kt`](../android/app/src/main/java/app/shadowassistant/android/Notifier.kt)
   has one high-importance channel and one fixed notification id, used by the UI
   (`adapter.notify`) for confirmation requests while the app is in the
-  background. There is no FCM and no background connection; the only background
+  background. There is no FCM (since T60 there is: docs/02 *Push notifications*) and no background connection; the only background
   piece is the T11 broadcast receiver + WorkManager job.
 - **Built-in tools.** `tools: []`, `disallowedTools: DENIED_BUILTIN_TOOLS`,
   `settingSources: []`, `strictMcpConfig`, `canUseTool: gatewayToolGuard(...)`
@@ -894,7 +894,7 @@ resolves it. No field beyond the above is needed.
   the next summary); urgent items are always shown on their own, never
   summarized, and are spoken once on connect per the rule above (pending speech,
   docs/09). Summarized items count as shown (T7.w.10).
-- **Real push** (app closed) needs one of: FCM (new external dependency, Firebase
+- **Real push** (done with T60: FCM, [docs/02](02-core-protocol.md#push-notifications)) needs one of: FCM (new external dependency, Firebase
   project, Google services on the phone), a periodic WorkManager poll of an
   authenticated `GET /notifications` on the pattern of the T11 worker (no external
   dependency, a second background exception, delay of 15 min or more, never
@@ -1233,7 +1233,7 @@ or learning from flags, a source marker for Android recognition (T40.1).
 Each item has a default so that implementation can go ahead where it does not
 block.
 
-1. **Phone push when the app is closed** (blocks T11-B, not T7.w): FCM (new
+1. **Phone push when the app is closed** (*decided: FCM, T60*; blocks T11-B, not T7.w): FCM (new
    external dependency), a WorkManager poll (no dependency, ≥ 15 min delay, a
    second background exception), or none. Default for T7.w: none; notifications
    reach the phone while the app is connected and on the next connect.

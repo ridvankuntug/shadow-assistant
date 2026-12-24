@@ -30,6 +30,7 @@ shell) uses. TypeScript types for all frames live in a single module:
   service forwards it to the tray over its pipe, marked `stale` while the channel is down
   (docs/13 §3.2). Not a `/ws` frame; clients never see it.
 - Device state: `POST http://<core-host>:<CORE_PORT>/device/state` (bearer token; see *Device state*).
+- Push registration: `GET` / `POST http://<core-host>:<CORE_PORT>/device/push` (bearer token; see *Push notifications*).
 - Every frame is a JSON **text** frame with a `type` field. Binary frames are rejected.
 - `id` is a client-generated turn id (string, 1–128 chars). The Core echoes it on
   every frame that belongs to that turn.
@@ -562,6 +563,7 @@ variants of one message type (variants are counted together; today only
 | `{"type":"names_list","id":"n1"}` | Ask for the confirmed device names (feature `names`). See *Device names*. |
 | `{"type":"names_delete","id":"n2","ids":["n-3f9a1c"]}` | Delete confirmed device names (feature `names`). See *Device names*. |
 | `{"type":"pc_game_mode_off","id":"g1"}` | Turn game mode on the PC off (feature `pc_game_mode`); answered by `pc_game_mode_result`. See *PC state*. |
+| `{"type":"visibility","visible":false}` | Whether the page is in front (feature `push`): sent after `welcome` and on each change; no answer. Until the first one the Core takes the page as visible. See *Push notifications*. |
 | `{"type":"pc_wake","id":"w1"}` | Wake the PC through the Core (feature `pc_wake`); answered by `pc_wake_result`. See *Waking the PC*. |
 
 ## Core → Client
@@ -636,6 +638,7 @@ The protocol number stays 1.
 | `pc_status` | The Core sends the PC state as `pc` frames (T13.4, docs/13 §2.4). Listed only while the agent channel `/agent` is configured (CORE_AGENT_TOKEN + CORE_AGENT_SOURCE); without it the Core cannot know the PC state and sends no `pc` frame. See *PC state*. Not to be confused with the assistant's model tool `pc_status` (T68.1, docs/11, docs/13 §2.2), which reads the same agent state for the model. |
 | `pc_game_mode` | `pc` frames carry `gameMode` and `pc_game_mode_off` is answered with `pc_game_mode_result` (T91). Listed together with `pc_status`. See *PC state*. |
 | `pc_wake` | The Core wakes the PC (T65.1, docs/13 §4.4 option C): `pc_wake` is answered with `pc_wake_result`. Listed only while CORE_WAKE_URL and CORE_WAKE_TOKEN_FILE are set and valid; without it a client keeps its own wake path (an older Core answers `pc_wake` with `bad_request`, a Core without the settings with `result:"not_configured"`). See *Waking the PC*. |
+| `push` | The Core sends push notifications (T60) and takes `visibility`. Listed only while they are configured; not in role dev and rehearsal. See *Push notifications*. |
 
 Old clients ignore `features`. A Core sends `speech_chunk` only after the
 client's first `speech_prefs`, so clients that never send it see no change.
@@ -1088,8 +1091,9 @@ them or the producer resolves them.
   The Core keeps type key, direction, counter and approved level in
   `<SHADOW_DATA_DIR>/notifications/ha-urgency.json` (no title, body or item id).
   Added within protocol 1: new action values only.
-- There is no push to a phone whose app is not connected; it sees the items in
-  `notifications_list` on its next connect.
+- A phone whose app is not connected sees the items in `notifications_list` on
+  its next connect; urgent ones also reach it as a push while that is configured
+  (see *Push notifications*).
 - While the Core cannot read its notifications file (locked or otherwise
   unreadable, or invalid and not movable aside), `notifications_list` and every
   `notification_action` answer `error` `notifications_unavailable` (with `id`):
@@ -1101,6 +1105,52 @@ them or the producer resolves them.
   error. An invalid file that could be moved aside is kept as
   `notifications.json.corrupt-<ts>` and the inbox starts empty (one warning in
   the Core log).
+
+## Push notifications
+
+T60. The Core sends them through Firebase Cloud Messaging (FCM) so that the phone
+shows a notification while the app is in the background or closed. Off until it is
+configured ([docs/05 §7](05-deploy.md#push-notifications-t60)).
+Code: [`core/src/push/`](../core/src/push/), Android `Push*.kt`.
+
+**What is sent**
+
+- An **urgent** inbox item, when it is raised and when it is raised again with
+  `renotify`: to every registered phone. The message says whether the phone's page
+  was connected; the app shows nothing if it is in front and connected, because the
+  page shows and speaks the item.
+- An **answer** that ends after the user has left the app: to the device that asked,
+  once per turn. Left = the page said `visible:false`, or the socket was gone for the
+  whole grace time (*Turn handover*). The delayed answer after a usage limit too.
+  Failures, confirmations and stopped turns are not sent.
+- Quiet hours concern speech only; at night the phone's own "do not disturb" decides.
+
+The page's notification for the same thing carries the same id (`n-…`, for an answer
+`turn:<turn id>`), and the app shows an id that arrives both ways once.
+
+**What Google sees:** that the Core sent the app on this phone a data message, when,
+with high priority, and its size in steps of 512 bytes. No text, title or id. The data
+is `{"v":"1","d":"<base64url: iv(12) + ciphertext + tag(16)>"}`, AES-256-GCM with the
+phone's own key and `shadow-push:v1:<keyId>` as additional data. Inside:
+`{"id","sentAt","item","title","body","urgent","connected"}` (title at most 120
+characters, body 1000), padded with spaces. The phone refuses a message it cannot open,
+an `id` it has seen and one older than 13 h (FCM keeps it for at most 12 h).
+
+**Registration** (`/device/push`, plain listeners only, the same device token and
+error answers as *Device state*, `405` with `Allow: GET, POST`):
+
+| Request | Answer |
+|---|---|
+| `GET` | `200` `{"firebase":{"applicationId","apiKey","projectId","senderId"},"keyId":"…"\|null}`: the client values the app starts Firebase with, and the key the Core has for this device |
+| `POST` `{"token":"<FCM token>","keyId":"…","key":"<32 bytes, base64url>"}` | `204`; replaces the device's registration |
+| either, while push is off (or an older Core) | `404` |
+
+The app makes the key, keeps it encrypted under its Android Keystore key and sends a new
+one with each new FCM token. The Core stores registrations in
+`<SHADOW_DATA_DIR>/push/registrations.json`, drops one when FCM says the app is gone
+or the device's `DEVICE_TOKEN_<NAME>` no longer exists. Neither tokens, keys nor texts
+are logged. A failed send is repeated at most three times (after 2, 15 and 60 s, or as FCM
+asks), then given up: the item is in the inbox either way.
 
 ## PC permissions
 

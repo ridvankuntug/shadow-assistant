@@ -832,6 +832,8 @@ progress" for existing links). The PC Core of section 3 is history.*
 | `/etc/systemd/system/shadow-core-tls-renew.{service,timer}` | Weekly renewal of the server certificate | `root:root 0644` |
 | `/etc/shadow-assistant/tls/` | `ca.key` (CA key, never leaves the Pi), `ca.crt` (public, the file the PC imports), `core.crt` (server certificate); created by `shadow-core-tls init` | folder `root 0755`; `ca.key` `0600`, the certificates `0644` |
 | `/etc/credstore/shadow-core.tls-key` | The server certificate's key (credential `tls-key`) | `root:root 0600` |
+| `/etc/credstore/shadow-core.fcm-key` | Optional: the Firebase service account key (credential `fcm-key`), see "Push notifications" | `root:root 0600` |
+| `/etc/shadow-assistant/google-services.json` | Optional: Firebase's client values for the phone, see "Push notifications" | `root:root 0644` |
 | `/usr/local/sbin/shadow-core-update` | The updater (`deploy/linux/shadow-core-update.sh`), see "Automatic updates" | `root:root 0755` |
 | `/etc/systemd/system/shadow-core-update.{service,timer}` | The updater's run about every 30 minutes | `root:root 0644` |
 | `/usr/local/lib/shadow-assistant/install-core.sh` | A copy of the install script; the updater runs its `release` and `switch` | `root:root 0755` (folder `0755`) |
@@ -1456,7 +1458,8 @@ The Core reads them from systemd's `$CREDENTIALS_DIRECTORY`
 - IDs that are not upper-case variable names (a TLS key, a deploy key) are
   left to their own readers; the Core logs their names once. The script lists
   only `tls-key` among them in `local.conf` (while `core.env` sets
-  `CORE_TLS_HOST`, see "HTTPS certificate").
+  `CORE_TLS_HOST`, see "HTTPS certificate"). `fcm-key` has its line in the
+  unit, with a stand-in (`SetCredential=`), so its file may be missing.
 - Secret values never enter the process environment; the Claude CLI and its
   tools also do not get `CREDENTIALS_DIRECTORY`.
 
@@ -1479,6 +1482,48 @@ sudo ls -l /etc/credstore/shadow-core.HA_CORE_TOKEN      # -rw------- root root
 A device token added by hand also needs its `LoadCredential=` line: run
 `install-core.sh install --user <user>` again (without `--release`), which
 regenerates `local.conf` from the files in `/etc/credstore`.
+
+### Push notifications (T60)
+
+Optional. What is sent and what Google can see: [docs/02 "Push
+notifications"](02-core-protocol.md#push-notifications). Two files from the Firebase
+console, neither of which belongs in the repository, are needed on the Pi:
+
+| File | From | On the Pi |
+| --- | --- | --- |
+| Service account key (**secret**) | Project settings, Service accounts, "Generate new private key" | `/etc/credstore/shadow-core.fcm-key`, `root:root 0600` |
+| `google-services.json` (client values, not secret) | Project settings, General, the Android app `app.shadowassistant.android` | `/etc/shadow-assistant/google-services.json`, `root:root 0644` |
+
+1. **[USER ACTION]** The Core release with this feature runs and its unit is installed
+   (the updater does both): `grep fcm-key /etc/systemd/system/shadow-core.service`
+   shows two lines.
+2. **[USER ACTION]** Copy the client file from the PC and put it in place:
+
+   ```sh
+   scp google-services.json <pi>:/tmp/
+   ssh <pi>
+   sudo install -m 0644 -o root -g root /tmp/google-services.json /etc/shadow-assistant/google-services.json
+   rm /tmp/google-services.json
+   ```
+
+3. **[USER ACTION]** The key file, unless it is there already
+   (`sudo ls -l /etc/credstore/shadow-core.fcm-key`): copy it in the same way with
+   `sudo install -m 0600 -o root -g root` and delete the other copies.
+4. **[USER ACTION]** In `/etc/shadow-assistant/core.env` add
+   `CORE_FCM_CLIENT_FILE=/etc/shadow-assistant/google-services.json`, then
+   `sudo systemctl restart shadow-core`.
+5. `journalctl -u shadow-core | grep "push notifications"` shows
+   `push notifications: on (0 device(s) registered)`. `off (…)` names the reason; the
+   Core runs either way.
+6. **[USER ACTION]** On the phone: install the app version with this feature, open it
+   once while the Core is reachable, and allow notifications. The Core logs the
+   registration. On the lock screen the app asks for "Yeni bildirim" instead of the
+   text; Android follows that only while sensitive notification content is hidden
+   there (system settings, notifications on the lock screen).
+
+The Core needs outbound HTTPS to `oauth2.googleapis.com` and `fcm.googleapis.com`. The
+app must have Google Play services. To turn push off, comment the line of step 4 and
+restart; to revoke it, delete the key in the Firebase console too.
 
 ### Claude login
 
