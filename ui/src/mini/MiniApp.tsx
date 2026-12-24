@@ -41,7 +41,7 @@ export function MiniApp({ adapter, controller, host }: Props) {
   );
   const { view, listening, finished } = content;
   const shown = view !== "hidden";
-  // A window that goes away under the pointer gets no "leave".
+  // The tray forgets the pointer too when the window closes.
   if (!shown && hover) setHover(false);
 
   useEffect(() => talk.attach(), [talk]);
@@ -60,17 +60,23 @@ export function MiniApp({ adapter, controller, host }: Props) {
   const forget = useCallback(() => {
     setLastTurn(null);
     setJoining(false);
-    setHover(false);
     controller.dismissNotice();
   }, [controller]);
 
   useEffect(
     () =>
       host.onMessage((message) => {
+        if (message.type === "pointer") {
+          setHover(message.over);
+          return;
+        }
         forget();
         if (message.type === "cancel") talk.cancel();
-        else if (configured) talk.press();
-        else setSetup(true);
+        else {
+          // Talking closes the connection form, unless there is no connection to talk over.
+          setSetup(!configured);
+          if (configured) talk.press();
+        }
       }),
     [host, talk, configured, forget],
   );
@@ -136,12 +142,7 @@ export function MiniApp({ adapter, controller, host }: Props) {
     );
   }
   return (
-    <div
-      ref={card}
-      className={`mini mini-${view}`}
-      onPointerMove={() => setHover(true)}
-      onPointerLeave={() => setHover(false)}
-    >
+    <div ref={card} className={`mini mini-${view}`}>
       {view === "bubble" ? (
         <p className="mini-line" role="status">
           <span className={listening ? "mini-dot mini-dot-live" : "mini-dot"} aria-hidden="true" />

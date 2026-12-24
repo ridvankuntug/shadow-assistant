@@ -45,9 +45,11 @@ export function shownTurn(s: AssistantState, last: string | null): string | null
 export function miniContent({ state: s, talk, turn, setup, joining }: MiniInput): MiniContent {
   const status = s.connection.status;
   const none: MiniContent = { view: "hidden", listening: false, label: "", messages: [], confirm: null, text: null, offline: false, finished: false };
-  if (setup || (status === "unauthorized" && (joining || talk !== "none"))) return { ...none, view: "setup" };
+  const recording = s.capture === "starting" || s.capture === "recording";
+  // Never over an open microphone: the form shows no sign of it and Esc would not stop it.
+  if (!recording && (setup || (status === "unauthorized" && (joining || talk !== "none")))) return { ...none, view: "setup" };
 
-  const listening = talk === "waiting" || s.capture === "starting" || s.capture === "recording";
+  const listening = talk === "waiting" || recording;
   const messages = turn === null ? [] : s.messages.filter((m) => m.turnId === turn);
   const confirm = currentConfirm(s);
   // The card stays until it is answered, also while the user answers it by voice.

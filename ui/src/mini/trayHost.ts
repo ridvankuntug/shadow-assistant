@@ -16,10 +16,14 @@ export type HostMessage =
   /** "Büyüt": open the full UI in the browser. */
   | { type: "open" };
 
-/** `talk` with `end: "press"`: start listening; the next one sends. `cancel`: Esc. */
-export type TrayMessage = { type: "talk"; end: "press" } | { type: "cancel" };
+/**
+ * `talk` with `end: "press"`: start listening; the next one sends. `cancel`: Esc. `pointer`: the pointer came over the
+ * window or left it; the tray looks, because a window that opens or resizes under a resting pointer gets no event.
+ */
+export type TrayMessage = { type: "talk"; end: "press" } | { type: "cancel" } | { type: "pointer"; over: boolean };
 
 export type TrayHost = {
+  /** Held back until somebody listens: the tray answers the first message, and WebView2 drops what nobody hears. */
   post(message: HostMessage): void;
   /** Returns an unsubscribe function. */
   onMessage(listener: (message: TrayMessage) => void): () => void;
@@ -38,14 +42,21 @@ export type MiniWindow = { location: { search: string }; chrome?: { webview?: We
 export function trayHost(win: MiniWindow): TrayHost | null {
   const webview = win.chrome?.webview;
   if (!webview || !new URLSearchParams(win.location.search).has("mini")) return null;
+  let early: HostMessage[] | null = [];
   return {
-    post: (message) => webview.postMessage(message),
+    post(message) {
+      if (early) early.push(message);
+      else webview.postMessage(message);
+    },
     onMessage(listener) {
       const onEvent = (e: { data: unknown }) => {
         const message = parse(e.data);
         if (message) listener(message);
       };
       webview.addEventListener("message", onEvent);
+      const held = early ?? [];
+      early = null;
+      for (const message of held) webview.postMessage(message);
       return () => webview.removeEventListener("message", onEvent);
     },
   };
@@ -54,7 +65,8 @@ export function trayHost(win: MiniWindow): TrayHost | null {
 /** An end mode this page does not know starts nothing: the recording would never be sent. */
 function parse(data: unknown): TrayMessage | null {
   if (typeof data !== "object" || data === null) return null;
-  const m = data as { type?: unknown; end?: unknown };
+  const m = data as { type?: unknown; end?: unknown; over?: unknown };
   if (m.type === "cancel") return { type: "cancel" };
+  if (m.type === "pointer" && typeof m.over === "boolean") return { type: "pointer", over: m.over };
   return m.type === "talk" && m.end === "press" ? { type: "talk", end: "press" } : null;
 }

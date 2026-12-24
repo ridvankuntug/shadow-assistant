@@ -39,9 +39,29 @@ describe("tray host (mini window)", () => {
     expect(f.listeners.size).toBe(0);
   });
 
-  it("posts to the tray", () => {
+  it("passes on where the pointer is", () => {
     const f = fakeWindow("?mini");
-    trayHost(f.win)?.post({ type: "open" });
-    expect(f.postMessage).toHaveBeenCalledWith({ type: "open" });
+    const got: unknown[] = [];
+    trayHost(f.win)?.onMessage((m) => got.push(m));
+    for (const data of [{ type: "pointer" }, { type: "pointer", over: 1 }, { type: "pointer", over: true }, { type: "pointer", over: false }]) f.receive(data);
+    expect(got).toEqual([{ type: "pointer", over: true }, { type: "pointer", over: false }]);
+  });
+
+  it("reports nothing to the tray before it listens, so the tray's answer is always heard", () => {
+    const f = fakeWindow("?mini");
+    const got: unknown[] = [];
+    // The tray answers the first report at once with the talk that waits.
+    f.postMessage.mockImplementationOnce(() => f.receive({ type: "talk", end: "press" }));
+    const host = trayHost(f.win);
+    host?.post({ type: "view", view: "hidden", height: 0, listening: false });
+    host?.post({ type: "open" });
+    expect(f.postMessage).not.toHaveBeenCalled();
+    const stop = host?.onMessage((m) => got.push(m));
+    expect(got).toEqual([{ type: "talk", end: "press" }]);
+    expect(f.postMessage.mock.calls).toEqual([[{ type: "view", view: "hidden", height: 0, listening: false }], [{ type: "open" }]]);
+    stop?.(); // the listener is replaced: nothing is sent twice or held back
+    host?.onMessage(() => {});
+    host?.post({ type: "open" });
+    expect(f.postMessage).toHaveBeenCalledTimes(3);
   });
 });

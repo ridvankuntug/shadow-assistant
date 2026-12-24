@@ -82,6 +82,20 @@ describe("mini window view", () => {
     });
   });
 
+  it("an open microphone always has the listening view, whatever else is up", () => {
+    const refused: Action = { type: "status", ev: { status: "unauthorized", attempt: 0 } };
+    for (const state of ["starting", "recording"] as const) {
+      for (const before of [[], done, card, [refused]]) {
+        for (const setup of [false, true]) {
+          for (const joining of [false, true]) {
+            const c = run([...before, { type: "capture", state }], { setup, joining });
+            expect(c).toMatchObject({ listening: true, finished: false, view: before === card ? "panel" : "bubble" });
+          }
+        }
+      }
+    }
+  });
+
   it("the connection form: when asked for, or when the key is refused after a press or a submit", () => {
     const refused: Action = { type: "status", ev: { status: "unauthorized", attempt: 0 } };
     expect(run([], { setup: true }).view).toBe("setup");
