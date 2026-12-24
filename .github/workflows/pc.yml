@@ -5,7 +5,7 @@ name: PC
 # the same commit with one version X.Y.<run>, their tests, and shadow-pc-X.Y.<run>.zip
 # (service\, tray\, scripts\, VERSION; .github/scripts/pc-package.ps1) with SHA256SUMS
 # signed with ECDSA P-256 (SHA256SUMS.sig). A push to main of deploy/windows/ (which holds
-# the shared pipe library Shadow.Pipe), VERSION or this workflow, or a manual run on main,
+# the shared pipe library Shadow.Pipe), wakeword/model/ (packed with the tray), VERSION or this workflow, or a manual run on main,
 # publishes a GitHub Release `pc-vX.Y.<run>`; Core's tags are `core-v…`, Android's `v…`.
 # PC releases are never marked "latest": the Android app reads releases/latest.
 # The private signing key is the secret PC_RELEASE_SIGNING_KEY (not the Core's key); the
@@ -23,6 +23,7 @@ on:
     paths:
       - "deploy/windows/**"
       - "!deploy/windows/**/*.md"
+      - "wakeword/model/**"
       - "VERSION"
       - ".github/scripts/pc-package.ps1"
       - ".github/scripts/pc-codesign.ps1"
