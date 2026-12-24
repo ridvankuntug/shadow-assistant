@@ -1253,6 +1253,7 @@ optional; without them the Core binds `CORE_HOST:CORE_PORT` only, as on the PC.
 | `CORE_TLS_CERT_FILE` | PEM certificate (chain) naming `CORE_TLS_HOST` (`subjectAltName IP:`) and, when set, `CORE_TLS_HOSTNAME` (`DNS:`). On the Pi: `/etc/shadow-assistant/tls/core.crt` (root, readable). |
 | credential `tls-key` | The PEM private key: `LoadCredential=tls-key:/etc/credstore/shadow-core.tls-key` (also accepted as the ID `shadow-core.tls-key`). Read by the listener code, not as a variable (`credentials.ts` leaves IDs that are not variable names alone). |
 | `CORE_TLS_KEY_FILE` | The key as a file path, for development and tests only; never together with the credential. |
+| `CORE_UI_FRAME_ORIGIN` | Optional, off by default: the one origin whose pages may show the UI in a frame ("Shadow in a Home Assistant dashboard" below). An invalid value does not stop the Core: framing stays refused and one warning is logged. |
 | `CORE_UI_DIR` | The built UI; default `<release root>/ui/dist` (in the Core release package from T12.1). A relative path is taken from the release root. |
 
 What the Core refuses at start (one `[shadow-core] fatal:` line, never key
@@ -1272,7 +1273,9 @@ On the TLS listener:
 
 - Static files: GET/HEAD only (405 otherwise), `X-Content-Type-Options:
   nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`,
-  `Content-Security-Policy: frame-ancestors 'none'`; no directory listing, no
+  `Content-Security-Policy: frame-ancestors 'none'` (with
+  `CORE_UI_FRAME_ORIGIN`, HTML files name that origin instead and leave
+  `X-Frame-Options` out); no directory listing, no
   dot files, no unknown file types, no fallback page; `index.html` for `/`
   (revalidated on every load, assets cached for an hour), like the tray's
   `UiServer`. A path with `..`, `\`, `:` or NUL (also percent-encoded) is not
@@ -1482,6 +1485,90 @@ sudo ls -l /etc/credstore/shadow-core.HA_CORE_TOKEN      # -rw------- root root
 A device token added by hand also needs its `LoadCredential=` line: run
 `install-core.sh install --user <user>` again (without `--release`), which
 regenerates `local.conf` from the files in `/etc/credstore`.
+
+### Shadow in a Home Assistant dashboard (T81.2)
+
+Optional. By default no page can show the UI in a frame. `CORE_UI_FRAME_ORIGIN` allows
+exactly one origin, meant for Home Assistant's webpage card:
+
+- The value is `http(s)://<host>[:<port>]`: the scheme, host and port the browser's address
+  bar shows when the dashboard is open. If you open Home Assistant under several addresses
+  (name, IP, external), only the one named here works. No path (not even a final `/`), no
+  wildcard, no list, no IPv6 address. Anything else leaves framing off with one warning in
+  the log.
+- Only the UI's HTML changes: `frame-ancestors <origin>` and no `X-Frame-Options`, which
+  cannot name an origin. All other answers keep the refusing headers. By the CSP rules an
+  `http://` origin also covers `https://` on the same host.
+- `/ws` is unchanged: the framed page still connects from the Core's own origin, and Home
+  Assistant's origin is refused there. Home Assistant cannot read the framed page or its
+  device token.
+
+**Remaining risk.** A page that frames the UI can lay something over it and trick you into
+pressing a button, also "approve" on a confirmation card. The setting limits that to pages of
+the Home Assistant origin, which includes its custom cards, files under `/local/` and add-on
+pages opened through Home Assistant. Leave it off if you do not trust all of them.
+
+In the frame:
+
+- **Writing only** when Home Assistant is opened over `http://`: browsers give no microphone
+  to a page inside an insecure one, so the UI shows no talk button. Keep a button that opens
+  `https://<shadow-host>:<tls-port>/` in the browser for talking. (With Home Assistant over
+  `https://`, the card also needs `allow: microphone`; without it the talk button reports a
+  refused permission.)
+- **The device token is entered once more**: browsers keep the storage of a framed page apart
+  from the same page in its own tab.
+- **The browser must already trust the Shadow CA** ("HTTPS certificate" above): a frame shows
+  no certificate prompt, it just stays empty. Open the address in a tab first to check.
+
+Steps:
+
+1. **[USER ACTION]** On the Pi, with a Core release that has this setting, add to
+   `/etc/shadow-assistant/core.env`:
+
+   ```sh
+   CORE_UI_FRAME_ORIGIN=http://<home-assistant-host>:8123
+   ```
+
+   then `sudo systemctl restart shadow-core`.
+2. `journalctl -u shadow-core | grep CORE_UI_FRAME_ORIGIN` shows
+   `UI may be framed by http://…`; a line with `ignored` means the value is not valid.
+3. **[USER ACTION]** In the dashboard's raw configuration editor add a view below `views:`.
+   The back button is a card because kiosk mode hides the header with its back arrow:
+
+   ```yaml
+   - title: Shadow
+     path: shadow
+     subview: true
+     back_path: /<dashboard>/<view>
+     type: panel
+     cards:
+       - type: vertical-stack
+         cards:
+           - type: button
+             name: Geri
+             icon: mdi:arrow-left
+             show_state: false
+             icon_height: 32px
+             tap_action:
+               action: navigate
+               navigation_path: /<dashboard>/<view>
+           - type: iframe
+             url: https://<shadow-host>:<tls-port>/
+             aspect_ratio: 150%   # height / width; larger = taller
+   ```
+
+4. **[USER ACTION]** On the main view add a button that opens it:
+
+   ```yaml
+   type: button
+   name: Shadow
+   icon: mdi:message-text
+   tap_action:
+     action: navigate
+     navigation_path: /<dashboard>/shadow
+   ```
+
+To turn it off, comment the setting and restart. Not yet tried in Home Assistant.
 
 ### Push notifications (T60)
 

@@ -14,6 +14,10 @@
  *   `shadow-core.tls-key`), or `CORE_TLS_KEY_FILE` (development/tests); exactly
  *   one of the two.
  * - `CORE_UI_DIR`: the built UI; default `<release root>/ui/dist`.
+ * - `CORE_UI_FRAME_ORIGIN` (optional, off by default): the one origin whose
+ *   pages may show the UI in a frame (a Home Assistant dashboard, T81.2). The
+ *   exception to the refusals below: an invalid value, or one without the TLS
+ *   listener, is a start-log warning and framing stays refused.
  *
  * Refused at start (ListenerConfigError, message never holds key material):
  * a partial TLS setting, a host that is not an IP address, an invalid
@@ -52,6 +56,8 @@ export interface TlsListenerConfig {
   /** Where the key came from, for the start log: `credential tls-key` or `CORE_TLS_KEY_FILE`. */
   keySource: string;
   uiDir: string;
+  /** CORE_UI_FRAME_ORIGIN, when set and valid (a serialized origin); absent = framing refused. */
+  frameOrigin?: string;
 }
 
 export interface ListenerConfig {
@@ -116,6 +122,28 @@ export function validTlsHostname(name: string): boolean {
   if (labels.length < 2) return false;
   if (!labels.every((l) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(l))) return false;
   return /^[a-z]/.test(labels[labels.length - 1] as string);
+}
+
+/**
+ * CORE_UI_FRAME_ORIGIN's rule: one `http(s)://<host>[:<port>]`, returned in its
+ * serialized form (lower case, default port dropped), else undefined. The value
+ * goes into a `Content-Security-Policy` header, so the raw text is checked
+ * before URL parsing: ASCII LDH labels only, so no wildcard, path, credentials,
+ * second origin (space, `,`) or second directive (`;`). No IPv6 address: a CSP
+ * source cannot express one. A host the URL parser rewrites (`1.2`, `0x7f.1`)
+ * is refused, so the header never names something else than what was typed.
+ */
+export function parseFrameOrigin(raw: string): string | undefined {
+  const m = /^https?:\/\/([a-z0-9.-]{1,253})(?::[1-9]\d{0,4})?$/i.exec(raw);
+  const host = m?.[1]?.toLowerCase();
+  if (host === undefined) return undefined;
+  if (!host.split(".").every((l) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(l))) return undefined;
+  try {
+    const u = new URL(raw);
+    return u.hostname === host ? u.origin : undefined;
+  } catch {
+    return undefined; // port above 65535, invalid number-like host
+  }
 }
 
 /**
@@ -236,9 +264,20 @@ export function loadListenerConfig(env: NodeJS.ProcessEnv, opts: ListenerConfigO
   const keyFile = set(env.CORE_TLS_KEY_FILE);
   const uiDirRaw = set(env.CORE_UI_DIR);
   const keyCred = findKeyCredential(fs, opts.credentialsDir);
+  const frameRaw = set(env.CORE_UI_FRAME_ORIGIN);
+  const frameOrigin = frameRaw === undefined ? undefined : parseFrameOrigin(frameRaw);
+  if (frameRaw !== undefined && frameOrigin === undefined) {
+    // The value is not echoed, as for CORE_TLS_HOSTNAME.
+    warnings.push(
+      "CORE_UI_FRAME_ORIGIN must be one origin, http(s)://<host>[:<port>] (no path, not even '/', no wildcard, no list, no IPv6 address); ignored, the UI cannot be framed",
+    );
+  }
 
   const anyTls = tlsHost ?? tlsHostname ?? tlsPort ?? certFile ?? keyFile ?? uiDirRaw ?? keyCred;
-  if (anyTls === undefined) return { extraHosts, warnings, consumedCredentials: [] };
+  if (anyTls === undefined) {
+    if (frameOrigin !== undefined) warnings.push("CORE_UI_FRAME_ORIGIN has no effect without the TLS listener (only it serves the UI)");
+    return { extraHosts, warnings, consumedCredentials: [] };
+  }
 
   const missing = [
     ...(tlsHost ? [] : ["CORE_TLS_HOST"]),
@@ -317,7 +356,7 @@ export function loadListenerConfig(env: NodeJS.ProcessEnv, opts: ListenerConfigO
   const uiDir = uiDirRaw ? (isAbsolute(uiDirRaw) ? uiDirRaw : resolve(opts.repoRoot, uiDirRaw)) : join(opts.repoRoot, "ui", "dist");
   return {
     extraHosts,
-    tls: { host, ...(tlsHostname ? { hostname: tlsHostname } : {}), port, cert, key, keySource, uiDir },
+    tls: { host, ...(tlsHostname ? { hostname: tlsHostname } : {}), port, cert, key, keySource, uiDir, ...(frameOrigin ? { frameOrigin } : {}) },
     warnings,
     consumedCredentials: keyCred ? [keyCred.id] : [],
   };

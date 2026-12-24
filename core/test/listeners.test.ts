@@ -11,6 +11,7 @@ import {
   TLS_KEY_CREDENTIAL_PREFIXED,
   tlsOrigin,
   tlsOrigins,
+  parseFrameOrigin,
   validTlsHostname,
   type ListenerFs,
 } from "../src/listeners.js";
@@ -173,6 +174,80 @@ test("TLS: warnings for an expiring or expired certificate and a missing address
   const elsewhere = makeTestCert({ ip: [192, 0, 2, 1] });
   const w3 = loadListenerConfig(tlsEnv, { ...base, fs: memFs({ "/tls/core.crt": elsewhere.certPem, "/tls/core.key": elsewhere.keyPem }) });
   assert.match(w3.warnings.join("|"), /does not name CORE_TLS_HOST/);
+});
+
+const BAD_FRAME_ORIGINS = [
+  "",
+  "*",
+  "null",
+  "'self'",
+  "http:",
+  "ha.example:8123",
+  "http://*",
+  "http://*.example:8123",
+  "http://ha.example:*",
+  "http://ha.example:8123/",
+  "http://ha.example:8123/lovelace",
+  "http://ha.example:8123?x",
+  "http://ha.example:8123#x",
+  "http://user@ha.example:8123",
+  "http://ha.example:8123 https://evil.example",
+  "http://ha.example:8123,https://evil.example",
+  "http://ha.example:8123; script-src *",
+  "http://ha.example:8123\r\nX-Evil: 1",
+  "http://ha.example:8123\n",
+  "http://ha.example:0",
+  "http://ha.example:65536",
+  "http://ha.example:",
+  "http://ha..example",
+  "http://ha.example.",
+  "http://-ha.example",
+  "http://ha_1.example",
+  "http://h\u00e4.example",
+  "http://1.2",
+  "http://0x7f.0.0.1",
+  "http://[2001:db8::1]:8123",
+  "ws://ha.example:8123",
+  "file://ha.example",
+  "javascript://ha.example",
+];
+
+test("CORE_UI_FRAME_ORIGIN: one exact origin, serialized", () => {
+  const good: [string, string][] = [
+    ["http://ha.example:8123", "http://ha.example:8123"],
+    ["http://homeassistant:8123", "http://homeassistant:8123"],
+    ["http://192.0.2.10:8123", "http://192.0.2.10:8123"],
+    ["https://ha.example", "https://ha.example"],
+    ["https://ha.example:443", "https://ha.example"],
+    ["HTTP://HA.Example:8123", "http://ha.example:8123"],
+  ];
+  for (const [raw, out] of good) assert.equal(parseFrameOrigin(raw), out, raw);
+  for (const raw of BAD_FRAME_ORIGINS) assert.equal(parseFrameOrigin(raw), undefined, JSON.stringify(raw));
+});
+
+test("CORE_UI_FRAME_ORIGIN: off by default; an invalid value keeps it closed with one warning", () => {
+  const load = (v?: string) => loadListenerConfig({ ...tlsEnv, ...(v === undefined ? {} : { CORE_UI_FRAME_ORIGIN: v }) }, { ...base, fs: memFs(files) });
+  for (const v of [undefined, "", "  "]) {
+    const c = load(v);
+    assert.equal(c.tls?.frameOrigin, undefined);
+    assert.deepEqual(c.warnings, []);
+  }
+  const on = load(" http://ha.example:8123 ");
+  assert.equal(on.tls?.frameOrigin, "http://ha.example:8123");
+  assert.deepEqual(on.warnings, []);
+  for (const v of BAD_FRAME_ORIGINS.filter((b) => b.trim() !== "")) {
+    // set() trims, so a value that is only wrong by outer white space is valid here.
+    if (parseFrameOrigin(v.trim()) !== undefined) continue;
+    const c = load(v);
+    assert.ok(c.tls, v);
+    assert.equal(c.tls.frameOrigin, undefined, v);
+    assert.equal(c.warnings.length, 1, v);
+    assert.match(c.warnings[0] ?? "", /^CORE_UI_FRAME_ORIGIN must be one origin/);
+  }
+  // Without the TLS listener it neither starts one nor stops the Core.
+  const alone = loadListenerConfig({ CORE_UI_FRAME_ORIGIN: "http://ha.example:8123" }, { ...base, fs: memFs({}) });
+  assert.equal(alone.tls, undefined);
+  assert.match(alone.warnings.join("|"), /no effect without the TLS listener/);
 });
 
 test("CORE_TLS_HOSTNAME: strict DNS name rule", () => {

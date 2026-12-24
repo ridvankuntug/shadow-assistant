@@ -19,7 +19,7 @@ import { loadDeviceTokens } from "../src/auth.js";
 import { createCoreServer, type CoreServer } from "../src/server.js";
 import type { Session } from "../src/session.js";
 import type { ServerFrame } from "../src/protocol.js";
-import { staticSegments, STATIC_SECURITY_HEADERS } from "../src/static-files.js";
+import { documentSecurityHeaders, staticSegments, STATIC_SECURITY_HEADERS } from "../src/static-files.js";
 import { makeTestCert } from "./test-cert.js";
 
 const TOKEN = "browser-token-0123456789abcdef";
@@ -100,10 +100,10 @@ interface Answer {
 }
 
 /** A raw HTTPS request: the path is sent exactly as given (no URL normalisation). */
-function get(path: string, method = "GET", headers: Record<string, string> = {}): Promise<Answer> {
+function get(path: string, method = "GET", headers: Record<string, string> = {}, port = tlsPort): Promise<Answer> {
   return new Promise((resolve, reject) => {
     const req = httpsRequest(
-      { host: "127.0.0.1", port: tlsPort, path, method, headers, rejectUnauthorized: false, agent: false },
+      { host: "127.0.0.1", port, path, method, headers, rejectUnauthorized: false, agent: false },
       (res) => {
         const chunks: Buffer[] = [];
         res.on("data", (c: Buffer) => chunks.push(c));
@@ -356,6 +356,55 @@ test("close() stops every listener and closes the TLS sessions", async () => {
   await assert.rejects(fetch(`http://127.0.0.1:${p1}/health`));
   await assert.rejects(fetch(`http://127.0.0.1:${p2}/health`));
   assert.equal(s.http.listening, false);
+});
+
+test("documentSecurityHeaders: unchanged without an origin, exactly that origin with one", () => {
+  assert.deepEqual(documentSecurityHeaders(undefined), STATIC_SECURITY_HEADERS);
+  assert.deepEqual(documentSecurityHeaders("http://ha.example:8123"), {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "frame-ancestors http://ha.example:8123",
+  });
+  assert.equal(STATIC_SECURITY_HEADERS["X-Frame-Options"], "DENY");
+});
+
+test("frameOrigin: only HTML answers may be framed, and the origin gets no access to /ws", async () => {
+  const cert = makeTestCert();
+  const frameOrigin = "http://ha.example:8123";
+  const s = createCoreServer({
+    tokens: loadDeviceTokens({ DEVICE_TOKEN_BROWSER: TOKEN }),
+    logger: { info: () => {}, warn: () => {} },
+    createSession: (info) => ({ info, handle: async () => {}, drop: async () => {}, close: async () => {} }) as unknown as Session,
+  });
+  try {
+    const { port, origin: own } = await s.listenTls({
+      host: "127.0.0.1",
+      port: 0,
+      cert: Buffer.from(cert.certPem),
+      key: Buffer.from(cert.keyPem),
+      uiDir,
+      frameOrigin,
+    });
+    for (const [path, method] of [["/", "GET"], ["/index.html?v=1", "GET"], ["/", "HEAD"]] as const) {
+      const r = await get(path, method, {}, port);
+      assert.equal(r.status, 200);
+      assert.equal(r.headers["content-security-policy"], `frame-ancestors ${frameOrigin}`);
+      assert.equal(r.headers["x-frame-options"], undefined);
+      assert.equal(r.headers["x-content-type-options"], "nosniff");
+      assert.equal(r.headers["referrer-policy"], "no-referrer");
+    }
+    for (const [path, method, status] of [["/assets/app-1234.js", "GET", 200], ["/assets/icon.SVG", "GET", 200], ["/missing.html", "GET", 404], ["/", "POST", 405]] as const) {
+      const r = await get(path, method, {}, port);
+      assert.equal(r.status, status, path);
+      for (const [k, v] of Object.entries(STATIC_SECURITY_HEADERS)) assert.equal(r.headers[k.toLowerCase()], v, `${path} ${k}`);
+    }
+    assert.equal(await refusedStatus(openWs(`wss://127.0.0.1:${port}/ws`, { Origin: frameOrigin })), 403);
+    // The framed page itself connects from the Core's own origin.
+    const ws = await openWs(`wss://127.0.0.1:${port}/ws`, { Origin: own });
+    ws.close();
+  } finally {
+    await s.close();
+  }
 });
 
 test("/ws over TLS with a host name: its origin is accepted too, nothing else", async () => {

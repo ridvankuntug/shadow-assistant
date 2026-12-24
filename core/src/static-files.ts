@@ -33,6 +33,19 @@ export const STATIC_SECURITY_HEADERS: Readonly<Record<string, string>> = {
   "Content-Security-Policy": "frame-ancestors 'none'",
 };
 
+/**
+ * The headers of a UI document (HTML) when one origin may frame it
+ * (CORE_UI_FRAME_ORIGIN, already validated by `parseFrameOrigin`). No
+ * `X-Frame-Options`: it cannot name an origin, and `DENY` next to the policy
+ * would only confuse (browsers that know `frame-ancestors` ignore it).
+ */
+export function documentSecurityHeaders(frameOrigin: string | undefined): Readonly<Record<string, string>> {
+  if (frameOrigin === undefined) return STATIC_SECURITY_HEADERS;
+  const headers: Record<string, string> = { ...STATIC_SECURITY_HEADERS, "Content-Security-Policy": `frame-ancestors ${frameOrigin}` };
+  delete headers["X-Frame-Options"];
+  return headers;
+}
+
 /** Content types by extension; any other extension is not served (as UiServer's StaticFiles). */
 export const CONTENT_TYPES: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",
@@ -90,8 +103,12 @@ export function staticSegments(url: string): string[] | 400 | 404 {
   return segments;
 }
 
-/** Serves files below `root` (see the module comment). Never throws: every failure is an answer or a dropped socket. */
-export function createStaticHandler(root: string): StaticHandler {
+/**
+ * Serves files below `root` (see the module comment). Never throws: every failure is an answer or a dropped
+ * socket. `frameOrigin`: the one origin that may frame the HTML files; all other answers keep refusing.
+ */
+export function createStaticHandler(root: string, frameOrigin?: string): StaticHandler {
+  const documentHeaders = documentSecurityHeaders(frameOrigin);
   return async (req, res) => {
     if (req.method !== "GET" && req.method !== "HEAD") {
       answer(res, 405, { Allow: "GET, HEAD" });
@@ -130,7 +147,7 @@ export function createStaticHandler(root: string): StaticHandler {
     }
     const isIndex = segments[segments.length - 1] === "index.html";
     res.writeHead(200, {
-      ...STATIC_SECURITY_HEADERS,
+      ...(type === CONTENT_TYPES[".html"] ? documentHeaders : STATIC_SECURITY_HEADERS),
       "Content-Type": type,
       "Content-Length": String(size),
       "Cache-Control": isIndex ? "no-cache" : "public, max-age=3600",

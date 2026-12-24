@@ -224,6 +224,8 @@ export interface TlsListenOptions {
   key: Buffer;
   /** Folder of the built UI served as static files. */
   uiDir: string;
+  /** CORE_UI_FRAME_ORIGIN: the one origin that may frame the UI; absent = none. Never an allowed `/ws` origin. */
+  frameOrigin?: string;
 }
 
 export interface CoreServer {
@@ -963,7 +965,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
       return listenOn(createPlain(), port, host);
     },
     async listenTls(t) {
-      const files = createStaticHandler(t.uiDir);
+      const files = createStaticHandler(t.uiDir, t.frameOrigin);
       /** Set once bound (the port may be 0 in tests); no upgrade is accepted before. */
       const bound: { origins?: string[] } = {};
       const server = createHttpsServer({ cert: t.cert, key: t.key, minVersion: TLS_MIN_VERSION }, (req, res) => {

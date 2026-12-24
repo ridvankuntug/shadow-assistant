@@ -1086,7 +1086,7 @@ export async function main(): Promise<void> {
   for (const host of listeners.extraHosts) await server.listenPlain(cfg.port, host);
   const tls = listeners.tls;
   const tlsListening = tls
-    ? await server.listenTls({ host: tls.host, hostname: tls.hostname, port: tls.port, cert: tls.cert, key: tls.key, uiDir: tls.uiDir })
+    ? await server.listenTls({ host: tls.host, hostname: tls.hostname, port: tls.port, cert: tls.cert, key: tls.key, uiDir: tls.uiDir, frameOrigin: tls.frameOrigin })
     : undefined;
 
   logger.info(`[shadow-core] env file: ${envFile ? "loaded" : "not found (using process environment)"}`);
@@ -1133,6 +1133,7 @@ export async function main(): Promise<void> {
     if (!existsSync(join(tls.uiDir, "index.html"))) {
       logger.warn(`[shadow-core] UI folder ${tls.uiDir} has no index.html: the TLS listener answers 404 for the UI (set CORE_UI_DIR)`);
     } else logger.info(`[shadow-core] UI files from ${tls.uiDir}`);
+    if (tls.frameOrigin) logger.info(`[shadow-core] UI may be framed by ${tls.frameOrigin} (CORE_UI_FRAME_ORIGIN)`);
   }
   for (const w of listeners.warnings) logger.warn(`[shadow-core] ${w}`);
   logger.info(
