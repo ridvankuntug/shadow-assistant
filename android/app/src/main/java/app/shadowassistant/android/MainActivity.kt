@@ -21,7 +21,10 @@ import android.util.Log
 import android.view.View
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -121,6 +124,9 @@ class MainActivity : Activity() {
     /** The tapped inbox notification's item the page has not shown yet (T88.4), "" = none; read on the bridge thread. */
     @Volatile
     private var openedItem: String = ""
+
+    /** The page's open file chooser ("Ses dosyası yükle", T42). */
+    private var fileAsk: ValueCallback<Array<Uri>>? = null
 
     /** The permission request was answered without it: the page shows its local network screen. */
     private var localNetworkExplained = false
@@ -466,6 +472,37 @@ class MainActivity : Activity() {
                 return true
             }
         }
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest) {
+                val granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                if (AppFront.resumed && WebAsk.mayListen(request.origin?.toString(), request.resources.toList(), granted)) {
+                    request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                } else {
+                    request.deny()
+                }
+            }
+
+            override fun onShowFileChooser(
+                view: WebView,
+                callback: ValueCallback<Array<Uri>>,
+                params: FileChooserParams,
+            ): Boolean {
+                fileAsk?.onReceiveValue(null)
+                fileAsk = callback
+                val pick = Intent(Intent.ACTION_GET_CONTENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("audio/*")
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
+                return try {
+                    startActivityForResult(pick, REQ_FILES)
+                    true
+                } catch (e: ActivityNotFoundException) {
+                    Log.w(TAG, "No file chooser", e)
+                    fileAsk = null
+                    false
+                }
+            }
+        }
         val info = BridgeJs.info(
             appVersion = BuildConfig.VERSION_NAME,
             appVersionCode = BuildConfig.VERSION_CODE,
@@ -685,6 +722,20 @@ class MainActivity : Activity() {
         if (requestCode == REQ_STARTUP || requestCode == REQ_LOCAL_NETWORK) resumeDeferredUi(explain = true)
     }
 
+    @Deprecated("The framework Activity has no other result API")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_FILES) return
+        val clip = data?.clipData
+        val files = if (resultCode != RESULT_OK) emptyList() else {
+            WebAsk.chosenFiles((0 until (clip?.itemCount ?: 0)).map { clip?.getItemAt(it)?.uri }, data?.data)
+        }
+        // Null = cancelled; without an answer the page's file field would never open again.
+        fileAsk?.onReceiveValue(files.takeIf { it.isNotEmpty() }?.toTypedArray())
+        fileAsk = null
+    }
+
     override fun onResume() {
         super.onResume()
         AppFront.resumed = true
@@ -736,6 +787,7 @@ class MainActivity : Activity() {
         const val REQ_MIC = 1
         const val REQ_STARTUP = 2 // local network (API 37+) and/or the one-time notification prompt
         const val REQ_LOCAL_NETWORK = 3
+        const val REQ_FILES = 4
         const val FLAG_NOTIFY_ASKED = "notifyPermissionAsked"
         const val FLAG_CASE_BATTERY_ASKED = "caseBatteryPermissionAsked"
         const val KEY_UPDATE_STATUS = "updateStatus"

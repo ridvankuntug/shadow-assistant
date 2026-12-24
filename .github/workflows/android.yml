@@ -14,12 +14,14 @@ on:
     paths:
       - "android/**"
       - "ui/**"
+      - "wakeword/model/**"
       - "VERSION"
       - ".github/workflows/android.yml"
   pull_request:
     paths:
       - "android/**"
       - "ui/**"
+      - "wakeword/model/**"
       - "VERSION"
       - ".github/workflows/android.yml"
   workflow_dispatch:
@@ -54,7 +56,7 @@ jobs:
 
       # docs/10 D7: release only for a push to main of this repository (not forks, PRs or
       # manual runs) whose app sources changed since the latest release: android/, ui/
-      # (ui/dist is copied into the APK by copyUiBundle) and VERSION (the versionName base),
+      # (ui/dist is copied into the APK by copyUiBundle), wakeword/model/ (bundled into it) and VERSION (the versionName base),
       # minus Markdown, test sources and debug-only sources (src/debug, src/testDebug) that never
       # reach the release APK. Workflow-only changes build and test but do not release.
       # No release yet → release. Latest release unreadable → release with a warning (an
@@ -76,7 +78,7 @@ jobs:
           if [ "$code" = "200" ]; then
             tag="$(jq -r '.tag_name // empty' "$RUNNER_TEMP/latest.json")"
             if [ -n "$tag" ] && base="$(git rev-parse -q --verify "refs/tags/$tag^{commit}")"; then
-              changed="$(git diff --name-only "$base" HEAD -- android ui VERSION \
+              changed="$(git diff --name-only "$base" HEAD -- android ui wakeword/model VERSION \
                 ':(exclude,glob)**/*.md' \
                 ':(exclude)android/app/src/test' \
                 ':(exclude)android/app/src/debug' \

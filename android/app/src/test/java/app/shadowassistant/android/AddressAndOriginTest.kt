@@ -151,7 +151,8 @@ class AddressAndOriginTest {
     fun cspLimitsScriptsFramesAndPlainWebSockets() {
         val directives = cspDirectives(UiOrigin.CONTENT_SECURITY_POLICY)
         assertEquals(setOf("'none'"), directives["default-src"])
-        assertEquals(setOf("'self'"), directives["script-src"]) // no inline, no eval
+        assertEquals(setOf("'self'", "'wasm-unsafe-eval'"), directives["script-src"]) // no inline, no JavaScript eval
+        assertEquals(setOf("'self'"), directives["worker-src"])
         assertEquals(setOf("'none'"), directives["frame-src"])
         assertEquals(setOf("'none'"), directives["object-src"])
         assertEquals(cspDirectives(UiOrigin.contentSecurityPolicy(CoreAddress.CLEARTEXT_HOST)), directives)

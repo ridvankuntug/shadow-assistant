@@ -4,7 +4,7 @@ name: Core
 # deploy/linux/install-core.sh accepts, built on arm64 with production modules, plus
 # SHA256SUMS signed with ECDSA P-256 (SHA256SUMS.sig). The package also carries the Pi
 # deploy files (deploy/linux/: the updater installs its scripts and units from there after
-# an update). A push to main of core/, ui/, VERSION or those deploy files (or a manual
+# an update). A push to main of core/, ui/, wakeword/model/, VERSION or those deploy files (or a manual
 # run on main) publishes a GitHub Release `core-vX.Y.<run>`;
 # Android's tags are `vX.Y.<run>`, so the two never collide. Core releases are never
 # marked "latest": the Android app reads releases/latest (docs/10 D3).
@@ -18,6 +18,8 @@ on:
     paths:
       - "core/**"
       - "ui/**"
+      # Bundled into ui/dist.
+      - "wakeword/model/**"
       - "VERSION"
       # The deploy files of the package (.github/scripts/core-package-deploy.sh).
       - "deploy/linux/install-core.sh"

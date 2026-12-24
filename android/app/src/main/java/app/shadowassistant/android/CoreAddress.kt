@@ -169,6 +169,8 @@ object UiOrigin {
     /**
      * Sent with every bundle response. `style-src 'unsafe-inline'` is needed for
      * React style attributes; no inline/eval scripts, no frames, no plugins.
+     * `wasm-unsafe-eval` and the bundle's own worker: the "Hey Shadow" models (T42)
+     * run as WebAssembly; it allows no JavaScript eval.
      * WebSockets over TLS to any host; plain `ws://` only to the exact
      * `host:port` of a configured Core address that passes the cleartext gate
      * ([plainCore], see [pagePolicy]) and to the build's development Core host
@@ -196,10 +198,10 @@ object UiOrigin {
     fun contentSecurityPolicy(cleartextHost: String, plainCore: List<String> = emptyList()): String {
         val plain = (if (cleartextHost.isEmpty()) "" else "ws://$cleartextHost:* ") +
             plainCore.joinToString("") { "$it " }
-        return "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+        return "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; " +
             "img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; " +
             "connect-src 'self' ${plain}wss:; " +
-            "frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+            "frame-src 'none'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
     }
 
     fun isTrusted(scheme: String?, host: String?): Boolean =
