@@ -85,6 +85,8 @@ public sealed record TraySettings
     public Hotkey? TalkHotkey { get; init; }
     /// <summary>Setting of <see cref="TalkHotkey"/> (environment, then <c>.env</c>).</summary>
     public const string TalkHotkeyKey = "SHADOW_TALK_HOTKEY";
+    /// <summary>The browser profile of the mini window (T41.2, <see cref="MiniForm"/>); it holds the device key typed there.</summary>
+    public required string MiniProfileDir { get; init; }
     /// <summary>Things that keep the Core from starting (shown in the menu and log).</summary>
     public required IReadOnlyList<string> Problems { get; init; }
     /// <summary>Logged only; the Core still starts (e.g. an unknown command-line argument, which is ignored).</summary>
@@ -165,6 +167,7 @@ public sealed record TraySettings
             PiUiUrl = piUi,
             PiUiProblem = piUiProblem,
             TalkHotkey = talkHotkey,
+            MiniProfileDir = Path.Combine(localAppData, "ShadowAssistant", "webview"),
             Problems = problems,
             Warnings = warnings,
             EnvFile = envFile,

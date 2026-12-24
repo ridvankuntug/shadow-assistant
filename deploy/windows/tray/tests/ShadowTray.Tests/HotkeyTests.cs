@@ -11,7 +11,7 @@ public sealed class HotkeyTests
     [InlineData("Ctrl+7", 2u, 0x37u, "Ctrl+7")]
     [InlineData("Alt+Home", 1u, 0x24u, "Alt+Home")]
     [InlineData("F1", 0u, 0x70u, "F1")]
-    [InlineData("shift+f23", 4u, 0x86u, "Shift+F23")]
+    [InlineData("shift+f24", 4u, 0x87u, "Shift+F24")]
     [InlineData("Pause", 0u, 0x13u, "Pause")]
     public void Parses_modifiers_and_one_key(string text, uint modifiers, uint key, string shown)
     {
@@ -31,8 +31,8 @@ public sealed class HotkeyTests
     [InlineData("Alt+X+Y")]
     [InlineData("Alt+F0")]
     [InlineData("Alt+F01")]
-    [InlineData("F24")] // the signal key itself
-    [InlineData("Alt+F24")]
+    [InlineData("F25")]
+    [InlineData("Alt+Esc")]
     [InlineData("Alt+ş")]
     [InlineData("Hyper+X")]
     [InlineData("Ctrl+Pause")]

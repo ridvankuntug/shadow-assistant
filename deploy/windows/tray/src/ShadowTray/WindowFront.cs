@@ -32,9 +32,6 @@ public interface IDesktopWindows
 
     IntPtr Foreground();
 
-    /// <summary>The window's title; "" when it has none. Never waits for the window. Not for logs: it can be private.</summary>
-    string Title(IntPtr window);
-
     /// <summary>Whether <paramref name="window"/>, or a dialog it owns, is the foreground window now.</summary>
     bool IsFront(IntPtr window);
 
@@ -119,22 +116,13 @@ public sealed class WindowTarget
     /// <summary>A page in the default browser: any of its windows except those of installed web apps.</summary>
     public static WindowTarget ForPage(string browserExe) => new(null, browserExe, null, page: true);
 
-    /// <summary>
-    /// A page the default browser opens as an app window of its own (<c>--app</c>, T41): always a new window, so an
-    /// existing one of the browser is never taken for it.
-    /// </summary>
-    public static WindowTarget ForAppWindow(string browserExe) => new(null, browserExe, null, page: true) { NewOnly = true };
-
-    /// <summary>Only a window that was not there before the open counts.</summary>
-    public bool NewOnly { get; private init; }
-
     private static string Compact(string text) => PcAppRules.Fold(text).Replace(" ", "", StringComparison.Ordinal);
 
     /// <summary>0 = not the target's window; higher is a better fit.</summary>
     public int Rank(DesktopWindow w)
     {
         ArgumentNullException.ThrowIfNull(w);
-        if (_page && !NewOnly && w.AppId is not null && w.AppId.Contains("_crx_", StringComparison.OrdinalIgnoreCase)) return 0;
+        if (_page && w.AppId is not null && w.AppId.Contains("_crx_", StringComparison.OrdinalIgnoreCase)) return 0;
         if (_appId is not null && Ci.Equals(w.AppId, _appId)) return 3;
         if (w.ExePath is null || (w.AppId is not null && _otherIds.Contains(w.AppId))) return 0;
         if (_exe is not null && Ci.Equals(w.ExePath, _exe)) return 2;
@@ -177,7 +165,7 @@ public sealed class WindowTarget
 /// Windows' foreground lock keeps a window opened by a background process behind the one the user last used, and
 /// <c>SetForegroundWindow</c> alone does nothing then. <see cref="Bring"/> goes through <see cref="FrontStep"/> and
 /// checks after each step that the window is in front and stays there (<see cref="Hold"/>). No key or mouse input is
-/// simulated here (<see cref="TalkSignal"/> is the one place that does) and no Windows setting is changed. When nothing helps, the taskbar button flashes.
+/// simulated and no Windows setting is changed. When nothing helps, the taskbar button flashes.
 /// </para>
 /// <para>
 /// After an open (<see cref="AfterOpen"/>) a window that was not there before is the opened one; when none appears
@@ -306,15 +294,6 @@ public sealed class WindowFront
         return _windows.Processes().Any(p => target.Rank(new DesktopWindow(IntPtr.Zero, p.ExePath, p.AppId)) > 0) ? WindowPlace.NoWindow : WindowPlace.NotRunning;
     }
 
-    /// <summary>One known window, brought to the front (T41). At once when it is already there.</summary>
-    public WindowPlace BringWindow(IntPtr window)
-    {
-        Supersede();
-        if (_windows.IsFront(window)) return WindowPlace.Front;
-        var started = _time.GetTimestamp();
-        return Bring(window, null, () => _time.GetElapsedTime(started) >= StepsUntil);
-    }
-
     /// <summary>One open: what was there before it, and the windows already dealt with.</summary>
     private sealed class Watch(Before before, WindowTarget target, long opened)
     {
@@ -342,7 +321,7 @@ public sealed class WindowFront
         {
             var windows = _windows.List();
             if (Best(windows.Where(w => watch.IsNew(w.Handle)), watch.Target) is { } fresh) return fresh.Handle;
-            if (!watch.Target.NewOnly && watch.Last == IntPtr.Zero && _time.GetElapsedTime(watch.Opened) >= NewWindowGrace && Best(windows, watch.Target) is { } existing)
+            if (watch.Last == IntPtr.Zero && _time.GetElapsedTime(watch.Opened) >= NewWindowGrace && Best(windows, watch.Target) is { } existing)
                 return existing.Handle;
             if (stop()) return null;
             _sleep(Poll);
@@ -469,13 +448,6 @@ public sealed class Win32DesktopWindows : IDesktopWindows
     }
 
     public IntPtr Foreground() => GetForegroundWindow();
-
-    /// <summary>GetWindowText reads another process's caption without a message to it, so a hung window does not matter.</summary>
-    public string Title(IntPtr window)
-    {
-        var sb = new StringBuilder(512);
-        return GetWindowText(window, sb, sb.Capacity) > 0 ? sb.ToString() : "";
-    }
 
     public bool IsFront(IntPtr window)
     {
@@ -704,9 +676,6 @@ public sealed class Win32DesktopWindows : IDesktopWindows
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetWindowTextW")]
-    private static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int max);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetClassName(IntPtr hwnd, StringBuilder name, int max);

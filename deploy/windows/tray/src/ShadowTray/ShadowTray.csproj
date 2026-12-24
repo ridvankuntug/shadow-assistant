@@ -37,8 +37,20 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The mini window (MiniForm); uses the WebView2 runtime installed on the PC. -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4443.33" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- The pipe contract shared with the service (docs/13 sections 3.1-3.2, 8.4). -->
     <ProjectReference Include="..\..\..\agent\src\Shadow.Pipe\Shadow.Pipe.csproj" />
   </ItemGroup>
+
+  <!-- The package always adds its WPF control too, which brings a second WindowsBase (warning MSB3277). -->
+  <Target Name="RemoveWebView2Wpf" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
 
 </Project>

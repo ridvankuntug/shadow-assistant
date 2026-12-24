@@ -9,6 +9,8 @@ namespace ShadowTray;
 public sealed record Hotkey(uint Modifiers, uint VirtualKey, string Text)
 {
     public const string Default = "Alt+Shift+Space";
+    /// <summary>Esc alone: held only while the user talks (<see cref="MiniTalk"/>), never a setting.</summary>
+    public static readonly Hotkey Escape = new(0, 0x1B, "Esc");
     private const uint Alt = 1, Ctrl = 2, Shift = 4, Win = 8;
     private const uint VkPause = 0x13, VkF1 = 0x70;
 
@@ -54,7 +56,7 @@ public sealed record Hotkey(uint Modifiers, uint VirtualKey, string Text)
         }
         if (KeyOf(parts[^1]) is not { } key)
         {
-            problem = "unknown key (a letter A-Z, a digit, F1-F23, Space, Pause, Insert, Delete, Home, End, PageUp, PageDown or an arrow)";
+            problem = "unknown key (a letter A-Z, a digit, F1-F24, Space, Pause, Insert, Delete, Home, End, PageUp, PageDown or an arrow)";
             return null;
         }
         // Without a real modifier the key would be gone for typing; Shift alone still types.
@@ -79,9 +81,8 @@ public sealed record Hotkey(uint Modifiers, uint VirtualKey, string Text)
             var c = char.ToUpperInvariant(name[0]);
             return (c, c.ToString());
         }
-        // F24 is the signal to the page (TalkSignal), so it is not a hotkey.
         if (name.Length is 2 or 3 && name[0] is 'F' or 'f' && name[1] != '0'
-            && int.TryParse(name.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n is >= 1 and <= 23)
+            && int.TryParse(name.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n is >= 1 and <= 24)
             return (VkF1 + (uint)n - 1, "F" + n.ToString(CultureInfo.InvariantCulture));
         return NamedKeys.TryGetValue(name, out var named) ? named : null;
     }
