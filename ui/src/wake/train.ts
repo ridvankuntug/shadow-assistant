@@ -85,8 +85,12 @@ const PULL = 0.003;
 const ROUNDS = 400;
 const RATE_OF_CHANGE = 0.02;
 
-/** Phrases count as much together as the training bank, the user's other recordings half as much. */
-export function fit(model: WakeModel, recordings: readonly Analysed[]): Pick<Head, "weights" | "bias"> {
+/**
+ * Phrases count as much together as the training bank, the user's other recordings half as much. Afterwards the bias
+ * is lowered until the head is above `threshold` on what is not the phrase no more often than the model's own: else
+ * most of the learning would be a lower bar, more of everything heard, instead of a better ear for this voice.
+ */
+export function fit(model: WakeModel, recordings: readonly Analysed[], threshold: number): Pick<Head, "weights" | "bias"> {
   const { dim } = model.info;
   const base = baseHead(model.info);
   const groups: { y: number; weight: number; x: Float32Array; n: number }[] = [];
@@ -122,7 +126,17 @@ export function fit(model: WakeModel, recordings: readonly Analysed[]): Pick<Hea
       w[i] -= (RATE_OF_CHANGE * (m[i] / (1 - 0.9 ** round))) / (Math.sqrt(v[i] / (1 - 0.999 ** round)) + 1e-9);
     }
   }
-  return { weights: [...w.slice(0, dim)].map((x) => Number(x.toFixed(6))), bias: Number(w[dim].toFixed(6)) };
+  const learned = { weights: [...w.slice(0, dim)].map((x) => Number(x.toFixed(6))), bias: w[dim] };
+  const bar = Math.log(threshold / (1 - threshold));
+  /** How far above the bar each row of what is not the phrase is, highest first. */
+  const above = (head: Pick<Head, "weights" | "bias">) =>
+    groups
+      .filter((g) => g.y === 0)
+      .flatMap((g) => Array.from({ length: g.n }, (_, j) => logit(g.x, head, j * dim) - bar))
+      .sort((a, b) => b - a);
+  const allowed = above(base).filter((l) => l >= 0).length;
+  const excess = above(learned)[allowed] ?? -1;
+  return { ...learned, bias: Number((learned.bias - Math.max(0, excess + 0.001)).toFixed(6)) };
 }
 
 /** Of the phrase recordings how many are heard; how often the others wake it, and in how many seconds of them. */
@@ -158,9 +172,9 @@ export function train(model: WakeModel, recordings: readonly Analysed[], thresho
   const fold = new Map<Analysed, number>();
   for (const kind of ["phrase", "other"] as const) recordings.filter((r) => r.kind === kind).forEach((r, i) => fold.set(r, i % FOLDS));
   const heads: Head[] = [];
-  for (let f = 0; f < FOLDS; f++) heads.push({ ...fit(model, recordings.filter((r) => fold.get(r) !== f)), threshold });
+  for (let f = 0; f < FOLDS; f++) heads.push({ ...fit(model, recordings.filter((r) => fold.get(r) !== f), threshold), threshold });
   return {
-    ...fit(model, recordings),
+    ...fit(model, recordings, threshold),
     before: evaluate(model, recordings, () => current),
     after: evaluate(model, recordings, (r) => heads[fold.get(r) as number]),
   };

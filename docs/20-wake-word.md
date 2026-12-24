@@ -61,7 +61,9 @@ Shadow" is taken as "Hey Shadow değil": it is a conversation, not an example.
 "Yeniden eğit" (`train.ts`, in the page) trains only the last layer: logistic regression on
 the model's 48 values, started at the model's own weights and pulled towards them. Positive:
 the windows around the best place of each example, also louder, quieter and with noise.
-Negative: the model's training bank and the "değil" recordings. It then shows how many
+Negative: the model's training bank and the "değil" recordings. The new layer may be above
+the threshold on the negatives no more often than the model's own, so training never buys
+recognition with more false wakes there. It then shows how many
 examples are recognised and how often the "değil" recordings trigger, before and after. The
 "after" is measured with each recording left out of the training that judges it (5 parts), so
 it does not flatter; the first press on many recordings takes most of its time preparing them.

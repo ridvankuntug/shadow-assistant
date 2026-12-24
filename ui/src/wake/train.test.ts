@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { baseHead } from "./head.ts";
+import { baseHead, logit } from "./head.ts";
 import { concat, noise, type WakeModel } from "./model.ts";
 import { WakePipeline, type WakeEvent } from "./pipeline.ts";
 import { bytes, loadTestModel } from "./testModel.ts";
@@ -53,15 +53,11 @@ describe("training", () => {
     expect(t.after).toMatchObject({ phrases: 6, heard: 6, falseAlarms: 0 });
     expect(t.after.otherSeconds).toBeCloseTo(6);
     expect(t.weights).toHaveLength(model.info.dim);
-    // Not even one of the training bank's rows in fifty becomes a phrase.
+    // On the training bank it is above the threshold no more often than the model's own head.
     const { dim, negatives } = model.info;
-    let wrong = 0;
-    for (let r = 0; r < negatives; r++) {
-      let l = t.bias;
-      for (let i = 0; i < dim; i++) l += (model.negatives[r * dim + i] / 127) * t.weights[i];
-      if (l > 0) wrong++;
-    }
-    expect(wrong / negatives).toBeLessThan(0.02);
+    const bank = Float32Array.from(model.negatives, (v) => v / 127);
+    const wrong = (h: { weights: number[]; bias: number }) => Array.from({ length: negatives }, (_, r) => logit(bank, h, r * dim)).filter((l) => l > 0).length;
+    expect(wrong(t)).toBeLessThanOrEqual(wrong(baseHead(model.info)));
     expect(evaluate(model, [], () => deaf)).toEqual({ phrases: 0, heard: 0, otherSeconds: 0, falseAlarms: 0 });
   });
 });
