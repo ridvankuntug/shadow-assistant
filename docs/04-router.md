@@ -465,7 +465,10 @@ the write gate ([14](14-intent-gate-and-confirmed-names.md), decision 15), on bo
 phrase of these rules must also be a wish the gate recognises (tested). The live
 context has no entity id, so the id is read from `GET /api/states`, which does not say
 what is exposed. So nothing is sent when Home Assistant has more `vacuum.*` states than
-exposed vacuums, or when several cannot be told apart by name. Answers say what was sent, not that it is done; an HTTP error of HA is
+exposed vacuums, or when several cannot be told apart by name. Answers say what was sent, not that it is done, and add no "I cannot verify": HA may
+answer 200 for a command the device refused, and the vacuum's state follows only with
+HA's next poll (up to about a minute). A later question about it is answered from the
+live context (`returning` = on its way to the dock). An HTTP error of HA is
 told as a refusal, a missing answer as unknown. No retry. With several vacuums and
 no name the model asks. The service is off without `HA_URL` / `HA_CORE_TOKEN`.
 Vacuum rules are never learned.

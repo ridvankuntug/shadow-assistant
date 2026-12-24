@@ -22,7 +22,7 @@ import { TieredRouter } from "../src/router.js";
 import { parseServices } from "../src/services.js";
 import { Session } from "../src/session.js";
 import { VACUUM_OPS, VACUUM_SERVICE, vacuumGate } from "../src/vacuum.js";
-import { entityIdOf, VACUUM_TEXT, vacuumService } from "../src/vacuum-tool.js";
+import { entityIdOf, VACUUM_SENT_NOTE, VACUUM_TEXT, vacuumService } from "../src/vacuum-tool.js";
 import type { WeatherFetch } from "../src/weather.js";
 
 const ROUTER = loadRouterFile(fileURLToPath(new URL("../../router.yaml", import.meta.url)));
@@ -415,7 +415,7 @@ describe("model turn", () => {
       await h.say(text, use(op));
       assert.deepEqual(h.cards(), [], text);
       assert.deepEqual(h.posts, sent(op), text);
-      assert.match(h.results[0]?.content[0]?.text ?? "", /gönderildi/);
+      assert.equal(h.results[0]?.content[0]?.text, VACUUM_SENT_NOTE);
     }
   });
 

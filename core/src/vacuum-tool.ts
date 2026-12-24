@@ -67,7 +67,17 @@ const DESCRIPTION =
   "ayrı bir duraklatma yoktur); return = bitir ve istasyona dön (bitir, şarja dön, yerine dön). Süpürge için yalnız bu aracı kullan, " +
   "genel eylem aracını kullanma. Yalnız tüm ev için ve hemen çalışır: oda, zaman ya da program seçemez; öyle bir istekte çağırma, " +
   "bunu yapamadığını söyle. Sohbeti, listeyi ya da başka bir şeyi temizleme istekleri için değildir. " +
-  "name yalnız birden çok süpürge varsa gerekir. Sonuç yalnız komutun gönderildiğini söyler; işin bittiğini söyleme.";
+  "name yalnız birden çok süpürge varsa gerekir. Süpürgenin durumunu (temizliyor, dönüyor, istasyonda) bu araç değil canlı bağlam gösterir.";
+
+/**
+ * What the model reads after a command. HA answers 200 also when the device refused, and its state
+ * follows only with the next poll (about a minute), so "dönüyor" cannot be said here; a later
+ * question is answered from the live context.
+ */
+export const VACUUM_SENT_NOTE =
+  "Komut süpürgeye gönderildi. Tek kısa cümleyle komutu gönderdiğini söyle ve orada bitir: doğrulayamadığını ya da göremediğini ekleme, " +
+  "işin başladığını ya da bittiğini de söyleme. Kullanıcı sonra süpürgenin durumundan söz ederse canlı bağlamı oku ve gördüğünü söyle " +
+  "(cleaning = temizliyor, returning = istasyona dönüyor, docked = istasyonda, paused ya da idle = duruyor); durum bir dakikaya kadar geç yenilenir.";
 
 type Failure = "unreachable" | "auth" | "refused" | "unknown";
 class VacuumError extends Error {
@@ -273,7 +283,7 @@ export function vacuumTool(o: { live: (signal?: AbortSignal) => Promise<readonly
         return failed(err);
       }
       return {
-        text: "Komut süpürgeye gönderildi. Yalnız komutu gönderdiğini söyle; işin başladığını ya da bittiğini söyleme.",
+        text: VACUUM_SENT_NOTE,
         isError: false,
         user: { text: VACUUM_TEXT.sent(p.label, p.op), status: "done" },
       };
