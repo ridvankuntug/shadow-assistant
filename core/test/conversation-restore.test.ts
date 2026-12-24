@@ -237,7 +237,7 @@ function realRegistry(o: { start?: "ok" | "fails"; settle?: Promise<void>; outco
         ready: () => (o.start === "fails" ? Promise.reject(new Error("no start")) : delay(5)),
         runAttempt: (req: AttemptRequest) => {
           const extra = o.outcome?.(req) ?? {};
-          if (!extra.error) req.callbacks.onDelta("Cevap.");
+          if (!extra.error && extra.text !== "") req.callbacks.onDelta("Cevap.");
           const done = Promise.resolve<AttemptOutcome>({
             text: "Cevap.", inputTokens: 1, outputTokens: 1, durationMs: 1, status: "ok", model: req.model, warm: true, queryAgeMs: 1, doneMs: 1, ...extra,
           });
@@ -337,6 +337,23 @@ test("forgotten after a dropped conversation: everything, then all but the turns
   await h.s.close("end");
   await registry.close();
 });
+
+for (const [path, extra] of [
+  ["one-shot", (): Partial<SessionDeps> => ({ agent: { runTurn: async () => ({ text: "", inputTokens: 1, outputTokens: 0, durationMs: 1 }) } })],
+  ["device session", (): Partial<SessionDeps> => ({ registry: realRegistry({ outcome: () => ({ text: "" }) }).registry })],
+] as const) {
+  test(`turn_request: a model turn that ended without text is over, not running (${path})`, async () => {
+    const s = store();
+    const h = session(s.log, "phone", extra());
+    await h.s.handle({ type: "user_text", id: "t1", text: "merhaba" });
+    assert.equal(h.frames.filter((f) => f.type === "assistant_done").length, 1);
+    const t = await h.turn("t1");
+    assert.equal(t.running, undefined);
+    assert.deepEqual(brief(t.items), ["t1:user"]);
+    assert.deepEqual(brief((await h.conversation()).items), ["t1:user"]);
+    await h.s.close("end");
+  });
+}
 
 test("turn_request: a turn that crashed or was refused as busy is not running; one error line each", async () => {
   const s = store();

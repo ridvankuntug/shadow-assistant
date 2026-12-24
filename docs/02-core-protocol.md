@@ -398,6 +398,7 @@ connection becomes the whole answer. Both read the conversation records
 - **`state`:** `cancelled` on an answer that was stopped, `unanswered` on a request
   that failed or whose session ended (also with the Core) without an answer. A
   request that still runs has no `state`; its answer comes with the ordinary frames.
+  Neither has one whose model turn ended without text: it is over, nothing is missing.
 - **`forgotten`:** how many of the first items the model does not remember: a
   conversation dropped after a usage limit or API error, a new model conversation, or
   no resumable one. Clients say so under them ("Shadow buradan öncesini

@@ -2963,7 +2963,8 @@ export class Session {
       this.sendFinal({ type: "assistant_done", id, text: finalText }, turn);
     }
     const doneAt = Date.now();
-    if (finalText || cancelled) {
+    // Also an answer without text: the turn is over, and without a line it would read as still running.
+    if (!result.error || finalText || cancelled) {
       this.logAnswer(id, finalText, cancelled);
     }
     this.recordModelUsage(turn, callTier, model, result, cancelled ? "cancelled" : result.error ? "error" : "done");
@@ -3149,7 +3150,8 @@ export class Session {
       this.sendFinal({ type: "assistant_done", id, text: finalText }, turn, { failed: cancelled });
     }
     const doneAt = Date.now();
-    if (out.status !== "usage_limit" && (finalText || cancelled)) {
+    // Also an answer without text: the turn is over, and without a line it would read as still running.
+    if (out.status === "ok" || (out.status !== "usage_limit" && (finalText || cancelled))) {
       this.logAnswer(id, finalText, cancelled);
     }
     const settled = call.settled;
