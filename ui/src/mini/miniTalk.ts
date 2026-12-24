@@ -2,6 +2,7 @@
  * The talk key in the mini window (T41.2): the first press starts a recording, the next one sends it. The window may
  * have just been opened, so a press is a wish that waits for the connection. Framework-free.
  */
+import type { WakeSource } from "../assistant/controller.ts";
 import type { AssistantState } from "../assistant/state.ts";
 import { sttBlocked, sttStatus } from "../ui/serviceHealth.ts";
 
@@ -16,6 +17,8 @@ type TalkController = {
   startTalk(): Promise<void>;
   stopTalk(): Promise<void>;
   cancelTalk(): void;
+  beginWake(source: WakeSource): boolean;
+  sendWake(source: WakeSource, data: string | null): void;
 };
 
 /** `waiting`: for the connection. `offline` / `stt`: the last press started nothing because of that. */
@@ -28,6 +31,8 @@ export class MiniTalk {
   private wishTimer: ReturnType<typeof setTimeout> | undefined;
   private servicesTimer: ReturnType<typeof setTimeout> | undefined;
   private servicesWaited = false;
+  /** T42: the tray's running "Hey Shadow" recording; `data` once it is complete but there is no connection yet. */
+  private wake: { source: WakeSource; data?: string } | null = null;
 
   constructor(controller: TalkController) {
     this.controller = controller;
@@ -52,7 +57,52 @@ export class MiniTalk {
     };
   }
 
+  /** T42: the tray heard "Hey Shadow" and records. */
+  wakeListening(): void {
+    this.set("none");
+    this.wake = null;
+    const wake = {
+      source: {
+        // Only the tray can end its recording, by silence.
+        finish: () => {},
+        cancel: () => {
+          if (this.wake === wake) this.wake = null;
+        },
+      },
+    };
+    // Before the controller tells everyone: whoever asks must know whose recording it is.
+    this.wake = wake;
+    if (!this.controller.beginWake(wake.source)) this.wake = null;
+  }
+
+  /** The tray's recording: sent like after a second press, once there is a connection. Dropped when it was cancelled here. */
+  wakeAudio(data: string): void {
+    if (!this.wake) return;
+    this.wake.data = data;
+    this.set("waiting");
+    this.wishTimer = setTimeout(() => this.dropWake("offline"), WISH_MS);
+    this.tryStart();
+  }
+
+  wakeCancel(): void {
+    if (this.wake) this.dropWake("none");
+  }
+
+  private dropWake(status: TalkStatus): void {
+    const wake = this.wake;
+    this.wake = null;
+    this.set(status);
+    if (wake) this.controller.sendWake(wake.source, null);
+  }
+
+  /** Whether the microphone in use is the tray's own (then it may go on listening). */
+  wakeRuns(): boolean {
+    return this.wake !== null;
+  }
+
   press(): void {
+    // The key while the tray records after "Hey Shadow": this press wins.
+    if (this.wake) this.cancel();
     const { capture } = this.controller.getState();
     if (capture === "starting" || capture === "recording") void this.controller.stopTalk();
     // Pressed again while still waiting: the user gave up, so the microphone must not open later.
@@ -66,6 +116,7 @@ export class MiniTalk {
 
   /** Drops a wish, a recording that was not sent yet and the reason the last press started nothing. */
   cancel(): void {
+    this.wake = null;
     this.set("none");
     this.controller.cancelTalk();
   }
@@ -92,7 +143,15 @@ export class MiniTalk {
       return;
     }
     if (sttBlocked(sttStatus(s.services))) {
-      this.set("stt");
+      if (this.wake) this.dropWake("stt");
+      else this.set("stt");
+      return;
+    }
+    const wake = this.wake;
+    if (wake?.data !== undefined) {
+      this.wake = null;
+      this.controller.sendWake(wake.source, wake.data);
+      this.set("none");
       return;
     }
     // Started before the wish ends: the window goes from waiting to listening without a gap.

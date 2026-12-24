@@ -39,6 +39,17 @@ describe("tray host (mini window)", () => {
     expect(f.listeners.size).toBe(0);
   });
 
+  it("passes on what the tray heard (T42), only as a WAV", () => {
+    const f = fakeWindow("?mini");
+    const got: unknown[] = [];
+    trayHost(f.win)?.onMessage((m) => got.push(m));
+    const audio = { type: "wake", state: "audio", mime: "audio/wav", data: "UklG" };
+    for (const data of [{ type: "wake" }, { type: "wake", state: "x" }, { ...audio, mime: "audio/ogg" }, { ...audio, data: "" }, { ...audio, data: 1 }]) f.receive(data);
+    expect(got).toEqual([]);
+    for (const data of [{ type: "wake", state: "listening" }, audio, { type: "wake", state: "cancel" }]) f.receive(data);
+    expect(got).toEqual([{ type: "wake", state: "listening" }, { type: "wake", state: "audio", data: "UklG" }, { type: "wake", state: "cancel" }]);
+  });
+
   it("passes on where the pointer is", () => {
     const f = fakeWindow("?mini");
     const got: unknown[] = [];

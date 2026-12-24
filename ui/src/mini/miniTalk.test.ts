@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { WakeSource } from "../assistant/controller.ts";
 import type { AssistantState } from "../assistant/state.ts";
 import { MiniTalk, SERVICES_WAIT_MS, WISH_MS } from "./miniTalk.ts";
 
@@ -23,6 +24,16 @@ function setup(status: State["connection"]["status"] = "connected", services = U
     startTalk: vi.fn(async () => set({ capture: "recording" })),
     stopTalk: vi.fn(async () => set({ capture: "sending" })),
     cancelTalk: vi.fn(() => set({ capture: "off" })),
+    beginWake: vi.fn((source: WakeSource) => {
+      void source;
+      if (state.capture !== "off") return false;
+      set({ capture: "recording" });
+      return true;
+    }),
+    sendWake: vi.fn((source: WakeSource, data: string | null) => {
+      void source;
+      set({ capture: data === null ? "off" : "sending" });
+    }),
   };
   const talk = new MiniTalk(controller);
   const seen: string[] = [];
@@ -32,6 +43,83 @@ function setup(status: State["connection"]["status"] = "connected", services = U
 }
 
 const flush = () => vi.advanceTimersByTimeAsync(0);
+
+describe("mini window, \"Hey Shadow\" heard by the tray (T42)", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+  const sent = (t: ReturnType<typeof setup>) => t.controller.sendWake.mock.calls.map(([, data]) => data);
+
+  it("listening, then the tray's recording is sent; the page's microphone stays closed", () => {
+    const t = setup();
+    t.talk.wakeListening();
+    expect(t.talk.wakeRuns()).toBe(true);
+    t.talk.wakeAudio("UklG");
+    expect(sent(t)).toEqual(["UklG"]);
+    expect(t.talk.wakeRuns()).toBe(false);
+    expect(t.talk.status()).toBe("none");
+    expect(t.controller.startTalk).not.toHaveBeenCalled();
+  });
+
+  it("nothing said, or a sound without a start: nothing is sent", () => {
+    const t = setup();
+    t.talk.wakeAudio("UklG");
+    t.talk.wakeCancel();
+    expect(sent(t)).toEqual([]);
+    t.talk.wakeListening();
+    t.talk.wakeCancel();
+    expect(sent(t)).toEqual([null]);
+  });
+
+  it("Esc drops it; what the tray still sends is ignored", () => {
+    const t = setup();
+    t.talk.wakeListening();
+    t.talk.cancel();
+    t.talk.wakeAudio("UklG");
+    expect(t.controller.cancelTalk).toHaveBeenCalledTimes(1);
+    expect(sent(t)).toEqual([]);
+  });
+
+  it("the talk key wins over it", () => {
+    const t = setup();
+    t.talk.wakeListening();
+    t.talk.press();
+    expect(t.controller.startTalk).toHaveBeenCalledTimes(1);
+    t.talk.wakeAudio("UklG");
+    expect(sent(t)).toEqual([]);
+  });
+
+  it("not while the page records already", () => {
+    const t = setup();
+    t.talk.press();
+    t.talk.wakeListening();
+    expect(t.talk.wakeRuns()).toBe(false);
+  });
+
+  it("the recording waits for the connection, but not for ever", async () => {
+    const t = setup("connecting", []);
+    t.talk.wakeListening();
+    t.talk.wakeAudio("UklG");
+    expect(sent(t)).toEqual([]);
+    t.connect();
+    await flush();
+    expect(sent(t)).toEqual(["UklG"]);
+
+    const late = setup("connecting", []);
+    late.talk.wakeListening();
+    late.talk.wakeAudio("UklG");
+    await vi.advanceTimersByTimeAsync(WISH_MS);
+    expect(sent(late)).toEqual([null]);
+    expect(late.talk.status()).toBe("offline");
+  });
+
+  it("without speech to text it says so", () => {
+    const t = setup("connected", DOWN);
+    t.talk.wakeListening();
+    t.talk.wakeAudio("UklG");
+    expect(sent(t)).toEqual([null]);
+    expect(t.talk.status()).toBe("stt");
+  });
+});
 
 describe("mini window talk key", () => {
   beforeEach(() => void vi.useFakeTimers());

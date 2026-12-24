@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { AssistantController } from "../assistant/controller.ts";
-import { canGrantPermission } from "../assistant/state.ts";
+import { canGrantPermission, confirmPending } from "../assistant/state.ts";
 import { STORAGE_KEYS, type PlatformAdapter } from "../platform/types.ts";
 import { ConfirmCard } from "../ui/ConfirmCard.tsx";
 import { ConnectScreen } from "../ui/ConnectScreen.tsx";
@@ -70,6 +70,18 @@ export function MiniApp({ adapter, controller, host }: Props) {
           setHover(message.over);
           return;
         }
+        if (message.type === "wake") {
+          // Without a device key there is nothing to talk to; the form is for a key press.
+          if (!configured) return;
+          if (message.state === "audio") talk.wakeAudio(message.data);
+          else if (message.state === "cancel") talk.wakeCancel();
+          else {
+            forget();
+            setSetup(false);
+            talk.wakeListening();
+          }
+          return;
+        }
         forget();
         if (message.type === "cancel") talk.cancel();
         else {
@@ -80,6 +92,17 @@ export function MiniApp({ adapter, controller, host }: Props) {
       }),
     [host, talk, configured, forget],
   );
+
+  // T42: the tray listens for "Hey Shadow" with the head from here, and not while this page uses the sound itself.
+  // `undefined`: the Core has not named one (yet), or does not know the wake word.
+  const head = state.wakewordHead;
+  useEffect(() => {
+    if (head !== undefined) host.post({ type: "wakeProfile", head });
+  }, [host, head]);
+  const busy = (state.capture !== "off" && !talk.wakeRuns()) || state.playing !== null || state.awaitingSpeech !== null || confirmPending(state);
+  useEffect(() => {
+    host.post({ type: "wakeBusy", busy });
+  }, [host, busy]);
 
   useEffect(() => {
     if (!finished || hover) return;
