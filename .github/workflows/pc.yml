@@ -24,6 +24,8 @@ on:
       - "deploy/windows/**"
       - "!deploy/windows/**/*.md"
       - "wakeword/model/**"
+      # The stand-in model of the tests; never packed.
+      - "wakeword/test-model/**"
       - "VERSION"
       - ".github/scripts/pc-package.ps1"
       - ".github/scripts/pc-codesign.ps1"

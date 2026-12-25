@@ -20,6 +20,8 @@ on:
       - "ui/**"
       # The two general wake word models, bundled into ui/dist.
       - "wakeword/model/**"
+      # The stand-in model of the UI tests; never packed.
+      - "wakeword/test-model/**"
       - "VERSION"
       # The deploy files of the package (.github/scripts/core-package-deploy.sh).
       - "deploy/linux/install-core.sh"
