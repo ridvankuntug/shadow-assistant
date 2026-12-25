@@ -274,6 +274,70 @@ public sealed class GameModeTests : IDisposable
         Assert.Equal(!turnOn, Store().Load(_log.Add).GameMode);
     }
 
+    // --- speech services run by the service ---
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task With_the_speech_host_only_the_setting_changes(bool dockerInstalled)
+    {
+        var runner = new FakeRunner { Available = dockerInstalled, Throw = new InvalidOperationException("docker was run") };
+        var gm = new GameModeController(runner, Store(), _log.Add, () => true);
+
+        var on = await gm.SetAsync(true);
+        Assert.Equal(new GameModeResult(true, "Oyun modu açık: konuşma servisleri kapatılıyor, GPU boşalıyor."), on);
+        Assert.True(gm.On);
+        Assert.Equal(new TrayState(true), Store().Load(_log.Add));
+        Assert.True(await new GameModeController(runner, Store(), _log.Add, () => true).ReapplyAsync());
+
+        var off = await gm.SetAsync(false);
+        Assert.Equal(new GameModeResult(true, "Oyun modu kapalı: konuşma servisleri başlatılıyor."), off);
+        Assert.True((await gm.SetAsync(false)).Already);
+        Assert.Equal(new TrayState(false), Store().Load(_log.Add));
+        Assert.Empty(runner.Commands);
+    }
+
+    [Fact]
+    public async Task The_speech_host_counts_from_the_moment_it_is_on_and_docker_again_after_it()
+    {
+        var hosted = false;
+        var runner = new FakeRunner(1, 0);
+        var gm = new GameModeController(runner, Store(), _log.Add, () => hosted);
+        Assert.False((await gm.SetAsync(true)).Ok); // docker failed: unsure
+
+        hosted = true;
+        Assert.True((await gm.SetAsync(true)).Ok);
+        Assert.True((await gm.SetAsync(true)).Already); // the doubt was about the containers
+        hosted = false;
+        Assert.True((await gm.SetAsync(false)).Ok);
+        Assert.Equal(["stop whisper-svc tts-svc", "up -d whisper-svc tts-svc"], runner.Commands);
+    }
+
+    [Theory]
+    [InlineData(@"C:\Program Files\ShadowAssistant\current\", true)]
+    [InlineData(@"C:\Program Files\ShadowAssistant\releases\0.2.61", true)]
+    [InlineData(@"C:\repo\deploy\windows\tray\publish\", false)]
+    [InlineData(@"C:\", false)]
+    public void The_speech_setting_belongs_to_an_installed_tray(string trayDir, bool installed) =>
+        Assert.Equal(installed ? @"C:\Program Files\ShadowAssistant\speech\speech-host.json" : null, SpeechHostSetting.FileFor(trayDir));
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("{\"enabled\":true,\"env\":{}}", true)]
+    [InlineData("\uFEFF{\"enabled\":true}", true)]
+    [InlineData("{\"enabled\":false}", false)]
+    [InlineData("{\"enabled\":\"true\"}", false)]
+    [InlineData("[true]", false)]
+    [InlineData("not json", false)]
+    public void Only_a_literal_true_turns_the_speech_host_on(string? json, bool on)
+    {
+        Directory.CreateDirectory(_dir);
+        var file = Path.Combine(_dir, "speech-host.json");
+        if (json is not null) File.WriteAllText(file, json, new System.Text.UTF8Encoding(false));
+        Assert.Equal(on, new SpeechHostSetting(file).On);
+        Assert.False(new SpeechHostSetting(null).On);
+    }
+
     [Fact]
     public async Task Same_state_runs_nothing()
     {

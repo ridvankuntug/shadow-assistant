@@ -131,6 +131,9 @@ public static class GameModeReasons
 /// a container no longer exists (e.g. "Konuşma servisleri → Durdur" ran
 /// <c>compose down</c> meanwhile); <c>up -d</c> creates it if needed and is a
 /// no-op for running ones.
+///
+/// When the ShadowAgent service runs the speech services itself (<see cref="SpeechHostSetting"/>), docker is neither
+/// looked for nor run: the setting changes, the tray reports it (<c>tray_state</c>) and the service closes or starts them.
 /// </summary>
 public sealed class GameModeController
 {
@@ -141,6 +144,7 @@ public sealed class GameModeController
     private readonly IComposeRunner _runner;
     private readonly TrayStateStore _store;
     private readonly Action<string> _log;
+    private readonly Func<bool> _serviceRunsThem;
     private volatile bool _on;
     /// <summary>
     /// The last docker command failed, was ended at its time limit, or the tray ended while it ran (saved before the
@@ -148,8 +152,10 @@ public sealed class GameModeController
     /// </summary>
     private volatile bool _servicesUnsure;
 
-    public GameModeController(IComposeRunner runner, TrayStateStore store, Action<string> log)
+    /// <param name="serviceRunsThem">The ShadowAgent service runs the speech services now (<see cref="SpeechHostSetting.On"/>); null = never.</param>
+    public GameModeController(IComposeRunner runner, TrayStateStore store, Action<string> log, Func<bool>? serviceRunsThem = null)
     {
+        _serviceRunsThem = serviceRunsThem ?? (() => false);
         _runner = runner;
         _store = store;
         _log = log;
@@ -170,6 +176,13 @@ public sealed class GameModeController
         // After a failure or a timeout either command runs again: docker may have stopped or started one of the services.
         if (on == _on && !_servicesUnsure)
             return new GameModeResult(true, on ? "Oyun modu zaten açık." : "Oyun modu zaten kapalı.", Already: true);
+
+        if (_serviceRunsThem())
+        {
+            _servicesUnsure = false; // about containers that are not used any more
+            _log("game mode " + (on ? "on" : "off") + ": the service " + (on ? "closes" : "starts") + " the speech services");
+            return Commit(on, on ? "Oyun modu açık: konuşma servisleri kapatılıyor, GPU boşalıyor." : "Oyun modu kapalı: konuşma servisleri başlatılıyor.");
+        }
 
         if (!_runner.Available)
         {
@@ -217,12 +230,13 @@ public sealed class GameModeController
     /// one was started meanwhile (by hand, or by Docker's restart policy).
     /// Stopped containers make this a no-op. A failure (typically Docker
     /// Desktop not running yet at sign-in) leaves game mode on and is only
-    /// logged: the services cannot run without Docker either.
+    /// logged: the services cannot run without Docker either. Nothing to do when
+    /// the service runs them: it goes by the state the tray reports.
     /// </summary>
     /// <returns>true when nothing had to be done or the stop succeeded.</returns>
     public async Task<bool> ReapplyAsync()
     {
-        if (!_on || !_runner.Available) return true;
+        if (!_on || _serviceRunsThem() || !_runner.Available) return true;
         int code;
         try
         {

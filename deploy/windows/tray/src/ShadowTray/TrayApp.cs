@@ -43,6 +43,8 @@ public sealed class TrayApp : ApplicationContext
     private readonly HttpCoreHealthProbe _probe;
     private readonly DockerCompose _docker;
     private readonly GameModeController _gameMode;
+    /// <summary>The service runs the speech services itself: docker is not used for them.</summary>
+    private readonly SpeechHostSetting _speechHost = new(SpeechHostSetting.FileFor(AppContext.BaseDirectory));
     private readonly AgentPipe _pipe;
     private readonly WindowsDesktopProbe _desktop;
     private readonly PcStateMonitor _pcState;
@@ -67,7 +69,7 @@ public sealed class TrayApp : ApplicationContext
     private readonly WakeStore _wakeStore;
     private readonly WakeModelStore _wakeModels;
     private readonly ToolStripMenuItem _uiItem, _talkItem, _wakeItem, _devUiItem, _devItem, _notificationsItem, _permissionsItem, _devSwitchItem,
-        _dockerUpItem, _dockerDownItem, _gameModeItem;
+        _dockerItem, _dockerUpItem, _dockerDownItem, _gameModeItem;
     private readonly ToolStripSeparator _statusEnd;
     private readonly System.Windows.Forms.Timer _timer;
     private readonly NotificationBalloon _notificationBalloon = new();
@@ -83,6 +85,8 @@ public sealed class TrayApp : ApplicationContext
     private TrayStatus? _shown;
     private CoreRunState _lastDevCoreState = CoreRunState.Stopped;
     private bool _dockerBusy;
+    /// <summary><see cref="_speechHost"/> as last read for the menu.</summary>
+    private bool _serviceRunsSpeech;
     private bool _exiting;
     private volatile bool _disposed;
 
@@ -102,7 +106,7 @@ public sealed class TrayApp : ApplicationContext
         _supervisor = new CoreSupervisor(_launcher ?? (ICoreLauncher)new MissingLauncher(), RestartPolicy.Default, _log,
             settings.StartProblems, _probe);
         _docker = new DockerCompose(DockerCompose.Find(Environment.GetEnvironmentVariable), settings.DeployDir, settings.EnvFile, _log);
-        _gameMode = new GameModeController(_docker, new TrayStateStore(TrayStateStore.DefaultPath()), _log.Info);
+        _gameMode = new GameModeController(_docker, new TrayStateStore(TrayStateStore.DefaultPath()), _log.Info, () => _speechHost.On);
         _icons = new TrayIcons(SystemInformation.SmallIconSize.Width);
 
         _menu = new ContextMenuStrip { ShowImageMargin = false };
@@ -121,9 +125,8 @@ public sealed class TrayApp : ApplicationContext
         _devSwitchItem = new ToolStripMenuItem(TrayStatusEvaluator.DevSwitchOnText, null, async (_, _) => await ToggleDevSwitchAsync());
         _dockerUpItem = new ToolStripMenuItem("Başlat (docker compose up -d)", null, async (_, _) => await RunDocker("up"));
         _dockerDownItem = new ToolStripMenuItem("Durdur (docker compose down)", null, async (_, _) => await RunDocker("down"));
-        var docker = new ToolStripMenuItem("Konuşma servisleri (Docker)");
-        docker.DropDownItems.AddRange([_dockerUpItem, _dockerDownItem]);
-        if (!_docker.Available) docker.Enabled = false;
+        _dockerItem = new ToolStripMenuItem(SpeechMenuText(false)); // text and state: Refresh
+        _dockerItem.DropDownItems.AddRange([_dockerUpItem, _dockerDownItem]);
         // Checked state comes from the controller (Refresh), never from the click:
         // a failed docker command must leave it where it was.
         _gameModeItem = new ToolStripMenuItem(GameModeMenuText(_gameMode.On), null, async (_, _) => await ToggleGameMode());
@@ -139,7 +142,7 @@ public sealed class TrayApp : ApplicationContext
             _devSwitchItem,
             _devUiItem,
             new ToolStripSeparator(),
-            docker,
+            _dockerItem,
             _gameModeItem,
             new ToolStripSeparator(),
             new ToolStripMenuItem("Logları aç", null, (_, _) => OpenLogs()),
@@ -577,10 +580,14 @@ public sealed class TrayApp : ApplicationContext
         _devSwitchItem.Enabled = menu.DevSwitchEnabled;
         _devUiItem.Visible = menu.DevUiVisible;
         _dockerUpItem.Enabled = _dockerDownItem.Enabled = !_dockerBusy && !_exiting;
+        // force: at the start, when the menu opens and after a change; not a file read every second.
+        if (force) _serviceRunsSpeech = _speechHost.On;
+        _dockerItem.Text = SpeechMenuText(_serviceRunsSpeech);
+        _dockerItem.Enabled = _docker.Available && !_serviceRunsSpeech;
         // The label names the action the click performs, not the current state.
         _gameModeItem.Text = GameModeMenuText(_gameMode.On);
         // Turning it off stays possible without docker (it then only clears the flag).
-        _gameModeItem.Enabled = !_dockerBusy && !_exiting && (_docker.Available || _gameMode.On);
+        _gameModeItem.Enabled = !_dockerBusy && !_exiting && (_docker.Available || _serviceRunsSpeech || _gameMode.On);
 
         if (_shown is null || _shown.Colour != status.Colour || _shown.GameMode != status.GameMode
             || _shown.NotificationDot != status.NotificationDot)
@@ -911,6 +918,14 @@ public sealed class TrayApp : ApplicationContext
             _log.Info($"warning: {what} stop failed: {ex.InnerException?.Message}");
         }
     }
+
+    /// <summary>
+    /// Menu text of the speech services. Run by the service they have no start and stop here: it starts them itself,
+    /// and game mode closes them.
+    /// </summary>
+    internal static string SpeechMenuText(bool serviceRunsThem) => serviceRunsThem
+        ? "Konuşma servisleri (Shadow servisi çalıştırıyor)"
+        : "Konuşma servisleri (Docker)";
 
     /// <summary>Menu text for the game mode item: the action a click performs.</summary>
     internal static string GameModeMenuText(bool on) => on
