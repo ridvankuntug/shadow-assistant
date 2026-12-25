@@ -45,6 +45,11 @@
  * (LEARNABLE_TOOLS / LEARNABLE_DOMAINS / NEVER_LEARNABLE_DOMAINS) live here
  * too, and a learned rule's token array is compiled with the same
  * `compilePattern()` and captured by the same matcher as a static rule.
+ *
+ * Learned PC rules (T37, docs/11 "T37 / T17.11"; off unless CORE_PC_LEARNING is
+ * on): a token array with exactly one `<hedef>`, one of PC_LEARNABLE_TOOLS. It
+ * matches only a name the PC claim finds a row of the same tool for, and runs
+ * like a static `pc_open` rule (same flow, same row, same gate).
  */
 import { readFileSync } from "node:fs";
 import { parse as parseYaml } from "yaml";
@@ -344,6 +349,29 @@ export function learnableDomainsFor(tool: string, allowed: ReadonlySet<string>):
   return ceiling.filter((d) => isLearnableDomain(d) && allowed.has(d));
 }
 
+/**
+ * Code ceiling of the PC tools a phrasing may be learned for (T37): opening an app, a game or a site.
+ * router.yaml `learning.pc_tools` may narrow it, never widen it. Free-text and media tools
+ * (`pc_web_search`, `pc_youtube`, `pc_watch`, `pc_media`, `pc_volume`) are simply not in it.
+ */
+export const PC_LEARNABLE_TOOLS = ["pc_open_app", "pc_play_game", "pc_open_site"] as const;
+export type PcLearnableTool = (typeof PC_LEARNABLE_TOOLS)[number];
+/** Checked before the ceiling, so a later edit of PC_LEARNABLE_TOOLS cannot let these in. */
+export const NEVER_LEARNABLE_PC_TOOLS: ReadonlySet<string> = new Set([
+  "pc_close_app",
+  "pc_force_close_app",
+  "pc_lock",
+  "pc_sleep",
+  "pc_shutdown",
+  "pc_restart",
+  "pc_wake",
+  "pc_status",
+  "pc_find",
+]);
+/** In the code ceiling and not never-learnable (router.yaml narrowing is applied separately). */
+export const isPcLearnableTool = (t: string): t is PcLearnableTool =>
+  !NEVER_LEARNABLE_PC_TOOLS.has(t) && (PC_LEARNABLE_TOOLS as readonly string[]).includes(t);
+
 const DEFAULT_LEARN_REPLIES: Record<LearnableTool, string> = {
   intent__HassTurnOn: "Tamam, {ad} açıldı.",
   intent__HassTurnOff: "Tamam, {ad} kapatıldı.",
@@ -362,6 +390,8 @@ const learningSchema = z
     tools: z.array(nonEmpty).default([...LEARNABLE_TOOLS]),
     /** Must lie inside LEARNABLE_DOMAINS (checked below). */
     domains: z.array(nonEmpty).default([...LEARNABLE_DOMAINS]),
+    /** Must lie inside PC_LEARNABLE_TOOLS (checked below); used only with CORE_PC_LEARNING on (T37). */
+    pc_tools: z.array(nonEmpty).default([...PC_LEARNABLE_TOOLS]),
     /** Added to BASE_DENY_NAME_WORDS. */
     deny_name_words: z.array(nonEmpty).default([]),
     /** Device words for <ad> resolution, per learnable domain. */
@@ -429,6 +459,11 @@ export const routerFileSchema = z
       if (!isLearnableTool(t)) {
         ctx.addIssue({ code: "custom", path: ["learning", "tools", j], message: `'${t}' is not learnable (allowed: ${LEARNABLE_TOOLS.join(", ")})` });
       }
+    });
+    cfg.learning.pc_tools.forEach((t, j) => {
+      if (isPcLearnableTool(t)) return;
+      const message = NEVER_LEARNABLE_PC_TOOLS.has(t) ? `'${t}' is never learnable` : `'${t}' is not a learnable PC tool (allowed: ${PC_LEARNABLE_TOOLS.join(", ")})`;
+      ctx.addIssue({ code: "custom", path: ["learning", "pc_tools", j], message });
     });
     const domainProblem = (d: string) =>
       NEVER_LEARNABLE_DOMAINS.has(d)
@@ -745,6 +780,8 @@ export interface CompiledLearning {
   maxFailures: number;
   tools: ReadonlySet<string>;
   domains: ReadonlySet<string>;
+  /** T37: the PC tools a phrasing may be learned for. The switch itself is CORE_PC_LEARNING (config.ts), default off. */
+  pcTools: ReadonlySet<string>;
   /** Folded; BASE_DENY_NAME_WORDS plus router.yaml `deny_name_words`. */
   denyNameWords: ReadonlySet<string>;
   /** Per learnable domain. */
@@ -801,6 +838,7 @@ export function compileRouterConfig(doc: unknown): CompiledRouterConfig {
       // Validated above to lie inside the ceilings; filtered again so the sets can never hold more.
       tools: new Set(cfg.learning.tools.filter(isLearnableTool)),
       domains: new Set(cfg.learning.domains.filter(isLearnableDomain)),
+      pcTools: new Set(cfg.learning.pc_tools.filter(isPcLearnableTool)),
       denyNameWords,
       keywords: Object.fromEntries(Object.entries(cfg.learning.keywords).filter(([d]) => isLearnableDomain(d))),
       replies: { ...DEFAULT_LEARN_REPLIES, ...cfg.learning.replies },
@@ -995,11 +1033,12 @@ export const NUMBER_SLOT = "<sayi>";
 
 /** What compiling and matching a learned rule needs (the store keeps the rest). */
 export interface LearnedRuleDef {
-  /** `lr-<hash>`; the plan's rule id is `learned:<id>`. */
+  /** `lr-<hash>`, a PC rule `lp-<hash>`; the plan's rule id is `learned:<id>`. */
   id: string;
   tokens: readonly string[];
+  /** LEARNABLE_SERVICE, or PC_SERVICE for a PC rule (T37; then `domains` and `keywords` are empty). */
   service: string;
-  tool: LearnableTool;
+  tool: LearnableTool | PcLearnableTool;
   /** Target domains the rule was learned with (stored, never widened by a later router.yaml). */
   domains: readonly string[];
   /** Device words the rule was learned with. */
@@ -1009,6 +1048,14 @@ export interface LearnedRuleDef {
 export interface CompiledLearnedRule {
   def: LearnedRuleDef;
   pattern: CompiledPattern;
+  /** Epoch ms of the activation: orders the rules of two stores (T37, `inActivationOrder`). */
+  activatedAt?: number;
+}
+
+/** Home Assistant and PC rules as one list, oldest activation first (T37); at the same moment the HA rule comes first. */
+export function inActivationOrder(home: readonly CompiledLearnedRule[], pc: readonly CompiledLearnedRule[]): readonly CompiledLearnedRule[] {
+  if (pc.length === 0) return home;
+  return [...home, ...pc].sort((a, b) => (a.activatedAt ?? 0) - (b.activatedAt ?? 0));
 }
 
 /**
@@ -1028,8 +1075,21 @@ export function compileLearnedTokens(tokens: readonly string[], tool: string, ma
   return compilePattern(tokens.join(" "), maxNameWords);
 }
 
+/**
+ * Compiles the token array of a learned PC rule (T37): exactly one `<hedef>` and at least one literal word
+ * (a bare name is no command); no `<ad>`, `<sayi>` or digit. Throws on anything else.
+ */
+export function compileLearnedPcTokens(tokens: readonly string[], maxNameWords: number): CompiledPattern {
+  if (tokens.filter((t) => t === TARGET_SLOT).length !== 1) throw new Error(`a learned PC pattern needs exactly one ${TARGET_SLOT}`);
+  const words = tokens.filter((t) => t !== TARGET_SLOT);
+  if (words.length === 0) throw new Error("a learned PC pattern needs a literal word");
+  if (!words.every((w) => LEARNED_WORD.test(w) && !/\d/.test(w))) throw new Error("learned PC pattern holds a token that is not a plain word");
+  return compilePattern(tokens.join(" "), maxNameWords);
+}
+
 export function compileLearnedRule(def: LearnedRuleDef, maxNameWords: number): CompiledLearnedRule {
-  return { def, pattern: compileLearnedTokens(def.tokens, def.tool, maxNameWords) };
+  const pattern = def.service === PC_SERVICE ? compileLearnedPcTokens(def.tokens, maxNameWords) : compileLearnedTokens(def.tokens, def.tool, maxNameWords);
+  return { def, pattern };
 }
 
 export interface LearnedMatch {
@@ -1044,17 +1104,24 @@ export interface LearnedMatch {
  * block no longer allows is skipped, and its domains are intersected with the
  * allowed ones (never widened). `targetFilter` is safety layer 3 at run time.
  * The plan has no `permission`: the services.yaml level applies unchanged.
+ * `pcClaim` (T37): a PC rule matches only with it, see `matchLearnedPcRule`.
  */
 export function matchLearnedRules(
   cfg: CompiledRouterConfig,
   rules: readonly CompiledLearnedRule[],
   text: MatchText,
   targetFilter?: (entity: LiveEntity) => boolean,
+  pcClaim?: PcTargetClaim,
 ): LearnedMatch | undefined {
   if (text.folded === "" || text.folded.length > TIER0_MAX_CHARS) return undefined;
   const subject = `${text.folded} `;
   for (const rule of rules) {
     const { def } = rule;
+    if (def.service === PC_SERVICE) {
+      const plan = pcClaim ? matchLearnedPcRule(cfg, rule, subject, text, pcClaim) : undefined;
+      if (plan) return { rule, plan };
+      continue;
+    }
     if (def.service !== LEARNABLE_SERVICE || !cfg.learning.tools.has(def.tool)) continue;
     const allowed = new Set(learnableDomainsFor(def.tool, cfg.learning.domains));
     const domains = def.domains.filter((d) => allowed.has(d));
@@ -1068,12 +1135,12 @@ export function matchLearnedRules(
       plan: {
         rule: id,
         service: def.service,
-        tool: def.tool,
+        tool: def.tool as LearnableTool,
         ...cap,
         areaAliases: cfg.direct.areaAliases,
         domains,
         keywords: [...def.keywords],
-        reply: cfg.learning.replies[def.tool],
+        reply: cfg.learning.replies[def.tool as LearnableTool],
         maxItems: cfg.direct.maxItems,
         messages: cfg.direct.messages,
         ...(targetFilter ? { targetFilter } : {}),
@@ -1081,4 +1148,31 @@ export function matchLearnedRules(
     };
   }
   return undefined;
+}
+
+/**
+ * One learned PC rule (T37): the whole captured name must be claimed by exactly one existing row, and that row
+ * must be of the rule's tool, so an app phrasing never opens a game or a site. The plan is the one a static
+ * `pc_open` rule gives: the claimed row is checked again in the PC flow (`expectRowId`).
+ */
+function matchLearnedPcRule(cfg: CompiledRouterConfig, rule: CompiledLearnedRule, subject: string, text: MatchText, claim: PcTargetClaim): DirectPlan | undefined {
+  const { def } = rule;
+  if (!isPcLearnableTool(def.tool) || !cfg.learning.pcTools.has(def.tool)) return undefined;
+  const cap = capture(cfg, rule.pattern, subject, text);
+  if (cap?.name === undefined) return undefined;
+  const pcTarget = claim(cap.name, "open");
+  if (pcTarget?.tool !== def.tool) return undefined;
+  return {
+    rule: `learned:${def.id}`,
+    service: PC_SERVICE,
+    tool: PC_OPEN_RULE_TOOL,
+    name: cap.name,
+    pcTarget,
+    areaAliases: cfg.direct.areaAliases,
+    domains: [],
+    keywords: [],
+    reply: "",
+    maxItems: cfg.direct.maxItems,
+    messages: cfg.direct.messages,
+  };
 }

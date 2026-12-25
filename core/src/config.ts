@@ -35,6 +35,11 @@ export interface CoreConfig {
   limitRetry: boolean;
   /** CORE_WAKE_CHECK (T42, default on): "Hey Shadow" turns without the phrase in their transcript are dropped (docs/20). */
   wakeCheck: boolean;
+  /**
+   * CORE_PC_LEARNING (T37, default off): learn phrasings that open an app, a game or a site on the PC (docs/11
+   * "T37 / T17.11"). Off: nothing about the PC is observed, stored, matched or shown.
+   */
+  pcLearning: boolean;
   /** router.yaml (undefined when the router is off). */
   router?: CompiledRouterConfig;
   readOnly: boolean;
@@ -335,6 +340,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CoreConfig {
     ...(dailyBudgetUsd !== undefined ? { dailyBudgetUsd } : {}),
     limitRetry: onByDefault(env.CORE_LIMIT_RETRY),
     wakeCheck: onByDefault(env.CORE_WAKE_CHECK),
+    pcLearning: flag(env.CORE_PC_LEARNING),
     router,
     readOnly: flag(env.CORE_READ_ONLY),
     confirmTimeoutMs: positiveInt("CORE_CONFIRM_TIMEOUT_MS", env.CORE_CONFIRM_TIMEOUT_MS, DEFAULT_CONFIRM_TIMEOUT_MS),

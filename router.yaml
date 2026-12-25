@@ -161,6 +161,9 @@ learning:
   max_failures: 3
   tools: [intent__HassTurnOn, intent__HassTurnOff, light__HassLightSet]
   domains: [light, switch, media_player]
+  # PC phrasings (docs/11 T37) have their own switch, CORE_PC_LEARNING (default
+  # off). `pc_tools` can only narrow [pc_open_app, pc_play_game, pc_open_site]
+  # (the default); [] = none. Left out here: a Core from before T37 refuses the key.
   # Added to the Core's own list (kapı, kilit, garaj, alarm, kepenk, panjur,
   # vana, siren, door, lock, garage, gate, valve, shutter): a target whose name,
   # alias or area has a word starting with one ("kilidi", "kapısı"; not inside

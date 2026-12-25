@@ -1092,10 +1092,10 @@ The open tasks carry their v0.2 plan number: T17.3 → T16, T17.4–T17.11 → T
 
 ## T37 / T17.11 learning for PC phrasings — design
 
-Design only (2026-12-12); nothing is built. Builds on docs/08 T7.w.2 (pattern
-learning) and D7 above. **Precondition:** T17.10 / T36 in daily use, which it
-is not yet (its rules wait for the live check on the PC, scenario 8). No T37
-task starts before the gate task T37.0 is ticked.
+Design of 2026-12-12, built 2026-12-25 behind the Core setting `CORE_PC_LEARNING`
+(**default off**; see [As built](#as-built-t37-2026-12-25)). Builds on docs/08 T7.w.2
+(pattern learning) and D7 above. **Precondition for switching it on:** T17.10 / T36
+in daily use, the gate task T37.0, which is not met yet: the switch stays off until then.
 
 ### Decisions
 
@@ -1211,8 +1211,9 @@ task starts before the gate task T37.0 is ticked.
 | T37.6 | `docs/08` (PC section), `docs/04`, this doc (D7 "as built", log) | T37.5 |
 
 - [ ] **T37.0 — Gate.** T36 in daily use (K2). Acceptance: K2 met and noted in
-  the progress log.
-- [ ] **T37.1 — Ceilings and config.** Acceptance: never-list and narrowing
+  the progress log. **Still open (2026-12-25):** T37.1–T37.6 were written before
+  it on the user's request, so `CORE_PC_LEARNING` stays off until it is met.
+- [x] **T37.1 — Ceilings and config.** Acceptance: never-list and narrowing
   tests green; HA learning config unchanged.
 - [ ] **T37.2 — Second store file.** Acceptance: `pc-rules.json` round trip;
   corrupt PC file leaves HA rules loaded.
