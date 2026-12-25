@@ -32,3 +32,28 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run build
+
+  # Offline: every path is under a temp folder; curl and systemctl are fakes, the "Drive" is a local folder.
+  pi-scripts:
+    name: Pi scripts (${{ matrix.test }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [import-data, shadow-backup, shadow-core-update, vault-push-guard]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - if: matrix.test == 'shadow-backup'
+        # The version on the Pi: an older one words its warnings differently.
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/rclone.zip" https://downloads.rclone.org/v1.75.1/rclone-v1.75.1-linux-amd64.zip
+          echo "982b5aa772841168f8e380f139e9e787b2a105403e32b94da8676a0e1c0a13ab  $RUNNER_TEMP/rclone.zip" | sha256sum -c -
+          sudo unzip -q -j -d /usr/local/bin "$RUNNER_TEMP/rclone.zip" '*/rclone'
+
+      - run: bash "deploy/linux/tests/${{ matrix.test }}.test.sh"
