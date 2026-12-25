@@ -21,8 +21,10 @@ import android.os.Build
  * - urgent inbox items: "Acil bildirimler", high importance with the default sound.
  *
  * Inbox items also come as push notifications ([ShadowMessagingService], T60); [ShownItems] keeps one
- * that arrives both ways from showing twice. They always carry their text; on the lock screen Android
- * puts "Yeni bildirim" in its place while the phone's own setting hides sensitive content.
+ * that arrives both ways from showing twice.
+ *
+ * All of them always carry their text; on the lock screen Android puts "Yeni bildirim" in its place
+ * while the phone's own setting hides sensitive content ([hideOnLockScreen]).
  *
  * Every inbox item is its own notification (tag from the item id), so two
  * items show as two and raising one again replaces only that one. Tapping
@@ -51,8 +53,9 @@ class Notifier(private val context: Context) {
     /** A confirmation request (replaces the previous one). */
     fun notify(title: String, body: String) {
         val open = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        val notification = build(CHANNEL, title, body, open)?.setCategory(Notification.CATEGORY_REMINDER)?.build() ?: return
-        manager.notify(NOTIFICATION_ID, notification)
+        val builder = build(CHANNEL, title, body, open) ?: return
+        builder.setCategory(Notification.CATEGORY_REMINDER)
+        manager.notify(NOTIFICATION_ID, hideOnLockScreen(builder, CHANNEL).build())
     }
 
     /** An inbox item, on the quiet or ([urgent]) the urgent channel, keyed by [itemId]. */
@@ -62,14 +65,17 @@ class Notifier(private val context: Context) {
             .addFlags(NotificationIntents.FLAGS)
         val builder = build(itemChannel(urgent), title, body, open) ?: return
         if (urgent) builder.setCategory(Notification.CATEGORY_REMINDER)
+        manager.notify(itemTag(itemId), ITEM_NOTIFICATION_ID, hideOnLockScreen(builder, itemChannel(urgent)).build())
+    }
+
+    /** What a lock screen that hides sensitive content shows instead: no text, no buttons. */
+    private fun hideOnLockScreen(builder: Notification.Builder, channel: String): Notification.Builder =
         builder.setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(
-            Notification.Builder(context, itemChannel(urgent))
+            Notification.Builder(context, channel)
                 .setSmallIcon(R.drawable.ic_stat_shadow)
                 .setContentTitle(context.getString(R.string.notification_hidden))
                 .build(),
         )
-        manager.notify(itemTag(itemId), ITEM_NOTIFICATION_ID, builder.build())
-    }
 
     /** The common builder, or null without the notification permission. */
     private fun build(channel: String, title: String, body: String, tap: Intent): Notification.Builder? {
