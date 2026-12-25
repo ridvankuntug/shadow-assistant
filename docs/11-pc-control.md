@@ -725,8 +725,9 @@ radio; the address was verified by hand on 2026-12-10).
 - Key setup: [docs/05 "Song search"](05-deploy.md#song-search-t353).
 - **What plays is paused first (T95.7).** Right before it opens the song the tray pauses every
   playing media session, as `pc_media pause` does; the search page pauses nothing. The song
-  waits at most 1 s for that and is opened whatever comes of it; a pause that would come later is
-  not sent, so it cannot hit the song. Only programs that Windows lists as media sessions are
+  waits at most 1 s for that and is opened whatever comes of it; when the sessions
+  could not be read by then, no pause is sent any more. One already sent to a program that does not
+  answer could still arrive late. If the page cannot be opened, what played stays paused. Only programs that Windows lists as media sessions are
   paused, and a browser may list one session for all its tabs.
 - Not verified: a real API answer, whether the page starts by itself when the tray
   opens it (by hand it did), and the pause with a real browser.
