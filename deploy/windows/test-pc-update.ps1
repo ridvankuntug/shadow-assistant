@@ -303,6 +303,10 @@ function Assert-Untouched($M, $Result, [string] $Version = '0.2.5') {
 Test 'update: newest of the same X.Y installed, junction switched, release complete, old ones pruned' {
     $m = New-Machine '0.2.5' @('0.2.1', '0.2.2', '0.2.3', '0.2.4')
     try {
+        # The speech services (install-speech.ps1) are beside releases\, not part of a release.
+        $speech = Join-Path $m.Install 'speech\speech-host.json'
+        New-Item -ItemType Directory -Path (Split-Path $speech) | Out-Null
+        [IO.File]::WriteAllText($speech, '{"enabled":true}')
         Publish-Release $m.Source '0.2.6'
         Publish-Release $m.Source '0.2.7'
         Write-ReleaseList $m.Source @('0.3.0', @{ tag_name = 'pc-v0.2.9'; draft = $true; prerelease = $false },
@@ -314,6 +318,7 @@ Test 'update: newest of the same X.Y installed, junction switched, release compl
         try { $r = Invoke-Updater $m 'Now' $p }
         finally { $inUse.Dispose() }
         Assert ($r.Code -eq 0) "exit $($r.Code): $($r.Out)"
+        Assert ([IO.File]::ReadAllText($speech) -eq '{"enabled":true}') 'the speech folder was changed'
         Assert ((Get-CurrentName $m) -eq '0.2.7') "current $(Get-CurrentName $m)"
         $rel = Join-Path $m.Releases '0.2.7'
         foreach ($f in @('ShadowAgent.exe', 'ShadowTray.exe', 'Shadow.Pipe.dll', 'scripts\update-pc.ps1', 'scripts\pc-release-common.ps1', 'scripts\agent-common.ps1')) {

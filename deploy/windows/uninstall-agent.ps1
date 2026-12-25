@@ -19,7 +19,8 @@
                     update-launcher.ps1 (install-pc.ps1) under Program Files\ShadowAssistant,
                     the installed tray included: exit the tray first (a running exe cannot
                     be deleted) and point its sign-in task elsewhere or remove it
-                    (uninstall-core-task.ps1). The folder itself is kept while anything else
+                    (uninstall-core-task.ps1). Also the speech services installed there by
+                    install-speech.ps1 (speech\). The folder itself is kept while anything else
                     is in it (later releases also hold the updater);
       -RemoveData   %ProgramData%\ShadowAssistant\agent\ (agent.json and the token);
       -RemoveLogs   %ProgramData%\ShadowAssistant\logs\.
@@ -101,6 +102,14 @@ if ($RemoveFiles) {
     if ((Test-Path -LiteralPath $current) -and $PSCmdlet.ShouldProcess($current, 'Remove junction')) { Remove-Junction $current }
     if ((Test-Path -LiteralPath $releases) -and $PSCmdlet.ShouldProcess($releases, 'Remove releases')) {
         Remove-Item -LiteralPath $releases -Recurse -Force
+    }
+    # install-speech.ps1's folder, and what an interrupted run of it left. The service that ran
+    # programs from it is gone by now, and they ended with it.
+    foreach ($name in @('speech', 'speech.new', 'speech.old')) {
+        $speech = Join-Path $InstallRoot $name
+        if ((Test-Path -LiteralPath $speech) -and $PSCmdlet.ShouldProcess($speech, 'Remove the speech services')) {
+            Remove-Item -LiteralPath $speech -Recurse -Force
+        }
     }
     $launcher = Join-Path $InstallRoot 'update-launcher.ps1'
     if ((Test-Path -LiteralPath $launcher) -and $PSCmdlet.ShouldProcess($launcher, 'Remove the updater task''s launcher')) {
