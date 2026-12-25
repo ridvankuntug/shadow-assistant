@@ -28,6 +28,12 @@ const SAID_FRAMES = 0.1 * FRAMES_PER_S;
 /** The phrase alone leaves at most 0.2 s (measured): with more, a short word followed without a gap. Sent, after waiting for more. */
 const PHRASE_FRAMES = 0.24 * FRAMES_PER_S;
 
+/**
+ * Heard while Shadow spoke: its voice goes on until the speech has stopped and the room is quiet. No sound counts as
+ * speech this long, but it is kept in the recording (docs/20 "While Shadow speaks").
+ */
+export const OWN_VOICE_S = 0.5;
+
 /** Loudness per frame and the noise floor; runs all the time, so the floor is known when a command starts. */
 export class Loudness {
   private readonly recent: number[] = [];
@@ -72,12 +78,19 @@ export class Command {
   private window: boolean[] = [];
   /** End of the last speech, in samples. */
   private lastSpeech = 0;
+  private readonly ownVoice: number;
+
+  /** `overSpeech`: Shadow was speaking when the phrase was heard. */
+  constructor(overSpeech = false) {
+    this.ownVoice = overSpeech ? OWN_VOICE_S * RATE : 0;
+  }
 
   push(pcm: Float32Array, speech: readonly boolean[]): CommandState {
     this.parts.push(pcm.slice());
     speech.forEach((s, i) => {
       this.window = [...this.window, s].slice(-5);
       const at = this.samples + (i + 1) * FRAME;
+      if (at <= this.ownVoice) return;
       const speaks = this.window.filter(Boolean).length >= 3;
       this.gap = speaks ? 0 : this.gap + 1;
       this.phraseOver ||= at > PHRASE_TAIL_S * RATE || this.gap >= PHRASE_GAP_FRAMES;

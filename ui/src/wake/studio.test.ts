@@ -42,7 +42,7 @@ function setup(o: { micErrors?: unknown[]; askPermission?: () => Promise<void> }
   const engine = {
     listen: vi.fn((l: { onEvent(e: WakeEvent): void }) => {
       emit = l.onEvent;
-      return { ready: Promise.resolve(), port: {} as MessagePort, setHead: vi.fn(), finish: vi.fn(), stop: vi.fn() };
+      return { ready: Promise.resolve(), port: {} as MessagePort, setHead: vi.fn(), setSpeaking: vi.fn(), finish: vi.fn(), stop: vi.fn() };
     }),
     known: vi.fn(async (ids: string[]) => ids.filter((id) => known.has(id))),
     analyse: vi.fn(async (r: { id: string }) => (known.add(r.id), null)),

@@ -120,6 +120,8 @@ public sealed class MiniTalk : IDisposable
     private byte[]? _wakeAudio;
     /// <summary>The page says that it records, or speaks and is not to be listened over (<see cref="MiniMessage.WakeBusy"/>).</summary>
     private bool _busy;
+    /// <summary>The page says that Shadow speaks and is to be listened over.</summary>
+    private bool _speaking;
     /// <summary>The window was only opened for the personal head and shows nothing (<see cref="Preload"/>).</summary>
     private bool _preload, _preloadDone;
     /// <summary>What the page wanted to show meanwhile.</summary>
@@ -141,9 +143,9 @@ public sealed class MiniTalk : IDisposable
     private int _profileTries;
     /// <summary>The Core may have another model than the page last said (<see cref="LookAgain"/>).</summary>
     private bool _lookDue;
-    private bool _wasBusy;
+    private (bool Busy, bool Speaking) _was;
 
-    /// <summary><see cref="Busy"/> changed.</summary>
+    /// <summary><see cref="Busy"/> or <see cref="Speaking"/> changed.</summary>
     public event Action? BusyChanged;
 
     /// <summary>The personal head of the page; null: none.</summary>
@@ -157,6 +159,9 @@ public sealed class MiniTalk : IDisposable
     /// all the same, then this is false.
     /// </summary>
     public bool Busy => _busy || _listening || _waking || _wanted is not null || _answerDue;
+
+    /// <summary>Shadow speaks and the wake word is listened for all the same (<see cref="WakeListener.Speaking"/>).</summary>
+    public bool Speaking => _speaking;
 
     /// <summary>The page did not answer the wake word: the Pi's UI is older than it. Until a page shows that it knows it.</summary>
     public bool WakeUnknown { get; private set; }
@@ -372,7 +377,8 @@ public sealed class MiniTalk : IDisposable
             case MiniMessage.WakeBusy m:
                 WakeUnknown = false;
                 _knowsWake = true;
-                _busy = m.Busy;
+                _busy = m.Busy && !m.Speaking;
+                _speaking = m.Speaking;
                 break;
             case MiniMessage.View m when _preload:
                 // Nothing the user asked for: a connection form or a card waits for the next talk.
@@ -548,8 +554,8 @@ public sealed class MiniTalk : IDisposable
 
     private void Notify()
     {
-        if (Busy == _wasBusy) return;
-        _wasBusy = !_wasBusy;
+        if (_was == (Busy, Speaking)) return;
+        _was = (Busy, Speaking);
         BusyChanged?.Invoke();
     }
 
@@ -572,7 +578,7 @@ public sealed class MiniTalk : IDisposable
         _wanted = null;
         _wakeAudio = null;
         _held = null;
-        _answerDue = _listening = _cancelled = _pointerOver = _busy = _preload = _wakeDue = _knowsWake = _modelDue = false;
+        _answerDue = _listening = _cancelled = _pointerOver = _busy = _speaking = _preload = _wakeDue = _knowsWake = _modelDue = false;
         _wakeTurn = keepWake && _waking;
         if (!keepWake) DropWake();
         _view = MiniView.Hidden;
@@ -598,10 +604,10 @@ public abstract record MiniMessage
     public sealed record WakeModelFile(byte[] Onnx) : MiniMessage;
 
     /// <summary>
-    /// The page records or Shadow speaks. Not when it says <c>speaking</c>: Shadow speaks, and the user may cut in with the
-    /// wake word. An older page never says that.
+    /// The page records or Shadow speaks. <paramref name="Speaking"/>: only that, and the user may cut in with the wake word.
+    /// An older page never says it.
     /// </summary>
-    public sealed record WakeBusy(bool Busy) : MiniMessage;
+    public sealed record WakeBusy(bool Busy, bool Speaking) : MiniMessage;
 
     /// <summary>Null for anything else.</summary>
     public static MiniMessage? Parse(string json)
@@ -616,7 +622,7 @@ public abstract record MiniMessage
             {
                 "open" => new Open(),
                 "wakeBusy" when root.TryGetProperty("busy", out var b) && b.ValueKind is JsonValueKind.True or JsonValueKind.False 
-                    => new WakeBusy(b.GetBoolean() && !(root.TryGetProperty("speaking", out var s) && s.ValueKind == JsonValueKind.True)),
+                    => new WakeBusy(b.GetBoolean(), root.TryGetProperty("speaking", out var s) && s.ValueKind == JsonValueKind.True),
                 "wakeModel" when root.TryGetProperty("model", out var model) =>
                     model.ValueKind == JsonValueKind.Null ? new WakeModel(null) : WakeModelInfo.Parse(model) is { } info ? new WakeModel(info) : null,
                 "wakeModelFile" when root.TryGetProperty("onnx", out var o) && o.ValueKind == JsonValueKind.String

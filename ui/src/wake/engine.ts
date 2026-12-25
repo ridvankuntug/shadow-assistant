@@ -14,6 +14,7 @@ export type ToWorker =
   | { type: "model"; parts: ModelParts }
   | { type: "listen"; session: number; port: MessagePort; head: WakewordHead | null; withCommand: boolean }
   | { type: "head"; head: WakewordHead | null }
+  | { type: "speaking"; on: boolean }
   | { type: "finish" }
   | { type: "stop" }
   | { type: "ask"; n: number; ask: Ask };
@@ -35,6 +36,8 @@ export type Listening = {
   /** Where the microphone sends its steps. */
   port: MessagePort;
   setHead(head: WakewordHead | null): void;
+  /** Whether Shadow speaks now (command.ts `OWN_VOICE_S`). */
+  setSpeaking(on: boolean): void;
   finish(): void;
   stop(): void;
 };
@@ -129,6 +132,7 @@ export class WakeEngine {
       ready,
       port: port1,
       setHead: (head) => mine(() => this.post({ type: "head", head }))(),
+      setSpeaking: (on) => mine(() => this.post({ type: "speaking", on }))(),
       finish: mine(() => this.post({ type: "finish" })),
       stop: mine(() => {
         this.session++;

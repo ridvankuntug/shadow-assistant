@@ -41,7 +41,7 @@ function setup(o: { micError?: () => unknown; ready?: () => Promise<void> } = {}
   const mic = { open: 0, opened: 0 };
   let ended: () => void = () => {};
   let failed: (m: string, unusable: boolean) => void = () => {};
-  const session = { ready: Promise.resolve(), port: {} as MessagePort, setHead: vi.fn(), finish: vi.fn(), stop: vi.fn() };
+  const session = { ready: Promise.resolve(), port: {} as MessagePort, setHead: vi.fn(), setSpeaking: vi.fn(), finish: vi.fn(), stop: vi.fn() };
   const models: string[] = [];
   const tools: Tools = {
     engine: async (model) => ({
@@ -138,11 +138,16 @@ describe("WakeListener", () => {
 
   it("goes on listening while Shadow speaks when that is switched on, but not over its own “Hey Shadow” or a card", async () => {
     const t = setup();
-    t.set({ wakewordWhileSpeaking: true });
+    t.set({ wakewordWhileSpeaking: true, messages: [{ turnId: "t1", role: "assistant", text: "Her şey yolunda." }] as unknown as AssistantState["messages"] });
     t.listener.set(t.on);
     await tick();
+    expect(t.session.setSpeaking).not.toHaveBeenCalled();
     t.set({ playing: "t1" });
     expect(t.mic).toEqual({ open: 1, opened: 1 }); // the same microphone
+    expect(t.session.setSpeaking.mock.calls).toEqual([[true]]);
+    t.set({ playing: null });
+    t.set({ playing: "t1" });
+    expect(t.session.setSpeaking.mock.calls).toEqual([[true], [false], [true]]);
     t.emit({ type: "heard" });
     t.emit({ type: "command", pcm: null });
     expect(t.sent).toEqual([null]);

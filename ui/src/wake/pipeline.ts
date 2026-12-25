@@ -16,6 +16,8 @@ export class WakePipeline {
   private readonly withCommand: boolean;
   private head: Head;
   private readonly detector: Detector;
+  /** Shadow speaks now, so its own voice may be in what follows the phrase. */
+  speaking = false;
   private loudness = new Loudness();
   private stream: WakeStream | null = null;
   private command: Command | null = null;
@@ -57,7 +59,7 @@ export class WakePipeline {
     const score = sigmoid(logit(z, this.head));
     this.emit({ type: "score", score });
     if (!this.detector.push(score)) return;
-    if (this.withCommand) this.command = new Command();
+    if (this.withCommand) this.command = new Command(this.speaking);
     this.emit({ type: "heard" });
   }
 

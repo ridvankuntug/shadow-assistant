@@ -513,7 +513,8 @@ public sealed class MiniTalkTests
         var window = Window;
         Page("panel");
         window.Send("""{"type":"wakeBusy","busy":true,"speaking":true}""");
-        Assert.False(_talk.Busy);
+        Assert.Equal((false, true), (_talk.Busy, _talk.Speaking));
+        Assert.False(_busy[^1]); // told, so the listener knows whose voice may follow
         window.History.Clear();
         Wake();
         Assert.True(_talk.Waking);
@@ -528,7 +529,20 @@ public sealed class MiniTalkTests
         Assert.Equal(0, _dropped);
         // A card, or a page that does not say it: not listened over.
         window.Send("""{"type":"wakeBusy","busy":true}""");
-        Assert.True(_talk.Busy);
+        Assert.Equal((true, false), (_talk.Busy, _talk.Speaking));
+    }
+
+    [Fact]
+    public void That_Shadow_speaks_is_told_once_and_forgotten_with_the_window()
+    {
+        Open();
+        _busy.Clear();
+        Window.Send("""{"type":"wakeBusy","busy":true,"speaking":true}""");
+        Window.Send("""{"type":"wakeBusy","busy":true,"speaking":true}""");
+        Assert.Equal([false], _busy);
+        _talk.Dispose();
+        Assert.Equal([false, false], _busy);
+        Assert.False(_talk.Speaking);
     }
 
     [Fact]

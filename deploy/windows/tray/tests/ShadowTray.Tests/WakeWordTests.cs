@@ -338,7 +338,7 @@ public sealed class WakeListenerTests
     }
 
     [Fact]
-    public void A_press_sends_whatever_there_is()
+    public void A_press_sends_what_was_said_never_the_phrase_alone()
     {
         HeyShadow();
         Say(1);
@@ -349,7 +349,43 @@ public sealed class WakeListenerTests
         Room(2);
         HeyShadow();
         _listener.Finish();
-        Assert.NotNull(_ended[1]);
+        Assert.Null(_ended[1]);
+        Room(2);
+        HeyShadow();
+        Say(0.16); // the end of the phrase
+        _listener.Finish();
+        Assert.Null(_ended[2]);
+    }
+
+    [Fact]
+    public void What_is_left_of_Shadows_own_voice_is_no_command_but_stays_in_the_recording()
+    {
+        HeyShadow();
+        Say(0.48);
+        Room(2);
+        Assert.NotNull(Assert.Single(_ended)); // the limits without speech
+        _ended.Clear();
+
+        _listener.Speaking = true;
+        HeyShadow();
+        _listener.Speaking = false; // what counts is the moment of the detection
+        Say(0.48);
+        Room(3);
+        Assert.Empty(_ended); // the user pauses first
+        Say(1);
+        Room(2);
+        Assert.InRange(Seconds(Assert.Single(_ended)), 6, 6.7);
+
+        _listener.Speaking = true;
+        HeyShadow();
+        Say(0.48);
+        Room(8);
+        Assert.Null(_ended[1]);
+        Room(1);
+        HeyShadow();
+        Say(1.4); // in one breath
+        Room(2);
+        Assert.InRange(Seconds(_ended[2]), 2.7, 3.2);
     }
 
     [Fact]
@@ -390,12 +426,21 @@ public sealed class WakeServiceTests : IDisposable
     {
         public volatile bool Default = true;
         public volatile Exception? Broken;
-        public short Value;
+        public short Value = test._loudSteps > 0 ? (short)1 : (short)0;
+        private readonly Random _noise = new(1);
+        private int _step;
         public bool IsDefault => Default;
         public int Read(short[] into)
         {
             if (Broken is { } e) throw e;
             Array.Fill(into, Value, 0, WakeModel.Step);
+            // Two seconds of room, the phrase (two steps), then so many loud steps.
+            if (Value == 1 && test._loudSteps > 0 && ++_step is var n && n > 25 + 2)
+            {
+                var loud = n <= 25 + 2 + test._loudSteps;
+                for (var i = 0; i < WakeModel.Step; i++) into[i] = (short)(loud ? _noise.Next(-3000, 3000) : 0);
+            }
+            else if (test._loudSteps > 0 && _step <= 25) into[0] = 0;
             return WakeModel.Step;
         }
         public void Dispose() => Interlocked.Decrement(ref test._openNow);
@@ -406,7 +451,7 @@ public sealed class WakeServiceTests : IDisposable
     private readonly WakeService _service;
     private volatile Microphone? _microphone;
     private volatile Exception? _openFails, _loadFails;
-    private int _opened, _openNow, _loadedNow, _loads, _woke;
+    private int _opened, _openNow, _loadedNow, _loads, _woke, _loudSteps;
 
     public WakeServiceTests() => _service = new WakeService(() =>
     {
@@ -515,6 +560,18 @@ public sealed class WakeServiceTests : IDisposable
         Assert.Equal(1, _loadedNow);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void That_Shadow_speaks_reaches_a_listener_that_opens_later(bool speaking)
+    {
+        _loudSteps = 6; // 0.48 s behind the phrase
+        _service.Speaking = speaking;
+        _service.On = true;
+        Until(() => !_ended.IsEmpty);
+        Assert.Equal(speaking, _ended.First() is null);
+    }
+
     [Fact]
     public void Another_model_waits_for_the_end_of_a_running_recording()
     {
@@ -528,7 +585,7 @@ public sealed class WakeServiceTests : IDisposable
         Assert.Equal((1, 0), (_loads, _ended.Count));
         _service.Finish();
         Until(() => _loads == 2 && _loadedNow == 1);
-        Assert.NotNull(Assert.Single(_ended));
+        Assert.Null(Assert.Single(_ended)); // nothing was said yet
     }
 
     [Fact]

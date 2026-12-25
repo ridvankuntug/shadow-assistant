@@ -57,7 +57,7 @@ export class WakeListener {
   /** The model that does not run; compared by content, since a reconnect names it again. */
   private unusable: string | null = null;
   /** The running session; another value means a late step of an old one. */
-  private session: { listening?: Listening; capture?: Capture; model: WakewordModel; head: WakewordHead | null; source?: WakeSource } | null = null;
+  private session: { listening?: Listening; capture?: Capture; model: WakewordModel; head: WakewordHead | null; speaking: boolean; source?: WakeSource } | null = null;
 
   constructor(controller: Controller, load: () => Promise<Tools>) {
     this.controller = controller;
@@ -135,6 +135,11 @@ export class WakeListener {
       this.show("off");
     }
     if (this.session) {
+      const speaking = s.playing !== null;
+      if (this.session.speaking !== speaking) {
+        this.session.speaking = speaking;
+        this.session.listening?.setSpeaking(speaking);
+      }
       if (this.session.head === head) return;
       this.session.head = head;
       this.session.listening?.setHead(head);
@@ -142,7 +147,7 @@ export class WakeListener {
   };
 
   private async open(model: WakewordModel, head: WakewordHead | null): Promise<void> {
-    const session: NonNullable<WakeListener["session"]> = { model, head };
+    const session: NonNullable<WakeListener["session"]> = { model, head, speaking: this.controller.getState().playing !== null };
     this.session = session;
     this.show("starting");
     try {
@@ -163,6 +168,7 @@ export class WakeListener {
         },
       });
       session.listening = listening;
+      if (session.speaking) listening.setSpeaking(true);
       // Never a microphone nobody listens to.
       await listening.ready;
       if (this.session !== session) return;

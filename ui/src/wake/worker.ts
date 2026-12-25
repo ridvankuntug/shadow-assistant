@@ -75,6 +75,11 @@ scope.onmessage = ({ data: m }) => {
     case "head":
       inTurn(async () => listener?.pipeline.setHead(headInUse((await loaded()).info, m.head)));
       break;
+    case "speaking":
+      inTurn(async () => {
+        if (listener) listener.pipeline.speaking = m.on;
+      });
+      break;
     case "finish":
       inTurn(async () => listener?.pipeline.finish());
       break;

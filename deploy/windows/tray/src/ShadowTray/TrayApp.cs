@@ -192,7 +192,11 @@ public sealed class TrayApp : ApplicationContext
         _wake = new WakeService(() => new WakeModel(Path.Combine(AppContext.BaseDirectory, "wakeword"), WakeModelFiles.Read(settings.WakeModelDir), () => _wakeStore.Head), WasapiMicrophone.Open,
             () => Post(OnWoke), wav => Post(() => _talk.WakeEnded(wav)), _log.Info);
         _talk.WakeProfile += _wakeStore.SetHead;
-        _talk.BusyChanged += () => _wake.Paused = _talk.Busy;
+        _talk.BusyChanged += () =>
+        {
+            _wake.Speaking = _talk.Speaking;
+            _wake.Paused = _talk.Busy;
+        };
         _dispatcher = new PcRequestDispatcher(_pipe, executor, _log.Info);
         _reporter = new TrayStateReporter(_pipe, _pcState, _log.Info);
         _mirror = MirrorCoordinator.Connect(_pipe, new MirrorWriter(mirrorTarget, _log.Info), _log.Info);

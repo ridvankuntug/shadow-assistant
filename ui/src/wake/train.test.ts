@@ -29,6 +29,18 @@ describe("listening", () => {
     expect(events).toEqual([{ type: "heard" }, { type: "command", pcm: null }, { type: "heard" }, { type: "command", pcm: null }]);
   });
 
+  it("heard while Shadow speaks: the rest of its voice is dropped", async () => {
+    const heard = async (speaking: boolean) => {
+      const events: WakeEvent[] = [];
+      const p = new WakePipeline(model, baseHead(model.info), true, (e) => events.push(e));
+      p.speaking = speaking;
+      await p.push(concat([fixture.subarray(0, RATE * 2.4), noise(RATE * 0.45, 5000, 8), noise(RATE * 9, 12, 2)]));
+      const command = events.find((e) => e.type === "command");
+      return command?.type === "command" && command.pcm !== null;
+    };
+    expect([await heard(true), await heard(false)]).toEqual([false, true]);
+  });
+
   it("what is said right behind it is the command", async () => {
     const said = noise(RATE * 2, 5000, 8);
     const events = (await listen(concat([fixture, said, noise(RATE * 3, 12, 2)]))).filter((e) => e.type !== "score");

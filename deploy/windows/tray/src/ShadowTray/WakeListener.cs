@@ -39,13 +39,19 @@ public sealed class WakeListener
     /// <summary>The user may first wait for the window to open, which takes a few seconds when the page has to load.</summary>
     private const int NothingSaid = Rate * 8;
 
+    /// <summary>
+    /// Heard while Shadow spoke: its voice goes on until the speech has stopped and the room is quiet. No sound counts as
+    /// voice this long, but it is kept in the recording (docs/20 "While Shadow speaks").
+    /// </summary>
+    private const int OwnVoice = Rate / 2;
+
     private readonly IWakeScorer _scorer;
     private readonly object _gate = new();
     private readonly short[] _step = new short[Step];
     private int _filled;
     private readonly VoiceLevel _level = new();
     private int _hits, _rest;
-    private bool _paused;
+    private bool _paused, _speaking;
 
     /// <summary>The recording; null while waiting for the phrase.</summary>
     private List<short>? _recording;
@@ -53,6 +59,8 @@ public sealed class WakeListener
     private int _since, _sound, _voice, _silence;
     /// <summary>The phrase itself is over.</summary>
     private bool _phraseOver;
+    /// <summary>Nothing counts as voice until so many samples after the detection.</summary>
+    private int _ownVoice;
     private double _loudest;
 
     /// <summary>The phrase was heard; the recording runs.</summary>
@@ -63,7 +71,16 @@ public sealed class WakeListener
 
     public WakeListener(IWakeScorer scorer) => _scorer = scorer ?? throw new ArgumentNullException(nameof(scorer));
 
-    /// <summary>While true the audio is dropped unheard (the page records or Shadow speaks). A recording goes on.</summary>
+    /// <summary>Shadow speaks now and is listened over, so its own voice may be in what follows the phrase.</summary>
+    public bool Speaking
+    {
+        set { lock (_gate) _speaking = value; }
+    }
+
+    /// <summary>
+    /// While true the audio is dropped unheard (the page records, or Shadow speaks and is not to be listened over). A
+    /// recording goes on.
+    /// </summary>
     public bool Paused
     {
         get { lock (_gate) return _paused; }
@@ -105,12 +122,15 @@ public sealed class WakeListener
         }
     }
 
-    /// <summary>Ends a recording now and hands it over whatever is in it (a press of the talk key).</summary>
+    /// <summary>
+    /// Ends a recording now (a press of the talk key). Handed over only if something was said, by the same measure as after
+    /// the silence: the end of the phrase alone is no command.
+    /// </summary>
     public void Finish()
     {
         lock (_gate)
         {
-            if (_recording is not null) End(said: true);
+            if (_recording is not null) End(Said);
         }
     }
 
@@ -131,6 +151,8 @@ public sealed class WakeListener
         }
     }
 
+    private bool Said => _voice >= CommandVoice || _sound > PhraseVoice;
+
     private void OnStep()
     {
         if (_rest > 0) _rest--;
@@ -147,6 +169,7 @@ public sealed class WakeListener
         _recording = new List<short>(10 * Rate);
         _since = _sound = _voice = _silence = 0;
         _phraseOver = false;
+        _ownVoice = _speaking ? OwnVoice : 0;
         _loudest = _level.Loudest(PhraseLength);
         Woke?.Invoke();
     }
@@ -160,6 +183,7 @@ public sealed class WakeListener
             _loudest = Math.Max(_loudest, level);
             var voice = level > Math.Max(voiceFrom, _loudest - Background);
             _since += VoiceLevel.Frame;
+            if (_since <= _ownVoice) continue;
             _silence = voice ? 0 : _silence + VoiceLevel.Frame;
             _phraseOver |= _since > PhraseTail || _silence >= PhraseGap;
             if (voice) _sound += VoiceLevel.Frame;
@@ -167,7 +191,7 @@ public sealed class WakeListener
         }
         if (_voice < CommandVoice)
         {
-            if (_since >= NothingSaid) End(said: _sound > PhraseVoice);
+            if (_since >= NothingSaid) End(Said);
         }
         else if (_silence >= EndSilence || _recording.Count >= MaxLength) End(said: true);
     }

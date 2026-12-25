@@ -18,11 +18,11 @@ function speech(seconds: number, level: number): Float32Array {
 const over = (a: Float32Array, b: Float32Array) => a.map((v, i) => v + (b[i] ?? 0));
 
 /** `room` runs for 3 s before the detection; then `said` on top of it. */
-function run(room: (s: number) => Float32Array, said: Float32Array, seconds: number) {
+function run(room: (s: number) => Float32Array, said: Float32Array, seconds: number, overSpeech = false) {
   const loudness = new Loudness();
   const before = room(3);
   for (let at = 0; at + STEP <= before.length; at += STEP) loudness.push(before.slice(at, at + STEP));
-  const command = new Command();
+  const command = new Command(overSpeech);
   const after = over(room(seconds), said);
   let state: CommandState = "recording";
   let at = 0;
@@ -62,6 +62,21 @@ describe("the command after the phrase", () => {
       expect(r.at).toBeLessThan(3.2);
     });
   }
+
+  it("Shadow's own voice that is still heard after the detection is no command, but stays in the recording", () => {
+    const room = (s: number) => hum(s, 4);
+    const own = speech(0.45, 4000);
+    expect(run(room, own, 12, true)).toMatchObject({ state: "nothing", at: 8 });
+    expect(run(room, own, 12).state).toBe("done"); // without it, as before
+    // The user waits, then speaks: not ended before that.
+    const later = run(room, concat([own, new Float32Array(RATE * 3), speech(1, 4000)]), 14, true);
+    expect(later.state).toBe("done");
+    expect(later.at).toBeGreaterThan(5);
+    // In one breath: whole, from the detection on.
+    const breath = run(room, speech(1.4, 4000), 14, true);
+    expect(breath.state).toBe("done");
+    expect(breath.seconds).toBeGreaterThan(1.5);
+  });
 
   it("a pause between words does not end it", () => {
     const said = concat([speech(1, 4000), new Float32Array(RATE * 1.2), speech(1, 4000)]);

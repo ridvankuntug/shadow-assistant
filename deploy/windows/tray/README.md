@@ -89,8 +89,11 @@ Menu (right click):
     balloon says so and the rest of the tray works.
 - **"Hey Shadow" ile uyandır** (T42, on by default; kept per PC): say "Hey Shadow" and the
   command, in one breath or after a pause. The mini window opens as for the hotkey and
-  sends by itself after 1.5 s of silence. A press of the hotkey sends at once, Esc
-  cancels; if nothing is said for 5 s it closes silently. Clicks and sound much quieter
+  sends by itself after 1.5 s of silence. A press of the hotkey sends what was said at once
+  (nothing yet: it closes), Esc cancels; if nothing is said for 8 s it closes silently.
+  While Shadow speaks in the mini window it cuts in: the answer stops, and goes on if nothing
+  is said (switch "Konuşurken de dinle" in the UI's settings,
+  [docs/20](../../../docs/20-wake-word.md#while-shadow-speaks)). Clicks and sound much quieter
   than the voice (a television further away) do not count as speech; with one that is
   about as loud it may take up to 30 s, so press the hotkey.
   - The item says whether it listens: "dinliyor", or why not (no microphone, refused by

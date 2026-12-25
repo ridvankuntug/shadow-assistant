@@ -36,7 +36,7 @@ public sealed class WakeService : IDisposable
     private readonly HashSet<string> _logged = [];
     private readonly Thread _thread;
     private readonly object _pauseGate = new();
-    private bool _paused;
+    private bool _paused, _speaking;
     private volatile bool _on, _stop, _reload;
     private volatile WakeState _state;
     private volatile WakeListener? _listener;
@@ -78,6 +78,19 @@ public sealed class WakeService : IDisposable
             {
                 _paused = value;
                 if (_listener is { } l) l.Paused = value;
+            }
+        }
+    }
+
+    /// <summary>See <see cref="WakeListener.Speaking"/>.</summary>
+    public bool Speaking
+    {
+        set
+        {
+            lock (_pauseGate)
+            {
+                _speaking = value;
+                if (_listener is { } l) l.Speaking = value;
             }
         }
     }
@@ -130,6 +143,7 @@ public sealed class WakeService : IDisposable
             {
                 _listener = listener;
                 listener.Paused = _paused;
+                listener.Speaking = _speaking;
             }
             while (Go)
             {
