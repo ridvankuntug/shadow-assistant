@@ -72,6 +72,7 @@ import { SERIES_DIR, SeriesStore } from "./series.js";
 import { seriesService } from "./series-tool.js";
 import { vacuumService } from "./vacuum-tool.js";
 import { weatherService } from "./weather-tool.js";
+import { loadYoutubeKey, YoutubeSearch } from "./youtube.js";
 import { webSearchRunner, webSearchService, webSearchSettings, webSearchSystemPrompt } from "./web-search.js";
 import { loadWakeConfig, WakeClient } from "./wake.js";
 import { WAKEWORD_DIR, WakewordStore } from "./wakeword.js";
@@ -199,8 +200,11 @@ export async function main(): Promise<void> {
   // Push notifications (T60). Not in role dev or rehearsal: the live Core sends them.
   const pushConfig = loadPushSettings(env, { credentialsDir: creds.dir });
   const pushOff = cfg.role === "dev" ? "role dev" : cfg.rehearsal ? "rehearsal" : pushConfig.off;
-  // The TLS key and the FCM key credentials are read by loadListenerConfig and loadPushSettings, not by credentials.ts.
-  const notRead = creds.ignored.filter((id) => !listeners.consumedCredentials.includes(id) && !pushConfig.consumedCredentials.includes(id));
+  // The song search of "X çal" (T35.3): off without its API key.
+  const youtubeKey = loadYoutubeKey(creds.dir);
+  // The TLS, FCM and YouTube key credentials are read by their own loaders above, not by credentials.ts.
+  const ownReaders = [listeners, pushConfig, youtubeKey].flatMap((c) => c.consumedCredentials);
+  const notRead = creds.ignored.filter((id) => !ownReaders.includes(id));
   if (notRead.length > 0) logger.info(`[shadow-core] credentials not read by the Core (not a variable name): ${notRead.join(", ")}`);
   for (const w of cfg.services.warnings) logger.warn(`[shadow-core] services.yaml: ${w}`);
 
@@ -311,12 +315,19 @@ export async function main(): Promise<void> {
   const seriesStore = new SeriesStore({ dir: join(layout.stateDir, SERIES_DIR), log: (m) => logger.warn(m) });
   await seriesStore.load();
   const seriesToolService = seriesService(seriesStore);
+  const songs =
+    youtubeKey.key !== undefined
+      ? new YoutubeSearch({ key: youtubeKey.key, log: (level, m) => (level === "warn" ? logger.warn(m) : logger.info(m)) })
+      : undefined;
+  if (agentConfig.config || youtubeKey.broken) {
+    logger[youtubeKey.broken ? "warn" : "info"](`[shadow-core] song search: ${songs ? "on" : `off (${youtubeKey.off})`}`);
+  }
   const pcToolService = agentConfig.config
     ? pcService({
         channel: () => pcChannel.current,
         permissions: pcPermissionView(pcPermissions),
         state: () => pcState.snapshot(),
-        sites: { series: seriesStore },
+        sites: { series: seriesStore, ...(songs ? { songs } : {}) },
         ...(pcActions ? { actions: pcActions } : {}),
         gameMode: {
           notify: async (notice) => gameModeInbox.center?.raise(notice),

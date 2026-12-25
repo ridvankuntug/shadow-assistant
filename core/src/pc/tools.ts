@@ -180,6 +180,11 @@ export type PcResolution =
       fallbackParams?: Record<string, unknown>;
       /** T35.2: the name of the list entry `params` opens, for `doneText`. */
       title?: string;
+      /**
+       * T35.3: a step that costs something (a song search) and completes what is sent. Runs in the handler, so
+       * only after the permission row, the D8 question and any confirmation; must not reject.
+       */
+      complete?: (signal: AbortSignal | undefined) => Promise<PcCompletion>;
       /** The confirmation text naming the target, if the call asks (Turkish). */
       summary?: string;
       /**
@@ -202,6 +207,17 @@ export type PcResolution =
        */
       user?: string;
     };
+
+/** What `PcResolution.complete` adds; an empty one sends the call as it was resolved. */
+export interface PcCompletion {
+  params?: Record<string, unknown>;
+  fallbackParams?: Record<string, unknown>;
+  /** For `doneText`; text from outside, whose source is `titleSource`. */
+  title?: string;
+  titleSource?: string;
+  /** Said before the `done` text (Turkish): why the call did less than asked. */
+  note?: string;
+}
 
 export interface PcToolSpec {
   name: string;
@@ -432,6 +448,7 @@ interface PcPrepared {
   params?: Record<string, unknown>;
   fallbackParams?: Record<string, unknown>;
   title?: string;
+  complete?: (signal: AbortSignal | undefined) => Promise<PcCompletion>;
   confirm: PcActionConfirm;
 }
 
@@ -461,7 +478,7 @@ function isPrepared(v: unknown): v is PcPrepared {
  * The tool text for one `pc_response` (or the channel's own `interrupted` / `timeout`), with its user text (T36).
  * `params`: what was sent (`spec.doneText`, T77). `target`: the resolved target's display name (`spec.named`, T86.2).
  */
-export function pcResponseText(spec: PcToolSpec, r: PcResponse, params?: Record<string, unknown>, target?: string, title?: string): LocalToolResult {
+export function pcResponseText(spec: PcToolSpec, r: PcResponse, params?: Record<string, unknown>, target?: string, title?: string, titleSource: string = EXTERNAL_SOURCES.series): LocalToolResult {
   // T92: opened, but not seen in front; the model must not leave that out.
   const place = windowPlace(r.data);
   const note = place === "behind" || place === "unknown" ? ` ${NOT_IN_FRONT_NOTE}` : "";
@@ -476,7 +493,7 @@ export function pcResponseText(spec: PcToolSpec, r: PcResponse, params?: Record<
   }
   if (r.code === "done" && r.ok) {
     const done = (name?: string) => (spec.doneText ? spec.doneText(r.data, params, name) : spec.done);
-    const model = done(title !== undefined ? externalText(EXTERNAL_SOURCES.series, title) : undefined);
+    const model = done(title !== undefined ? externalText(titleSource, title) : undefined);
     return { text: `${model}${note}`, isError: false, user: userText(done(title), "done") };
   }
   if (r.code === "already_locked" && r.ok && spec.name === PC_LOCK_TOOL) {
@@ -662,6 +679,7 @@ export function pcTools(
           ...(res.params !== undefined ? { params: res.params } : {}),
           ...(res.fallbackParams !== undefined ? { fallbackParams: res.fallbackParams } : {}),
           ...(res.title !== undefined ? { title: res.title } : {}),
+          ...(res.complete !== undefined ? { complete: res.complete } : {}),
         };
         const summary = fullscreen ? (spec.fullscreenAsk ?? PC_TOOLS_TEXT.fullscreenAsk)(res.ref.label) : res.summary;
         return { plan: { data: prepared, ...(summary !== undefined ? { summary } : {}), ...(fullscreen || res.confirm === true ? { confirm: true } : {}) } };
@@ -730,7 +748,15 @@ export function pcTools(
             return { text: PC_TOOLS_TEXT.turnGone, isError: true };
           }
         }
-        let params = prepared.params;
+        const completed = await prepared.complete?.(ctx.signal);
+        if (completed) {
+          // It took time: the turn may be over and the switch off by now. Nothing was sent yet.
+          if (ctx.signal?.aborted === true || ctx.isCurrent?.() === false) return { text: PC_TOOLS_TEXT.turnGone, isError: true };
+          const off = await rowRefusal(ctx, prepared.ref, prepared.confirm, false);
+          if (off) return off;
+        }
+        let params = completed?.params ?? prepared.params;
+        const fallbackParams = completed?.fallbackParams ?? prepared.fallbackParams;
         const send = () =>
           channel.request({
             op: "run",
@@ -740,16 +766,19 @@ export function pcTools(
           });
         let r = await send();
         // `rejected` is a refusal before anything ran, so this one repeat cannot open two pages.
-        if (r.code === "rejected" && prepared.fallbackParams && ctx.signal?.aborted !== true) {
+        if (r.code === "rejected" && fallbackParams && ctx.signal?.aborted !== true) {
           log("info", `${spec.name}: ${r.requestId} -> rejected, sent again in the older form`);
-          params = prepared.fallbackParams;
+          params = fallbackParams;
           r = await send();
         }
         log(r.ok ? "info" : "warn", `${spec.name}: ${r.requestId} -> ${r.ok ? "ok" : "not ok"} ${r.code}`);
         const decision = pcAnswerDecision(r);
         // A power action that went through, or whose PC dropped the channel while going down, is already logged.
         if (!power || (decision !== "done" && r.code !== "interrupted")) void record(ctx, decision, prepared.ref, prepared.confirm);
-        const result = ran(pcResponseText(spec, r, params, prepared.ref.label, prepared.title));
+        let result = ran(pcResponseText(spec, r, params, prepared.ref.label, completed?.title ?? prepared.title, completed?.titleSource));
+        if (completed?.note !== undefined && !result.isError) {
+          result = { ...result, text: `${completed.note} ${result.text}`, user: userText(`${completed.note} ${result.user?.text ?? result.text}`, "done") };
+        }
         // docs/11 D8 (T31.1): opened while the PC is (still) locked; the user only sees it after unlocking.
         if (spec.opensWindow && decision === "done" && !result.isError && desktop()?.locked === true) {
           const locked = (text: string) => `${text} ${PC_USER_TEXT.openedWhileLocked}`;

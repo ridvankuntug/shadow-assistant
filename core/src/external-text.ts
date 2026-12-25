@@ -27,6 +27,7 @@ export const EXTERNAL_SOURCES = {
   pc: "bilgisayar",
   conversation: "konuşma",
   series: "dizi listesi",
+  youtube: "youtube",
 } as const;
 
 const MAX_SOURCE_CHARS = 60;

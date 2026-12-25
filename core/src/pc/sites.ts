@@ -43,6 +43,10 @@
  * `watchServicesBlock`, read-only, in the user message of each model turn) and
  * never a closed one. One row per service (a Prime grant does not cover HBO Max).
  *
+ * **Songs** (`pc_youtube` with `play`, T35.3): after the row and the D8 question, one search of the YouTube
+ * Data API (youtube.ts) gives a video id; the tray builds the YouTube Music address from it. No key, no
+ * result or no quota left: the search page as without `play`, and the reason is said.
+ *
  * The query text goes only into `pc_request.target`; the action log keeps the row
  * label, never the query (docs/11 D9), and the Core log line has no arguments.
  */
@@ -51,8 +55,10 @@ import { BlockList, isIP } from "node:net";
 import { domainToUnicode } from "node:url";
 import { z } from "zod";
 import { canonicalHost, type PcAction, type PcPermissionView } from "./permissions.js";
+import { EXTERNAL_SOURCES } from "../external-text.js";
 import type { SeriesLookup } from "../series.js";
-import type { PcResolution, PcToolSpec } from "./tools.js";
+import type { SongResult } from "../youtube.js";
+import type { PcCompletion, PcResolution, PcToolSpec } from "./tools.js";
 import { windowPlace } from "./window-place.js";
 
 // ------------------------------------------------------------------ DNS
@@ -296,6 +302,8 @@ export interface SiteResolveOptions {
   searchServices?: Readonly<Record<string, SearchService>>;
   /** The user's series list (T35.2); absent = nothing is listed. */
   series?: { lookup(spoken: string): SeriesLookup };
+  /** Finds a song's video id (T35.3); absent = no API key: "X çal" opens the search page. */
+  songs?: { find(query: string, signal?: AbortSignal): Promise<SongResult> };
   /** The permission list, to name the open services when none was given (`pcTools` passes its own). */
   permissions?: Pick<PcPermissionView, "lookup">;
 }
@@ -446,6 +454,40 @@ export function resolveSearch(service: string, query: string, services: Readonly
   };
 }
 
+/** Said before "arama sayfasını … açtım" when no song could be opened (T35.3). */
+export const SONG_TEXT = {
+  none: "Bu şarkıyı bulamadım.",
+  quota: "Bugünkü şarkı arama hakkı doldu, yarın yenilenir.",
+  key: "Şarkı araması çalışmadı; YouTube anahtarı kabul edilmedi.",
+  failed: "Şarkı araması şu an çalışmadı.",
+} as const;
+
+/** One `pc_youtube` call. `play` is for YouTube Music only: its page starts by itself and goes on with a radio. */
+export function resolveYoutube(args: Record<string, unknown>, o: SiteResolveOptions = {}): PcResolution {
+  const service = args.service === "youtube_music" ? "youtube_music" : "youtube";
+  const search = resolveSearch(service, String(args.query ?? ""), o.searchServices);
+  const songs = o.songs;
+  if (!search.ok || service !== "youtube_music" || args.play !== true || !songs) return search;
+  const complete = async (signal: AbortSignal | undefined): Promise<PcCompletion> => {
+    const r = await songs.find(search.target as string, signal);
+    if (r.status === "cancelled") return {};
+    if (r.status !== "ok") return { note: SONG_TEXT[r.status] };
+    const { id, title, channel } = r.song;
+    // A tray or service from before T35.3 refuses the id (`rejected`, nothing opened): then the search page.
+    return {
+      params: { service, titleId: id },
+      ...(search.params ? { fallbackParams: search.params } : {}),
+      title: channel === "" ? title : `${title} (${channel})`,
+      titleSource: EXTERNAL_SOURCES.youtube,
+    };
+  };
+  return { ...search, complete };
+}
+
+/** What `pc_youtube` opened, by the params that were sent (T35.3). */
+const youtubeDone = (data: unknown, params: Record<string, unknown> | undefined, title = ""): string =>
+  pageDone(params?.titleId === undefined ? "Arama sayfasını" : `YouTube Music'te ${title} şarkısını`)(data);
+
 /** One `pc_watch` call: the listed page when the list has its id for this service, else the search page (T35.2). */
 export function resolveWatch(args: Record<string, unknown>, o: SiteResolveOptions = {}): PcResolution {
   const query = normalizeQuery(String(args.query ?? ""));
@@ -533,19 +575,27 @@ export function siteToolSpecs(o: SiteResolveOptions = {}): PcToolSpec[] {
       label: SEARCH_SERVICES.youtube.label,
       level: "write",
       description:
-        "Kullanıcının Windows bilgisayarında YouTube ya da YouTube Music arama sonuçları sayfasını açar. 'Bilgisayarda " +
-        "YouTube'da X'i aç / ara' için. Videoyu kendisi oynatmaz; açıldıysa kullanıcıya 'arama sayfasını açtım' de, " +
-        `'oynatıyorum' deme. ${NOT_HA_SITES}`,
+        "Kullanıcının Windows bilgisayarında YouTube ya da YouTube Music arama sonuçları sayfasını, `play` ile YouTube Music'te " +
+        "doğrudan bir şarkıyı açar. 'Bilgisayarda YouTube'da X'i aç / ara' için `play` verme. Müzik çalma istekleri " +
+        "('Barış Manço Gülpembe çal', 'biraz Pink Floyd aç': X açıkça şarkı, sanatçı ya da müzik türüyse) için " +
+        "service 'youtube_music' ve play true. Şunlar için kullanma: alarm, zil ya da zamanlayıcı ('alarmı çal'); adıyla " +
+        "söylenen bir hoparlör, TV ya da başka bir Home Assistant medya cihazı; ne çalınacağı söylenmeyen 'müzik çal' (ne " +
+        "istediğini sor); çalanı durdurma ya da sürdürme (pc_media). Açıldıysa kullanıcıya yalnız sonuçta yazanı söyle " +
+        `(hangi şarkı ya da arama sayfası), 'oynatıyorum' deme; aynı istek için yeniden çağırma. ${NOT_HA_SITES}`,
       done: "Arama sayfasını bilgisayarda açtım.",
-      doneText: pageDone("Arama sayfasını"),
+      doneText: youtubeDone,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       shape: {
-        query: z.string().min(1).max(MAX_QUERY_CHARS).describe("Aranacak metin."),
+        query: z
+          .string()
+          .min(1)
+          .max(MAX_QUERY_CHARS)
+          .describe("Aranacak metin. play ile: sanatçı ve şarkı adı, ek almadan; 'canlı', 'cover', 'akustik' gibi sözleri yalnız kullanıcı söylediyse ekle."),
         service: z.enum(["youtube", "youtube_music"]).describe("'youtube' ya da 'youtube_music'."),
+        play: z.boolean().optional().describe("Yalnız youtube_music: arama sayfası yerine bulunan şarkıyı aç."),
       },
       opensWindow: true,
-      resolve: (args) =>
-        resolveSearch(args.service === "youtube_music" ? "youtube_music" : "youtube", String(args.query ?? ""), o.searchServices),
+      resolve: (args) => resolveYoutube(args, o),
     },
     {
       name: "pc_watch",
