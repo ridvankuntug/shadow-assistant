@@ -60,6 +60,8 @@ public sealed class TrayApp : ApplicationContext
     private readonly HotkeyWindow? _talkHotkey;
     /// <summary>"Hey Shadow" (T42).</summary>
     private readonly WakeService _wake;
+    /// <summary>On the thread of <see cref="_wake"/>.</summary>
+    private readonly SpeakerSound _speakerSound = new();
     private readonly WakeStore _wakeStore;
     private readonly WakeModelStore _wakeModels;
     private readonly ToolStripMenuItem _uiItem, _talkItem, _wakeItem, _devUiItem, _devItem, _notificationsItem, _permissionsItem, _devSwitchItem,
@@ -194,7 +196,7 @@ public sealed class TrayApp : ApplicationContext
         // "Hey Shadow" (T42): the service's thread reports, the UI thread acts.
         _wakeStore = new WakeStore(settings.WakeFile, _log.Info);
         _wake = new WakeService(() => new WakeModel(Path.Combine(AppContext.BaseDirectory, "wakeword"), WakeModelFiles.Read(settings.WakeModelDir), () => _wakeStore.Head),
-            new EchoFallback(EchoFreeMicrophone.Open, WasapiMicrophone.Open, () => WasapiMicrophone.DefaultId(CoreAudioEndpoints.EDataFlow.Render), _log.Info).Open,
+            () => new SwitchingMicrophone(EchoFreeMicrophone.Open, WasapiMicrophone.Open, _speakerSound.Now, () => _speakerSound.Id, () => _wake is { Recording: true }, _log.Info),
             sound => Post(() => OnWoke(sound)), wav => Post(() => _talk.WakeEnded(wav)), _log.Info);
         _talk.WakeProfile += _wakeStore.SetHead;
         _talk.BusyChanged += () =>

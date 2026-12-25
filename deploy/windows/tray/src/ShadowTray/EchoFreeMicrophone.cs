@@ -5,8 +5,9 @@ namespace ShadowTray;
 
 /// <summary>
 /// The default microphone without what the default speaker plays: Windows' own echo canceller (the Voice Capture DSP) opens
-/// both devices itself. So "Hey Shadow" is heard while Shadow speaks (docs/20 "While Shadow speaks"). Not covered by unit
-/// tests, like <see cref="WasapiMicrophone"/>.
+/// both devices itself. So "Hey Shadow" is heard while Shadow speaks (docs/20 "While Shadow speaks"). It gives no audio, or an
+/// error, while no program has the speaker open (measured); <see cref="SwitchingMicrophone"/> sees to that. Not covered by
+/// unit tests, like <see cref="WasapiMicrophone"/>.
 /// </summary>
 public sealed class EchoFreeMicrophone : IMicrophone
 {
@@ -334,113 +335,5 @@ public sealed class EchoFreeMicrophone : IMicrophone
         [PreserveSig] int GetInputStatus();
         [PreserveSig] int ProcessInput();
         [PreserveSig] int ProcessOutput(uint flags, uint count, ref OutputBuffer output, out uint status);
-    }
-}
-
-/// <summary>
-/// Opens the microphone without the echo, or the plain one when that does not work: hearing "Hey Shadow" at all comes
-/// first. The echo-free one is tried again with another speaker and after a while, which gets longer each time. One thread.
-/// </summary>
-/// <param name="speaker">The id of the default speaker, or null.</param>
-public sealed class EchoFallback(Func<IMicrophone> echoFree, Func<IMicrophone> plain, Func<string?> speaker, Action<string> log, TimeProvider? time = null)
-{
-    /// <summary>Without a sound for this long it does not work; less than WakeService waits.</summary>
-    public static readonly TimeSpan Patience = TimeSpan.FromSeconds(3);
-    /// <summary>One that ran this long works; if it fails later, the device is the reason.</summary>
-    public static readonly TimeSpan Proven = TimeSpan.FromMinutes(1);
-    public static readonly TimeSpan FirstRetry = TimeSpan.FromMinutes(5), LastRetry = TimeSpan.FromHours(1);
-
-    private readonly TimeProvider _time = time ?? TimeProvider.System;
-    /// <summary>Why the last echo-free one failed early; the next one opened is then the plain one.</summary>
-    private string? _failed;
-    private string? _logged;
-    private TimeSpan _retry = FirstRetry;
-    /// <summary>The speaker <see cref="_retry"/> belongs to.</summary>
-    private string? _at;
-
-    public IMicrophone Open()
-    {
-        if (_failed is { } why)
-        {
-            var microphone = OpenPlain(why);
-            _failed = null;
-            return microphone;
-        }
-        try
-        {
-            return new EchoFree(this, echoFree());
-        }
-        catch (Exception e)
-        {
-            // Whatever a driver throws. If the microphone itself is the problem, the plain one says so.
-            return OpenPlain(Reason(e));
-        }
-    }
-
-    private Plain OpenPlain(string why)
-    {
-        var at = speaker();
-        var microphone = plain();
-        if (_logged != why) log($"warning: wake word: no echo cancellation ({why}); listening without it");
-        _logged = why;
-        var retry = at == _at ? _retry : FirstRetry;
-        _at = at;
-        _retry = retry * 2 < LastRetry ? retry * 2 : LastRetry;
-        return new Plain(this, microphone, at, retry);
-    }
-
-    private void Works()
-    {
-        _logged = null;
-        _retry = FirstRetry;
-    }
-
-    private static string Reason(Exception e) => e is MicrophoneException ? e.Message : $"{e.GetType().Name}: {e.Message}";
-
-    private TimeSpan Since(long start) => _time.GetElapsedTime(start);
-
-    private long Now => _time.GetTimestamp();
-
-    private string? Speaker => speaker();
-
-    private sealed class EchoFree(EchoFallback owner, IMicrophone inner) : IMicrophone
-    {
-        private readonly long _opened = owner.Now;
-        private long _last = owner.Now;
-        private bool _proven;
-
-        public bool IsDefault => inner.IsDefault;
-
-        public int Read(short[] into)
-        {
-            try
-            {
-                var n = inner.Read(into);
-                if (n > 0) _last = owner.Now;
-                else if (owner.Since(_last) > Patience) throw new MicrophoneException("the echo canceller gives no audio");
-                if (n > 0 && !_proven && owner.Since(_opened) > Proven)
-                {
-                    _proven = true;
-                    owner.Works();
-                }
-                return n;
-            }
-            catch (Exception e) when (!_proven)
-            {
-                owner._failed = Reason(e);
-                throw;
-            }
-        }
-
-        public void Dispose() => inner.Dispose();
-    }
-
-    private sealed class Plain(EchoFallback owner, IMicrophone inner, string? at, TimeSpan retry) : IMicrophone
-    {
-        private readonly long _opened = owner.Now;
-
-        public bool IsDefault => inner.IsDefault && owner.Speaker == at && owner.Since(_opened) < retry;
-        public int Read(short[] into) => inner.Read(into);
-        public void Dispose() => inner.Dispose();
     }
 }

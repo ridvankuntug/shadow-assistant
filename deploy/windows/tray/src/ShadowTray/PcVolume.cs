@@ -176,7 +176,7 @@ public sealed class CoreAudioEndpoints : IAudioEndpoints
         public void SetMuted(bool muted) => Marshal.ThrowExceptionForHR(volume.SetMute(muted, ref NoContext));
     }
 
-    // Also used by WasapiMicrophone and EchoFreeMicrophone.
+    // Also used by WasapiMicrophone, EchoFreeMicrophone and SpeakerSound.
     internal enum EDataFlow
     {
         Render = 0,

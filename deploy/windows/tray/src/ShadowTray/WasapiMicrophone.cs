@@ -106,7 +106,7 @@ public sealed class WasapiMicrophone : IMicrophone
         return id;
     }
 
-    private static IMMDevice? Default(EDataFlow flow, out string id)
+    internal static IMMDevice? Default(EDataFlow flow, out string id)
     {
         id = "";
         var all = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();

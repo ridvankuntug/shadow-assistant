@@ -68,6 +68,9 @@ public sealed class WakeService : IDisposable
         }
     }
 
+    /// <summary>A command is being recorded.</summary>
+    public bool Recording => _listener is { Recording: true };
+
     /// <summary>See <see cref="WakeListener.Paused"/>; the microphone stays open for these moments.</summary>
     public bool Paused
     {
