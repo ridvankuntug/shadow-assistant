@@ -18,6 +18,7 @@
 //               MOCK_NOTIFICATIONS=0 (no `notifications` feature; notifications_list/notification_action get bad_request),
 //               MOCK_NAMES=0 (no `names` feature; names_list/names_delete get bad_request),
 //               MOCK_WAKEWORD=0 (no `wakeword` feature; wakeword_* get bad_request),
+//               MOCK_WAKEWORD_MODEL=<folder> (the "Hey Shadow" model files; without it none is installed),
 //               MOCK_JOBS=0 (no `jobs` feature; jobs_list/job_set get bad_request),
 //               MOCK_JOBS_OFFICE=0 (behave like a Core before T84.1: no office days),
 //               MOCK_JOBS_MANAGE=0 (canManage false: switches disabled, job_set gets not_allowed),
@@ -36,7 +37,9 @@
 // sentence while the answer streams (a sine tone in audio mode, the sentence in text mode).
 // A message containing "limit" is answered with `error usage_limit` (retryAt in 2 hours).
 import { WebSocketServer } from "ws";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 const PORT = Number(process.env.MOCK_PORT ?? 8700);
 const HOST = process.env.MOCK_HOST ?? "127.0.0.1";
@@ -518,6 +521,16 @@ function handleNames(ctx, msg) {
 // ------------------------------------------------------------- "Hey Shadow"
 // docs/20, feature `wakeword`; in memory, shared across connections.
 const wakewordStore = { recordings: [], head: null };
+const wakewordModel = readWakewordModel(process.env.MOCK_WAKEWORD_MODEL);
+
+function readWakewordModel(dir) {
+  if (!dir) return null;
+  const [onnx, negatives] = ["hey_shadow.onnx", "negatives.i8"].map((name) => readFileSync(join(dir, name)));
+  const { version, sha256, dim, frames, weights, bias, threshold = 0.5, negatives: rows } = JSON.parse(readFileSync(join(dir, "hey_shadow.json"), "utf8"));
+  const negativesSha256 = createHash("sha256").update(negatives).digest("hex");
+  return { info: { version, sha256, dim, frames, weights, bias, threshold, negatives: rows, negativesSha256 }, onnx, negatives };
+}
+const wakewordProfile = () => ({ type: "wakeword_profile", head: wakewordStore.head, model: wakewordModel?.info ?? null });
 
 function handleWakeword(ctx, msg) {
   if (!WAKEWORD) return sendError(ctx.ws, "bad_request", "wakeword is disabled", msg.id);
@@ -525,8 +538,13 @@ function handleWakeword(ctx, msg) {
   const { recordings } = wakewordStore;
   const setHead = (head) => {
     wakewordStore.head = head;
-    for (const ws of authedSockets) send(ws, { type: "wakeword_profile", head });
+    for (const ws of authedSockets) send(ws, wakewordProfile());
   };
+  if (msg.type === "wakeword_model_get") {
+    if (!wakewordModel) return sendError(ctx.ws, "unknown_item", "no model is installed", msg.id);
+    const { info, onnx, negatives } = wakewordModel;
+    return send(ctx.ws, { type: "wakeword_model", id: msg.id, model: info, onnx: onnx.toString("base64"), negatives: negatives.toString("base64") });
+  }
   if (msg.type === "wakeword_get") {
     const r = recordings.find((x) => x.recordingId === msg.recordingId);
     if (!r) return sendError(ctx.ws, "unknown_item", "no such recording", msg.id);
@@ -807,6 +825,7 @@ function handleFrame(ctx, msg) {
     case "wakeword_delete":
     case "wakeword_clear":
     case "wakeword_set_head":
+    case "wakeword_model_get":
       return handleWakeword(ctx, msg);
     case "jobs_list":
     case "job_set":
@@ -879,7 +898,7 @@ function onMessage(ctx, raw) {
     send(ctx.ws, { type: "state", state: "idle" });
     send(ctx.ws, { type: "services", items: serviceItems() });
     if (PC) send(ctx.ws, pcFrame());
-    if (WAKEWORD) send(ctx.ws, { type: "wakeword_profile", head: wakewordStore.head });
+    if (WAKEWORD) send(ctx.ws, wakewordProfile());
     authedSockets.add(ctx.ws);
     return;
   }

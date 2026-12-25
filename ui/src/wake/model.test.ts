@@ -1,20 +1,20 @@
 /// <reference types="node" />
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { createHash } from "node:crypto";
 import { baseHead, headInUse, heardAt, logit, sigmoid, type Head } from "./head.ts";
 import { noise, STEP, WakeStream, type WakeModel } from "./model.ts";
+import { logitsOf, rowsOf, sha256, standInClip, standInNetwork, streamed } from "./standIn.ts";
 import { bytes, json, loadTestModel } from "./testModel.ts";
 import { decodeWav } from "./wav.ts";
 
-// Real models: slow on a busy machine.
+// The two real feature models: slow on a busy machine.
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
-/** Parity with the training pipeline (wakeword/README.md); the Windows tray has the same test. */
+/** With the stand-in (standIn.ts). The Windows tray must give the same `stream` for the same clip (WakeModelTests). */
 describe("wake word model", () => {
   let model: WakeModel;
   let head: Head;
   const fixture = decodeWav(bytes("fixture.wav"));
-  const { logits } = json("fixture.json") as { logits: number[] };
+  const { logits, stream: steps } = json("fixture.json") as { logits: number[]; stream: number[] };
   beforeAll(async () => {
     model = await loadTestModel();
     head = baseHead(model.info);
@@ -23,9 +23,21 @@ describe("wake word model", () => {
   const scoresOf = (z: Float32Array) => Array.from({ length: z.length / model.info.dim }, (_, i) => logit(z, head, i * model.info.dim));
 
   it("the files belong together", () => {
-    expect(createHash("sha256").update(bytes("hey_shadow.onnx")).digest("hex")).toBe(model.info.sha256);
+    expect(sha256(bytes("hey_shadow.onnx"))).toBe(model.info.sha256);
     expect(model.negatives.length).toBe(model.info.negatives * model.info.dim);
     expect(model.info.weights.length).toBe(model.info.dim);
+  });
+
+  it("they are the stand-in and nothing else (npm run wake:standin)", () => {
+    expect(sha256(bytes("hey_shadow.onnx"))).toBe(sha256(standInNetwork()));
+    expect(fixture).toEqual(standInClip());
+  });
+
+  it("the stream gives the fixture's logits", async () => {
+    const got = logitsOf(await streamed(model, fixture), head);
+    expect(got.length).toBe(steps.length);
+    got.forEach((v, i) => expect(Math.abs(v - steps[i])).toBeLessThan(0.05));
+    expect(logitsOf(rowsOf(await model.analyse(fixture)), head)).toHaveLength(logits.length);
   });
 
   it("a whole recording gives the fixture's logits", async () => {

@@ -1070,6 +1070,10 @@ export const WAKE_UI = {
   enable: "Hey Shadow ile uyandır",
   enableHint: "Yalnız uygulama ekrandayken dinler; Shadow konuşurken ve ayarlar açıkken dinlemez. Dinlerken Android mikrofon işaretini gösterir.",
   pcHint: "Bilgisayarda tepsideki Shadow dinler; açıp kapatmak tepsi menüsünde. Kayıtlar ve hassasiyet tüm cihazlarda ortak.",
+  noModel: [
+    "“Hey Shadow” modeli kurulu değil, bu yüzden hiçbir cihaz dinlemiyor. Shadow'un geri kalanı bundan etkilenmez.",
+    "Kendi modelini kullanmak için hey_shadow.onnx, hey_shadow.json ve negatives.i8 dosyalarını çekirdeğin veri klasöründeki wakeword/model klasörüne koy ve çekirdeği yeniden başlat (docs/20).",
+  ],
   blocked: "Mikrofon izni yok. Bir kez düğmeyle konuş ya da aşağıda bir örnek kaydet; izin sorulur.",
   failed: "Dinleme başlatılamadı. Kendiliğinden yeniden denenir.",
   offline: "Kayıtlar için çekirdeğe bağlı olmak gerekir.",

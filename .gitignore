@@ -47,8 +47,15 @@ venv/
 # Speech models (large binaries, downloaded at runtime)
 *.onnx
 *.onnx.json
-# The wake word models are small and part of the apps (wakeword/README.md)
-!wakeword/model/*.onnx
+# The two general wake word models are small and part of the apps (wakeword/README.md)
+!wakeword/model/melspectrogram.onnx
+!wakeword/model/embedding_model.onnx
+# A "Hey Shadow" model is never part of the repository: it lives in the Core's data folder (docs/20)
+hey_shadow.*
+negatives.i8
+# ... except the tests' stand-in, which knows no speech
+!wakeword/test-model/hey_shadow.*
+!wakeword/test-model/negatives.i8
 
 # Android
 .gradle/

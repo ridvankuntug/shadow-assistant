@@ -1,16 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AssistantController, WakeSource } from "../assistant/controller.ts";
 import { initialState, type AssistantState } from "../assistant/state.ts";
-import type { WakewordHead } from "../protocol/types.ts";
+import type { WakewordHead, WakewordModel } from "../protocol/types.ts";
 import { RETRY_MS, WakeListener, type Tools } from "./listener.ts";
 import type { WakeEvent } from "./pipeline.ts";
 import { encodeWav } from "./wav.ts";
 
 const HEAD = { version: "1" } as WakewordHead;
+const MODEL = { version: "1" } as WakewordModel;
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 function setup(o: { micError?: () => unknown; ready?: () => Promise<void> } = {}) {
-  let state: AssistantState = { ...initialState, connection: { ...initialState.connection, status: "connected" }, features: ["wakeword"] };
+  let state: AssistantState = { ...initialState, connection: { ...initialState.connection, status: "connected" }, features: ["wakeword"], wakewordModel: MODEL };
   const subs = new Set<() => void>();
   const set = (patch: Partial<AssistantState>) => {
     state = { ...state, ...patch };
@@ -41,12 +42,16 @@ function setup(o: { micError?: () => unknown; ready?: () => Promise<void> } = {}
   let ended: () => void = () => {};
   let failed: (m: string) => void = () => {};
   const session = { ready: Promise.resolve(), port: {} as MessagePort, setHead: vi.fn(), finish: vi.fn(), stop: vi.fn() };
+  const models: string[] = [];
   const tools: Tools = {
-    listen: (l) => {
-      emit = l.onEvent;
-      failed = l.onFailed;
-      return o.ready ? { ...session, ready: o.ready() } : session;
-    },
+    engine: async (model) => ({
+      listen: (l) => {
+        models.push(model.version);
+        emit = l.onEvent;
+        failed = l.onFailed;
+        return o.ready ? { ...session, ready: o.ready() } : session;
+      },
+    }),
     openCapture: async (_to, onEnded) => {
       ended = onEnded;
       const err = o.micError?.();
@@ -61,10 +66,32 @@ function setup(o: { micError?: () => unknown; ready?: () => Promise<void> } = {}
   const listener = new WakeListener(controller, load);
   const detach = listener.attach();
   const on = { enabled: true, visible: true, held: false };
-  return { ended: () => ended(), failed: () => failed("x"), listener, set, sent, mic, session, load, detach, on, emit: (e: WakeEvent) => emit(e), cancel: () => (wake?.cancel(), (wake = null), set({ capture: "off" })), controller };
+  return { ended: () => ended(), failed: () => failed("x"), listener, set, sent, mic, models, session, load, detach, on, emit: (e: WakeEvent) => emit(e), cancel: () => (wake?.cancel(), (wake = null), set({ capture: "off" })), controller };
 }
 
 describe("WakeListener", () => {
+  it("without a model nothing is loaded and the microphone stays closed", async () => {
+    const t = setup();
+    for (const wakewordModel of [null, undefined]) {
+      t.set({ wakewordModel });
+      t.listener.set(t.on);
+      await tick();
+      expect([t.load.mock.calls.length, t.mic.opened, t.listener.status()]).toEqual([0, 0, "off"]);
+    }
+  });
+
+  it("another model: starts again with it; none any more: closes", async () => {
+    const t = setup();
+    t.listener.set(t.on);
+    await tick();
+    t.set({ wakewordModel: { ...MODEL, version: "2" } });
+    await tick();
+    expect(t.models).toEqual(["1", "2"]);
+    expect([t.mic.open, t.session.stop.mock.calls.length, t.listener.status()]).toEqual([1, 1, "listening"]);
+    t.set({ wakewordModel: null });
+    expect([t.mic.open, t.listener.status()]).toEqual([0, "off"]);
+  });
+
   it("loads nothing while it is off or in the background", async () => {
     const t = setup();
     t.listener.set({ ...t.on, enabled: false });

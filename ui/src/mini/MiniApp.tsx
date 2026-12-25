@@ -70,6 +70,14 @@ export function MiniApp({ adapter, controller, host }: Props) {
           setHover(message.over);
           return;
         }
+        if (message.type === "wakeModel") {
+          // Without an answer the tray asks again with a later page.
+          controller.wakeword.model().then(
+            (m) => host.post({ type: "wakeModelFile", sha256: m.model.sha256, onnx: m.onnx }),
+            () => {},
+          );
+          return;
+        }
         if (message.type === "wake") {
           // Without a device key there is nothing to talk to; the form is for a key press.
           if (!configured) return;
@@ -90,11 +98,15 @@ export function MiniApp({ adapter, controller, host }: Props) {
           if (configured) talk.press();
         }
       }),
-    [host, talk, configured, forget],
+    [host, talk, controller, configured, forget],
   );
 
-  // T42: the tray listens for "Hey Shadow" with the head from here, and not while this page uses the sound itself.
+  // T42: the tray listens for "Hey Shadow" with the model and the head from here, and not while this page uses the sound itself.
   // `undefined`: the Core has not named one (yet), or does not know the wake word.
+  const model = state.wakewordModel;
+  useEffect(() => {
+    if (model !== undefined) host.post({ type: "wakeModel", model });
+  }, [host, model]);
   const head = state.wakewordHead;
   useEffect(() => {
     if (head !== undefined) host.post({ type: "wakeProfile", head });

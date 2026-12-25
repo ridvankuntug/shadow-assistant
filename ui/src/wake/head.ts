@@ -1,27 +1,17 @@
 /** The last layer of the wake word model (wakeword/README.md): scoring, the personal head, and when it counts as heard. */
-import type { WakewordHead } from "../protocol/types.ts";
+import type { WakewordHead, WakewordModel } from "../protocol/types.ts";
 
-/** `wakeword/model/hey_shadow.json`. Every number comes from there: the model is replaced without a code change. */
-export type ModelInfo = {
-  version: string;
-  sha256: string;
-  dim: number;
-  frames: number;
-  weights: number[];
-  bias: number;
-  negatives: number;
-  threshold?: number;
-};
+/** The model as the Core describes it. Every number comes from there: the model is replaced without a code change. */
+export type ModelInfo = Omit<WakewordModel, "negativesSha256">;
 
 export type Head = Pick<WakewordHead, "weights" | "bias" | "threshold">;
 
-const DEFAULT_THRESHOLD = 0.5;
 /** Steps in a row at or above the threshold. */
 export const HEARD_STEPS = 2;
 /** After it was heard: 25 steps of 80 ms. */
 export const REST_STEPS = 25;
 
-export const baseHead = (m: ModelInfo): Head => ({ weights: m.weights, bias: m.bias, threshold: m.threshold ?? DEFAULT_THRESHOLD });
+export const baseHead = (m: ModelInfo): Head => ({ weights: m.weights, bias: m.bias, threshold: m.threshold });
 
 /** Whether a stored head was made for this model. */
 export const fits = (m: ModelInfo, head: WakewordHead | null | undefined): head is WakewordHead =>

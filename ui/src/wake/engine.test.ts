@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { READY_TIMEOUT_MS, WakeEngine, type FromWorker, type ToWorker } from "./engine.ts";
+import type { WakewordModel } from "../protocol/types.ts";
+import { READY_TIMEOUT_MS, wakeEngine, WakeEngine, type FromWorker, type ToWorker } from "./engine.ts";
+import type { ModelParts } from "./modelParts.ts";
+
+const PARTS = { info: { version: "1" } } as ModelParts;
 
 function setup() {
   const sent: ToWorker[] = [];
@@ -10,7 +14,7 @@ function setup() {
     onerror: null as (() => void) | null,
     onmessageerror: null as (() => void) | null,
   };
-  const engine = new WakeEngine(worker as unknown as ConstructorParameters<typeof WakeEngine>[0]);
+  const engine = new WakeEngine(PARTS, worker as unknown as ConstructorParameters<typeof WakeEngine>[1]);
   const failed = vi.fn();
   const listen = () => engine.listen({ head: null, withCommand: true, onEvent: () => {}, onFailed: failed });
   return { engine, worker, sent, failed, listen, say: (data: FromWorker) => worker.onmessage?.({ data } as MessageEvent) };
@@ -19,6 +23,33 @@ function setup() {
 describe("WakeEngine", () => {
   beforeEach(() => void vi.useFakeTimers());
   afterEach(() => void vi.useRealTimers());
+
+  it("gives the thread its model first", () => {
+    const t = setup();
+    t.listen();
+    expect(t.sent.map((m) => m.type)).toEqual(["model", "listen"]);
+  });
+
+  it("one engine per model: the same for everybody, a new one for another model or after a failure", async () => {
+    const made: ReturnType<typeof setup>[] = [];
+    const load = vi.fn(async (info: WakewordModel) => ({ info }) as ModelParts);
+    const get = (version: string) =>
+      wakeEngine({ version } as WakewordModel, load, () => {
+        made.push(setup());
+        return made[made.length - 1].engine;
+      });
+    const [a, b] = await Promise.all([get("1"), get("1")]);
+    expect(a).toBe(b);
+    expect(await get("1")).toBe(a);
+    expect(made).toHaveLength(1);
+    const c = await get("2");
+    expect([a.dead, c.dead, made[0].worker.terminate.mock.calls.length]).toEqual([true, false, 1]);
+    made[1].worker.onerror?.();
+    expect(await get("2")).not.toBe(c);
+    load.mockRejectedValueOnce(new Error("not_connected"));
+    await expect(get("3")).rejects.toThrow("not_connected");
+    expect(made[2].engine.dead).toBe(false);
+  });
 
   it("is ready when the thread listens to this session", async () => {
     const t = setup();

@@ -8,15 +8,15 @@
 import type { AssistantController, WakeSource } from "../assistant/controller.ts";
 import { confirmPending, hasFeature, type AssistantState } from "../assistant/state.ts";
 import { bytesToBase64 } from "../platform/base64.ts";
-import type { WakewordHead } from "../protocol/types.ts";
+import type { WakewordHead, WakewordModel } from "../protocol/types.ts";
 import { sttBlocked, sttStatus } from "../ui/serviceHealth.ts";
 import type { Capture } from "./capture.ts";
-import type { Listening } from "./engine.ts";
+import type { Listening, WakeEngine } from "./engine.ts";
 import type { WakeEvent } from "./pipeline.ts";
 
 /** Loaded when first needed (tools.ts). */
 export type Tools = {
-  listen(o: { head: WakewordHead | null; withCommand: boolean; onEvent(e: WakeEvent): void; onFailed(message: string): void }): Listening;
+  engine(model: WakewordModel): Promise<Pick<WakeEngine, "listen">>;
   openCapture(to: MessagePort, onEnded: () => void): Promise<Capture>;
   encodeWav(pcm: Float32Array): Uint8Array;
 };
@@ -29,10 +29,11 @@ export const RETRY_MS = 15_000;
 
 type Controller = Pick<AssistantController, "getState" | "subscribe" | "beginWake" | "sendWake">;
 
-/** Whether the assistant leaves the microphone and the speaker alone. */
+/** Whether there is a model, and the assistant leaves the microphone and the speaker alone. */
 export const mayListen = (s: AssistantState): boolean =>
   s.connection.status === "connected" &&
   hasFeature(s, "wakeword") &&
+  !!s.wakewordModel &&
   s.capture === "off" &&
   s.playing === null &&
   s.awaitingSpeech === null &&
@@ -51,7 +52,7 @@ export class WakeListener {
   private retry: ReturnType<typeof setTimeout> | undefined;
   private lastCapture: AssistantState["capture"] = "off";
   /** The running session; another value means a late step of an old one. */
-  private session: { listening?: Listening; capture?: Capture; head: WakewordHead | null; source?: WakeSource } | null = null;
+  private session: { listening?: Listening; capture?: Capture; model: WakewordModel; head: WakewordHead | null; source?: WakeSource } | null = null;
 
   constructor(controller: Controller, load: () => Promise<Tools>) {
     this.controller = controller;
@@ -116,21 +117,27 @@ export class WakeListener {
       return;
     }
     const head = s.wakewordHead ?? null;
+    const model = s.wakewordModel;
+    // Another model than the running one (after a restart of the Core).
+    if (this.session && this.session.model !== model) this.close("off");
+    if (!model) return;
     if (this.session) {
       if (this.session.head === head) return;
       this.session.head = head;
       this.session.listening?.setHead(head);
-    } else if (this.current === "off") void this.open(head);
+    } else if (this.current === "off") void this.open(model, head);
   };
 
-  private async open(head: WakewordHead | null): Promise<void> {
-    const session: NonNullable<WakeListener["session"]> = { head };
+  private async open(model: WakewordModel, head: WakewordHead | null): Promise<void> {
+    const session: NonNullable<WakeListener["session"]> = { model, head };
     this.session = session;
     this.show("starting");
     try {
       const tools = await this.load();
       if (this.session !== session) return;
-      const listening = tools.listen({
+      const engine = await tools.engine(model);
+      if (this.session !== session) return;
+      const listening = engine.listen({
         head: session.head,
         withCommand: true,
         onEvent: (e) => {

@@ -1,13 +1,19 @@
 /** Everything of the wake word that is only loaded where it is used: import this module with `import()`. */
-import info from "../../../wakeword/model/hey_shadow.json";
+import type { AssistantController } from "../assistant/controller.ts";
+import type { WakewordModel } from "../protocol/types.ts";
 import { openCapture } from "./capture.ts";
 import { wakeEngine } from "./engine.ts";
-import type { ModelInfo } from "./head.ts";
 import type { Tools } from "./listener.ts";
+import { modelParts } from "./modelParts.ts";
 import type { StudioTools } from "./studio.ts";
 import { encodeWav, RATE } from "./wav.ts";
 
-export const listenerTools: Tools = { listen: (o) => wakeEngine().listen(o), openCapture, encodeWav };
+type Api = Pick<AssistantController["wakeword"], "model">;
+
+/** The engine for the model the Core named; its files come from the cache or from the Core. */
+const engineFrom = (api: Api) => (model: WakewordModel) => wakeEngine(model, (info) => modelParts(info, api.model));
+
+export const listenerTools = (api: Api): Tools => ({ engine: engineFrom(api), openCapture, encodeWav });
 
 /** Any sound file the browser can read, as 16 kHz mono in the int16 range. */
 async function decodeFile(file: Blob): Promise<Float32Array<ArrayBuffer>> {
@@ -22,4 +28,4 @@ async function decodeFile(file: Blob): Promise<Float32Array<ArrayBuffer>> {
 }
 
 /** The models start only with the first training or trial (`engine`). */
-export const studioTools: StudioTools = { model: info as ModelInfo, engine: wakeEngine, openCapture, decodeFile };
+export const studioTools = (api: Api): StudioTools => ({ engine: engineFrom(api), openCapture, decodeFile });

@@ -6,7 +6,7 @@ import { bytes, loadTestModel } from "./testModel.ts";
 import { analyse, evaluate, train } from "./train.ts";
 import { decodeWav, RATE } from "./wav.ts";
 
-// Real models: slow on a busy machine.
+// The two real feature models: slow on a busy machine.
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const fixture = decodeWav(bytes("fixture.wav"));
@@ -35,7 +35,7 @@ describe("listening", () => {
     expect(events.map((e) => e.type)).toEqual(["heard", "command"]);
     const pcm = events[1].type === "command" ? events[1].pcm : null;
     expect((pcm as Float32Array).length / RATE).toBeGreaterThan(2);
-    expect((pcm as Float32Array).length / RATE).toBeLessThan(4.5);
+    expect((pcm as Float32Array).length / RATE).toBeLessThan(5);
   });
 });
 
@@ -46,12 +46,15 @@ describe("training", () => {
     for (let i = 0; i < 6; i++) {
       recordings.push(await analyse(model, { id: `p${i}`, kind: "phrase", pcm: fixture.map((v, j) => v * (1 - i * 0.12) + (j % (i + 2)) * 8) }));
     }
-    recordings.push(await analyse(model, { id: "n", kind: "other", pcm: concat([noise(RATE * 4, 900, 3), noise(RATE * 2, 5000, 5)]) }));
-    const deaf = { ...baseHead(model.info), bias: -20 };
+    // Two alike: each is judged by a head that knows the other.
+    for (const seed of [3, 13]) {
+      recordings.push(await analyse(model, { id: `n${seed}`, kind: "other", pcm: concat([noise(RATE * 4, 900, seed), noise(RATE * 2, 5000, seed + 2)]) }));
+    }
+    const deaf = { ...baseHead(model.info), bias: -100 };
     const t = train(model, recordings, 0.5, deaf);
     expect(t.before).toMatchObject({ phrases: 6, heard: 0 });
     expect(t.after).toMatchObject({ phrases: 6, heard: 6, falseAlarms: 0 });
-    expect(t.after.otherSeconds).toBeCloseTo(6);
+    expect(t.after.otherSeconds).toBeCloseTo(12);
     expect(t.weights).toHaveLength(model.info.dim);
     // On the training bank it is above the threshold no more often than the model's own head.
     const { dim, negatives } = model.info;

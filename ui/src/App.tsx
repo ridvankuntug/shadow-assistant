@@ -77,6 +77,7 @@ import { clearTrayHash, trayTarget, watchTrayHash } from "./ui/trayHash.ts";
 import { VoicePicker } from "./ui/VoicePicker.tsx";
 import { WakeSection } from "./ui/WakeSection.tsx";
 import { WakeListener } from "./wake/listener.ts";
+import { forgetModel } from "./wake/modelParts.ts";
 import { SPEED_RANGE, STEPS_RANGE, tuningValue } from "./ui/voicePicker.ts";
 import { dismissOutage, nextOutage, NO_OUTAGE, outageMessageVisible } from "./ui/connectionAlert.ts";
 import { hideMessage, showMessage } from "./ui/kit/notify.tsx";
@@ -165,7 +166,7 @@ export default function App({ adapter, controller }: Props) {
   // "Hey Shadow" (T42, docs/20): only the app on the phone or tablet listens in its page; on a PC the tray does.
   const wakeHere = adapter.kind === "android";
   const [wakeOn, setWakeOn] = useState(() => adapter.storage.get(STORAGE_KEYS.wakeword) !== "0");
-  const [listener] = useState(() => new WakeListener(controller, async () => (await import("./wake/tools.ts")).listenerTools));
+  const [listener] = useState(() => new WakeListener(controller, async () => (await import("./wake/tools.ts")).listenerTools(controller.wakeword)));
   const wakeStatus = useSyncExternalStore(listener.subscribe, listener.status);
   const [panel, setPanel] = useState<Panel>("none");
   const closePanel = useCallback(() => setPanel("none"), []);
@@ -499,6 +500,10 @@ export default function App({ adapter, controller }: Props) {
   // T42: the settings use the microphone and the speaker themselves (examples, "Dene").
   const wakeHeld = connectScreen || panel === "settings" || updateOpen;
   useEffect(() => listener.attach(), [listener]);
+  const noWakeModel = state.wakewordModel === null;
+  useEffect(() => {
+    if (noWakeModel) void forgetModel();
+  }, [noWakeModel]);
   useEffect(() => listener.set({ enabled: wakeHere && wakeOn, visible, held: wakeHeld }), [listener, wakeHere, wakeOn, visible, wakeHeld]);
 
   // The connection message box (T64.5, ui/connectionAlert.ts): the explanation the top bar's short status
@@ -862,6 +867,7 @@ export default function App({ adapter, controller }: Props) {
                 adapter={adapter}
                 controller={controller}
                 head={state.wakewordHead ?? null}
+                model={state.wakewordModel}
                 connected={connected}
                 here={wakeHere ? { on: wakeOn, status: wakeStatus, onChange: changeWake } : undefined}
               />

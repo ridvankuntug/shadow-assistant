@@ -1,5 +1,6 @@
-/** The page's side of the wake word thread (worker.ts). One for the whole page, started when first used. */
-import type { WakewordHead } from "../protocol/types.ts";
+/** The page's side of the wake word thread (worker.ts). One for the whole page and for one model, started when first used. */
+import type { WakewordHead, WakewordModel } from "../protocol/types.ts";
+import type { ModelParts } from "./modelParts.ts";
 import type { WakeEvent } from "./pipeline.ts";
 import type { Trained, TrainRecording } from "./train.ts";
 
@@ -9,6 +10,8 @@ type Ask =
   | { type: "train"; ids: string[]; threshold: number; head: WakewordHead | null };
 
 export type ToWorker =
+  /** The phrase model; always the first message. */
+  | { type: "model"; parts: ModelParts }
   | { type: "listen"; session: number; port: MessagePort; head: WakewordHead | null; withCommand: boolean }
   | { type: "head"; head: WakewordHead | null }
   | { type: "finish" }
@@ -41,10 +44,10 @@ export class WakeEngine {
   private n = 0;
   private session = 0;
   private onWake: { ready(): void; event(e: WakeEvent): void; failed(message: string): void; dropped(): void } | null = null;
-  /** The thread is gone; `wakeEngine()` gives a new one. */
+  /** The thread is gone; `wakeEngine` gives a new one. */
   dead = false;
 
-  constructor(worker: Pick<Worker, "postMessage" | "terminate" | "onmessage" | "onerror" | "onmessageerror"> = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" })) {
+  constructor(parts: ModelParts, worker: Pick<Worker, "postMessage" | "terminate" | "onmessage" | "onerror" | "onmessageerror"> = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" })) {
     this.worker = worker;
     worker.onmessage = ({ data: m }: MessageEvent<FromWorker>) => {
       if (m.type === "wake") {
@@ -62,6 +65,7 @@ export class WakeEngine {
     // The script itself did not load, or something in it went wrong for good.
     worker.onerror = () => this.broken("the wake word thread failed");
     worker.onmessageerror = () => this.broken("the wake word thread failed");
+    this.post({ type: "model", parts });
   }
 
   /** Nothing waits for a thread that will not answer: everybody is told, and the next use starts another one. */
@@ -74,6 +78,11 @@ export class WakeEngine {
     onWake?.failed(message);
     for (const a of this.asked.values()) a.reject(new Error(message));
     this.asked.clear();
+  }
+
+  /** Another model takes its place. */
+  replaced(): void {
+    this.broken("the wake word model was replaced");
   }
 
   private post(m: ToWorker, transfer: Transferable[] = []): void {
@@ -149,5 +158,22 @@ export class WakeEngine {
   train = (ids: string[], threshold: number, head: WakewordHead | null) => this.ask<Trained>({ type: "train", ids, threshold, head });
 }
 
-let shared: WakeEngine | null = null;
-export const wakeEngine = (): WakeEngine => (shared && !shared.dead ? shared : (shared = new WakeEngine()));
+let shared: { key: string; engine: WakeEngine } | null = null;
+
+/** The engine for this model; `load` gets its files when it is not running yet. */
+export async function wakeEngine(
+  info: WakewordModel,
+  load: (info: WakewordModel) => Promise<ModelParts>,
+  start: (parts: ModelParts) => WakeEngine = (parts) => new WakeEngine(parts),
+): Promise<WakeEngine> {
+  const key = JSON.stringify(info);
+  const running = () => (shared?.key === key && !shared.engine.dead ? shared.engine : null);
+  const engine = running();
+  if (engine) return engine;
+  const parts = await load(info);
+  const other = running(); // started by the other user of it meanwhile
+  if (other) return other;
+  shared?.engine.replaced();
+  shared = { key, engine: start(parts) };
+  return shared.engine;
+}

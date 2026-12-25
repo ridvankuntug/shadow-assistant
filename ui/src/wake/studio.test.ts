@@ -1,19 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
 import { WakewordRequestError, type AssistantController } from "../assistant/controller.ts";
 import { base64ToBytes, bytesToBase64 } from "../platform/base64.ts";
-import type { WakewordHead, WakewordKind, WakewordRecording } from "../protocol/types.ts";
-import type { ModelInfo } from "./head.ts";
+import type { WakewordHead, WakewordKind, WakewordModel, WakewordRecording } from "../protocol/types.ts";
 import type { WakeEvent } from "./pipeline.ts";
 import { TRIAL_MS, WakeStudio, type StudioTools } from "./studio.ts";
 import { decodeWav, encodeWav, RATE } from "./wav.ts";
 import { wakeHeadText, wakeMessageLines } from "../ui/strings.ts";
 
-const MODEL: ModelInfo = { version: "2", sha256: "b".repeat(64), dim: 2, frames: 16, weights: [1, 2], bias: 0, negatives: 0, threshold: 0.6 };
+const MODEL: WakewordModel = { version: "2", sha256: "b".repeat(64), dim: 2, frames: 16, weights: [1, 2], bias: 0, negatives: 0, negativesSha256: "", threshold: 0.6 };
 const RESULT = { phrases: 3, heard: 1, otherSeconds: 79, falseAlarms: 5 };
 
 function setup(o: { micErrors?: unknown[]; askPermission?: () => Promise<void> } = {}) {
   const stored = new Map<string, { info: WakewordRecording; data: string }>();
   let head: WakewordHead | null = null;
+  const installed = { model: MODEL as WakewordModel | null };
   let n = 0;
   const list = () => ({ type: "wakeword" as const, id: "", recordings: [...stored.values()].map((r) => r.info), head });
   const api = {
@@ -32,6 +32,7 @@ function setup(o: { micErrors?: unknown[]; askPermission?: () => Promise<void> }
     remove: vi.fn(async (id: string) => (stored.delete(id), list())),
     clear: vi.fn(async () => (stored.clear(), (head = null), list())),
     setHead: vi.fn(async (h: WakewordHead | null) => ((head = h), list())),
+    model: vi.fn(async () => Promise.reject(new WakewordRequestError("unknown_item"))),
   } satisfies AssistantController["wakeword"];
   const known = new Set<string>();
   let emit: (e: WakeEvent) => void = () => {};
@@ -47,8 +48,7 @@ function setup(o: { micErrors?: unknown[]; askPermission?: () => Promise<void> }
     train: vi.fn(async () => ({ weights: [3, 4], bias: 1, before: RESULT, after: { ...RESULT, heard: 3, falseAlarms: 0 } })),
   };
   const tools: StudioTools = {
-    model: MODEL,
-    engine: () => engine as unknown as ReturnType<StudioTools["engine"]>,
+    engine: async () => engine as unknown as Awaited<ReturnType<StudioTools["engine"]>>,
     openCapture: async (port, onEnded) => {
       mic.ended = onEnded;
       const err = o.micErrors?.shift();
@@ -67,6 +67,7 @@ function setup(o: { micErrors?: unknown[]; askPermission?: () => Promise<void> }
   const studio = new WakeStudio({
     api,
     head: () => head,
+    model: () => installed.model,
     load: async () => tools,
     visible: () => page.visible,
     play: async (c) => void played.push(c.data),
@@ -74,7 +75,7 @@ function setup(o: { micErrors?: unknown[]; askPermission?: () => Promise<void> }
     ...(o.askPermission ? { askPermission: o.askPermission } : {}),
   });
   const file = (name: string, seconds: number | string) => new File([String(seconds)], name);
-  return { page, studio, api, engine, mic, stored, played, file, setHead: (h: WakewordHead | null) => (head = h), head: () => head, emit: (e: WakeEvent) => emit(e) };
+  return { installed, page, studio, api, engine, mic, stored, played, file, setHead: (h: WakewordHead | null) => (head = h), head: () => head, emit: (e: WakeEvent) => emit(e) };
 }
 
 /** Sends `ms` of sound through the opened port (real MessagePorts: they answer in later tasks). */
@@ -223,6 +224,22 @@ describe("WakeStudio", () => {
     t.studio.close();
     expect(t.mic.open).toBe(0);
     expect(t.studio.getState().work).toBeNull();
+  });
+
+  it("without a model there is no training, trial or sensitivity, and no error; the recordings can still go", async () => {
+    const t = setup();
+    await t.studio.open();
+    await t.studio.upload([t.file("a", 1)], "phrase");
+    t.installed.model = null;
+    await t.studio.open();
+    await t.studio.train();
+    await t.studio.startTrial();
+    await t.studio.setThreshold(0.3);
+    expect([t.engine.train, t.engine.listen, t.api.setHead].map((f) => f.mock.calls.length)).toEqual([0, 0, 0]);
+    expect(t.mic.port).toBeNull();
+    expect(t.studio.getState()).toMatchObject({ work: null, message: { type: "uploaded" } }); // as before, no error
+    await t.studio.clear();
+    expect(t.studio.getState()).toMatchObject({ recordings: [], message: null });
   });
 
   it("plays, deletes and clears", async () => {

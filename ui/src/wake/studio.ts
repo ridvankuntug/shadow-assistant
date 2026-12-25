@@ -4,17 +4,16 @@
  */
 import { WakewordRequestError, type AssistantController } from "../assistant/controller.ts";
 import { base64ToBytes, bytesToBase64 } from "../platform/base64.ts";
-import type { WakewordHead, WakewordKind, WakewordRecording } from "../protocol/types.ts";
+import type { WakewordHead, WakewordKind, WakewordModel, WakewordRecording } from "../protocol/types.ts";
 import type { Capture } from "./capture.ts";
 import type { Listening, WakeEngine } from "./engine.ts";
-import { baseHead, fits, type ModelInfo } from "./head.ts";
+import { baseHead, fits } from "./head.ts";
 import { concat } from "./model.ts";
 import type { Result } from "./train.ts";
 import { decodeWav, encodeWav, RATE } from "./wav.ts";
 
 export type StudioTools = {
-  model: ModelInfo;
-  engine(): Pick<WakeEngine, "listen" | "known" | "analyse" | "train">;
+  engine(model: WakewordModel): Promise<Pick<WakeEngine, "listen" | "known" | "analyse" | "train">>;
   openCapture(to: MessagePort, onEnded: () => void): Promise<Capture>;
   decodeFile(file: Blob): Promise<Float32Array<ArrayBuffer>>;
 };
@@ -23,6 +22,8 @@ type Deps = {
   api: AssistantController["wakeword"];
   /** The stored head as the Core last told it. */
   head(): WakewordHead | null;
+  /** The model installed on the Core; null: none, then only the recordings can be listened to and deleted. */
+  model(): WakewordModel | null;
   load(): Promise<StudioTools>;
   /** The page is in front. */
   visible(): boolean;
@@ -49,7 +50,6 @@ export type StudioMessage =
 
 export type StudioState = {
   recordings: WakewordRecording[] | null;
-  model: ModelInfo | null;
   work: StudioWork | null;
   message: StudioMessage | null;
 };
@@ -71,7 +71,7 @@ export const FEWEST_PHRASES = 3;
 export class WakeStudio {
   private readonly deps: Deps;
   private readonly listeners = new Set<() => void>();
-  private state: StudioState = { recordings: null, model: null, work: null, message: null };
+  private state: StudioState = { recordings: null, work: null, message: null };
   /** Ends the running recording: `kept`, or thrown away with a reason. */
   private endRecording: ((why: "kept" | "closed" | "failed") => void) | null = null;
   private trialTimer: ReturnType<typeof setTimeout> | undefined;
@@ -110,7 +110,6 @@ export class WakeStudio {
   async open(): Promise<void> {
     this.closed = false;
     try {
-      this.set({ model: (await this.deps.load()).model });
       this.set({ recordings: (await this.deps.api.list()).recordings });
     } catch (err) {
       this.set({ message: { type: "error", code: errorCode(err) } });
@@ -244,13 +243,13 @@ export class WakeStudio {
 
   /** The threshold in use: the stored one if it belongs to this model. */
   threshold(): number {
-    const { model } = this.state;
+    const model = this.deps.model();
     const head = this.deps.head();
     return !model ? 0.5 : fits(model, head) ? head.threshold : baseHead(model).threshold;
   }
 
   setThreshold(threshold: number): Promise<void> {
-    const { model } = this.state;
+    const model = this.deps.model();
     if (!model || threshold === this.threshold()) return Promise.resolve();
     return this.run({ type: "change" }, async () => {
       const head = this.deps.head();
@@ -262,9 +261,11 @@ export class WakeStudio {
 
   train(): Promise<void> {
     const recordings = this.state.recordings ?? [];
+    const model = this.deps.model();
+    if (!model) return Promise.resolve();
     return this.run({ type: "train", done: 0, total: recordings.length }, async () => {
       const tools = await this.deps.load();
-      const engine = tools.engine();
+      const engine = await tools.engine(model);
       // What another device added meanwhile counts too.
       const all = (await this.deps.api.list()).recordings;
       this.set({ recordings: all });
@@ -289,20 +290,22 @@ export class WakeStudio {
       const threshold = this.threshold();
       const { weights, bias, before, after } = await engine.train(used, threshold, this.deps.head());
       if (this.closed) return;
-      await this.deps.api.setHead({ ...asStored(tools.model, { weights, bias, threshold }), recordings: used.length });
+      await this.deps.api.setHead({ ...asStored(model, { weights, bias, threshold }), recordings: used.length });
       return { type: "trained", before, after };
     });
   }
 
   /** "Dene": the live score until `stopTrial`. */
   async startTrial(): Promise<void> {
-    if (this.state.work || this.closed) return;
+    const model = this.deps.model();
+    if (this.state.work || this.closed || !model) return;
     const work = { type: "try", score: 0, heard: 0 } as const;
     this.set({ work, message: null });
     try {
       const tools = await this.deps.load();
-      if (this.closed) return;
-      const listening = tools.engine().listen({
+      const engine = await tools.engine(model);
+      if (this.closed || this.state.work !== work) return;
+      const listening = engine.listen({
         head: this.deps.head(),
         withCommand: false,
         onEvent: (e) => {
@@ -342,7 +345,7 @@ export class WakeStudio {
   }
 }
 
-const asStored = (model: ModelInfo, head: Pick<WakewordHead, "weights" | "bias" | "threshold">): Omit<WakewordHead, "recordings"> => ({
+const asStored = (model: WakewordModel, head: Pick<WakewordHead, "weights" | "bias" | "threshold">): Omit<WakewordHead, "recordings"> => ({
   version: model.version,
   sha256: model.sha256,
   weights: head.weights,

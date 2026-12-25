@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AssistantController } from "../assistant/controller.ts";
 import type { PlatformAdapter } from "../platform/types.ts";
-import type { WakewordHead, WakewordKind } from "../protocol/types.ts";
+import type { WakewordHead, WakewordKind, WakewordModel } from "../protocol/types.ts";
 import { fits } from "../wake/head.ts";
 import type { ListenerStatus } from "../wake/listener.ts";
 import { FEWEST_PHRASES, WakeStudio } from "../wake/studio.ts";
@@ -12,6 +12,8 @@ type Props = {
   controller: AssistantController;
   /** The personal head the Core keeps. */
   head: WakewordHead | null;
+  /** The model installed on the Core; null: none. `undefined`: not known (yet). */
+  model: WakewordModel | null | undefined;
   connected: boolean;
   /** The switch of this device; absent where the page does not listen (a PC: the tray does). */
   here?: { on: boolean; status: ListenerStatus; onChange(on: boolean): void };
@@ -24,19 +26,22 @@ const MOST = 0.9;
 /**
  * "Hey Shadow" in the settings (T42, docs/20): the switch of this device, the examples the Core keeps, training the
  * personal head with them in the page, the sensitivity and a live trial. The logic is in wake/studio.ts; the models
- * are loaded with the first training or trial. The caller renders it only with the Core feature `wakeword`.
+ * are loaded with the first training or trial. Without a model on the Core it says so and offers nothing that needs one. The caller renders it only with the Core feature `wakeword`.
  */
-export function WakeSection({ adapter, controller, head, connected, here }: Props) {
+export function WakeSection({ adapter, controller, head, model, connected, here }: Props) {
   const headRef = useRef(head);
+  const modelRef = useRef(model);
   useEffect(() => {
     headRef.current = head;
-  }, [head]);
+    modelRef.current = model;
+  }, [head, model]);
   const [studio] = useState(
     () =>
       new WakeStudio({
         api: controller.wakeword,
         head: () => headRef.current,
-        load: async () => (await import("../wake/tools.ts")).studioTools,
+        model: () => modelRef.current ?? null,
+        load: async () => (await import("../wake/tools.ts")).studioTools(controller.wakeword),
         // The app's page may only use the microphone once the app has its permission; starting the app's own recorder asks for it.
         ...(adapter.kind === "android"
           ? {
@@ -53,7 +58,11 @@ export function WakeSection({ adapter, controller, head, connected, here }: Prop
         stopPlaying: () => adapter.playback.stop(),
       }),
   );
-  const { recordings, model, work, message } = useSyncExternalStore(studio.subscribe, studio.getState);
+  const { recordings, work, message } = useSyncExternalStore(studio.subscribe, studio.getState);
+  useEffect(() => {
+    // The microphone of a trial or a recording is of no use any more.
+    if (model === null) studio.hide();
+  }, [studio, model]);
   useEffect(() => {
     if (!connected) return;
     void studio.open();
@@ -77,7 +86,8 @@ export function WakeSection({ adapter, controller, head, connected, here }: Prop
     <section className="field" aria-label={WAKE_UI.title}>
       <span className="field-label">{WAKE_UI.title}</span>
       <p className="hint">{WAKE_UI.intro}</p>
-      {here ? (
+      {model === null && WAKE_UI.noModel.map((line) => <p key={line} className="hint">{line}</p>)}
+      {model !== null && here && (
         <>
           <label className="switch">
             <input type="checkbox" role="switch" checked={here.on} onChange={(e) => here.onChange(e.target.checked)} />
@@ -86,74 +96,77 @@ export function WakeSection({ adapter, controller, head, connected, here }: Prop
           <p className="hint">{WAKE_UI.enableHint}</p>
           {here.on && (here.status === "blocked" || here.status === "failed") && <p className="hint memory-error">{WAKE_UI[here.status]}</p>}
         </>
-      ) : (
-        <p className="hint">{WAKE_UI.pcHint}</p>
       )}
+      {model !== null && !here && <p className="hint">{WAKE_UI.pcHint}</p>}
       {!connected && <p className="hint">{WAKE_UI.offline}</p>}
 
       {model && <p className="hint">{wakeHeadText(model, head, fits(model, head))}</p>}
       {model && <Sensitivity key={threshold} value={1 - threshold} disabled={!idle} onChange={(s) => void studio.setThreshold(Number((1 - s).toFixed(2)))} />}
-      {canRecord && (
-        <button
-          type="button"
-          className="btn btn-ghost"
-          disabled={work?.type !== "try" && !idle}
-          onClick={() => (work?.type === "try" ? studio.stopTrial() : void studio.startTrial())}
-        >
-          {work?.type === "try" ? WAKE_UI.tryStop : WAKE_UI.try}
-        </button>
-      )}
-      {work?.type === "try" && (
+      {model && (
         <>
-          <p className="hint">{WAKE_UI.tryHint}</p>
-          <div className="wake-meter" role="meter" aria-label="Benzerlik" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(work.score * 100)}>
-            <span style={{ width: `${work.score * 100}%` }} />
-            <i style={{ left: `${threshold * 100}%` }} />
+          {canRecord && (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={work?.type !== "try" && !idle}
+              onClick={() => (work?.type === "try" ? studio.stopTrial() : void studio.startTrial())}
+            >
+              {work?.type === "try" ? WAKE_UI.tryStop : WAKE_UI.try}
+            </button>
+          )}
+          {work?.type === "try" && (
+            <>
+              <p className="hint">{WAKE_UI.tryHint}</p>
+              <div className="wake-meter" role="meter" aria-label="Benzerlik" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(work.score * 100)}>
+                <span style={{ width: `${work.score * 100}%` }} />
+                <i style={{ left: `${threshold * 100}%` }} />
+              </div>
+              <p role="status">{work.heard > 0 ? `Duyuldu (${work.heard})` : "Bekleniyor…"}</p>
+            </>
+          )}
+
+          <span className="field-label">{WAKE_UI.examples}</span>
+          <p className="hint">{WAKE_UI.examplesHint}</p>
+          <div className="segmented wake-kinds" role="radiogroup" aria-label={WAKE_UI.kindGroup}>
+            {KINDS.map((k) => (
+              <button key={k} type="button" role="radio" aria-checked={kind === k} className={`segment${kind === k ? " segment-on" : ""}`} onClick={() => setKind(k)}>
+                {WAKE_KIND[k]}
+              </button>
+            ))}
           </div>
-          <p role="status">{work.heard > 0 ? `Duyuldu (${work.heard})` : "Bekleniyor…"}</p>
+          {canRecord &&
+            (work?.type === "record" ? (
+              <button type="button" className="btn btn-ghost" onClick={() => studio.finishRecording()}>
+                {WAKE_UI.recordStop}
+              </button>
+            ) : (
+              <button type="button" className="btn btn-ghost" disabled={!idle} onClick={() => void studio.record(kind)}>
+                {WAKE_UI.record}
+              </button>
+            ))}
+          <button type="button" className="btn btn-ghost" disabled={!idle} onClick={() => file.current?.click()}>
+            {WAKE_UI.upload}
+          </button>
+          <input
+            ref={file}
+            type="file"
+            hidden
+            multiple
+            accept="audio/*,.m4a"
+            aria-label={WAKE_UI.upload}
+            onChange={(e) => {
+              const files = [...(e.target.files ?? [])];
+              e.target.value = ""; // the same files can be chosen again
+              if (files.length > 0) void studio.upload(files, kind);
+            }}
+          />
+
+          <button type="button" className="btn btn-ghost" disabled={!idle || phrases < FEWEST_PHRASES} onClick={() => void studio.train()}>
+            {WAKE_UI.train}
+          </button>
+          {recordings && phrases < FEWEST_PHRASES && <p className="hint">{WAKE_UI.trainHint}</p>}
         </>
       )}
-
-      <span className="field-label">{WAKE_UI.examples}</span>
-      <p className="hint">{WAKE_UI.examplesHint}</p>
-      <div className="segmented wake-kinds" role="radiogroup" aria-label={WAKE_UI.kindGroup}>
-        {KINDS.map((k) => (
-          <button key={k} type="button" role="radio" aria-checked={kind === k} className={`segment${kind === k ? " segment-on" : ""}`} onClick={() => setKind(k)}>
-            {WAKE_KIND[k]}
-          </button>
-        ))}
-      </div>
-      {canRecord &&
-        (work?.type === "record" ? (
-          <button type="button" className="btn btn-ghost" onClick={() => studio.finishRecording()}>
-            {WAKE_UI.recordStop}
-          </button>
-        ) : (
-          <button type="button" className="btn btn-ghost" disabled={!idle} onClick={() => void studio.record(kind)}>
-            {WAKE_UI.record}
-          </button>
-        ))}
-      <button type="button" className="btn btn-ghost" disabled={!idle} onClick={() => file.current?.click()}>
-        {WAKE_UI.upload}
-      </button>
-      <input
-        ref={file}
-        type="file"
-        hidden
-        multiple
-        accept="audio/*,.m4a"
-        aria-label={WAKE_UI.upload}
-        onChange={(e) => {
-          const files = [...(e.target.files ?? [])];
-          e.target.value = ""; // the same files can be chosen again
-          if (files.length > 0) void studio.upload(files, kind);
-        }}
-      />
-
-      <button type="button" className="btn btn-ghost" disabled={!idle || phrases < FEWEST_PHRASES} onClick={() => void studio.train()}>
-        {WAKE_UI.train}
-      </button>
-      {recordings && phrases < FEWEST_PHRASES && <p className="hint">{WAKE_UI.trainHint}</p>}
       {work && work.type !== "try" && work.type !== "play" && (
         <p className="hint" role="status">
           {wakeWorkText(work)}

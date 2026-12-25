@@ -34,7 +34,9 @@ describe("tray host (mini window)", () => {
     expect(got).toEqual([]);
     f.receive({ type: "talk", end: "press" });
     f.receive({ type: "cancel" });
-    expect(got).toEqual([{ type: "talk", end: "press" }, { type: "cancel" }]);
+    f.receive({ type: "wakeModel" });
+    f.receive({ type: "wakeModel", state: "send", extra: 1 });
+    expect(got).toEqual([{ type: "talk", end: "press" }, { type: "cancel" }, { type: "wakeModel", state: "send" }]);
     stop?.();
     expect(f.listeners.size).toBe(0);
   });

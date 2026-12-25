@@ -4,7 +4,7 @@
  * only the tray's messages do, so no link can open the microphone.
  */
 
-import type { WakewordHead } from "../protocol/types.ts";
+import type { WakewordHead, WakewordModel } from "../protocol/types.ts";
 
 /**
  * How the window looks. `hidden`: nothing to show; `bubble`: one line (listening, thinking); `panel`: an answer, a
@@ -17,6 +17,13 @@ export type HostMessage =
   | { type: "view"; view: MiniView; height: number; listening: boolean }
   /** "Büyüt": open the full UI in the browser. */
   | { type: "open" }
+  /**
+   * T42: the "Hey Shadow" model installed on the Core (null: none), before `wakeProfile`; the tray asks for the file
+   * when it does not have it (`wakeModel` with `send`).
+   */
+  | { type: "wakeModel"; model: WakewordModel | null }
+  /** `onnx`: base64 of `hey_shadow.onnx`; the tray checks its hash. */
+  | { type: "wakeModelFile"; sha256: string; onnx: string }
   /** T42: the personal "Hey Shadow" head for the tray's own listener; after connecting and when it changes. */
   | { type: "wakeProfile"; head: WakewordHead | null }
   /** T42: true while this page records, Shadow speaks or a card is open; the tray does not listen then. */
@@ -30,6 +37,8 @@ export type TrayMessage =
   | { type: "talk"; end: "press" }
   | { type: "cancel" }
   | { type: "pointer"; over: boolean }
+  /** T42: the tray wants the file of the model named last. */
+  | { type: "wakeModel"; state: "send" }
   /**
    * T42: the tray heard "Hey Shadow" and records the rest itself: `listening`, then `audio` (base64 WAV) or `cancel`
    * (nothing was said).
@@ -83,6 +92,7 @@ function parse(data: unknown): TrayMessage | null {
   const m = data as { type?: unknown; end?: unknown; over?: unknown; state?: unknown; mime?: unknown; data?: unknown };
   if (m.type === "cancel") return { type: "cancel" };
   if (m.type === "pointer" && typeof m.over === "boolean") return { type: "pointer", over: m.over };
+  if (m.type === "wakeModel") return m.state === "send" ? { type: "wakeModel", state: "send" } : null;
   if (m.type === "wake") {
     if (m.state === "listening" || m.state === "cancel") return { type: "wake", state: m.state };
     return m.state === "audio" && m.mime === "audio/wav" && typeof m.data === "string" && m.data !== "" ? { type: "wake", state: "audio", data: m.data } : null;
