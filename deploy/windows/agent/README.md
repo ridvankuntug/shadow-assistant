@@ -29,7 +29,7 @@ the service accepts only a tray from there.
 | --- | --- |
 | `ShadowAgent.slnx`, `Directory.Build.props` | Solution; one version for every project, read from the repo-root `VERSION` at build time (`-p:ShadowVersion=X.Y.<n>` for a release build) |
 | `src/Shadow.Pipe/` | Class library, `net10.0`, no WinForms / ASP.NET: the tray <-> service pipe contract of docs/13 3.1-3.2 (message records, 4-byte little-endian framing with the 8 MiB limit, fixed-schema serialisation) and the tray's connect-and-check helper (`PipeClient.cs`, Windows-only). The tray can take it later by `ProjectReference` |
-| `src/ShadowAgent/` | The service: configuration and DPAPI token (`AgentConfig.cs`), agent channel frames (`AgentFrames.cs`), the connection loop (`AgentLink.cs`), reconnect timing (`ReconnectPolicy.cs`), rotating file log and event-log audit (`Logging.cs`, `RotatingLog.cs`), host (`Program.cs`, `AgentWorker.cs`), pipe server and its security (`PipeServer.cs`, `PipeAcl.cs`, `PipeClientCheck.cs`, `ConsoleSession.cs`, `PipeNative.cs`), command checks (`PcCommands.cs`), power (`Power.cs`), routing and requestId memory (`CommandRouter.cs`), the pipe messages (`TrayHub.cs`), session notifications and the PC report (`SessionState.cs`), the development switch (`DevSwitch.cs`), the mirror rounds (`Mirror.cs`), the speech forwarder (`SpeechForwarder.cs`) |
+| `src/ShadowAgent/` | The service: configuration and DPAPI token (`AgentConfig.cs`), agent channel frames (`AgentFrames.cs`), the connection loop (`AgentLink.cs`), reconnect timing (`ReconnectPolicy.cs`), rotating file log and event-log audit (`Logging.cs`, `RotatingLog.cs`), host (`Program.cs`, `AgentWorker.cs`), pipe server and its security (`PipeServer.cs`, `PipeAcl.cs`, `PipeClientCheck.cs`, `ConsoleSession.cs`, `PipeNative.cs`), command checks (`PcCommands.cs`), power (`Power.cs`), routing and requestId memory (`CommandRouter.cs`), the pipe messages (`TrayHub.cs`), session notifications and the PC report (`SessionState.cs`), the development switch (`DevSwitch.cs`), the mirror rounds (`Mirror.cs`), the speech forwarder (`SpeechForwarder.cs`), the speech services as child processes (`SpeechHost.cs`, `SpeechHostConfig.cs`, `SpeechProcess.cs`, `SpeechFolderCheck.cs`, `ServiceTokenDacl.cs`) |
 | `tests/ShadowAgent.Tests/` | xUnit: pipe framing and messages, agent frames, configuration, the connection loop under a manual clock and a scripted socket, an integration test against the real Core, pipe security on real named pipes (`PipeSecurityTests`), command checks (`PcCommandRulesTests`), routing and power with a fake power call (`CommandRouterTests`), the link's commands and reports (`AgentLinkPcTests`), the whole service body with a fake tray on a real pipe (`TrayIntegrationTests`), and the mirror between a scripted Core and a fake tray writing into a temp folder (`MirrorTests`) |
 | `tests/core-harness/agent-core.mts` | Starts the real `core/src` agent channel on 127.0.0.1 for the integration test |
 
@@ -70,6 +70,11 @@ token) and checks hello -> welcome, ping -> pong, `agent_bye`, a wrong token
   logged). `install-agent.ps1 -PiAddress` writes `agent.json` anew, without
   `speech` and `dev`. The log has service, path, status, sizes and duration,
   never audio or text.
+- **Speech host** (docs/13 5.4, T95.3). Off unless `install-speech.ps1` put
+  `speech\speech-host.json` beside `releases\`. Then whisper-svc and tts-svc run as
+  children of the service on the forwarder's addresses, are started again when they
+  end, and end with the service. A taken port (the Docker containers) is left alone.
+  The setting is read once at start.
 - **Missing or bad configuration.** The service keeps running, logs the
   problem once and checks again every 60 s. It does not exit: an exit would
   only hand the same failure to the SCM restart actions (5 s, 10 s, 60 s, then

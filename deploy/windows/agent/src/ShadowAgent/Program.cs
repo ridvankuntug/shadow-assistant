@@ -47,6 +47,16 @@ builder.Services.AddSingleton(sp => new AgentPcParts(
     sp.GetRequiredService<IPowerActions>(),
     sp.GetRequiredService<SessionEvents>(),
     sp.GetRequiredService<PipeServer>()));
+// docs/13 §5.4: whisper-svc and tts-svc as children, only for an installed service (off without speech\speech-host.json).
+if (SpeechHostPaths.ForServiceDirectory(AppContext.BaseDirectory) is { } speechPaths)
+{
+    builder.Services.AddSingleton<ISpeechMachine, SpeechMachine>();
+    builder.Services.AddSingleton(sp =>
+    {
+        var log = sp.GetRequiredService<ILoggerFactory>().CreateLogger("ShadowAgent.SpeechHost");
+        return new SpeechHost(speechPaths, new JobSpeechLauncher(log), sp.GetRequiredService<ISpeechMachine>(), paths.LogDir, sp.GetRequiredService<TimeProvider>(), log);
+    });
+}
 builder.Services.AddHostedService<AgentWorker>();
 
 builder.Build().Run();

@@ -51,7 +51,8 @@ public sealed class AgentWorker(
     IAgentSocketFactory sockets,
     IAuditLog audit,
     ILoggerFactory loggers,
-    AgentPcParts? pc = null) : BackgroundService
+    AgentPcParts? pc = null,
+    SpeechHost? speechHost = null) : BackgroundService
 {
     public static readonly TimeSpan ConfigRetry = TimeSpan.FromSeconds(60);
 
@@ -222,6 +223,10 @@ public sealed class AgentWorker(
         Mirror = mirror;
         Link = link;
         var mirrorRun = mirror is null ? Task.CompletedTask : Guard("mirror", mirror.RunAsync(stoppingToken));
+        // docs/13 §5.4: on its own task, since checking the installed files takes a moment. The Pi is not waited for.
+        var speechRun = speechHost is null
+            ? Task.CompletedTask
+            : Guard("speech host", Task.Run(() => speechHost.RunAsync(config.Settings.Speech, stoppingToken), CancellationToken.None));
         try
         {
             await link.RunAsync(stoppingToken).ConfigureAwait(false);
@@ -229,6 +234,7 @@ public sealed class AgentWorker(
         finally
         {
             await mirrorRun.ConfigureAwait(false);
+            await speechRun.ConfigureAwait(false);
         }
     }
 }
