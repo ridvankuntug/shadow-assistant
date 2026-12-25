@@ -43,13 +43,6 @@ public sealed class CoreSupervisorTests : IDisposable
         }
     }
 
-    /// <summary>What the log says so far; it goes on, unlike with <see cref="LogText"/>.</summary>
-    private string OpenLogText()
-    {
-        using var file = new FileStream(Path.Combine(_dir, "core.log"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        return new StreamReader(file).ReadToEnd();
-    }
-
     private string LogText()
     {
         _log.Dispose();
@@ -79,6 +72,25 @@ public sealed class CoreSupervisorTests : IDisposable
         Assert.Equal(1, _launcher.Started);
         Assert.Equal(0, sup.Snapshot.LastExitCode);
         Assert.Contains("not restarting", LogText());
+    }
+
+    /// <summary>
+    /// Başlat pressed as soon as "stopped" shows. Each round asks once, right after the snapshot has changed, so a start
+    /// that is lost while the old run is still ending fails the round.
+    /// </summary>
+    [Fact]
+    public async Task A_start_right_after_the_core_stopped_is_not_lost()
+    {
+        var sup = Create();
+        sup.Start();
+        for (var round = 1; round <= 50; round++)
+        {
+            await Until(() => _launcher.Started == round && sup.Snapshot.State == CoreRunState.Running);
+            _launcher.Last.Exit(0);
+            Assert.True(SpinWait.SpinUntil(() => sup.Snapshot.State == CoreRunState.Stopped, Timeout));
+            sup.Start();
+            Assert.True(SpinWait.SpinUntil(() => _launcher.Started == round + 1, TimeSpan.FromSeconds(5)), $"the start of round {round} was lost");
+        }
     }
 
     [Fact]
@@ -506,12 +518,7 @@ public sealed class CoreSupervisorTests : IDisposable
 
         old.Exit(1);
         await Until(() => sup.Snapshot.State == CoreRunState.Stopped);
-        // "Stopped" shows a moment before the old run has ended, and a start in between does nothing: ask again.
-        await Until(() =>
-        {
-            sup.Start();
-            return OpenLogText().Contains("starting once it has");
-        });
+        sup.Start();
         await Task.Delay(150);
         Assert.Equal(1, _launcher.Started);
         Assert.False(stop.IsCompleted);
@@ -546,11 +553,7 @@ public sealed class CoreSupervisorTests : IDisposable
         await Until(() => probe.Calls > calls);
         _launcher.Last.Exit(1);
         await Until(() => sup.Snapshot.State == CoreRunState.Stopped);
-        await Until(() =>                                             // deferred, see above
-        {
-            sup.Start();
-            return OpenLogText().Contains("starting once it has");
-        });
+        sup.Start();                                                  // deferred
         await sup.StopAsync(TimeSpan.FromSeconds(5)).WaitAsync(Timeout); // Durdur: start is off
         probe.Hold = null;
         hold.SetResult();

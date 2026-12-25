@@ -77,6 +77,7 @@ public sealed class CoreSupervisor : IDisposable
     private readonly object _gate = new();
 
     private SupervisorSnapshot _snapshot = SupervisorSnapshot.Initial;
+    /// <summary>The run in progress; null once it has shown its last state (<see cref="End"/>).</summary>
     private Task? _loop;
     private CancellationTokenSource? _stopCts;
     private CancellationTokenSource? _skipWaitCts;
@@ -440,9 +441,17 @@ public sealed class CoreSupervisor : IDisposable
         }
     }
 
-    private void Set(SupervisorSnapshot s)
+    /// <summary>
+    /// The run's last state, and that there is no run any more, in one step: whoever sees "stopped" can start again. The
+    /// task itself ends a moment later, and a start in between was lost. Nothing of the run may follow this.
+    /// </summary>
+    private void End(SupervisorSnapshot last)
     {
-        lock (_gate) _snapshot = s;
+        lock (_gate)
+        {
+            _snapshot = last;
+            _loop = null;
+        }
     }
 
     private async Task RunGuardedAsync(CancellationToken stop)
@@ -458,7 +467,7 @@ public sealed class CoreSupervisor : IDisposable
             lock (_gate)
             {
                 _current = null;
-                _snapshot = new SupervisorSnapshot(CoreRunState.Failed, Problem: "denetleyici hatası: " + ex.Message);
+                End(new SupervisorSnapshot(CoreRunState.Failed, Problem: "denetleyici hatası: " + ex.Message));
             }
         }
     }
@@ -474,7 +483,7 @@ public sealed class CoreSupervisor : IDisposable
                 if (!await WatchExternalAsync(stop, lastCode).ConfigureAwait(false))
                 {
                     _log.Info("stopped watching the external Core (stop or exit requested); it keeps running.");
-                    Set(new SupervisorSnapshot(CoreRunState.Stopped, LastExitCode: lastCode));
+                    End(new SupervisorSnapshot(CoreRunState.Stopped, LastExitCode: lastCode));
                     return;
                 }
                 // Failures before the external Core are an older story.
@@ -485,7 +494,7 @@ public sealed class CoreSupervisor : IDisposable
             if (problems.Count > 0)
             {
                 foreach (var p in problems) _log.Info("error: " + p);
-                Set(new SupervisorSnapshot(CoreRunState.Failed, Problem: problems[0], LastExitCode: lastCode));
+                End(new SupervisorSnapshot(CoreRunState.Failed, Problem: problems[0], LastExitCode: lastCode));
                 return;
             }
 
@@ -495,7 +504,7 @@ public sealed class CoreSupervisor : IDisposable
             {
                 if (stop.IsCancellationRequested || _disposed)
                 {
-                    _snapshot = new SupervisorSnapshot(CoreRunState.Stopped, LastExitCode: lastCode);
+                    End(new SupervisorSnapshot(CoreRunState.Stopped, LastExitCode: lastCode));
                     return;
                 }
                 _log.Info("starting Core: " + _launcher.Describe());
@@ -506,7 +515,7 @@ public sealed class CoreSupervisor : IDisposable
                 catch (Exception ex)
                 {
                     _log.Info("error: could not start the Core: " + ex.Message);
-                    _snapshot = new SupervisorSnapshot(CoreRunState.Failed, Problem: "başlatılamadı: " + ex.Message);
+                    End(new SupervisorSnapshot(CoreRunState.Failed, Problem: "başlatılamadı: " + ex.Message));
                     return;
                 }
                 started = _time.GetUtcNow();
@@ -527,7 +536,7 @@ public sealed class CoreSupervisor : IDisposable
             if (stop.IsCancellationRequested)
             {
                 _log.Info($"Core stopped on request (code {code}) after {upText}s.");
-                Set(new SupervisorSnapshot(CoreRunState.Stopped, LastExitCode: code));
+                End(new SupervisorSnapshot(CoreRunState.Stopped, LastExitCode: code));
                 return;
             }
 
@@ -536,11 +545,11 @@ public sealed class CoreSupervisor : IDisposable
             {
                 case ExitAction.Stop:
                     _log.Info($"Core exited cleanly (code 0) after {upText}s; not restarting.");
-                    Set(new SupervisorSnapshot(CoreRunState.Stopped, LastExitCode: code));
+                    End(new SupervisorSnapshot(CoreRunState.Stopped, LastExitCode: code));
                     return;
                 case ExitAction.GiveUp:
                     _log.Info($"Core failed {decision.Failures} times in a row (last code {code}); giving up. Fix the cause (see above), then use Başlat in the tray menu.");
-                    Set(new SupervisorSnapshot(CoreRunState.GaveUp, Failures: decision.Failures,
+                    End(new SupervisorSnapshot(CoreRunState.GaveUp, Failures: decision.Failures,
                         MaxFailures: _policy.MaxFailures, LastExitCode: code));
                     return;
             }
@@ -569,7 +578,7 @@ public sealed class CoreSupervisor : IDisposable
             catch (OperationCanceledException)
             {
                 _log.Info("stop requested while waiting to restart.");
-                Set(new SupervisorSnapshot(CoreRunState.Stopped, LastExitCode: code));
+                End(new SupervisorSnapshot(CoreRunState.Stopped, LastExitCode: code));
                 return;
             }
         }
