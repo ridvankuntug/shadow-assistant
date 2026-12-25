@@ -636,7 +636,7 @@ export async function main(): Promise<void> {
       learning = {
         store: {
           observe: (x) => store.observe(x).finally(() => devTab?.changed()),
-          recordOutcome: (id, outcome, reason) => store.recordOutcome(id, outcome, reason).finally(() => devTab?.changed()),
+          recordOutcome: (id, outcome, reason, counted) => store.recordOutcome(id, outcome, reason, counted).finally(() => devTab?.changed()),
           // Counts only (T75): the badge does not change.
           recordResult: (id, result, usedAt) => store.recordResult(id, result, usedAt),
         },
@@ -651,7 +651,7 @@ export async function main(): Promise<void> {
         learning.pc = {
           store: {
             observe: (x) => pcStore.observe(x).finally(() => devTab?.changed()),
-            recordOutcome: (id, outcome, reason) => pcStore.recordOutcome(id, outcome, reason).finally(() => devTab?.changed()),
+            recordOutcome: (id, outcome, reason, counted) => pcStore.recordOutcome(id, outcome, reason, counted).finally(() => devTab?.changed()),
             recordResult: (id, result, usedAt) => pcStore.recordResult(id, result, usedAt),
           },
           claim: pcTargetClaim,

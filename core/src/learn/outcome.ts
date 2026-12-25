@@ -64,6 +64,8 @@ export interface NextTurn {
   completed: boolean;
   /** Carried out without a model: a command the Core knows, not a remark about the last one. */
   direct: boolean;
+  /** Started by "Hey Shadow" (T42): maybe a false wake, so its words are no reaction. */
+  wake: boolean;
   /** Its non-read home calls, denied ones included (the user asked for them). */
   targets: readonly CallTarget[];
 }
@@ -86,6 +88,7 @@ export function judgeSilence(run: RuleRun, now: number): RuleResult {
 export function judgeNextTurn(run: RuleRun, next: NextTurn): RuleResult {
   // Later than the window it is a new wish, not a reaction.
   if (next.heardAt - run.endedAt >= OUTCOME_WINDOW_MS) return judgeSilence(run, next.heardAt);
+  if (next.wake) return "unknown";
   const words = normalizeTurkish(next.text);
   if (words === normalizeTurkish(run.text)) return "mixed";
   if (OBJECTIONS.some((o) => words === o || words.startsWith(`${o} `))) return "mixed";

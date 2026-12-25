@@ -223,9 +223,9 @@ function harness(o: { misunderstood?: boolean; devRole?: boolean; heard?: Array<
       observed.push(x);
       return store.observe(x);
     },
-    recordOutcome: (id: string, outcome: "success" | "failure" | "neutral", reason?: string) => {
+    recordOutcome: (id: string, outcome: "success" | "failure" | "neutral", reason?: string, counted?: boolean) => {
       outcomes.push([id, outcome, reason]);
-      return store.recordOutcome(id, outcome, reason);
+      return store.recordOutcome(id, outcome, reason, counted);
     },
   };
   const policy = learnPolicy(config, services);
@@ -719,6 +719,27 @@ test("T75: the rule's own fallback is `failed` in the store; the model turn that
 
 const audio = (h: ReturnType<typeof harness>, id: string) =>
   h.session.handle({ type: "audio", id, mime: "audio/webm", data: Buffer.from("x").toString("base64") });
+test("T75: a turn started by 'Hey Shadow' changes no result: not as the reaction to a use, not as a use", async () => {
+  const say = (h: ReturnType<typeof harness>, id: string) =>
+    h.session.handle({ type: "audio", id, mime: "audio/wav", data: "AAAA", wake: true });
+  const { h, id } = await withActiveRule({ heard: [RUN, "salon ışığını aç", RUN, "bilinmeyen lambası parlaklığı yüzde 55 olsun"] });
+  await h.say(RUN);
+  await say(h, "w1"); // the same words: `mixed` without the wake; no use of its own
+  assert.deepEqual(kinds(h), ["unknown"]);
+  await h.say(RUN); // after a use this would be `mixed`
+  await say(h, "w2"); // another known command: `worked` without the wake
+  assert.deepEqual(kinds(h), ["unknown", "unknown"]);
+  await say(h, "w3");
+  await later(61_000, () => h.say("salon ışığını aç"));
+  h.agent.queue.push({});
+  await say(h, "w4"); // the rule's own fallback
+  await drain(h);
+  assert.deepEqual(kinds(h), ["unknown", "unknown"]);
+  const rule = (await h.store.list()).find((r) => r.id === id);
+  assert.deepEqual(rule?.results, { worked: 0, mixed: 0, failed: 0, unknown: 2 });
+  assert.equal(rule?.consecutiveFailures, 1, "still counts toward suspension");
+});
+
 /** A transcription that ends `ms` later on the clock; call `restore` when the turn is over. */
 function slowStt(ms: number, result: () => string) {
   const real = Date.now;

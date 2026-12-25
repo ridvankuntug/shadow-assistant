@@ -542,6 +542,8 @@ interface ActiveTurn {
   directDone?: boolean;
   /** T75: the learned rule that answered this turn. */
   learnedDone?: string;
+  /** Started by "Hey Shadow" (T42): maybe a false wake. */
+  wake: boolean;
   /** Model tool calls that reached the Core gate in this turn (all attempts; `wandering`). */
   toolCalls: number;
   /** Their distinct tool names (service-relative), bounded by MAX_TURN_TOOL_NAMES. */
@@ -2257,6 +2259,7 @@ export class Session {
       stop: new AbortController(),
       text: "",
       startedAt: Date.now(),
+      wake: heard.wake === true,
       toolCalls: 0,
       toolNames: new Set(),
       services: new Set(),
@@ -2311,7 +2314,7 @@ export class Session {
           calls: [],
           byUseId: new Map(),
           overflow: false,
-          wake: heard.wake === true,
+          wake: turn.wake,
           ...(this.deps.learning.pc ? { pc: { uses: new Set<string>(), ran: [], question: turn.question } } : {}),
         };
       }
@@ -2343,6 +2346,7 @@ export class Session {
           heardAt: heard.at,
           completed,
           direct: turn.directDone === true,
+          wake: turn.wake,
           targets: turn.pcTargets ? [...turn.homeTargets, ...turn.pcTargets] : turn.homeTargets,
         }),
       );
@@ -2778,6 +2782,7 @@ export class Session {
    * a fallback of the rule's own (toward suspension) or neutral. A PC rule (T37)
    * fails on its own only when its claimed target is not there any more
    * (`learnedPcFailure`); a row that is off, a PC that is off or a "no" is neutral.
+   * The results (T75) leave out a "Hey Shadow" turn, whether it worked or not.
    */
   private reportLearned(id: string, outcome: DirectOutcome, turn: ActiveTurn): void {
     const store = this.ruleStore(id);
@@ -2785,10 +2790,10 @@ export class Session {
     let p: Promise<unknown> | undefined;
     const reason = isPcRuleId(id) ? learnedPcFailure(outcome) : outcome.kind === "fallback" && LEARNED_FAILURES.has(outcome.reason) ? outcome.reason : undefined;
     if (outcome.kind === "reply" && outcome.status === "done") {
-      turn.learnedDone = id; // judged later, by what the user does next (T75)
+      if (!turn.wake) turn.learnedDone = id; // judged later, by what the user does next (T75)
       p = store.recordOutcome(id, "success");
     } else if (reason !== undefined) {
-      p = store.recordOutcome(id, "failure", reason).then((r) => {
+      p = store.recordOutcome(id, "failure", reason, !turn.wake).then((r) => {
         // The reason is an enum value (LEARNED_FAILURES, learnedPcFailure), never a message.
         if (r.suspended) this.note({ kind: "rule_suspended", ruleId: id, reason, turnId: turn.id }, turn);
       });

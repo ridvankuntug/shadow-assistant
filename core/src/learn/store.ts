@@ -344,9 +344,10 @@ export class LearnedRuleStore {
    * found, ambiguous, refused target, tool or live-context error) counts
    * toward suspension; `success` resets the count; `neutral` (denied,
    * cancelled, service unreachable) changes nothing. Resolves whether this
-   * run suspended the rule.
+   * run suspended the rule. `counted` false (a "Hey Shadow" turn): the
+   * failure is left out of the results (T75), not of the suspension.
    */
-  recordOutcome(id: string, outcome: RuleOutcome, reason?: string): Promise<{ suspended: boolean }> {
+  recordOutcome(id: string, outcome: RuleOutcome, reason?: string, counted = true): Promise<{ suspended: boolean }> {
     if (outcome === "neutral") return Promise.resolve({ suspended: false });
     return this.change<{ suspended: boolean }>({ suspended: false }, (data) => {
       const entry = data.rules.find((r) => r.id === id);
@@ -356,7 +357,7 @@ export class LearnedRuleStore {
         entry.consecutiveFailures = 0;
         return { result: { suspended: false }, changed: true };
       }
-      countResult(entry, resultOfFailure(reason));
+      if (counted) countResult(entry, resultOfFailure(reason));
       entry.consecutiveFailures++;
       entry.lastFailure = reason !== undefined && REASON_RE.test(reason) ? reason : "failed";
       if (entry.consecutiveFailures < this.o.config.learning.maxFailures) return { result: { suspended: false }, changed: true };

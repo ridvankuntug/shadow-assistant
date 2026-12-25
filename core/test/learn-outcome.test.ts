@@ -25,6 +25,7 @@ const next = (over: Partial<NextTurn> = {}): NextTurn => ({
   heardAt: 5_000,
   completed: true,
   direct: true,
+  wake: false,
   targets: [{ name: "mutfak lamba" }],
   ...over,
 });
@@ -47,6 +48,8 @@ test("the next turn inside the window", () => {
     ["a word that only starts like an objection", { text: "yanlışlıkla açtım mutfağı kapat" }, "worked"],
     ["a model turn: may be a remark", { text: "neden açılmadı", direct: false, targets: [] }, "unknown"],
     ["a cancelled turn", { completed: false }, "unknown"],
+    ["'Hey Shadow': another known command", { wake: true }, "unknown"],
+    ["'Hey Shadow': the same words", { wake: true, text: "salon lambası açılsın" }, "unknown"],
     ["a call that names no device", { targets: [{ area: "salon" }] }, "unknown"],
   ];
   for (const [label, over, expected] of cases) assert.equal(judgeNextTurn(run(), next(over)), expected, label);
@@ -55,6 +58,7 @@ test("the next turn inside the window", () => {
 test("after the window the next turn is a new wish, also with the same words", () => {
   const late = { heardAt: 1_000 + OUTCOME_WINDOW_MS, text: "salon lambası açılsın" };
   assert.equal(judgeNextTurn(run(), next(late)), "worked");
+  assert.equal(judgeNextTurn(run(), next({ ...late, wake: true })), "worked", "by the silence, not by the turn");
   assert.equal(judgeNextTurn(run({ quietUntil: 20_000 }), next(late)), "unknown");
 });
 
