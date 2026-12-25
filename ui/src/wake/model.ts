@@ -27,6 +27,9 @@ const MEL_CONTEXT = 480;
 const MEL_CHUNK_STEPS = 125;
 const BATCH = 32;
 
+/** The phrase model itself does not run: trying again does not help, only another model does. */
+export class UnusableModel extends Error {}
+
 export class WakeModel {
   readonly info: ModelInfo;
   readonly negatives: Int8Array;
@@ -46,7 +49,17 @@ export class WakeModel {
     // One after another: the runtime starts with the first.
     const mel = await open(files.mel);
     const embedding = await open(files.embedding);
-    return new WakeModel(ort, files, { mel, embedding, head: await open(files.head) });
+    const head = await open(files.head).catch((err: unknown) => {
+      throw new UnusableModel(`the wake word model does not load: ${String(err)}`);
+    });
+    const model = new WakeModel(ort, files, { mel, embedding, head });
+    // Silence scored once, before anybody opens a microphone for it.
+    const { features } = await model.quiet();
+    const z = await model.run(head, features, [1, files.info.frames, EMBEDDING]).catch((err: unknown) => {
+      throw new UnusableModel(`the wake word model does not run: ${String(err)}`);
+    });
+    if (z.length !== files.info.dim || !z.every(Number.isFinite)) throw new UnusableModel("the wake word model gives no usable values");
+    return model;
   }
 
   private async run(session: InferenceSession, data: Float32Array, dims: number[]): Promise<Float32Array> {

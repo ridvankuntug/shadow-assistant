@@ -1,9 +1,9 @@
 /// <reference types="node" />
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { baseHead, headInUse, heardAt, logit, sigmoid, type Head } from "./head.ts";
-import { noise, STEP, WakeStream, type WakeModel } from "./model.ts";
+import { noise, STEP, UnusableModel, WakeStream, type WakeModel } from "./model.ts";
 import { logitsOf, rowsOf, sha256, standInClip, standInNetwork, streamed } from "./standIn.ts";
-import { bytes, json, loadTestModel } from "./testModel.ts";
+import { bytes, json, loadTestModel, loadWith } from "./testModel.ts";
 import { decodeWav } from "./wav.ts";
 
 // The two real feature models: slow on a busy machine.
@@ -26,6 +26,14 @@ describe("wake word model", () => {
     expect(sha256(bytes("hey_shadow.onnx"))).toBe(model.info.sha256);
     expect(model.negatives.length).toBe(model.info.negatives * model.info.dim);
     expect(model.info.weights.length).toBe(model.info.dim);
+  });
+
+  it("a network that does not load or does not fit its description is refused before it is used", async () => {
+    const { info, negatives } = model;
+    const network = bytes("hey_shadow.onnx");
+    for (const bad of [{ head: network.slice(100), info }, { head: network, info: { ...info, frames: 15 } }, { head: network, info: { ...info, dim: 40 } }]) {
+      await expect(loadWith({ ...bad, negatives })).rejects.toBeInstanceOf(UnusableModel);
+    }
   });
 
   it("they are the stand-in and nothing else (npm run wake:standin)", () => {

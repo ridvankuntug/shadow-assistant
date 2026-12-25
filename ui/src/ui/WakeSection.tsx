@@ -94,7 +94,7 @@ export function WakeSection({ adapter, controller, head, model, connected, here 
             <span>{WAKE_UI.enable}</span>
           </label>
           <p className="hint">{WAKE_UI.enableHint}</p>
-          {here.on && (here.status === "blocked" || here.status === "failed") && <p className="hint memory-error">{WAKE_UI[here.status]}</p>}
+          {here.on && (here.status === "blocked" || here.status === "unusable" || here.status === "failed") && <p className="hint memory-error">{WAKE_UI[here.status]}</p>}
         </>
       )}
       {model !== null && !here && <p className="hint">{WAKE_UI.pcHint}</p>}

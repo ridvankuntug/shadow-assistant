@@ -1075,6 +1075,7 @@ export const WAKE_UI = {
     "Kendi modelini kullanmak için hey_shadow.onnx, hey_shadow.json ve negatives.i8 dosyalarını çekirdeğin veri klasöründeki wakeword/model klasörüne koy ve çekirdeği yeniden başlat (docs/20).",
   ],
   blocked: "Mikrofon izni yok. Bir kez düğmeyle konuş ya da aşağıda bir örnek kaydet; izin sorulur.",
+  unusable: "Çekirdekteki “Hey Shadow” modeli bu cihazda çalışmıyor, bu yüzden dinlenmiyor. Modeli değiştirip çekirdeği yeniden başlat.",
   failed: "Dinleme başlatılamadı. Kendiliğinden yeniden denenir.",
   offline: "Kayıtlar için çekirdeğe bağlı olmak gerekir.",
   examples: "Ses örnekleri",

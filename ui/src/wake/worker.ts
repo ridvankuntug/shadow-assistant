@@ -4,7 +4,7 @@ import wasmUrl from "onnxruntime-web/ort-wasm-simd-threaded.wasm?url";
 import embeddingUrl from "../../../wakeword/model/embedding_model.onnx?url";
 import melUrl from "../../../wakeword/model/melspectrogram.onnx?url";
 import { headInUse } from "./head.ts";
-import { WakeModel, type Ort } from "./model.ts";
+import { UnusableModel, WakeModel, type Ort } from "./model.ts";
 import { WakePipeline } from "./pipeline.ts";
 import type { FromWorker, ToWorker } from "./engine.ts";
 import type { ModelParts } from "./modelParts.ts";
@@ -46,7 +46,7 @@ const known = new Map<string, Analysed>();
 /** Everything one after another: the runtime takes one call at a time. */
 let queue: Promise<unknown> = Promise.resolve();
 const inTurn = (work: () => Promise<void>) => {
-  queue = queue.then(work).catch((err: unknown) => scope.postMessage({ type: "failed", message: err instanceof Error ? err.message : String(err) }));
+  queue = queue.then(work).catch((err: unknown) => scope.postMessage({ type: "failed", message: err instanceof Error ? err.message : String(err), unusable: err instanceof UnusableModel }));
 };
 
 scope.onmessage = ({ data: m }) => {

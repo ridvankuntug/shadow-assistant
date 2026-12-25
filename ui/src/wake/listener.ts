@@ -21,8 +21,11 @@ export type Tools = {
   encodeWav(pcm: Float32Array): Uint8Array;
 };
 
-/** `blocked`: no microphone permission. `failed`: anything else; tried again after a while and on the next return to the app. */
-export type ListenerStatus = "off" | "starting" | "listening" | "blocked" | "failed";
+/**
+ * `blocked`: no microphone permission. `unusable`: the installed model does not run; not tried again with it until the
+ * page is reloaded. `failed`: anything else; tried again after a while and on the next return to the app.
+ */
+export type ListenerStatus = "off" | "starting" | "listening" | "blocked" | "unusable" | "failed";
 
 /** After a failure (the microphone was taken away, the models did not load) it is tried again this often. */
 export const RETRY_MS = 15_000;
@@ -51,6 +54,8 @@ export class WakeListener {
   private held = false;
   private retry: ReturnType<typeof setTimeout> | undefined;
   private lastCapture: AssistantState["capture"] = "off";
+  /** The model that does not run; compared by content, since a reconnect names it again. */
+  private unusable: string | null = null;
   /** The running session; another value means a late step of an old one. */
   private session: { listening?: Listening; capture?: Capture; model: WakewordModel; head: WakewordHead | null; source?: WakeSource } | null = null;
 
@@ -121,6 +126,14 @@ export class WakeListener {
     // Another model than the running one (after a restart of the Core).
     if (this.session && this.session.model !== model) this.close("off");
     if (!model) return;
+    if (this.unusable !== null) {
+      if (this.unusable === JSON.stringify(model)) {
+        this.show("unusable");
+        return;
+      }
+      this.unusable = null;
+      this.show("off");
+    }
     if (this.session) {
       if (this.session.head === head) return;
       this.session.head = head;
@@ -143,8 +156,10 @@ export class WakeListener {
         onEvent: (e) => {
           if (this.session === session) this.onEvent(tools, session, e);
         },
-        onFailed: () => {
-          if (this.session === session) this.close("failed");
+        onFailed: (_message, unusable) => {
+          if (this.session !== session) return;
+          if (unusable) this.unusable = JSON.stringify(model);
+          this.close(unusable ? "unusable" : "failed");
         },
       });
       session.listening = listening;

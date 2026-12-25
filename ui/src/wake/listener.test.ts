@@ -40,7 +40,7 @@ function setup(o: { micError?: () => unknown; ready?: () => Promise<void> } = {}
   let emit: (e: WakeEvent) => void = () => {};
   const mic = { open: 0, opened: 0 };
   let ended: () => void = () => {};
-  let failed: (m: string) => void = () => {};
+  let failed: (m: string, unusable: boolean) => void = () => {};
   const session = { ready: Promise.resolve(), port: {} as MessagePort, setHead: vi.fn(), finish: vi.fn(), stop: vi.fn() };
   const models: string[] = [];
   const tools: Tools = {
@@ -66,7 +66,7 @@ function setup(o: { micError?: () => unknown; ready?: () => Promise<void> } = {}
   const listener = new WakeListener(controller, load);
   const detach = listener.attach();
   const on = { enabled: true, visible: true, held: false };
-  return { ended: () => ended(), failed: () => failed("x"), listener, set, sent, mic, models, session, load, detach, on, emit: (e: WakeEvent) => emit(e), cancel: () => (wake?.cancel(), (wake = null), set({ capture: "off" })), controller };
+  return { ended: () => ended(), failed: () => failed("x", false), unusable: () => failed("x", true), listener, set, sent, mic, models, session, load, detach, on, emit: (e: WakeEvent) => emit(e), cancel: () => (wake?.cancel(), (wake = null), set({ capture: "off" })), controller };
 }
 
 describe("WakeListener", () => {
@@ -225,6 +225,28 @@ describe("WakeListener", () => {
       const { opened } = t.mic;
       await vi.advanceTimersByTimeAsync(RETRY_MS * 2);
       expect(t.mic.opened).toBe(opened);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a model that does not run is not tried again, also after a reconnect; another one is", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup({ ready: () => new Promise(() => {}) });
+      t.listener.set(t.on);
+      await vi.advanceTimersByTimeAsync(0);
+      t.unusable();
+      expect(t.listener.status()).toBe("unusable");
+      t.listener.set({ ...t.on, visible: false });
+      t.listener.set(t.on);
+      t.set({ wakewordModel: undefined });
+      t.set({ wakewordModel: { ...MODEL } });
+      await vi.advanceTimersByTimeAsync(RETRY_MS * 3);
+      expect([t.listener.status(), t.models.length, t.mic.opened]).toEqual(["unusable", 1, 0]);
+      t.set({ wakewordModel: { ...MODEL, version: "2" } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.models).toEqual(["1", "2"]);
     } finally {
       vi.useRealTimers();
     }
