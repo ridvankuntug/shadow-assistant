@@ -221,6 +221,12 @@ public sealed class TrayApp : ApplicationContext
         _timer.Tick += (_, _) => OnTick();
         _timer.Start();
         Refresh(force: true);
+        _ = IconPlace.KeepAsync(TrayVersion.Current, () =>
+        {
+            if (_disposed) return;
+            _notify.Visible = false;
+            _notify.Visible = true;
+        }, _log.Info);
 
         if (_gameMode.On)
         {
