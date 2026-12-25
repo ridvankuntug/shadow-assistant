@@ -125,6 +125,17 @@ the model (one of them by the tier-2 rule `long-form`, one by the tier-3 rule
 - All HTTP calls are made on the PC itself (both services listen only on the
   loopback address).
 
+### Option 2 as built (T95.3)
+
+Not two new Windows services: the existing `ShadowAgent` service starts whisper-svc
+and tts-svc as child processes from an administrator-owned copy of Python, their
+packages and the models ([docs/13 section 5.4](13-pi-core-and-agents.md); install
+and undo: [docs/05 section 8](05-deploy.md#speech-services-without-docker-t953)).
+It is off until installed. For the runs: stop the containers first (a taken port is
+left alone), change `WHISPER_IDLE_UNLOAD_MIN` in `.env` and run `install-speech.ps1`
+again, and read start and ready times in
+`%ProgramData%\ShadowAssistant\logs\agent.log` (`ready after N s`).
+
 ### Readiness: what "ready" means
 
 Health endpoints (from `services.yaml` and the services' READMEs):

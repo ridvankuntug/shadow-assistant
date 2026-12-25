@@ -942,6 +942,59 @@ Base64 inside JSON instead of binary frames: one framing rule on every link (as
   (`/agent`) is plain on the LAN (Q2); the phone's home leg is plain too, as
   today.
 
+### 5.4 Speech services as children of the service (T95.3)
+
+**Decision (2026-12-26):** whisper-svc and tts-svc can run without Docker Desktop
+and before anyone signs in, started by ShadowAgent, which already runs then. No
+further Windows service, scheduled task or service wrapper. **Off by default:**
+only `C:\Program Files\ShadowAssistant\speech\speech-host.json` with
+`"enabled":true` turns it on (`install-speech.ps1`, docs/05 section 8); without
+it nothing changes and the containers serve as before.
+
+- **Folder.** `speech\` holds `python\` (a copy of the Python 3.11 the venvs were
+  made from; the one in a user profile can be changed by that user and not read by
+  LocalService), `whisper\` and `tts\` (`app\` = the code of `services/`,
+  `site-packages\`), `models\` and the setting. It is beside `releases\`, so the
+  updater neither replaces nor deletes it, and `agent.json` stays as it is.
+- **Only checked files run.** Before each start the service checks the installation
+  root and every file and folder it runs from: owner and every write right only
+  Administrators, SYSTEM or TrustedInstaller, no link or junction. Otherwise
+  nothing is started and the reason is logged once.
+- **Start.** `python.exe -m whisper_svc` / `-m tts_svc` directly (no shell, no
+  window), on the forwarder's addresses (5.2). The environment is built from
+  nothing: loopback host and port, local model paths, offline switches,
+  `PYTHONPATH`, a `PATH` of the Windows folders only, and a fixed list of speech
+  settings taken over from `.env`.
+- **End.** Each child is in a job object that Windows closes with the service, so
+  a stop, crash or kill of the service leaves none behind.
+- **Restart.** A child that ends, or whose first model load failed (`/health`
+  `error`, e.g. the GPU driver not ready at boot; whisper-svc itself does not try
+  again), is started again after 3 s, 10 s, 30 s, 1 min, 5 min, then every 15 min;
+  10 min of running resets the steps. `/health` is asked only until it is ready.
+- **Port taken** (the containers still run): left alone, logged once, looked at
+  again every minute. Nothing is started and nobody's process is ended.
+- **Logs.** `logs\whisper-svc.log`, `logs\tts-svc.log`, 5 MB x 3 each. The services
+  log sizes, times and request lines, never audio or text (checked in their code
+  and in a tts-svc run).
+- **Write-restricted token.** With the restricted service SID (8.2) a child could
+  not start when the token's default DACL names only the account (pipe creation
+  "access denied", child ends with `0xC0000142`; reproduced with such a token). The
+  service adds its own service SID to that DACL before the first start.
+- **Kept connections.** On Windows the end of an answer of these services is
+  sometimes lost for a client that asks for `Connection: close` (measured
+  2026-12-26); the forwarder and the health poll keep their connections open, and
+  other clients should too.
+
+**Cost of this choice:** the children have the service's identity, so a flaw in the
+speech services (audio decoding) reaches what 8.8 lists for the service process,
+the agent token included; in the containers it did not.
+
+**Not verified:** the children as the real service account in session 0 (GPU
+included), at boot before sign-in, and after sleep. Checked instead, as the
+signed-in user with an equally write-restricted token: tts-svc from an installed
+copy (start, speech, kill and restart, stop) and a small CUDA operation with
+whisper-svc's packages.
+
 **Plan tasks.** T15.1 (backend from T7), T15.2 (forwarder in the service, Core
 adapter), T15.3 (off / dev behaviour), T15.4 and T25.1 (latency).
 
@@ -1250,6 +1303,7 @@ Deploy files in `deploy/linux/` (user decision Q4), next to wake-svc.
 | Path | What |
 |---|---|
 | `C:\Program Files\ShadowAssistant\releases\<version>\`, `current` | Service, tray and updater executables (6.4); ACLs in 8.3 |
+| `C:\Program Files\ShadowAssistant\speech\` | Optional: whisper-svc and tts-svc run by the service (5.4); not touched by updates |
 | `%ProgramData%\ShadowAssistant\agent\agent.json` | Service settings: Pi LAN address and port, speech allow-list, tray path, development Core address (`127.0.0.1:<dev-port>`) |
 | `%ProgramData%\ShadowAssistant\agent\agent.token` | Agent token (8.3) |
 | `%ProgramData%\ShadowAssistant\agent\health.json`, `…\updater\failed` | Update health and failed versions (6.4) |
@@ -1890,7 +1944,7 @@ listen on any network port.
 
 | Object | Access |
 |---|---|
-| `Program Files\ShadowAssistant\` (all releases: service and tray) | Administrators, SYSTEM: full; Users and the service SID: read and execute |
+| `Program Files\ShadowAssistant\` (all releases: service and tray; `speech\`, 5.4) | Administrators, SYSTEM: full; Users and the service SID: read and execute |
 | `%ProgramData%\ShadowAssistant\agent\agent.json` | Administrators, SYSTEM: full; service SID: read |
 | `…\agent\agent.token` | Administrators, SYSTEM: full; service SID: read. Encrypted with DPAPI (machine scope) so a copied file is useless elsewhere; the ACL is the real boundary on this machine. |
 | `…\agent\health.json`, `%ProgramData%\ShadowAssistant\logs\` | Administrators, SYSTEM: full; service SID: modify; Users: read on logs |
@@ -2320,3 +2374,7 @@ that uses it.
   cached voice list once the PC is gone. To switch it on: update the PC service
   and the Core, then set the two `agent://` lines in `core.env`. Not run against
   the real Pi, PC or speech services.
+- 2026-12-26: 5.4 built (T95.3): the speech host in the service
+  (`SpeechHost.cs`, `SpeechHostConfig.cs`, `SpeechProcess.cs`,
+  `SpeechFolderCheck.cs`, `ServiceTokenDacl.cs`), `install-speech.ps1` and
+  `uninstall-speech.ps1`. Off until installed; not yet run as the real service.

@@ -2302,6 +2302,7 @@ tell who is signed in and opened its pipe for nobody.
 | Path on the PC | What | Access (inheritance off) |
 | --- | --- | --- |
 | `C:\Program Files\ShadowAssistant\releases\<version>\`, `current` | The service (`ShadowAgent.exe` and its DLLs) and the tray (`ShadowTray.exe` and its DLLs) in one folder; `current` is a directory junction, the service's image path is `current\ShadowAgent.exe`, the tray's sign-in task starts `current\ShadowTray.exe`. The service accepts only a tray from here on its pipe | Administrators, SYSTEM: full; Users, service: read and execute |
+| `C:\Program Files\ShadowAssistant\speech\` | Only with "Speech services without Docker" below: Python, the speech services and their models | Administrators, SYSTEM: full; Users, service: read and execute |
 | `%ProgramData%\ShadowAssistant\agent\agent.json` | Pi LAN address and Core port | Administrators, SYSTEM: full; service: read |
 | `%ProgramData%\ShadowAssistant\agent\agent.token` | Agent token, DPAPI (LocalMachine) | Administrators, SYSTEM: full; service: read |
 | `%ProgramData%\ShadowAssistant\logs\agent.log` | Service log, 10 MB x 5 | Administrators, SYSTEM: full; service: modify; Users: read |
@@ -2413,6 +2414,70 @@ re-point its sign-in task (`uninstall-core-task.ps1`, or
 `update-launcher.ps1` was added to the removal, `uninstall-agent.ps1
 -RemoveFiles` does not know the launcher; if the root folder remains, delete
 the launcher by hand.
+
+### Speech services without Docker (T95.3)
+
+Optional. The service can run whisper-svc and tts-svc itself: no Docker Desktop, no
+sign-in needed (design: [docs/13 section 5.4](13-pi-core-and-agents.md)). Until this is
+installed the containers of section 2 are used and nothing changes.
+
+1. **Prepare a folder** `<source>` (downloads packages; not elevated), with Python 3.11
+   from python.org:
+
+   ```powershell
+   py -3.11 -m venv <source>\whisper
+   <source>\whisper\Scripts\python -m pip install -r services\whisper-svc\requirements.txt -r services\whisper-svc\requirements-cuda.txt
+   py -3.11 -m venv <source>\tts
+   <source>\tts\Scripts\python -m pip install -r services\tts-svc\requirements.txt
+   ```
+
+   and the models: `<source>\models\whisper\` (`config.json`, `model.bin`,
+   `tokenizer.json`, ... of the faster-whisper model) and `<source>\models\voices\` (the
+   content of the `tts-voices` volume).
+2. **Update the PC service** to a release that has the speech host
+   (`update-pc.ps1 -Now`, below); the installer refuses an older one.
+3. **Dry run**, not elevated: `.\install-speech.ps1 -Source <source> -WhatIf`
+4. **[USER ACTION] Install**, from an elevated PowerShell in `deploy\windows`:
+
+   ```powershell
+   .\install-speech.ps1 -Source <source> -Restart
+   ```
+
+   It copies everything to `%ProgramFiles%\ShadowAssistant\speech\` (about 6 GB;
+   Administrators and SYSTEM write, the service and Users read), takes over the speech
+   settings of `.env` and restarts the service. Without `-Restart` it takes effect at the
+   next start of the service or PC.
+5. **Stop the containers.** While they hold ports 8701 and 8702 the service starts
+   nothing; afterwards it takes over within a minute:
+
+   ```powershell
+   cd <repo>\deploy
+   docker compose --env-file ../.env stop whisper-svc tts-svc
+   ```
+
+6. **Check:** `agent.log` says `whisper-svc ready` and `tts-svc ready`; `/health` of both
+   answers as in section 2. The services' own logs: `logs\whisper-svc.log`,
+   `logs\tts-svc.log`.
+
+After a change of the speech settings in `.env`, of `services/` or of a model, run step 4
+again. Updates of the service leave `speech\` alone.
+
+The tray's *Konuşma servisleri* and *Oyun modu* still switch the containers only: game
+mode does not free the GPU of services run this way, and turning it off (or *Başlat*)
+starts the containers again.
+
+**Undo** (elevated), then start the containers as the script prints:
+
+```powershell
+.\uninstall-speech.ps1 -Restart
+cd ..
+docker compose --env-file ../.env up -d whisper-svc tts-svc
+```
+
+`uninstall-agent.ps1 -RemoveFiles` removes `speech\` too.
+
+Script tests (no admin rights, fake service and files):
+`powershell -NoProfile -File .\test-speech-scripts.ps1`
 
 ### Release packages (T12.4)
 
