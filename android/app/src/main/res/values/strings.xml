@@ -4,7 +4,7 @@
     <string name="notification_channel">Onay istekleri</string>
     <string name="notification_channel_items">Bildirimler</string>
     <string name="notification_channel_urgent">Acil bildirimler</string>
-    <!-- On the lock screen instead of the text (T60). -->
+    <!-- On the lock screen instead of the text, if the phone hides sensitive content there (T60). -->
     <string name="notification_hidden">Yeni bildirim</string>
 
     <string name="error_brand" translatable="false">SHADOW</string>

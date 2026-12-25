@@ -1,7 +1,6 @@
 package app.shadowassistant.android
 
 import android.Manifest
-import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -11,7 +10,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 
 /**
  * System notifications (docs/03 §4.1, docs/08 §T7.w.5 Delivery), three channels:
@@ -23,7 +21,8 @@ import android.provider.Settings
  * - urgent inbox items: "Acil bildirimler", high importance with the default sound.
  *
  * Inbox items also come as push notifications ([ShadowMessagingService], T60); [ShownItems] keeps one
- * that arrives both ways from showing twice. Their text is never on the lock screen ([LockScreen]).
+ * that arrives both ways from showing twice. They always carry their text; on the lock screen Android
+ * puts "Yeni bildirim" in its place while the phone's own setting hides sensitive content.
  *
  * Every inbox item is its own notification (tag from the item id), so two
  * items show as two and raising one again replaces only that one. Tapping
@@ -61,34 +60,15 @@ class Notifier(private val context: Context) {
         val open = Intent(NotificationIntents.ACTION_OPEN_ITEM, Uri.fromParts(NotificationIntents.SCHEME, itemId, null))
             .setClassName(context, NotificationIntents.ENTRY)
             .addFlags(NotificationIntents.FLAGS)
-        val hidden = context.getString(R.string.notification_hidden)
-        val lockScreen = lockScreen()
-        val withText = lockScreen != LockScreen.NO_TEXT
-        val builder = build(itemChannel(urgent), if (withText) title else hidden, if (withText) body else "", open) ?: return
+        val builder = build(itemChannel(urgent), title, body, open) ?: return
         if (urgent) builder.setCategory(Notification.CATEGORY_REMINDER)
-        when (lockScreen) {
-            LockScreen.NO_TEXT -> builder.setVisibility(Notification.VISIBILITY_PUBLIC)
-            LockScreen.LEFT_OUT -> builder.setVisibility(Notification.VISIBILITY_SECRET)
-            LockScreen.REPLACED -> builder.setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(
-                Notification.Builder(context, itemChannel(urgent))
-                    .setSmallIcon(R.drawable.ic_stat_shadow)
-                    .setContentTitle(hidden)
-                    .build(),
-            )
-        }
+        builder.setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(
+            Notification.Builder(context, itemChannel(urgent))
+                .setSmallIcon(R.drawable.ic_stat_shadow)
+                .setContentTitle(context.getString(R.string.notification_hidden))
+                .build(),
+        )
         manager.notify(itemTag(itemId), ITEM_NOTIFICATION_ID, builder.build())
-    }
-
-    private fun lockScreen(): LockScreen {
-        val keyguard = context.getSystemService(KeyguardManager::class.java)
-        val hides = try {
-            Settings.Secure.getInt(context.contentResolver, LockScreen.SETTING) == 0
-        } catch (_: Settings.SettingNotFoundException) {
-            false
-        } catch (_: SecurityException) {
-            false
-        }
-        return LockScreen.of(keyguard.isKeyguardLocked, keyguard.isDeviceLocked, hides)
     }
 
     /** The common builder, or null without the notification permission. */
@@ -136,35 +116,6 @@ class Notifier(private val context: Context) {
         fun validItemId(raw: String?): String? {
             if (raw.isNullOrBlank() || raw.length > MAX_ITEM_ID) return null
             return if (raw.any { it.isISOControl() }) null else raw
-        }
-    }
-}
-
-/**
- * How an item's notification keeps its text off the lock screen, whatever the phone's setting "show
- * sensitive content" says. Android replaces the text itself only while that setting hides it and the
- * device is really locked (not for a trusted one, or without a secure lock).
- */
-enum class LockScreen {
-    /** Text in the shade; Android puts "Yeni bildirim" on the lock screen. */
-    REPLACED,
-
-    /** Posted while in use, on a phone that would show the text: nothing of it on the lock screen later. */
-    LEFT_OUT,
-
-    /** Posted on the lock screen, on a phone that would show the text: only "Yeni bildirim"; a tap opens the item. */
-    NO_TEXT,
-    ;
-
-    companion object {
-        /** `Settings.Secure.LOCK_SCREEN_ALLOW_PRIVATE_NOTIFICATIONS` (readable, but not in the SDK); 0 = hidden. */
-        const val SETTING = "lock_screen_allow_private_notifications"
-
-        /** [hides] = the setting is known to hide sensitive content. */
-        fun of(keyguardShown: Boolean, deviceLocked: Boolean, hides: Boolean): LockScreen = when {
-            hides && (deviceLocked || !keyguardShown) -> REPLACED
-            keyguardShown -> NO_TEXT
-            else -> LEFT_OUT
         }
     }
 }

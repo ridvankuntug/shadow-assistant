@@ -113,17 +113,6 @@ class PushTest {
         assertEquals(300L, slept)
     }
 
-    // --- lock screen ----------------------------------------------------------
-
-    @Test
-    fun theTextIsNeverOnTheLockScreen() {
-        assertEquals(LockScreen.REPLACED, LockScreen.of(keyguardShown = true, deviceLocked = true, hides = true))
-        assertEquals(LockScreen.REPLACED, LockScreen.of(keyguardShown = false, deviceLocked = false, hides = true))
-        assertEquals("trusted: Android would show it", LockScreen.NO_TEXT, LockScreen.of(keyguardShown = true, deviceLocked = false, hides = true))
-        assertEquals(LockScreen.NO_TEXT, LockScreen.of(keyguardShown = true, deviceLocked = true, hides = false))
-        assertEquals(LockScreen.LEFT_OUT, LockScreen.of(keyguardShown = false, deviceLocked = false, hides = false))
-    }
-
     // --- registration ---------------------------------------------------------
 
     private val firebase = FirebaseValues("app-1", "example-key", "example-project", "123")
