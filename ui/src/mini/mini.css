@@ -38,6 +38,55 @@
     opacity: 0.35;
   }
 }
+/*
+ * "Yanlış uyandı": a small red dot in the top left corner, away from "Kapat" on the right; the button around it is
+ * larger, and square: rounded corners would not take a click.
+ */
+.mini-false-wake {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.mini-false-wake::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--danger);
+  opacity: 0.75;
+}
+.mini-false-wake:hover::before,
+.mini-false-wake:focus-visible::before {
+  opacity: 1;
+}
+.mini-false-wake:hover::before {
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--danger) 30%, transparent);
+}
+.mini-false-wake:focus-visible {
+  outline: 2px solid var(--interface);
+  outline-offset: -2px;
+}
+.mini-bubble {
+  position: relative;
+}
+.mini-bubble .mini-false-wake {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+.mini-bubble .mini-line:has(+ .mini-false-wake) {
+  padding-left: 34px;
+}
+.mini-bar .mini-false-wake {
+  margin: 0 -2px 0 -8px;
+}
 .mini-bar {
   display: flex;
   align-items: center;

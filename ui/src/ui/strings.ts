@@ -1039,6 +1039,7 @@ export function updateFailedInstallText(status: number): string {
 export const MINI_JOINED_TEXT = "Bağlandı. Konuşmak için kısayol tuşuna yeniden bas.";
 export const MINI_ENLARGE_LABEL = "Büyüt";
 export const MINI_CONNECTION_LABEL = "Bağlantı ayarları";
+export const MINI_FALSE_WAKE_LABEL = "Yanlış uyandı";
 
 /** Notices that name a button or a browser setting the mini window does not have. */
 const MINI_NOTICE_TEXT: Record<string, string> = {

@@ -18,11 +18,18 @@ type TalkController = {
   stopTalk(): Promise<void>;
   cancelTalk(speakOn?: boolean): void;
   beginWake(source: WakeSource): boolean;
-  sendWake(source: WakeSource, data: string | null): void;
+  sendWake(source: WakeSource, data: string | null): string | null;
+  dropWakeTurn(id: string): void;
 };
 
 /** `waiting`: for the connection. `offline` / `stt`: the last press started nothing because of that. */
 export type TalkStatus = "none" | "waiting" | "offline" | "stt";
+
+/**
+ * T42: the latest "Hey Shadow", as long as the user may call it wrong ("Yanlış uyandı"). `turn`: what it was sent as;
+ * null: still recorded, waiting for the connection, or not sent because of `offline` / `stt`.
+ */
+export type WakeReport = { turn: string | null };
 
 export class MiniTalk {
   private readonly controller: TalkController;
@@ -33,6 +40,7 @@ export class MiniTalk {
   private servicesWaited = false;
   /** T42: the tray's running "Hey Shadow" recording; `data` once it is complete but there is no connection yet. */
   private wake: { source: WakeSource; data?: string } | null = null;
+  private report: WakeReport | null = null;
 
   constructor(controller: TalkController) {
     this.controller = controller;
@@ -40,6 +48,7 @@ export class MiniTalk {
 
   // --- store interface (useSyncExternalStore)
   status = (): TalkStatus => this.current;
+  wakeReport = (): WakeReport | null => this.report;
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -58,7 +67,9 @@ export class MiniTalk {
   }
 
   /** T42: the tray heard "Hey Shadow" and records. Not while the recording before still waits for the connection. */
-  wakeListening(): void {
+  wakeListening(report = false): void {
+    // The tray has the sound of the newest one only.
+    this.setReport(null);
     if (this.wake?.data !== undefined) return;
     this.set("none");
     this.wake = null;
@@ -67,13 +78,18 @@ export class MiniTalk {
         // Only the tray can end its recording, by silence.
         finish: () => {},
         cancel: () => {
-          if (this.wake === wake) this.wake = null;
+          if (this.wake !== wake) return;
+          this.wake = null;
+          this.setReport(null);
         },
       },
     };
     // Before the controller tells everyone: whoever asks must know whose recording it is.
     this.wake = wake;
-    if (!this.controller.beginWake(wake.source)) this.wake = null;
+    if (report) this.setReport({ turn: null });
+    if (this.controller.beginWake(wake.source)) return;
+    this.wake = null;
+    this.setReport(null);
   }
 
   /** The tray's recording: sent like after a second press, once there is a connection. Dropped when it was cancelled here. */
@@ -92,8 +108,24 @@ export class MiniTalk {
   private dropWake(status: TalkStatus): void {
     const wake = this.wake;
     this.wake = null;
+    if (status === "none") this.setReport(null);
     this.set(status);
     if (wake) this.controller.sendWake(wake.source, null);
+  }
+
+  /**
+   * "Yanlış uyandı": the wake ends as a false alarm does, so what it interrupted goes on; an answer to it stops. False:
+   * there is none any more (a second click).
+   */
+  dropFalseWake(): boolean {
+    const report = this.report;
+    if (!report) return false;
+    if (report.turn === null) this.cancel();
+    else {
+      this.setReport(null);
+      this.controller.dropWakeTurn(report.turn);
+    }
+    return true;
   }
 
   /** Whether the tray is recording a command now (then it may go on listening). */
@@ -105,6 +137,7 @@ export class MiniTalk {
     // The key while the tray records after "Hey Shadow": this press wins.
     // An answer it cut off goes on only if this press cannot start at once: then nothing else would end it.
     if (this.wake) this.cancel(!this.canStart());
+    this.setReport(null);
     const { capture } = this.controller.getState();
     if (capture === "starting" || capture === "recording") void this.controller.stopTalk();
     // Pressed again while still waiting: the user gave up, so the microphone must not open later.
@@ -128,8 +161,15 @@ export class MiniTalk {
    */
   cancel(speakOn = true): void {
     this.wake = null;
+    this.setReport(null);
     this.set("none");
     this.controller.cancelTalk(speakOn);
+  }
+
+  private setReport(report: WakeReport | null): void {
+    if (report === this.report) return;
+    this.report = report;
+    for (const l of [...this.listeners]) l();
   }
 
   private set(status: TalkStatus): void {
@@ -161,7 +201,8 @@ export class MiniTalk {
     const wake = this.wake;
     if (wake?.data !== undefined) {
       this.wake = null;
-      this.controller.sendWake(wake.source, wake.data);
+      const turn = this.controller.sendWake(wake.source, wake.data);
+      if (this.report) this.setReport(turn === null ? null : { turn });
       this.set("none");
       return;
     }

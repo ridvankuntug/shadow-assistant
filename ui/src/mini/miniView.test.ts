@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { initialState, reducer, type Action, type AssistantState } from "../assistant/state.ts";
 import type { ServerMessage } from "../protocol/types.ts";
 import { MINI_JOINED_TEXT, miniOfflineText } from "../ui/strings.ts";
-import { keptTurn, miniContent, shownTurn, wakeBusy, type MiniInput } from "./miniView.ts";
+import { keptTurn, miniContent, offersFalseWake, shownTurn, wakeBusy, type MiniInput } from "./miniView.ts";
 
 const srv = (msg: ServerMessage): Action => ({ type: "server", msg });
 const connected: Action = { type: "status", ev: { status: "connected", attempt: 0 } };
@@ -125,6 +125,18 @@ it("“Hey Shadow” while an answer is spoken: listening, thinking, then the an
   expect(view({ capture: "recording" })).toEqual(["bubble", true]);
   expect(view({ wakeTurn: { id: "t2", over: "t1" } })).toEqual(["bubble", false]);
   expect(view({ playing: null, wakeTurn: null })).toEqual(["panel", false]);
+});
+
+it("“Yanlış uyandı” is offered only for what the latest wake led to, and not over a card", () => {
+  const s = { ...initialState, wakeTurn: { id: "w1", over: "t1" } } as AssistantState;
+  expect(offersFalseWake(initialState, null, "t1")).toBe(false);
+  expect(offersFalseWake(initialState, { turn: null }, "t1")).toBe(true); // recorded over an older answer
+  expect(offersFalseWake(s, { turn: "w1" }, "t1")).toBe(true); // the Core listens to it, the older turn runs on
+  expect(offersFalseWake(initialState, { turn: "w1" }, "w1")).toBe(true);
+  expect(offersFalseWake(initialState, { turn: "w1" }, "t1")).toBe(false); // the older answer again, or a pressed turn
+  expect(offersFalseWake(initialState, { turn: "w1" }, null)).toBe(false);
+  expect(offersFalseWake({ ...initialState, notice: { code: "stt_failed", turnId: "w1" } }, { turn: "w1" }, null)).toBe(true);
+  expect(offersFalseWake({ ...initialState, serverState: "awaiting_confirm" }, { turn: "w1" }, "w1")).toBe(false);
 });
 
 it("the tray listens while Shadow speaks only when that is wanted and nothing else forbids it", () => {

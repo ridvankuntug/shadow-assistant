@@ -30,7 +30,12 @@ export type HostMessage =
    * T42: true while this page records, Shadow speaks or a card is open; the tray does not listen then. `speaking`: only
    * because Shadow speaks, and the tray is to listen all the same (an older one does not).
    */
-  | { type: "wakeBusy"; busy: boolean; speaking?: true };
+  | { type: "wakeBusy"; busy: boolean; speaking?: true }
+  /**
+   * T42 "Yanlış uyandı": the tray stores the sound that woke it. Sent before the window hides, which makes the tray
+   * forget that sound, and only when the tray offered it (`wake` with `report`).
+   */
+  | { type: "falseWake" };
 
 /**
  * `talk` with `end: "press"`: start listening; the next one sends. `cancel`: Esc. `pointer`: the pointer came over the
@@ -44,9 +49,10 @@ export type TrayMessage =
   | { type: "wakeModel"; state: "send" }
   /**
    * T42: the tray heard "Hey Shadow" and records the rest itself: `listening`, then `audio` (base64 WAV) or `cancel`
-   * (nothing was said).
+   * (nothing was said). `report`: `falseWake` may follow; an older tray does not say it.
    */
-  | { type: "wake"; state: "listening" | "cancel" }
+  | { type: "wake"; state: "listening"; report: boolean }
+  | { type: "wake"; state: "cancel" }
   | { type: "wake"; state: "audio"; data: string };
 
 export type TrayHost = {
@@ -92,12 +98,13 @@ export function trayHost(win: MiniWindow): TrayHost | null {
 /** An end mode this page does not know starts nothing: the recording would never be sent. */
 function parse(data: unknown): TrayMessage | null {
   if (typeof data !== "object" || data === null) return null;
-  const m = data as { type?: unknown; end?: unknown; over?: unknown; state?: unknown; mime?: unknown; data?: unknown };
+  const m = data as { type?: unknown; end?: unknown; over?: unknown; state?: unknown; mime?: unknown; data?: unknown; report?: unknown };
   if (m.type === "cancel") return { type: "cancel" };
   if (m.type === "pointer" && typeof m.over === "boolean") return { type: "pointer", over: m.over };
   if (m.type === "wakeModel") return m.state === "send" ? { type: "wakeModel", state: "send" } : null;
   if (m.type === "wake") {
-    if (m.state === "listening" || m.state === "cancel") return { type: "wake", state: m.state };
+    if (m.state === "listening") return { type: "wake", state: "listening", report: m.report === true };
+    if (m.state === "cancel") return { type: "wake", state: "cancel" };
     return m.state === "audio" && m.mime === "audio/wav" && typeof m.data === "string" && m.data !== "" ? { type: "wake", state: "audio", data: m.data } : null;
   }
   return m.type === "talk" && m.end === "press" ? { type: "talk", end: "press" } : null;

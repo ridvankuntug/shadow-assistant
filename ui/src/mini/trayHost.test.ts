@@ -49,7 +49,11 @@ describe("tray host (mini window)", () => {
     for (const data of [{ type: "wake" }, { type: "wake", state: "x" }, { ...audio, mime: "audio/ogg" }, { ...audio, data: "" }, { ...audio, data: 1 }]) f.receive(data);
     expect(got).toEqual([]);
     for (const data of [{ type: "wake", state: "listening" }, audio, { type: "wake", state: "cancel" }]) f.receive(data);
-    expect(got).toEqual([{ type: "wake", state: "listening" }, { type: "wake", state: "audio", data: "UklG" }, { type: "wake", state: "cancel" }]);
+    expect(got).toEqual([{ type: "wake", state: "listening", report: false }, { type: "wake", state: "audio", data: "UklG" }, { type: "wake", state: "cancel" }]);
+    // "Yanlış uyandı" only when the tray says that it takes it.
+    got.length = 0;
+    for (const report of [true, 1, "true"]) f.receive({ type: "wake", state: "listening", report });
+    expect(got.map((m) => (m as { report: boolean }).report)).toEqual([true, false, false]);
   });
 
   it("passes on where the pointer is", () => {

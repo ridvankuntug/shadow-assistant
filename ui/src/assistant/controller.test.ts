@@ -492,6 +492,61 @@ describe("AssistantController", () => {
       expect(t.controller.getState()).toMatchObject({ activeTurn: null, wakeTurn: null });
     });
 
+    it("a false alarm while the Core works on the recording: only that ends, the cut answer goes on", async () => {
+      const { t, played, s } = await speaking();
+      t.controller.beginWake(s);
+      expect(t.controller.sendWake(s, "UklG")).toBe("t2");
+      t.controller.dropWakeTurn("t2");
+      await flush();
+      expect(t.sent.slice(2)).toEqual([{ type: "cancel", id: "t2" }]);
+      expect(played()).toBe("abb");
+      expect(t.controller.getState()).toMatchObject({ playing: "t1", wakeTurn: null, cancelled: ["t2"] });
+      expect(t.controller.getState().messages.some((m) => m.turnId === "t2")).toBe(false);
+      // The Core had found words at the same moment.
+      t.receive({ type: "transcript", id: "t2", text: "altyazı" });
+      t.receive({ type: "speech_chunk", id: "t2", seq: 0, mime: "audio/x", data: "AAAA", text: "x" } as ServerMessage);
+      expect(t.controller.getState()).toMatchObject({ playing: "t1", activeTurn: null });
+      expect(played()).toBe("abb");
+    });
+
+    it("a false alarm that was answered: its turn and speech stop, also speech still to come; other turns are not touched", async () => {
+      const wakeTurn = () => {
+        const t = setup(undefined, ["wakeword", "speech_stream"]);
+        const s = source();
+        t.controller.beginWake(s);
+        t.controller.sendWake(s, "UklG");
+        t.receive({ type: "transcript", id: "t1", text: "altyazı" });
+        t.sent.length = 0;
+        return t;
+      };
+      const chunk = { type: "speech_chunk", id: "t1", seq: 0, mime: "audio/x", data: "AAAA", text: "x" } as ServerMessage;
+      const thinking = wakeTurn();
+      thinking.controller.dropWakeTurn("t1");
+      expect(thinking.sent).toEqual([{ type: "cancel", id: "t1", stop: true }]);
+      expect(thinking.controller.getState()).toMatchObject({ activeTurn: null, cancelled: ["t1"] });
+
+      const speaks = wakeTurn();
+      speaks.receive(chunk);
+      expect(speaks.controller.getState().playing).toBe("t1");
+      speaks.controller.dropWakeTurn("t1");
+      expect(speaks.calls.at(-1)).toBe("playback.stop");
+      expect(speaks.controller.getState().playing).toBeNull();
+
+      const done = wakeTurn();
+      done.receive({ type: "assistant_done", id: "t1", text: "x" });
+      done.receive({ type: "state", state: "idle" });
+      done.controller.dropWakeTurn("t1");
+      done.receive(chunk);
+      expect(done.calls).not.toContain("play:audio/x");
+
+      const other = wakeTurn();
+      other.controller.dropWakeTurn("t0");
+      expect(other.controller.getState().activeTurn?.id).toBe("t1");
+      other.receive({ type: "state", state: "awaiting_confirm" });
+      other.controller.dropWakeTurn("t1"); // the card is answered with its own buttons
+      expect(other.sent).toEqual([]);
+    });
+
     it("never while a card is open, nor for one that opens during the recording", () => {
       const t = setup(undefined, ["wakeword"]);
       t.controller.sendText("kapıyı aç");

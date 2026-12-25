@@ -33,7 +33,9 @@ function setup(status: State["connection"]["status"] = "connected", services = U
     sendWake: vi.fn((source: WakeSource, data: string | null) => {
       void source;
       set({ capture: data === null ? "off" : "sending" });
+      return data === null ? null : "w1";
     }),
+    dropWakeTurn: vi.fn((id: string) => void id),
   };
   const talk = new MiniTalk(controller);
   const seen: string[] = [];
@@ -134,6 +136,77 @@ describe("mini window, \"Hey Shadow\" heard by the tray (T42)", () => {
     t.connect();
     await flush();
     expect(sent(t)).toEqual(["QQ=="]);
+  });
+
+  describe("“Yanlış uyandı”", () => {
+    it("is for a wake the tray offers it for, from the detection until something else takes over", () => {
+      const t = setup();
+      t.talk.wakeListening();
+      expect(t.talk.wakeReport()).toBeNull(); // an older tray
+      t.talk.wakeCancel();
+      const told = vi.fn();
+      t.talk.subscribe(told);
+      t.talk.wakeListening(true);
+      expect(t.talk.wakeReport()).toEqual({ turn: null });
+      expect(told).toHaveBeenCalled();
+      t.talk.wakeAudio("UklG");
+      expect(t.talk.wakeReport()).toEqual({ turn: "w1" });
+      const over: ((x: ReturnType<typeof setup>) => void)[] = [(x) => x.talk.wakeCancel(), (x) => x.talk.cancel(), (x) => x.talk.press(), (x) => x.talk.wakeListening(), (x) => x.controller.beginWake.mock.calls[0]?.[0].cancel()];
+      for (const end of over) {
+        const x = setup();
+        x.talk.wakeListening(true);
+        end(x);
+        expect(x.talk.wakeReport()).toBeNull();
+      }
+    });
+
+    it("not for a wake the page has no use for", () => {
+      const t = setup();
+      t.talk.press();
+      t.talk.wakeListening(true);
+      expect(t.talk.wakeReport()).toBeNull();
+    });
+
+    it("while it is recorded: the recording is dropped and what it cut off goes on; a second click is nothing", () => {
+      const t = setup();
+      t.talk.wakeListening(true);
+      expect(t.talk.dropFalseWake()).toBe(true);
+      expect(t.controller.cancelTalk.mock.calls).toEqual([[true]]);
+      expect(t.talk.dropFalseWake()).toBe(false);
+      t.talk.wakeAudio("UklG"); // crossed with the click
+      expect(sent(t)).toEqual([]);
+      expect(t.controller.cancelTalk).toHaveBeenCalledTimes(1);
+    });
+
+    it("once it was sent: its turn is dropped", () => {
+      const t = setup();
+      t.talk.wakeListening(true);
+      t.talk.wakeAudio("UklG");
+      expect(t.talk.dropFalseWake()).toBe(true);
+      expect(t.talk.dropFalseWake()).toBe(false);
+      expect(t.controller.dropWakeTurn.mock.calls).toEqual([["w1"]]);
+      expect(t.controller.cancelTalk).not.toHaveBeenCalled();
+    });
+
+    it("also for one that could not be sent, whose reason is on screen; it goes with it", () => {
+      const t = setup("connected", DOWN);
+      t.talk.wakeListening(true);
+      t.talk.wakeAudio("UklG");
+      expect(t.talk.status()).toBe("stt");
+      expect(t.talk.wakeReport()).toEqual({ turn: null });
+      t.talk.dropFalseWake();
+      expect(t.talk.status()).toBe("none");
+    });
+
+    it("waiting for the connection: it is not sent later", async () => {
+      const t = setup("connecting", []);
+      t.talk.wakeListening(true);
+      t.talk.wakeAudio("UklG");
+      t.talk.dropFalseWake();
+      t.connect();
+      await flush();
+      expect(sent(t)).toEqual([]);
+    });
   });
 
   it("without speech to text it says so", () => {

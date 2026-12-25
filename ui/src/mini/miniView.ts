@@ -2,7 +2,7 @@
 import { confirmPending, currentConfirm, derivePhase, listensWhileSpeaking, type AssistantState, type ChatMessage, type PendingConfirm } from "../assistant/state.ts";
 import { CONNECTION_LABEL, MINI_JOINED_TEXT, miniNoticeText, miniOfflineText, PHASE_LABEL, sttMiniText } from "../ui/strings.ts";
 import { sttStatus } from "../ui/serviceHealth.ts";
-import type { TalkStatus } from "./miniTalk.ts";
+import type { TalkStatus, WakeReport } from "./miniTalk.ts";
 import type { MiniView } from "./trayHost.ts";
 
 /** An answer that is finished (speech included) stays this long, longer while the pointer is over the window. */
@@ -56,6 +56,16 @@ export function shownTurn(s: AssistantState, last: string | null): string | null
 export function keptTurn(s: AssistantState, last: string | null): string | null {
   const turn = shownTurn(s, last);
   return turn === s.wakeTurn?.id ? last : turn;
+}
+
+/**
+ * T42: "Yanlış uyandı" is offered: what is on screen (`turn`: `shownTurn`) comes from the latest "Hey Shadow". Not while
+ * that waits for a card, which is answered with its own buttons.
+ */
+export function offersFalseWake(s: AssistantState, report: WakeReport | null, turn: string | null): boolean {
+  if (report === null) return false;
+  if (report.turn === null) return true;
+  return !confirmPending(s) && [turn, s.wakeTurn?.id, s.notice?.turnId].includes(report.turn);
 }
 
 export function miniContent({ state: s, talk, turn, setup, joining }: MiniInput): MiniContent {

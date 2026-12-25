@@ -669,9 +669,12 @@ export class AssistantController {
     return true;
   }
 
-  /** The command of `source` (base64 WAV), or null: nothing was said. A cancelled one is not sent. */
-  sendWake(source: WakeSource, data: string | null): void {
-    if (this.wake !== source) return;
+  /**
+   * The command of `source` (base64 WAV), or null: nothing was said. A cancelled one is not sent. Returns the id of its
+   * turn; null: not sent.
+   */
+  sendWake(source: WakeSource, data: string | null): string | null {
+    if (this.wake !== source) return null;
     this.wake = null;
     this.clearMaxTimer();
     // A card opened meanwhile is not answered by it.
@@ -683,7 +686,7 @@ export class AssistantController {
         if (this.send({ ...audio, wake: true })) {
           this.dispatch({ type: "audio_sent", id, over: bargeInTarget(this.state) });
           this.wakeAnswerTimer = setTimeout(() => this.giveUpWake(id), WAKE_ANSWER_MS);
-          return;
+          return id;
         }
       } else {
         // An older Core takes it as an ordinary recording.
@@ -691,12 +694,29 @@ export class AssistantController {
         const sent = this.sendTurn(audio);
         if (sent) {
           this.dispatch({ type: "audio_sent", id, queued: sent === "queued" });
-          return;
+          return id;
         }
       }
     }
     this.dispatch({ type: "capture", state: "off" });
     this.pumpSpeech();
+    return null;
+  }
+
+  /**
+   * The user says that the wake behind the turn `id` was a false alarm. While the Core still works on the recording, what
+   * it interrupted goes on; later the turn and its speech stop as with "Durdur". Urgent items that wait to be spoken are
+   * not part of it and stay. A turn that waits for a card is left alone.
+   */
+  dropWakeTurn(id: string): void {
+    if (this.state.wakeTurn?.id === id) {
+      this.giveUpWake(id);
+      return;
+    }
+    if (confirmPending(this.state)) return;
+    const target = bargeInTarget(this.state);
+    // Without a target its speech may still be on the way.
+    if (target === id || target === null) this.bargeIn(true);
   }
 
   /** T42: nothing is spoken while a listener records, nor until the Core has said whether that was for Shadow. */
@@ -716,7 +736,7 @@ export class AssistantController {
     for (const turnId of new Set([over, target, held])) if (turnId !== null) this.dispatch({ type: "barge_in", turnId });
   }
 
-  /** The Core never said what was in the recording `id`: as if it had been a false alarm. */
+  /** The recording `id` was a false alarm, or the Core never said what was in it. */
   private giveUpWake(id: string): void {
     if (this.state.wakeTurn?.id !== id) return;
     this.sendCancel(id);

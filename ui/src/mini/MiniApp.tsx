@@ -6,9 +6,9 @@ import { ConfirmCard } from "../ui/ConfirmCard.tsx";
 import { ConnectScreen } from "../ui/ConnectScreen.tsx";
 import { Conversation } from "../ui/Conversation.tsx";
 import { defaultCoreUrl } from "../ui/coreAddress.ts";
-import { MESSAGE_CLOSE_LABEL, MINI_CONNECTION_LABEL, MINI_ENLARGE_LABEL, noticeText } from "../ui/strings.ts";
+import { MESSAGE_CLOSE_LABEL, MINI_CONNECTION_LABEL, MINI_ENLARGE_LABEL, MINI_FALSE_WAKE_LABEL, noticeText } from "../ui/strings.ts";
 import { MiniTalk } from "./miniTalk.ts";
-import { LINGER_MS, keptTurn, miniContent, shownTurn, wakeBusy } from "./miniView.ts";
+import { LINGER_MS, keptTurn, miniContent, offersFalseWake, shownTurn, wakeBusy } from "./miniView.ts";
 import type { TrayHost } from "./trayHost.ts";
 import "./mini.css";
 
@@ -25,6 +25,7 @@ export function MiniApp({ adapter, controller, host }: Props) {
   const state = useSyncExternalStore(controller.subscribe, controller.getState);
   const [talk] = useState(() => new MiniTalk(controller));
   const talkStatus = useSyncExternalStore(talk.subscribe, talk.status);
+  const wakeReport = useSyncExternalStore(talk.subscribe, talk.wakeReport);
   const [coreUrl, setCoreUrl] = useState(() => adapter.storage.get(STORAGE_KEYS.coreUrl) ?? "");
   const [token, setToken] = useState(() => adapter.storage.get(STORAGE_KEYS.token) ?? "");
   const configured = coreUrl !== "" && token !== "";
@@ -88,7 +89,7 @@ export function MiniApp({ adapter, controller, host }: Props) {
             // What is being spoken comes back when nothing is said.
             if (controller.getState().playing === null) forget();
             setSetup(false);
-            talk.wakeListening();
+            talk.wakeListening(message.report);
           }
           return;
         }
@@ -152,6 +153,18 @@ export function MiniApp({ adapter, controller, host }: Props) {
     forget();
   };
 
+  const falseWake = () => {
+    // Looked at now, not as drawn: a click may come together with the end of the recording or with a card.
+    const s = controller.getState();
+    const report = talk.wakeReport();
+    if (!offersFalseWake(s, report, shownTurn(s, lastTurn))) return;
+    host.post({ type: "falseWake" });
+    talk.dropFalseWake();
+    // What was on screen before the wake comes back.
+    if (keptTurn(s, lastTurn) === report?.turn) forget();
+    else if (s.notice?.turnId === report?.turn) controller.dismissNotice();
+  };
+
   if (!shown) return null;
   if (view === "setup") {
     return (
@@ -178,6 +191,9 @@ export function MiniApp({ adapter, controller, host }: Props) {
       </div>
     );
   }
+  const falseWakeButton = offersFalseWake(state, wakeReport, turn) && (
+    <button type="button" className="mini-false-wake" title={MINI_FALSE_WAKE_LABEL} aria-label={MINI_FALSE_WAKE_LABEL} onClick={falseWake} />
+  );
   return (
     <div
       ref={card}
@@ -187,13 +203,17 @@ export function MiniApp({ adapter, controller, host }: Props) {
       onPointerLeave={() => setHover(false)}
     >
       {view === "bubble" ? (
-        <p className="mini-line" role="status">
-          <span className={listening ? "mini-dot mini-dot-live" : "mini-dot"} aria-hidden="true" />
-          {content.label}
-        </p>
+        <>
+          <p className="mini-line" role="status">
+            <span className={listening ? "mini-dot mini-dot-live" : "mini-dot"} aria-hidden="true" />
+            {content.label}
+          </p>
+          {falseWakeButton}
+        </>
       ) : (
         <>
           <header className="mini-bar">
+            {falseWakeButton}
             <span className="brand">SHADOW</span>
             {listening && <span className="mini-dot mini-dot-live" role="status" aria-label={content.label} />}
             <button type="button" className="btn btn-ghost" onClick={() => host.post({ type: "open" })}>
