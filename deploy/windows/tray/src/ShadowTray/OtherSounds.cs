@@ -32,8 +32,8 @@ public interface ISoundSessions
 /// </summary>
 public sealed class OtherSounds : IDisposable
 {
-    /// <summary>About -16 dB.</summary>
-    public const float Factor = 0.15f;
+    /// <summary>-26 dB. With -16 dB the recording ended in time, but words of a film were still written into the command.</summary>
+    public const float Factor = 0.05f;
     /// <summary>Never low for longer, whatever the page says; the longest recording is the page's, 60 s.</summary>
     public static readonly TimeSpan Longest = TimeSpan.FromSeconds(70);
     /// <summary>How often a program is looked for that was gone when its volume was to come back.</summary>

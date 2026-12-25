@@ -78,7 +78,7 @@ nobody listens while Shadow speaks, as before.
   longer intervals up to an hour. The canceller's settings are the measured ones: no noise
   suppression, no automatic gain.
 - **On the PC the other programs are turned down while the user is recorded** (`OtherSounds.cs`), to
-  15 % of their own volume, after the wake word as well as after the key. What the canceller leaves
+  5 % of their own volume, after the wake word as well as after the key. What the canceller leaves
   of a video would else count as speech, and the recording ends only after 1.5 s without speech.
   The volumes from before are in `lowered-sounds.json` until they are back: Windows keeps a
   program's volume, so neither a crash of the tray nor the end of the program may leave it low. A
