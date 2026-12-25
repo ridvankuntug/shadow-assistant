@@ -1031,6 +1031,7 @@ export async function main(): Promise<void> {
             : {}),
           ...(jobs ? { jobs } : {}),
           ...(wakeword ? { wakeword } : {}),
+          wakeCheck: cfg.wakeCheck,
           names: confirmedNames,
           gateWords,
           modelLogin: claudeLogin,

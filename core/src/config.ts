@@ -33,6 +33,8 @@ export interface CoreConfig {
   dailyBudgetUsd?: number;
   /** CORE_LIMIT_RETRY (T73.2, default on): requests at the usage limit wait for its reset (limit-retry.ts). */
   limitRetry: boolean;
+  /** CORE_WAKE_CHECK (T42, default on): "Hey Shadow" turns without the phrase in their transcript are dropped (docs/20). */
+  wakeCheck: boolean;
   /** router.yaml (undefined when the router is off). */
   router?: CompiledRouterConfig;
   readOnly: boolean;
@@ -332,6 +334,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CoreConfig {
     routerEnabled,
     ...(dailyBudgetUsd !== undefined ? { dailyBudgetUsd } : {}),
     limitRetry: onByDefault(env.CORE_LIMIT_RETRY),
+    wakeCheck: onByDefault(env.CORE_WAKE_CHECK),
     router,
     readOnly: flag(env.CORE_READ_ONLY),
     confirmTimeoutMs: positiveInt("CORE_CONFIRM_TIMEOUT_MS", env.CORE_CONFIRM_TIMEOUT_MS, DEFAULT_CONFIRM_TIMEOUT_MS),

@@ -33,7 +33,7 @@ import {
 } from "./dev-notes.js";
 import type { DeviceRegistry } from "./device-registry.js";
 import type { JobRunner } from "./jobs/runner.js";
-import { stripWakePhrase, WakewordError, type WakewordStore } from "./wakeword.js";
+import { countFalseAlarm, wakeTranscript, WakewordError, type WakewordStore } from "./wakeword.js";
 import { jobTimesText, type OfficeDays } from "./jobs/schedule.js";
 import type { JobSetCode } from "./jobs/store.js";
 import type { PcPermissionStore } from "./pc/permissions.js";
@@ -384,6 +384,8 @@ export interface SessionDeps {
    * `bad_request`. Only handleJobs() uses it: no turn, router rule or tool changes a job.
    */
   jobs?: Pick<JobRunner, "available" | "canManage" | "list" | "set">;
+  /** CORE_WAKE_CHECK (T42, default on): a wake turn whose transcript does not begin with something like "Hey Shadow" is dropped. */
+  wakeCheck?: boolean;
   /** T42 (feature `wakeword`): the "Hey Shadow" recordings and the personal head; absent = `wakeword_*` is `bad_request`. */
   wakeword?: Pick<WakewordStore, "head" | "list" | "add" | "get" | "delete" | "clear" | "setHead">;
   /**
@@ -1131,6 +1133,11 @@ export class Session {
     }
     turn.resumed = false;
     this.accept(id);
+    return this.replaceTurn(id, turn);
+  }
+
+  /** Stops `turn` for the message `id` and waits for its end. False: refused, or `id` was stopped meanwhile. */
+  private async replaceTurn(id: string, turn: ActiveTurn): Promise<boolean> {
     const wait = new AbortController();
     this.transcribing.get(id)?.abort();
     this.transcribing.set(id, wait);
@@ -1891,9 +1898,15 @@ export class Session {
     const heardAt = Date.now();
     // T75: during a turn (an answer to its card) that turn is the reaction to the rule used before it.
     const heardRun = this.turn ? undefined : this.learnedRun;
+    // T42: a card is answered by its buttons or by a press of the talk button, never by what a false alarm picked up.
+    if (wake && this.broker.size > 0) {
+      this.accept(id);
+      this.emit({ type: "wake_empty", id });
+      return;
+    }
     // Mid-turn audio is only meaningful as a confirm answer, or as a barge-in into a resumed turn.
     const midTurn = this.turn !== null && this.broker.size === 0;
-    if (midTurn && !this.turn?.resumed) {
+    if (!wake && midTurn && !this.turn?.resumed) {
       this.error("busy", "a turn is already running", id);
       return;
     }
@@ -1906,7 +1919,8 @@ export class Session {
       this.error("bad_request", "audio is empty or larger than 25 MB", id);
       return;
     }
-    if (!midTurn) this.accept(id);
+    // T42: whether a wake turn replaces the running one is decided by its words.
+    if (wake || !midTurn) this.accept(id);
     else if (!(await this.bargeIn(id))) return;
     const epoch = this.epoch;
     // A voice answer belongs to the confirmation that was open when the user
@@ -1914,9 +1928,12 @@ export class Session {
     const target = this.broker.oldest()?.requestId;
     // Likewise a correction phrase flags the turn that was the last completed one when the audio came (T28.3).
     const pinned = this.lastCompleted;
-    this.endQuiet(heardAt);
-    // T75: and it is the reaction to the learned rule used last by then, not to one typed while it is transcribed.
-    if (heardRun && !this.awaitedRuns.has(heardRun)) this.awaitedRuns.set(heardRun, { by: id });
+    const reacts = () => {
+      this.endQuiet(heardAt);
+      // T75: and it is the reaction to the learned rule used last by then, not to one typed while it is transcribed.
+      if (heardRun && !this.awaitedRuns.has(heardRun)) this.awaitedRuns.set(heardRun, { by: id });
+    };
+    if (!wake) reacts();
     const abort = new AbortController();
     this.transcribing.get(id)?.abort();
     this.transcribing.set(id, abort);
@@ -1939,14 +1956,22 @@ export class Session {
       return;
     }
     if (wake) {
-      text = stripWakePhrase(text);
-      if (text === "") {
-        // T42: only "Hey Shadow", or a false alarm: nothing to say about it, and the turn before is still the last one.
+      const { heard, rest } = wakeTranscript(text);
+      const falseAlarm = this.deps.wakeCheck !== false && !heard;
+      if (falseAlarm) this.deps.logger.info(`[shadow-core] wake word: false alarm of device ${this.info.device} dropped (${countFalseAlarm()} since start)`);
+      // Only "Hey Shadow", a false alarm, or a card that opened meanwhile: nothing to say about it. A running turn
+      // goes on, and the one before is still the last one.
+      if (falseAlarm || rest === "" || this.broker.size > 0) {
         this.emit({ type: "wake_empty", id });
         return;
       }
+      text = rest;
+      reacts();
     }
     this.emit({ type: "transcript", id, text });
+    // T42: only now is the running turn's place taken. After the transcript: from there on the client ignores what the
+    // old turn still says while it ends.
+    if (wake && this.turn && !(await this.replaceTurn(id, this.turn))) return;
     if (text === "") {
       this.forgetCompleted(pinned); // T28.3: as above (nothing recognized)
       this.utteranceFailed(id, "bad_request", "no speech recognized", target !== undefined, text);

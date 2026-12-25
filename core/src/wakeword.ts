@@ -253,26 +253,73 @@ function ignoreMissing(err: NodeJS.ErrnoException): void {
   if (err.code !== "ENOENT") throw err;
 }
 
-/**
- * The phrase as speech to text writes it, on folded text: "hey shadow", "hey sado", "heysadov", "hey, sadow", also
- * "shadow" alone (the start may be cut). Only whole words: "hey sadece" and "Shadow'un sesi" stay.
- */
-const PHRASE_RE = /^[^\p{L}\p{N}]*(?:(?:h[ea][yi]|he|ey|hi)[^\p{L}\p{N}]*)?(?:sh?|ch?|j)(?:a|e)d+o(?:w|v|f|u|g|h|m|b|glu)?(?![\p{L}\p{N}]|['’‘]\p{L})[^\p{L}\p{N}]*/u;
-const GREETING_ONLY_RE = /^[^\p{L}\p{N}]*(?:h[ea][yi]|ey)[^\p{L}\p{N}]*$/u;
+/** "Shadow" as speech to text writes it behind a greeting, folded: shadow(s), sado, sadov, schado, sadolu, sadog, sato. */
+const NAME_RE = /^(?:(?:sch?|sh?|ch?|j)[ae]d+o\p{L}{0,4}|sc?h?at+o[wvfu]?)$/u;
+/** The name alone, without a greeting: only close spellings ("Shadow'un sesi" and "Şadoya" are something else). */
+const BARE_RE = /^(?:sch|sh|s)ad+o[wvfugh]?$/u;
+/** Starts with the name: enough to believe that it was called, not to take it away. */
+const NAMED_RE = /^(?:sch|sh|s)ad+o/u;
+const GREETING_RE = /^(?:he+y+|ha+y+|hei|hej|e+y+|ay|he|hi)$/u;
+const JOINED_RE = /^(?:he+y|hay|hei|ey|he)(\p{L}+)$/u;
+/** Words before the phrase that the pre-roll may bring along. */
+const MAX_STRAY = 2;
+/** What separates the phrase from the command. Never a sign that belongs to it ("%50", "-5"). */
+const SEPARATORS_RE = /^["”’»]?(?:[\s,.;:!?…]|[-–—](?=\s))*/u;
 
-/** The words of a wake turn without the leading "Hey Shadow"; "" when nothing else was said. */
-export function stripWakePhrase(text: string): string {
-  let rest = text.normalize("NFC").trim();
-  // Said twice when the first one seemed unheard.
-  for (let i = 0; i < 3; i++) {
-    const m = PHRASE_RE.exec(folded(rest));
-    if (!m) break;
-    rest = rest.slice(m[0].length);
+type Word = { text: string; end: number };
+
+function words(text: string): Word[] {
+  // With an apostrophe suffix ("Şadov'u"); only the first few matter.
+  const out: Word[] = [];
+  for (const m of text.matchAll(/([\p{L}\p{N}]+)(?:['’‘]\p{L}+)?/gu)) {
+    out.push({ text: fold((m[1] as string).toLocaleLowerCase("tr-TR").replace(/i̇/g, "i")), end: m.index + m[0].length });
+    if (out.length > MAX_STRAY + 2) break;
   }
-  return GREETING_ONLY_RE.test(folded(rest)) ? "" : rest.trim();
+  return out;
 }
 
-/** Lower case and folded, one character for one. */
-function folded(text: string): string {
-  return [...text].map((ch) => fold(ch.toLocaleLowerCase("tr-TR")).padEnd(ch.length).slice(0, ch.length)).join("");
+/** Where the greeted phrase ends when it begins at word `i`, else undefined. */
+function phraseEnd(w: readonly Word[], i: number): number | undefined {
+  const [a, b] = [w[i], w[i + 1]];
+  if (!a) return undefined;
+  if (b && GREETING_RE.test(a.text) && NAME_RE.test(b.text)) return b.end;
+  const joined = JOINED_RE.exec(a.text)?.[1];
+  return joined !== undefined && NAME_RE.test(joined) ? a.end : undefined;
 }
+
+/**
+ * The transcript of a wake turn (T42). `heard`: something like "Hey Shadow" is said near its beginning; `rest`: the
+ * words after it, "" when nothing else was said. A bare "Shadow" is taken away only at the very beginning, and once:
+ * the next one belongs to the command ("Hey Shadow, Shadow Fight oyununu aç").
+ */
+export function wakeTranscript(text: string): { heard: boolean; rest: string } {
+  let rest = text.normalize("NFC").trim();
+  const w = words(rest);
+  const cut = (end: number) => {
+    rest = rest.slice(end);
+    rest = rest.slice(SEPARATORS_RE.exec(rest)?.[0].length ?? 0).trim();
+  };
+  let heard = false;
+  for (let i = 0; i <= MAX_STRAY && !heard; i++) {
+    const end = phraseEnd(w, i);
+    if (end === undefined) continue;
+    heard = true;
+    cut(end);
+  }
+  const first = w[0];
+  if (!heard && first && BARE_RE.test(first.text) && !/^[^\s]*['’‘]\p{L}/u.test(rest)) {
+    heard = true;
+    cut(first.end);
+  }
+  if (!heard) {
+    if (w.length === 1 && first && GREETING_RE.test(first.text)) rest = "";
+    return { heard: w.slice(0, 2).some((x) => NAMED_RE.test(x.text)), rest };
+  }
+  // Said twice when the first one seemed unheard.
+  for (let end = phraseEnd(words(rest), 0); end !== undefined; end = phraseEnd(words(rest), 0)) cut(end);
+  return { heard, rest };
+}
+
+let falseAlarms = 0;
+/** Wake turns dropped since the start because nobody said the phrase, this one included. */
+export const countFalseAlarm = (): number => ++falseAlarms;

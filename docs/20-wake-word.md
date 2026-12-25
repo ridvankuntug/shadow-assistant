@@ -22,7 +22,9 @@ Android shows its own microphone dot too.
 
 It never asks for the microphone permission. Without it, the listener stays quiet and
 tries again after the first push-to-talk recording (which asks), on the next return to
-the app, and when the switch is turned on.
+the app, and when the switch is turned on. Any other failure (the microphone was taken away,
+the models did not load) is shown on the stage and tried again every 15 seconds. The
+microphone is opened only when the models are ready to listen.
 
 Path: `captureWorklet.js` (AudioWorklet, 16 kHz, 80 ms steps, no echo cancellation, noise
 suppression or gain control) → `worker.ts` (its own thread: onnxruntime-web, WebAssembly,
@@ -40,7 +42,16 @@ tray's too.
 
 - A recording made this way is an ordinary `audio` frame with `wake: true`. The Core takes
   "Hey Shadow" and what speech to text makes of it (Hey Şado, Heyşadov, …) off the front of
-  the transcript. Nothing left: `wake_empty`, and the turn never happened.
+  the transcript, with a word or two of before that the pre-roll may hold. Nothing left:
+  `wake_empty`, and the turn never happened.
+- **Second check against false alarms:** if nothing like the phrase stands near the beginning of
+  the transcript, the turn ends the same quiet way. Spelling is taken loosely (`wakeTranscript` in
+  `core/src/wakeword.ts`). One log line with a count, never the words. `CORE_WAKE_CHECK=off`
+  switches it off (then everything after a detection is a request).
+- A detection may be wrong, so it changes nothing by itself: a running turn goes on, only its
+  speech waits. The turn is replaced when the Core has found a command in the recording.
+- A wake turn never answers a confirmation card, open before it or opened meanwhile: the Core
+  ends it with `wake_empty`, and the clients do not start one.
 - It keeps the recordings and the personal head in `<SHADOW_DATA_DIR>/wakeword/`
   (`core/src/wakeword.ts`): at most 300 recordings of 0.3 to 180 s, 40 MB together, each
   re-written as a plain 16 kHz mono WAV. Every authenticated device may list, add, play and
@@ -55,7 +66,8 @@ tray's too.
 Ayarlar → Hey Shadow (`ui/src/ui/WakeSection.tsx`, logic in `studio.ts`): record or upload
 examples (several files at once, any format the browser can decode), as "Hey Shadow" or
 "Hey Shadow değil"; play, delete, clear; "Yeniden eğit"; "Dene" with a live score;
-sensitivity (the threshold, shared by all devices). An upload over 20 s chosen as "Hey
+sensitivity (the threshold, shared by all devices). "Dene" ends after a minute; it and a
+recording end at once when the page goes to the background. An upload over 20 s chosen as "Hey
 Shadow" is taken as "Hey Shadow değil": it is a conversation, not an example.
 
 "Yeniden eğit" (`train.ts`, in the page) trains only the last layer: logistic regression on

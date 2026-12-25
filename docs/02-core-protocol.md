@@ -1317,7 +1317,11 @@ With the feature `wakeword` (T42). Design: [`docs/20-wake-word.md`](20-wake-word
 
 - `audio.wake: true` (optional): recorded because the phrase was heard. The Core removes the
   leading phrase from the transcript. Nothing left (or nothing recognised) → `wake_empty`
-  instead of `transcript`, no error; the last conversation turn stays as it was.
+  instead of `transcript`, no error; the last conversation turn stays as it was. The same when
+  the transcript does not begin with something like the phrase (`CORE_WAKE_CHECK`, default on)
+  and while a confirmation is open: a wake turn never answers a card.
+- Unlike other messages it may be sent while a turn runs. That turn goes on; only when a command
+  is found does the Core stop it itself (after the `transcript`) and start the new one.
 - `wakeword_add` `{kind: "phrase"|"other", data}`: a base64 WAV, 16 kHz mono 16-bit, 0.3 to
   180 s. `phrase`: "Hey Shadow" is said in it; `other`: it is not.
 - `wakeword_set_head` `{head}`: the personal head, or `null` for none: `{version, sha256,
