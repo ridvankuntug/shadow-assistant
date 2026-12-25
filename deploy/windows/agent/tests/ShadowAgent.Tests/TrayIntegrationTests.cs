@@ -207,6 +207,35 @@ public sealed class TrayIntegrationTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Game_mode_of_the_tray_closes_the_speech_services_the_service_runs()
+    {
+        var speech = new SpeechHostPaths(Path.Combine(_dir, "installed"));
+        Directory.CreateDirectory(speech.SpeechDir);
+        File.WriteAllText(speech.SettingsFile, """{"enabled":true}""");
+        var launcher = new SpeechHostTests.FakeLauncher();
+        var host = new SpeechHost(speech, launcher, new SpeechHostTests.FakeMachine(), Path.Combine(_dir, "logs"), _time, _log);
+        using var worker = new AgentWorker(new AgentPaths(_dir), _time, _sockets, _audit, _log,
+            new AgentPcParts(_console, _power, _events, _pipe, new TrayHubOptions { Version = "0.2.61" }), host);
+        var listening = new TaskCompletionSource();
+        _pipe.Listening += _ => listening.TrySetResult();
+        await worker.StartAsync(CancellationToken.None);
+        await listening.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await _time.WaitArmedAsync(SpeechPause.StartWait); // someone is signed in: the tray is asked first
+        Assert.Empty(launcher.All);
+
+        var tray = await AttachAsync();
+        await tray.SendAsync(new PipeTrayState(new PcDesktopState(false, false, false)));
+        await launcher.StartedAsync(2);
+        await tray.SendAsync(new PipeTrayState(new PcDesktopState(false, true, true)));
+        await Wait.UntilAsync(() => launcher.All.All(p => p.Disposed), "both closed");
+        await tray.SendAsync(new PipeTrayState(new PcDesktopState(false, false, false)));
+        await launcher.StartedAsync(4);
+
+        await worker.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.All(launcher.All, p => Assert.True(p.Disposed));
+    }
+
+    [Fact]
     public async Task Game_mode_control_of_a_new_tray_reaches_the_Core_and_an_old_tray_has_none()
     {
         var s = await StartAsync();

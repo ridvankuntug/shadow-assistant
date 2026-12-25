@@ -51,7 +51,10 @@ public sealed class SpeechProcessTests : IDisposable
     {
         var lines = new ConcurrentQueue<string>();
         var child = new JobSpeechLauncher(new ListLogger()).Start(PowerShell("""
-            $p = [Diagnostics.Process]::Start("$env:SystemRoot\System32\ping.exe", '-n 600 127.0.0.1')
+            $info = New-Object Diagnostics.ProcessStartInfo "$env:SystemRoot\System32\ping.exe", '-n 600 127.0.0.1'
+            $info.UseShellExecute = $false # no window on the user's screen
+            $info.CreateNoWindow = $true
+            $p = [Diagnostics.Process]::Start($info)
             Write-Output "grandchild=$($p.Id)"
             Start-Sleep 600
             """), lines.Enqueue);
@@ -110,7 +113,7 @@ public sealed class SpeechProcessTests : IDisposable
         Assert.Null(Check(me, owner));
 
         var link = Path.Combine(tree, "link");
-        using (var mklink = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{_dir}\"") { CreateNoWindow = true, RedirectStandardOutput = true })!)
+        using (var mklink = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{_dir}\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!)
             mklink.WaitForExit();
         Assert.Contains("is a link or junction", Check(me, owner));
         Directory.Delete(link);

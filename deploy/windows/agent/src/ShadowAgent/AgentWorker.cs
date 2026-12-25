@@ -226,7 +226,7 @@ public sealed class AgentWorker(
         // docs/13 §5.4: on its own task, since checking the installed files takes a moment. The Pi is not waited for.
         var speechRun = speechHost is null
             ? Task.CompletedTask
-            : Guard("speech host", Task.Run(() => speechHost.RunAsync(config.Settings.Speech, stoppingToken), CancellationToken.None));
+            : Guard("speech host", Task.Run(() => RunSpeechHostAsync(speechHost, config.Settings.Speech, stoppingToken), CancellationToken.None));
         try
         {
             await link.RunAsync(stoppingToken).ConfigureAwait(false);
@@ -235,6 +235,23 @@ public sealed class AgentWorker(
         {
             await mirrorRun.ConfigureAwait(false);
             await speechRun.ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>The speech host, closed while the tray reports game mode (<see cref="SpeechPause"/>).</summary>
+    private async Task RunSpeechHostAsync(SpeechHost host, IReadOnlyDictionary<string, Uri> bases, CancellationToken stop)
+    {
+        var tray = Tray;
+        using var pause = new SpeechPause(() => tray?.Tray, signedIn: State?.Current.Session == "active", time, loggers.CreateLogger("ShadowAgent.SpeechHost"));
+        if (tray is not null) tray.StateChanged += pause.Update;
+        try
+        {
+            pause.Update(); // a report that came between the two lines above
+            await host.RunAsync(bases, pause, stop).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (tray is not null) tray.StateChanged -= pause.Update;
         }
     }
 }
