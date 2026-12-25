@@ -123,6 +123,33 @@ test("choosing: another song or artist is not taken; spelling, spacing and a suf
   assert.equal(pick("Joe Dassin L'Amerique", item(1, "L'albatros", "Joe Dassin - Topic"), item(2, "L’Amérique", "Joe Dassin - Topic")), vid(2), "the word after the apostrophe counts");
 });
 
+test("choosing: a small word that is the title decides before the version and the publisher", async () => {
+  const wrong = item(1, "Pentagram - Gündüz Gece (Official)", "Pentagram");
+  const right = item(2, "Pentagram - Bir (Live)", "Hayran");
+  for (const q of ["Pentagram Bir", "Pentagram'dan Bir"]) {
+    assert.equal(pick(q, wrong, right), vid(2), q);
+    assert.equal(pick(q, item(1, "Pentagram - Gündüz Gece (Official)", "Bir Kanal"), right), vid(2), "the uploader's name is no title");
+  }
+  const exact = (q: string, ...items: unknown[]) => pickSong(q, parseSearch({ items }) ?? [])?.exact;
+  assert.equal(exact("Pentagram Bir", wrong, right), true);
+  // Alone it says nothing; as one of two such words, each in another title, it is not sure.
+  assert.equal(exact("Pentagram Bir", wrong), true);
+  assert.equal(exact("Pentagram Bana Bir", item(1, "Pentagram - Bana", "A"), item(2, "Pentagram - Bir", "B")), false);
+  assert.equal(exact("Pentagram Bir", wrong, item(2, "Bir", "Başkası")), true, "not the asked artist");
+
+  // Nothing of it in any title: as before.
+  const floyd = [item(1, "Pink Floyd - Time (Live)", "Hayran"), item(2, "Time", "Pink Floyd - Topic")];
+  assert.equal(pick("bana biraz Pink Floyd", ...floyd), vid(2));
+  assert.equal(exact("bana biraz Pink Floyd", ...floyd), true);
+  // "&" is "ve" and "and"; the artist's name in the channel counts.
+  assert.equal(pick("Simon and Garfunkel America", item(1, "Simon and Garfunkel - America (Live)", "Hayran"), item(2, "America", "Simon & Garfunkel - Topic")), vid(2));
+  assert.equal(pick("The Beatles Help", item(1, "The Beatles - Help (Live)", "Hayran"), item(2, "Help!", "The Beatles - Topic")), vid(2));
+  // "şarkısı" is how one asks, but it may be the title: the pick stays, only not in the cache.
+  const birthday = [item(1, "Barış Manço Gülpembe şarkısı karaoke", "Hayran"), item(2, "Gülpembe", "Barış Manço - Topic")];
+  assert.equal(pick("Barış Manço Gülpembe şarkısı", ...birthday), vid(2));
+  assert.equal(exact("Barış Manço Gülpembe şarkısı", ...birthday), false);
+});
+
 test("choosing: a genre or mood need not be in the title", () => {
   const items = parseSearch({ items: [item(1, "Night in the City", "Some Trio")] }) ?? [];
   assert.equal(pickSong("hafif caz", items), undefined);

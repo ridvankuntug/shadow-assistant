@@ -126,8 +126,13 @@ const VARIANTS: readonly RegExp[] = [
 ];
 const OFFICIAL_RE = /\b(?:official|resmi|orijinal)\b/;
 const TOPIC_RE = / - Topic$/;
-/** Words of a request that say nothing about which song it is. */
-const FILLERS = new Set("ve ile bir biraz bana sarki sarkisi sarkisini parca parcasi muzik muzigi the a an and of feat ft".split(" "));
+/** Words of a request that mostly say nothing about which song it is, but may be its title ("Pentagram - Bir"). */
+const SMALL_WORDS = new Set("ve ile bir biraz bana the a an and of".split(" "));
+/** Of these, the ones that are part of an artist's name, so they count in the channel too ("Bir Kanal" is no title). */
+const NAME_WORDS = new Set("ve the a an and of".split(" "));
+/** What one asks for: seldom a title, but common in the titles of fan uploads, so it never decides. */
+const KIND_WORDS = new Set("sarki sarkisi sarkisini parca parcasi muzik muzigi".split(" "));
+const FILLERS = new Set([...SMALL_WORDS, ...KIND_WORDS, "feat", "ft"]);
 
 /**
  * Words for comparing: lower case, no accents, punctuation as spaces. Unlike `cleanTurkish` an apostrophe
@@ -143,12 +148,26 @@ function normalize(text: string): string {
     .trim();
 }
 
-/** The words a result must have: without fillers, words of a version and a case suffix ("Manço'nun"; "L'Amérique" keeps both parts). */
-function requiredWords(query: string): string[] {
+/**
+ * `required`: the words a result must have, without fillers, words of a version and a case suffix ("Manço'nun";
+ * "L'Amérique" keeps both parts). `fillers`: the ones left out that could still be the title.
+ */
+function requestWords(query: string): { required: string[]; fillers: string[] } {
   const all = normalize(query);
   const bare = normalize(query.replace(/(\p{L}{3,})['’‘`´]\p{L}+/gu, "$1"));
-  const words = VARIANTS.reduce((t, re) => t.replace(new RegExp(re, "g"), " "), bare).split(" ").filter((w) => w !== "" && !FILLERS.has(w));
-  return words.length > 0 ? words : all.split(" ").filter((w) => w !== "");
+  const words = VARIANTS.reduce((t, re) => t.replace(new RegExp(re, "g"), " "), bare).split(" ").filter((w) => w !== "");
+  const required = words.filter((w) => !FILLERS.has(w));
+  if (required.length === 0) return { required: all.split(" ").filter((w) => w !== ""), fillers: [] };
+  return { required, fillers: [...new Set(words)].filter((w) => SMALL_WORDS.has(w) || KIND_WORDS.has(w)) };
+}
+
+/** Which of `fillers` a result has. */
+function fillersIn(fillers: readonly string[], c: Candidate): Set<string> {
+  const words = (text: string) => new Set(normalize(text.replace(/&/g, " and ")).split(" "));
+  const title = words(c.title);
+  const channel = words(c.channel);
+  const has = (w: string) => title.has(w) || (NAME_WORDS.has(w) && channel.has(w));
+  return new Set(fillers.filter((w) => (w === "ve" || w === "and" ? has("ve") || has("and") : has(w))));
 }
 
 /** Whether `a` and `b` differ by at most `max` letters. */
@@ -184,20 +203,21 @@ function distance(words: readonly string[], text: string): { missing: number; in
 
 export interface SongPick {
   song: Song;
-  /** All asked words are in title + channel, letter by letter. */
+  /** All asked words are in title + channel, letter by letter, and no other result has a filler of the request that this one lacks. */
   exact: boolean;
 }
 
 /**
  * The song to play, or undefined when no result is the asked one. The words of the request decide first:
  * a result without one of them is another song and is not taken (`genre`: a kind of music, not a song or an
- * artist, was asked for; then it is only the later choice). Among equals: the version (a live, cover,
+ * artist, was asked for; then it is only the later choice). Among equals: the small words of the request
+ * that could be the title ("Pentagram Bir"), then the version (a live, cover,
  * karaoke … one loses unless the request names that kind, then it wins), then the publisher
  * ("‹artist› - Topic" is the label's own upload, then VEVO / "official") and the API's order.
  */
 export function pickSong(query: string, candidates: readonly Candidate[], genre = false): SongPick | undefined {
   const asked = normalize(query);
-  const words = requiredWords(query);
+  const { required: words, fillers } = requestWords(query);
   if (words.length === 0) return undefined;
   const ranked = candidates.map((c, index) => {
     const title = normalize(c.title);
@@ -210,14 +230,18 @@ export function pickSong(query: string, candidates: readonly Candidate[], genre 
     VARIANTS.forEach((re, i) => {
       if (re.test(title) || (i === 0 && c.live)) score += re.test(asked) ? 20 : -20;
     });
-    return { c, missing, inexact, score };
+    const has = fillersIn(genre ? [] : fillers, c);
+    const small = [...has].filter((w) => SMALL_WORDS.has(w)).length;
+    return { c, missing, inexact, has, small, score };
   });
-  const best = ranked
+  const usable = ranked
     .filter((r) => genre || r.missing === 0)
-    .sort((a, b) => a.missing - b.missing || a.inexact - b.inexact || b.score - a.score)[0];
+    .sort((a, b) => a.missing - b.missing || a.inexact - b.inexact || b.small - a.small || b.score - a.score);
+  const best = usable[0];
   if (!best) return undefined;
   const { id, title, channel } = best.c;
-  return { song: { id, title, channel: channel.replace(TOPIC_RE, "") }, exact: best.missing === 0 && best.inexact === 0 };
+  const sure = usable.every((r) => [...r.has].every((w) => best.has.has(w)));
+  return { song: { id, title, channel: channel.replace(TOPIC_RE, "") }, exact: best.missing === 0 && best.inexact === 0 && sure };
 }
 
 // ------------------------------------------------------------------ the search
