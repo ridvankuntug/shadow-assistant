@@ -565,7 +565,7 @@ variants of one message type (variants are counted together; today only
 | `{"type":"pc_game_mode_off","id":"g1"}` | Turn game mode on the PC off (feature `pc_game_mode`); answered by `pc_game_mode_result`. See *PC state*. |
 | `{"type":"visibility","visible":false}` | Whether the page is in front (feature `push`): sent after `welcome` and on each change; no answer. Until the first one the Core takes the page as visible. See *Push notifications*. |
 | `{"type":"pc_wake","id":"w1"}` | Wake the PC through the Core (feature `pc_wake`); answered by `pc_wake_result`. See *Waking the PC*. |
-| `{"type":"wakeword_list","id":"w1"}`, `wakeword_add` `{kind, data}`, `wakeword_get` / `wakeword_delete` `{recordingId}`, `wakeword_clear`, `wakeword_set_head` `{head}`, `wakeword_model_get` | The "Hey Shadow" recordings, personal head and installed model (feature `wakeword`). See *Hey Shadow*. |
+| `{"type":"wakeword_list","id":"w1"}`, `wakeword_add` `{kind, data}`, `wakeword_get` / `wakeword_delete` `{recordingId}`, `wakeword_clear`, `wakeword_set_head` `{head}`, `wakeword_set_while_speaking` `{on}`, `wakeword_model_get` | The "Hey Shadow" recordings, personal head, switch and installed model (feature `wakeword`). See *Hey Shadow*. |
 
 ## Core → Client
 
@@ -599,7 +599,7 @@ variants of one message type (variants are counted together; today only
 | `{"type":"wakeword","id":"w1","recordings":[…],"head":{…}\|null}` | Reply to every `wakeword_*` but `wakeword_get` and `wakeword_model_get`. See *Hey Shadow*. |
 | `{"type":"wakeword_recording","id":"w2","recordingId":"…","mime":"audio/wav","data":"<base64>"}` | Reply to `wakeword_get`. See *Hey Shadow*. |
 | `{"type":"wakeword_model","id":"w3","model":{…},"onnx":"<base64>","negatives":"<base64>"}` | Reply to `wakeword_model_get`. See *Hey Shadow*. |
-| `{"type":"wakeword_profile","head":{…}\|null,"model":{…}\|null}` | The personal head and the installed model: after `welcome` and to every client when the head changes (feature `wakeword`). See *Hey Shadow*. |
+| `{"type":"wakeword_profile","head":{…}\|null,"model":{…}\|null,"whileSpeaking":true}` | The personal head, the installed model and the switch: after `welcome` and to every client when the head or the switch changes (feature `wakeword`). See *Hey Shadow*. |
 | `{"type":"wake_empty","id":"t2"}` | An `audio` with `wake` held nothing but "Hey Shadow": no transcript and no turn follow. See *Hey Shadow*. |
 | `{"type":"names","id":"n1","items":[…]}` | Reply to `names_list` / `names_delete`. See *Device names*. |
 | `{"type":"voices","id":"v1","default":"tr_TR-dfki-medium","voices":[{"id":"tr_TR-dfki-medium","label":"DFKI (orta kalite)","quality"?:"medium","engine"?:"supertonic"}]}` | Reply to a `voices` request. Added in protocol 1 without a version bump. |
@@ -1327,6 +1327,9 @@ With the feature `wakeword` (T42). Design: [`docs/20-wake-word.md`](20-wake-word
 - `wakeword_set_head` `{head}`: the personal head, or `null` for none: `{version, sha256,
   weights, bias, threshold, trainedAt, recordings}`. `recordings: 0`: the model's own weights
   with another threshold. `wakeword_clear` deletes the recordings **and** the head.
+- `wakeword_set_while_speaking` `{on}`: whether every device listens also while Shadow speaks;
+  stored by the Core, on by default, not touched by `wakeword_clear`. `wakeword_profile` names it
+  as `whileSpeaking`. An older Core leaves it out: then no device does, and none offers the switch.
 - `model`: the installed "Hey Shadow" model as `{version, sha256, dim, frames, weights, bias,
   threshold, negatives, negativesSha256}` (the hashes are those of the two files), or `null`:
   none is installed and no device listens. An older Core leaves it out, which means the same.

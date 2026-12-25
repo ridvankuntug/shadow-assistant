@@ -123,8 +123,8 @@ export interface CoreServerOptions {
   serviceHealth?: ServiceHealthSource;
   /** Store of `POST /device/state` readings; absent = the route answers 404 like any unknown path. */
   deviceState?: DeviceStateSink;
-  /** The "Hey Shadow" model and personal head (T42): sent as `wakeword_profile` after `welcome` and on every change. Absent = no frame. */
-  wakeword?: Pick<WakewordStore, "head" | "model" | "subscribe">;
+  /** The "Hey Shadow" model, personal head and switch (T42): sent as `wakeword_profile` after `welcome` and on every change. Absent = no frame. */
+  wakeword?: Pick<WakewordStore, "head" | "model" | "whileSpeaking" | "subscribe">;
   /** Registration of phones for push notifications (T60); absent (not configured) = `/device/push` answers 404. */
   push?: PushEndpoint;
   /** Body timeout of `POST /device/state` and `/device/push`; default DEVICE_STATE_BODY_TIMEOUT_MS. */
@@ -583,8 +583,15 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
     for (const send of authed) send({ type: "dev_link", connected });
   });
 
-  const unsubscribeWakeword = opts.wakeword?.subscribe((head) => {
-    for (const send of authed) send({ type: "wakeword_profile", head, model: opts.wakeword?.model?.info ?? null });
+  const { wakeword } = opts;
+  const wakewordProfile = (w: NonNullable<typeof wakeword>): ServerFrame => ({
+    type: "wakeword_profile",
+    head: w.head,
+    model: w.model?.info ?? null,
+    whileSpeaking: w.whileSpeaking,
+  });
+  const unsubscribeWakeword = wakeword?.subscribe(() => {
+    for (const send of authed) send(wakewordProfile(wakeword));
   });
 
   /**
@@ -811,7 +818,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
       if (items) send({ type: "services", items });
       if (opts.pcState) send(pcFrame(opts.pcState.snapshot()));
       if (opts.devLink) send({ type: "dev_link", connected: opts.devLink.connected });
-      if (opts.wakeword) send({ type: "wakeword_profile", head: opts.wakeword.head, model: opts.wakeword.model?.info ?? null });
+      if (wakeword) send(wakewordProfile(wakeword));
       authed.add(send);
       startLiveness();
     };

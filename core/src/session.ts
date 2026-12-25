@@ -387,7 +387,7 @@ export interface SessionDeps {
    */
   jobs?: Pick<JobRunner, "available" | "canManage" | "list" | "set">;
   /** T42 (feature `wakeword`): the "Hey Shadow" recordings and the personal head; absent = `wakeword_*` is `bad_request`. */
-  wakeword?: Pick<WakewordStore, "head" | "model" | "list" | "add" | "get" | "delete" | "clear" | "setHead">;
+  wakeword?: Pick<WakewordStore, "head" | "model" | "list" | "add" | "get" | "delete" | "clear" | "setHead" | "setWhileSpeaking">;
   /**
    * T35.1: a short read-only block for the user message of every model turn (the turn envelope,
    * after the memory block), today the PC's open series / film services (pc/sites.ts
@@ -1344,6 +1344,7 @@ export class Session {
       case "wakeword_delete":
       case "wakeword_clear":
       case "wakeword_set_head":
+      case "wakeword_set_while_speaking":
       case "wakeword_model_get":
         await this.handleWakeword(frame);
         return;
@@ -1739,6 +1740,10 @@ export class Session {
         case "wakeword_set_head":
           await store.setHead(frame.head);
           this.deps.logger.info(`[shadow-core] wake word: personal head ${frame.head ? "stored" : "removed"} by device ${this.info.device}`);
+          break;
+        case "wakeword_set_while_speaking":
+          await store.setWhileSpeaking(frame.on);
+          this.deps.logger.info(`[shadow-core] wake word: listening while speaking switched ${frame.on ? "on" : "off"} by device ${this.info.device}`);
           break;
       }
       this.emit({ type: "wakeword", id, recordings: await store.list(), head: store.head });

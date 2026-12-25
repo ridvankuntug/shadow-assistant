@@ -418,6 +418,16 @@
       "type": "wakeword_model_get",
       "id": "w9"
     },
+    "wakeword_set_while_speaking: on": {
+      "type": "wakeword_set_while_speaking",
+      "id": "w10",
+      "on": true
+    },
+    "wakeword_set_while_speaking: off": {
+      "type": "wakeword_set_while_speaking",
+      "id": "w11",
+      "on": false
+    },
     "wakeword_set_head: none": {
       "type": "wakeword_set_head",
       "id": "w8",
@@ -1625,12 +1635,14 @@
         "threshold": 0.5,
         "negatives": 1,
         "negativesSha256": "1111111111111111111111111111111111111111111111111111111111111111"
-      }
+      },
+      "whileSpeaking": true
     },
     "wakeword_profile: none": {
       "type": "wakeword_profile",
       "head": null,
-      "model": null
+      "model": null,
+      "whileSpeaking": false
     },
     "wakeword_model": {
       "type": "wakeword_model",

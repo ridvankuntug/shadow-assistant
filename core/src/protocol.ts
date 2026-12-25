@@ -410,6 +410,13 @@ export interface WakewordSetHeadFrame {
   head: WakewordHead | null;
 }
 
+/** Whether every device listens for "Hey Shadow" also while Shadow speaks; they get `wakeword_profile`. */
+export interface WakewordSetWhileSpeakingFrame {
+  type: "wakeword_set_while_speaking";
+  id: string;
+  on: boolean;
+}
+
 /** Answered by `wakeword_model`, or `unknown_item` without a model. */
 export interface WakewordModelGetFrame {
   type: "wakeword_model_get";
@@ -492,7 +499,8 @@ export type ClientFrame =
   | WakewordDeleteFrame
   | WakewordClearFrame
   | WakewordSetHeadFrame
-  | WakewordModelGetFrame;
+  | WakewordModelGetFrame
+  | WakewordSetWhileSpeakingFrame;
 
 // ------------------------------------------------- role dev session (T21.3)
 
@@ -1122,12 +1130,14 @@ export interface WakewordRecordingFrame {
   data: string;
 }
 
-/** The model and the head every device uses (feature `wakeword`): after `welcome` and to every authenticated socket when the head changes. */
+/** What every device uses (feature `wakeword`): after `welcome` and to every authenticated socket when the head or the switch changes. */
 export interface WakewordProfileFrame {
   type: "wakeword_profile";
   head: WakewordHead | null;
   /** null: none is installed, and no device listens. An older Core does not send it, which means the same. */
   model: WakewordModel | null;
+  /** Listen also while Shadow speaks. An older Core does not send it: the devices do not, and offer no switch. */
+  whileSpeaking: boolean;
 }
 
 /** Reply to `wakeword_model_get`: the installed model with its files. */
@@ -1488,6 +1498,10 @@ export function parseClientFrame(raw: string): ParseResult {
     case "wakeword_clear":
       if (!isId(data.id)) return bad("wakeword_clear.id must be a non-empty string");
       return { ok: true, frame: { type: "wakeword_clear", id: data.id } };
+    case "wakeword_set_while_speaking":
+      if (!isId(data.id)) return bad("wakeword_set_while_speaking.id must be a non-empty string");
+      if (typeof data.on !== "boolean") return bad("wakeword_set_while_speaking.on must be a boolean");
+      return { ok: true, frame: { type: "wakeword_set_while_speaking", id: data.id, on: data.on } };
     case "wakeword_model_get":
       if (!isId(data.id)) return bad("wakeword_model_get.id must be a non-empty string");
       return { ok: true, frame: { type: "wakeword_model_get", id: data.id } };

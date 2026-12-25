@@ -2,7 +2,7 @@
  * "Hey Shadow" (T42, docs/20-wake-word.md): the user's recordings, the personal head and the installed model
  * (`wakeword-model.ts`).
  *
- * `<state dir>/wakeword/recordings/<id>.wav` and `<state dir>/wakeword/head.json`. The Core never listens and
+ * `<state dir>/wakeword/recordings/<id>.wav`, `head.json` and `settings.json` next to it. The Core never listens and
  * never trains: a client records, trains the head in the page and stores both here, so every device uses the same.
  *
  * The recordings are the user's voice: no content and no name is logged, and they leave the Core only to an
@@ -23,6 +23,7 @@ import { loadWakewordModel, WAKEWORD_MODEL_DIR, type LoadedWakewordModel } from 
 
 export const WAKEWORD_DIR = "wakeword";
 export const WAKEWORD_HEAD_FILE = "head.json";
+export const WAKEWORD_SETTINGS_FILE = "settings.json";
 const RECORDINGS_DIR = "recordings";
 
 export const WAKEWORD_RATE = 16_000;
@@ -100,23 +101,38 @@ function parseHeadFile(v: unknown): HeadFile | undefined {
   return o.version === 1 && isWakewordHead(o.head) ? { version: 1, head: o.head } : undefined;
 }
 
+/** Settings of all devices, apart from the head: that one comes and goes with the training. */
+interface SettingsFile {
+  version: 1;
+  whileSpeaking: boolean;
+}
+
+function parseSettingsFile(v: unknown): SettingsFile | undefined {
+  if (typeof v !== "object" || v === null) return undefined;
+  const o = v as { version?: unknown; whileSpeaking?: unknown };
+  return o.version === 1 && typeof o.whileSpeaking === "boolean" ? { version: 1, whileSpeaking: o.whileSpeaking } : undefined;
+}
+
 type Stored = WakewordRecording & { bytes: number };
 
 export class WakewordStore {
   private readonly dir: string;
   private readonly headFile: string;
+  private readonly settingsFile: string;
   private current: WakewordHead | null = null;
+  private speaking = true;
   private installed: LoadedWakewordModel | null = null;
-  private readonly listeners = new Set<(head: WakewordHead | null) => void>();
+  private readonly listeners = new Set<() => void>();
   /** Changes run one after another, so the limits hold. */
   private chain: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly o: { dir: string; log: (msg: string) => void; info?: (msg: string) => void; now?: () => number }) {
     this.dir = join(o.dir, RECORDINGS_DIR);
     this.headFile = join(o.dir, WAKEWORD_HEAD_FILE);
+    this.settingsFile = join(o.dir, WAKEWORD_SETTINGS_FILE);
   }
 
-  /** Reads the model and the head; one that cannot be read counts as none (without a head the clients use the model's own). */
+  /** Reads the model, the head and the settings; what cannot be read counts as none (without a head the clients use the model's own). */
   async load(): Promise<void> {
     this.installed = await loadWakewordModel(join(this.o.dir, WAKEWORD_MODEL_DIR), { info: this.o.info ?? (() => {}), warn: this.o.log });
     try {
@@ -127,10 +143,23 @@ export class WakewordStore {
     } catch (err) {
       this.o.log(`[shadow-core] wake word: the personal head could not be read: ${(err as NodeJS.ErrnoException).code ?? "error"}`);
     }
+    try {
+      const file = await readJsonOrQuarantine(this.settingsFile, parseSettingsFile, {
+        onQuarantine: () => this.o.log("[shadow-core] wake word: the settings were invalid and are not used"),
+      });
+      this.speaking = file?.whileSpeaking ?? true;
+    } catch (err) {
+      this.o.log(`[shadow-core] wake word: the settings could not be read: ${(err as NodeJS.ErrnoException).code ?? "error"}`);
+    }
   }
 
   get head(): WakewordHead | null {
     return this.current;
+  }
+
+  /** Whether the devices listen also while Shadow speaks; on until it is switched off. */
+  get whileSpeaking(): boolean {
+    return this.speaking;
   }
 
   /** As it was when the Core started; null: none. */
@@ -138,8 +167,8 @@ export class WakewordStore {
     return this.installed;
   }
 
-  /** Called with every new head (also null). */
-  subscribe(listener: (head: WakewordHead | null) => void): () => void {
+  /** Called when the head or `whileSpeaking` has changed. */
+  subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
@@ -238,7 +267,20 @@ export class WakewordStore {
     }
     if (!head && !this.current) return;
     this.current = head;
-    for (const l of [...this.listeners]) l(head);
+    this.tell();
+  }
+
+  setWhileSpeaking(on: boolean): Promise<void> {
+    return this.exclusive(async () => {
+      if (on === this.speaking) return;
+      await writeFileAtomic(this.settingsFile, `${JSON.stringify({ version: 1, whileSpeaking: on } satisfies SettingsFile)}\n`);
+      this.speaking = on;
+      this.tell();
+    });
+  }
+
+  private tell(): void {
+    for (const l of [...this.listeners]) l();
   }
 
   private path(id: string): string {

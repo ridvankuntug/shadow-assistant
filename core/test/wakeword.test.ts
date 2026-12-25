@@ -172,7 +172,7 @@ test("the total size is limited", async () => {
 test("the head: stored, told to listeners, read at the next start; clear takes it and the recordings", async () => {
   const { s, dir } = await store();
   const heard: unknown[] = [];
-  s.subscribe((h) => heard.push(h));
+  s.subscribe(() => heard.push(s.head));
   assert.equal(s.head, null);
   await s.setHead(null); // nothing changed
   await s.setHead(HEAD);
@@ -184,6 +184,27 @@ test("the head: stored, told to listeners, read at the next start; clear takes i
   assert.deepEqual(heard, [HEAD, null]);
   assert.deepEqual(await s.list(), []);
   assert.deepEqual(readdirSync(dir), ["recordings"]);
+});
+
+test("listening while speaking: on by default, stored, told, and not deleted with the recordings", async () => {
+  const { s, dir } = await store();
+  let told = 0;
+  s.subscribe(() => told++);
+  assert.equal(s.whileSpeaking, true);
+  await s.setWhileSpeaking(true); // nothing changed
+  assert.equal(told, 0);
+  await s.setWhileSpeaking(false);
+  await s.clear();
+  assert.deepEqual([s.whileSpeaking, told], [false, 1]);
+  const next = new WakewordStore({ dir, log: () => {} });
+  await next.load();
+  assert.equal(next.whileSpeaking, false);
+  writeFileSync(join(dir, "settings.json"), "{}");
+  const logs: string[] = [];
+  const damaged = new WakewordStore({ dir, log: (m) => logs.push(m) });
+  await damaged.load();
+  assert.deepEqual([damaged.whileSpeaking, logs.length], [true, 1]);
+  assert.equal(parseClientFrame(JSON.stringify({ type: "wakeword_set_while_speaking", id: "w", on: "no" })).ok, false);
 });
 
 test("a damaged head file counts as none and says nothing of its content", async () => {
@@ -381,7 +402,7 @@ test("every connected client gets the model and the head after welcome and when 
     await new Promise((r) => ws.once("open", r));
     ws.send(JSON.stringify({ type: "hello", protocol: 1, token }));
     const all = () => got.filter((f) => f.type === "wakeword_profile");
-    return { ws, profiles: () => all().map((f) => f.head), models: () => all().map((f) => f.model?.version) };
+    return { ws, profiles: () => all().map((f) => f.head), models: () => all().map((f) => f.model?.version), speaking: () => all().map((f) => f.whileSpeaking) };
   };
   const until = async (ok: () => boolean) => {
     for (let i = 0; i < 200 && !ok(); i++) await new Promise((r) => setTimeout(r, 10));
@@ -393,7 +414,10 @@ test("every connected client gets the model and the head after welcome and when 
   a.ws.send(JSON.stringify({ type: "wakeword_set_head", id: "w", head: HEAD }));
   await until(() => b.profiles().length === 2 && a.profiles().length === 2);
   assert.deepEqual(b.profiles(), [null, HEAD]);
-  assert.deepEqual(b.models(), ["7.1", "7.1"]);
+  a.ws.send(JSON.stringify({ type: "wakeword_set_while_speaking", id: "w2", on: false }));
+  await until(() => b.profiles().length === 3);
+  assert.deepEqual(b.speaking(), [true, true, false]);
+  assert.deepEqual(b.models(), ["7.1", "7.1", "7.1"]);
   a.ws.close();
   b.ws.close();
 });
