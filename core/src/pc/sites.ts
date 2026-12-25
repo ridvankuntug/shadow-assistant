@@ -57,7 +57,7 @@ import { z } from "zod";
 import { canonicalHost, type PcAction, type PcPermissionView } from "./permissions.js";
 import { EXTERNAL_SOURCES } from "../external-text.js";
 import type { SeriesLookup } from "../series.js";
-import type { SongResult } from "../youtube.js";
+import type { SongRequest, SongResult } from "../youtube.js";
 import type { PcCompletion, PcResolution, PcToolSpec } from "./tools.js";
 import { windowPlace } from "./window-place.js";
 
@@ -303,7 +303,7 @@ export interface SiteResolveOptions {
   /** The user's series list (T35.2); absent = nothing is listed. */
   series?: { lookup(spoken: string): SeriesLookup };
   /** Finds a song's video id (T35.3); absent = no API key: "X çal" opens the search page. */
-  songs?: { find(query: string, signal?: AbortSignal): Promise<SongResult> };
+  songs?: { find(query: string, o?: SongRequest): Promise<SongResult> };
   /** The permission list, to name the open services when none was given (`pcTools` passes its own). */
   permissions?: Pick<PcPermissionView, "lookup">;
 }
@@ -469,7 +469,7 @@ export function resolveYoutube(args: Record<string, unknown>, o: SiteResolveOpti
   const songs = o.songs;
   if (!search.ok || service !== "youtube_music" || args.play !== true || !songs) return search;
   const complete = async (signal: AbortSignal | undefined): Promise<PcCompletion> => {
-    const r = await songs.find(search.target as string, signal);
+    const r = await songs.find(search.target as string, { genre: args.genre === true, signal });
     if (r.status === "cancelled") return {};
     if (r.status !== "ok") return { note: SONG_TEXT[r.status] };
     const { id, title, channel } = r.song;
@@ -485,8 +485,8 @@ export function resolveYoutube(args: Record<string, unknown>, o: SiteResolveOpti
 }
 
 /** What `pc_youtube` opened, by the params that were sent (T35.3). */
-const youtubeDone = (data: unknown, params: Record<string, unknown> | undefined, title = ""): string =>
-  pageDone(params?.titleId === undefined ? "Arama sayfasını" : `YouTube Music'te ${title} şarkısını`)(data);
+const youtubeDone = (data: unknown, params: Record<string, unknown> | undefined, title?: string): string =>
+  pageDone(params?.titleId === undefined ? "Arama sayfasını" : `YouTube Music'te ${title === undefined ? "bulduğum şarkıyı" : `${title} şarkısını`}`)(data);
 
 /** One `pc_watch` call: the listed page when the list has its id for this service, else the search page (T35.2). */
 export function resolveWatch(args: Record<string, unknown>, o: SiteResolveOptions = {}): PcResolution {
@@ -593,6 +593,10 @@ export function siteToolSpecs(o: SiteResolveOptions = {}): PcToolSpec[] {
           .describe("Aranacak metin. play ile: sanatçı ve şarkı adı, ek almadan; 'canlı', 'cover', 'akustik' gibi sözleri yalnız kullanıcı söylediyse ekle."),
         service: z.enum(["youtube", "youtube_music"]).describe("'youtube' ya da 'youtube_music'."),
         play: z.boolean().optional().describe("Yalnız youtube_music: arama sayfası yerine bulunan şarkıyı aç."),
+        genre: z
+          .boolean()
+          .optional()
+          .describe("Yalnız play ile: kullanıcı şarkı ya da sanatçı adı değil, tür ya da ruh hali söylediyse true ('hafif caz', 'hareketli bir şeyler')."),
       },
       opensWindow: true,
       resolve: (args) => resolveYoutube(args, o),

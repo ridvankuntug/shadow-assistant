@@ -15,7 +15,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CREDENTIAL_PREFIX } from "./credentials.js";
-import { cleanTurkish, fold } from "./turkish.js";
 
 export const YOUTUBE_KEY_CREDENTIAL = "youtube-key";
 /** The unit's stand-in for a missing credential file (deploy/linux/shadow-core.service). */
@@ -26,10 +25,12 @@ export const YOUTUBE_TIMEOUT_MS = 6_000;
 export const YOUTUBE_DAILY = 100;
 const MAX_CACHE = 200;
 const FOUND_TTL_MS = 7 * 24 * 60 * 60_000;
-/** A miss is kept briefly: a new song may be there tomorrow. */
+/** A miss is kept briefly: a new song may be there tomorrow. An inexact pick is not kept at all. */
 const MISS_TTL_MS = 10 * 60_000;
 const MAX_TITLE_CHARS = 100;
 const MAX_CHANNEL_CHARS = 60;
+/** After "too many requests" (429, `rateLimitExceeded`) nothing is asked for this long. */
+export const YOUTUBE_PAUSE_MS = 5 * 60_000;
 /** Music, in the API's category list. */
 const MUSIC_CATEGORY = "10";
 
@@ -113,7 +114,7 @@ export function parseSearch(body: unknown): Candidate[] | undefined {
   return out;
 }
 
-/** Versions nobody means unless they say so, on folded text ("canlı" → "canli"). */
+/** Versions nobody means unless they say so, on normalized text ("canlı" → "canli"). */
 const VARIANTS: readonly RegExp[] = [
   /\b(?:canli\w*|live|konser\w*|concert)\b/,
   /\b(?:cover\w*|yorumu|yorumlari)\b/,
@@ -125,36 +126,98 @@ const VARIANTS: readonly RegExp[] = [
 ];
 const OFFICIAL_RE = /\b(?:official|resmi|orijinal)\b/;
 const TOPIC_RE = / - Topic$/;
+/** Words of a request that say nothing about which song it is. */
+const FILLERS = new Set("ve ile bir biraz bana sarki sarkisi sarkisini parca parcasi muzik muzigi the a an and of feat ft".split(" "));
 
 /**
- * The song to play. The words of the request count most (a fraction of them in title + channel), then
- * the publisher ("‹artist› - Topic" is the label's own upload, then VEVO / "official"), then the API's
- * order. A live, cover, karaoke … version loses unless the request names that kind; then it wins.
- * The weights keep that order: with a word of three missing (-20) neither publisher (+6) nor kind (+15)
- * makes up for it, so the asked song in a wrong version still beats another song of the artist.
+ * Words for comparing: lower case, no accents, punctuation as spaces. Unlike `cleanTurkish` an apostrophe
+ * drops nothing ("L'Amérique" → "l amerique").
  */
-export function pickSong(query: string, candidates: readonly Candidate[]): Song | undefined {
-  const asked = fold(cleanTurkish(query));
-  const words = VARIANTS.reduce((t, re) => t.replace(new RegExp(re, "g"), " "), asked).split(" ").filter((w) => w !== "");
-  let best: { c: Candidate; score: number } | undefined;
-  candidates.forEach((c, index) => {
-    const title = fold(cleanTurkish(c.title));
-    const channel = fold(cleanTurkish(c.channel));
-    const have = new Set(`${title} ${channel}`.split(" "));
+function normalize(text: string): string {
+  return text
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/ı/g, "i")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+/** The words a result must have: without fillers, words of a version and a case suffix ("Manço'nun"; "L'Amérique" keeps both parts). */
+function requiredWords(query: string): string[] {
+  const all = normalize(query);
+  const bare = normalize(query.replace(/(\p{L}{3,})['’‘`´]\p{L}+/gu, "$1"));
+  const words = VARIANTS.reduce((t, re) => t.replace(new RegExp(re, "g"), " "), bare).split(" ").filter((w) => w !== "" && !FILLERS.has(w));
+  return words.length > 0 ? words : all.split(" ").filter((w) => w !== "");
+}
+
+/** Whether `a` and `b` differ by at most `max` letters. */
+function within(a: string, b: string, max: number): boolean {
+  if (Math.abs(a.length - b.length) > max) return false;
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) {
+      next.push(Math.min((row[j] as number) + 1, (next[j - 1] as number) + 1, (row[j - 1] as number) + (a[i - 1] === b[j - 1] ? 0 : 1)));
+    }
+    row = next;
+  }
+  return (row[b.length] as number) <= max;
+}
+
+/** How far a result is from the asked words: `missing` ones, and `inexact` ones (a letter or two heard differently). */
+function distance(words: readonly string[], text: string): { missing: number; inexact: number } {
+  const have = text.split(" ");
+  const known = new Set(have);
+  // "other side" / "otherside", "gül pembe" / "gülpembe"
+  have.forEach((w, i) => known.add(w + (have[i + 1] ?? "")));
+  let missing = 0;
+  let inexact = 0;
+  words.forEach((w, i) => {
+    if (known.has(w) || known.has(w + (words[i + 1] ?? "")) || known.has((words[i - 1] ?? "") + w)) return;
+    const slack = /\d/.test(w) || w.length < 5 ? 0 : w.length < 8 ? 1 : 2;
+    if (slack > 0 && have.some((h) => within(w, h, slack))) inexact += 1;
+    else missing += 1;
+  });
+  return { missing, inexact };
+}
+
+export interface SongPick {
+  song: Song;
+  /** All asked words are in title + channel, letter by letter. */
+  exact: boolean;
+}
+
+/**
+ * The song to play, or undefined when no result is the asked one. The words of the request decide first:
+ * a result without one of them is another song and is not taken (`genre`: a kind of music, not a song or an
+ * artist, was asked for; then it is only the later choice). Among equals: the version (a live, cover,
+ * karaoke … one loses unless the request names that kind, then it wins), then the publisher
+ * ("‹artist› - Topic" is the label's own upload, then VEVO / "official") and the API's order.
+ */
+export function pickSong(query: string, candidates: readonly Candidate[], genre = false): SongPick | undefined {
+  const asked = normalize(query);
+  const words = requiredWords(query);
+  if (words.length === 0) return undefined;
+  const ranked = candidates.map((c, index) => {
+    const title = normalize(c.title);
+    const channel = normalize(c.channel);
+    const { missing, inexact } = distance(words, `${title} ${channel}`);
     let score = -index;
-    score += words.length === 0 ? 0 : (60 * words.filter((w) => have.has(w)).length) / words.length;
     if (TOPIC_RE.test(c.channel)) score += 6;
     else if (/vevo$/.test(channel) || OFFICIAL_RE.test(channel) || OFFICIAL_RE.test(title)) score += 3;
+    // More than publisher and order together (6 + 9).
     VARIANTS.forEach((re, i) => {
-      const wanted = re.test(asked);
-      const is = re.test(title) || (i === 0 && c.live);
-      if (is) score += wanted ? 15 : -13;
+      if (re.test(title) || (i === 0 && c.live)) score += re.test(asked) ? 20 : -20;
     });
-    if (!best || score > best.score) best = { c, score };
+    return { c, missing, inexact, score };
   });
+  const best = ranked
+    .filter((r) => genre || r.missing === 0)
+    .sort((a, b) => a.missing - b.missing || a.inexact - b.inexact || b.score - a.score)[0];
   if (!best) return undefined;
   const { id, title, channel } = best.c;
-  return { id, title, channel: channel.replace(TOPIC_RE, "") };
+  return { song: { id, title, channel: channel.replace(TOPIC_RE, "") }, exact: best.missing === 0 && best.inexact === 0 };
 }
 
 // ------------------------------------------------------------------ the search
@@ -162,6 +225,12 @@ export function pickSong(query: string, candidates: readonly Candidate[]): Song 
 export type SongResult = { status: "ok"; song: Song } | { status: "none" | "quota" | "key" | "failed" | "cancelled" };
 
 export type SongFetch = (url: string, init: RequestInit) => Promise<Pick<Response, "ok" | "status" | "json">>;
+
+export interface SongRequest {
+  /** A kind of music or a mood was asked for, not a song or an artist (`pickSong`). */
+  genre?: boolean;
+  signal?: AbortSignal | undefined;
+}
 
 export interface YoutubeSearchOptions {
   key: string;
@@ -185,6 +254,7 @@ function errorReason(body: unknown): string {
 export class YoutubeSearch {
   private day = "";
   private used = 0;
+  private pausedUntil = 0;
   /** Oldest first; a hit moves to the end. */
   private readonly cache = new Map<string, { song: Song | undefined; until: number }>();
 
@@ -199,9 +269,9 @@ export class YoutubeSearch {
   }
 
   /** The song for `query`. One request at most, never repeated; never rejects. */
-  async find(query: string, signal?: AbortSignal): Promise<SongResult> {
+  async find(query: string, { genre = false, signal }: SongRequest = {}): Promise<SongResult> {
     if (signal?.aborted) return { status: "cancelled" };
-    const cacheKey = cleanTurkish(query);
+    const cacheKey = `${genre ? "genre" : "song"}|${normalize(query) || query}`;
     const hit = this.cache.get(cacheKey);
     this.cache.delete(cacheKey);
     if (hit && hit.until > this.now().getTime()) {
@@ -215,12 +285,14 @@ export class YoutubeSearch {
       this.used = 0;
     }
     if (this.used >= daily) return { status: "quota" };
+    if (this.now().getTime() < this.pausedUntil) return { status: "failed" };
     // Counted before it is sent and never given back: a search that timed out may have been charged.
     this.used += 1;
     const body = await this.request(query, today, daily, signal);
     if ("status" in body) return body;
-    const song = pickSong(query, body.candidates);
-    this.cache.set(cacheKey, { song, until: this.now().getTime() + (song ? FOUND_TTL_MS : MISS_TTL_MS) });
+    const pick = pickSong(query, body.candidates, genre);
+    const song = pick?.song;
+    if (!pick || pick.exact) this.cache.set(cacheKey, { song, until: this.now().getTime() + (pick ? FOUND_TTL_MS : MISS_TTL_MS) });
     if (this.cache.size > MAX_CACHE) this.cache.delete(this.cache.keys().next().value as string);
     this.log("info", `${song ? "found" : "no result"} (${this.used}/${daily} today)`);
     return song ? { status: "ok", song } : { status: "none" };
@@ -258,8 +330,12 @@ export class YoutubeSearch {
         if (this.day === day) this.used = Math.max(this.used, daily);
         return { status: "quota" };
       }
-      // 429 and rateLimitExceeded are about the moment, not the day.
-      return { status: [400, 401, 403].includes(res.status) && !/rateLimit/i.test(reason) ? "key" : "failed" };
+      if (res.status === 429 || /rate_?limit/i.test(reason)) {
+        // About the moment, not the day.
+        this.pausedUntil = this.now().getTime() + YOUTUBE_PAUSE_MS;
+        return { status: "failed" };
+      }
+      return { status: [400, 401, 403].includes(res.status) ? "key" : "failed" };
     } catch {
       // Never the error's own text.
       this.log("warn", timeout.aborted ? "timeout" : outer?.aborted ? "cancelled" : "network error");

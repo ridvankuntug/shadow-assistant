@@ -212,7 +212,7 @@ export type PcResolution =
 export interface PcCompletion {
   params?: Record<string, unknown>;
   fallbackParams?: Record<string, unknown>;
-  /** For `doneText`; text from outside, whose source is `titleSource`. */
+  /** For `doneText`; text from outside, whose source is `titleSource` (then only for the model, wrapped). */
   title?: string;
   titleSource?: string;
   /** Said before the `done` text (Turkish): why the call did less than asked. */
@@ -476,9 +476,11 @@ function isPrepared(v: unknown): v is PcPrepared {
 
 /**
  * The tool text for one `pc_response` (or the channel's own `interrupted` / `timeout`), with its user text (T36).
+ * `titleSource`: the title was written by a stranger (T35.3). The user text then goes without it: what tier 0 says
+ * reaches the model later as Shadow's own words (`Session.addDirectNote`) and is logged, where nothing marks it.
  * `params`: what was sent (`spec.doneText`, T77). `target`: the resolved target's display name (`spec.named`, T86.2).
  */
-export function pcResponseText(spec: PcToolSpec, r: PcResponse, params?: Record<string, unknown>, target?: string, title?: string, titleSource: string = EXTERNAL_SOURCES.series): LocalToolResult {
+export function pcResponseText(spec: PcToolSpec, r: PcResponse, params?: Record<string, unknown>, target?: string, title?: string, titleSource?: string): LocalToolResult {
   // T92: opened, but not seen in front; the model must not leave that out.
   const place = windowPlace(r.data);
   const note = place === "behind" || place === "unknown" ? ` ${NOT_IN_FRONT_NOTE}` : "";
@@ -493,8 +495,8 @@ export function pcResponseText(spec: PcToolSpec, r: PcResponse, params?: Record<
   }
   if (r.code === "done" && r.ok) {
     const done = (name?: string) => (spec.doneText ? spec.doneText(r.data, params, name) : spec.done);
-    const model = done(title !== undefined ? externalText(titleSource, title) : undefined);
-    return { text: `${model}${note}`, isError: false, user: userText(done(title), "done") };
+    const model = done(title !== undefined ? externalText(titleSource ?? EXTERNAL_SOURCES.series, title) : undefined);
+    return { text: `${model}${note}`, isError: false, user: userText(done(titleSource === undefined ? title : undefined), "done") };
   }
   if (r.code === "already_locked" && r.ok && spec.name === PC_LOCK_TOOL) {
     return { text: PC_TOOLS_TEXT.alreadyLocked, isError: false, user: userText(PC_TOOLS_TEXT.alreadyLocked, "done") };

@@ -209,7 +209,7 @@ must not be able to lower a level). The **row** is the permission-list key
 | `pc_force_close_app` | `app` | **confirm** | `force_close_app · app:<id>` | Terminates the app's processes. Separate row from `close_app`. |
 | `pc_open_site` | `site` (name or host) | write | `open_site · site:<host>` | Opens `https://<host>/` only; see D5. |
 | `pc_web_search` | `query` (≤ 200) | write | `web_search · search:web` | Default engine's results page (decision Q12). |
-| `pc_youtube` | `query`, `service` (`youtube`\|`youtube_music`), `play?` | write | `media_search · search:youtube` / `search:youtube-music` | Opens the search results page (D6). `play` (YouTube Music only, T35.3): the found song itself, D6 "Playing a song". |
+| `pc_youtube` | `query`, `service` (`youtube`\|`youtube_music`), `play?`, `genre?` | write | `media_search · search:youtube` / `search:youtube-music` | Opens the search results page (D6). `play` (YouTube Music only, T35.3): the found song itself, D6 "Playing a song". |
 | `pc_watch` | `query` (≤ 200, the title), `service?` (`prime_video`\|`hbo_max`\|`anizium`), `season?`, `episode?` (1-999), `resume?` | write | `media_search · search:prime-video` / `search:hbo-max` / `search:anizium` | The page of a title in the series list, else the search page (D6 "Series list", T35.2). T35: `query` instead of `title` + `season?` / `episode?` (season and episode go in the text, like the other search tools); since T35.2 `season?` / `episode?` are arguments again and the Core adds them to the search text. T35.1: with no service named, the model uses only the open services (row on and template on), given read-only in the user message of each model turn (`<dizi_film>` block, D3 "Who may switch"). |
 | `pc_volume` | `op` (`set`\|`up`\|`down`\|`mute`\|`unmute`), `percent?` (0–100, `set` only) | write; `up`/`down` **confirm** (T77) | `volume · system:volume` | Core Audio on the default output; `up`/`down` = ±10. T77: relative asks (T38 rule). **As built (T77.2).** |
 | `pc_media` | `op` (`pause`\|`play`\|`next`\|`previous`) (T77; the original `play_pause` / `stop` were dropped) | write | `media · system:media` | SMTC, no media keys ([T77](#t77-pc-media-and-volume-pc_media-pc_volume--design)). **As built (T77.2).** |
@@ -699,20 +699,26 @@ YouTube Data API once ([`youtube.ts`](../core/src/youtube.ts)) and sends
 `https://music.youtube.com/watch?v=<id>&list=RDAMVM<id>` (the song, then an automatic
 radio; the address was verified by hand on 2026-12-10).
 
-- **Choice.** Ten results of the music category; most of the asked words in title and
-  channel, then the label's own upload ("‹artist› - Topic"), VEVO / "official", then
-  the API's order. Live, cover, karaoke, acoustic, remix, reaction and hour-long versions
-  lose unless the user names that kind. The answer names the title and channel opened.
+- **Choice.** Ten results of the music category. Only a result with every asked word in
+  title or channel is taken (a letter or two, spacing, accents and a suffix may differ);
+  otherwise it counts as not found, so a misheard name never plays something else. For a
+  genre or mood ("hafif caz") the model sets `genre`; then the words need not be there.
+  Among the rest live, cover, karaoke, acoustic, remix, reaction and hour-long versions lose
+  unless the user names that kind; then the label's own upload ("‹artist› - Topic"),
+  VEVO / "official", then the API's order.
 - **Fallback.** No API key: the search page, as before. Nothing found, the day's searches
   used up, the key refused, an error or 6 s without an answer: the reason in one
   sentence and the search page. A tray or service from before T35.3 refuses the id
   (`rejected`, nothing opened) and gets the search instead.
 - **Quota.** 100 searches a day (10,000 free units, 100 each; Google's day starts at
   midnight Pacific time). One request per call, never repeated. The count and the cache (200
-  songs, 7 days; a miss 10 minutes) are in memory; after a restart Google's
-  `quotaExceeded` closes the day.
+  songs, 7 days; a miss 10 minutes; an inexact or genre pick is not kept) are in memory;
+  after a restart Google's `quotaExceeded` closes the day. After "too many requests" (429,
+  `rateLimitExceeded`) nothing is asked for 5 minutes.
 - **Untrusted text.** Title and channel are cleaned, cut and given to the model as
-  `<dis_veri kaynak="youtube">`. Neither they, the query nor the key is logged; the key
+  `<dis_veri kaynak="youtube">`, so its answer names what was opened. An answer without
+  the model (after a permission button) says "bulduğum şarkıyı": it reaches the model later
+  as Shadow's own words. Neither they, the query nor the key is logged; the key
   goes only in a request header.
 - **Not music / not here:** "alarmı çal", a named Home Assistant media device, "müzik
   çal" without a name (the model asks), "müziği durdur" / "müzik aç" (tier 0, T77).
