@@ -226,8 +226,13 @@ try {
         Assert ((($names | Sort-Object) -join ' ') -eq (($SpeechEnvNames | Sort-Object) -join ' ')) "service: $names"
     }
 
-    Test 'tree check: this user as owner is not Administrators' {
-        Assert ((Get-SpeechTreeProblem (Join-Path $source 'tts')) -match 'is owned by|can be changed by') 'a user folder accepted'
+    Test 'tree check: a folder users can change is refused' {
+        # Elevated (CI) the owner is Administrators, so the entry for Users is what counts there.
+        $dir = Join-Path $source 'tts'
+        $acl = Get-Acl -LiteralPath $dir
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($UsersSid), 'Modify', 'Allow'))
+        Set-Acl -LiteralPath $dir -AclObject $acl
+        Assert ((Get-SpeechTreeProblem $dir) -match 'is owned by|can be changed by') 'a user folder accepted'
     }
 
     Test 'uninstall: running services need -Restart, but are not started again' {

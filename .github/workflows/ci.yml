@@ -62,3 +62,51 @@ jobs:
 
       - if: matrix.test != 'shadow-core-update'
         run: bash "deploy/linux/tests/${{ matrix.test }}.test.sh"
+
+  # Offline apart from the .NET restore, with fake services and temporary folders; the install scripts only run
+  # as -WhatIf. Not in pc.yml: a release does not wait for them. The runner is elevated, a developer's PC is not.
+  windows-scripts:
+    name: Windows scripts (${{ matrix.test }})
+    runs-on: windows-2025
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [test-agent-scripts, test-speech-scripts, test-pc-update]
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - if: matrix.test == 'test-agent-scripts'
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      # Without these folders the test skips its dry runs of install-agent.ps1. (test-pc-update.ps1 skips one that
+      # needs a built Core too.)
+      - if: matrix.test == 'test-agent-scripts'
+        shell: bash
+        run: |
+          dotnet publish deploy/windows/agent/src/ShadowAgent/ShadowAgent.csproj -c Release -o deploy/windows/agent/publish
+          dotnet publish deploy/windows/tray/src/ShadowTray/ShadowTray.csproj -c Release -o deploy/windows/tray/publish
+
+      # cmd and -File: the exit code is the test's own. TEMP: the runner's is a short path (RUNNER~1), which the
+      # scripts expand, so their output would not match the test's.
+      - name: Windows PowerShell 5.1
+        shell: cmd
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\${{ matrix.test }}.ps1
+
+      - name: PowerShell 7
+        if: ${{ !cancelled() }}
+        shell: cmd
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File deploy\windows\${{ matrix.test }}.ps1

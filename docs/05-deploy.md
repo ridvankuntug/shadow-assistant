@@ -2481,7 +2481,8 @@ docker compose --env-file ../.env up -d whisper-svc tts-svc
 `uninstall-agent.ps1 -RemoveFiles` removes `speech\` too.
 
 Script tests (no admin rights, fake service and files):
-`powershell -NoProfile -File .\test-speech-scripts.ps1`
+`powershell -NoProfile -File .\test-speech-scripts.ps1`. `ci.yml` (job "Windows scripts")
+runs this one, `test-agent-scripts.ps1` and `test-pc-update.ps1` with both PowerShells.
 
 ### Release packages (T12.4)
 
