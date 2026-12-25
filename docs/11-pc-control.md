@@ -1215,9 +1215,9 @@ in daily use, the gate task T37.0, which is not met yet: the switch stays off un
   it on the user's request, so `CORE_PC_LEARNING` stays off until it is met.
 - [x] **T37.1 — Ceilings and config.** Acceptance: never-list and narrowing
   tests green; HA learning config unchanged.
-- [ ] **T37.2 — Second store file.** Acceptance: `pc-rules.json` round trip;
+- [x] **T37.2 — Second store file.** Acceptance: `pc-rules.json` round trip;
   corrupt PC file leaves HA rules loaded.
-- [ ] **T37.3 — PC extraction.** Acceptance: decision 4 and 5 table tests green.
+- [x] **T37.3 — PC extraction.** Acceptance: decision 4 and 5 table tests green.
 - [ ] **T37.4 — Observe and run.** Acceptance: three typed "‹uygulama›'yı
   başlatır mısın" turns → candidate; after "Kuralı ekle" the fourth runs at
   tier 0; off row → "izinli değil" without a model.

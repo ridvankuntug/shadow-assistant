@@ -41,6 +41,10 @@
  * The file holds the literal words of the user's phrasings (never room or
  * device names: those are the `<ad>` slot), tool and domain names, counters
  * and times; `activatedBy` / `removedBy` are device names. It is never logged.
+ *
+ * - PC phrasings (T37) are a second instance with `kind: PC_LEARNED_RULES`
+ *   (pc-rules.ts) and so a second file, `pc-rules.json`: a Core that does not
+ *   know them would quarantine a mixed file and lose the HA rules with it.
  */
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -55,14 +59,16 @@ import {
   type CompiledLearnedRule,
   type CompiledRouterConfig,
   type LearnableTool,
+  type PcLearnableTool,
 } from "../router-config.js";
-import { signatureOf, type Binding, type Extracted } from "./extract.js";
+import { signatureOf, type Binding } from "./extract.js";
 import { emptyResults, parseResults, resultOfFailure, type RuleResult, type RuleResults } from "./outcome.js";
+import type { PcBinding } from "./pc-extract.js";
 
 export type LearnedStatus = "observing" | "candidate" | "active" | "suspended" | "rejected" | "blocked";
 
 export interface LearnedRuleRecord {
-  /** `lr-` + 8 hex chars. */
+  /** `lr-` (a PC rule: `lp-`) + 8 hex chars. */
   id: string;
   status: LearnedStatus;
   tokens: string[];
@@ -70,9 +76,10 @@ export interface LearnedRuleRecord {
   normalizer: number;
   service: string;
   tool: string;
+  /** Empty for a PC rule, as `keywords` (its file has neither). */
   domains: string[];
   keywords: string[];
-  binding: Binding;
+  binding: Binding | PcBinding;
   observations: number;
   conflicts: number;
   /** ISO 8601. */
@@ -102,6 +109,25 @@ export interface LearnedRulesFile {
   rules: LearnedRuleRecord[];
 }
 
+/** One observed pattern as the store counts it (extract.ts `Extracted`, pc-extract.ts `PcExtracted`). */
+export type ObservedPattern = Pick<LearnedRuleRecord, "tokens" | "service" | "tool" | "domains" | "keywords" | "binding"> & { signature: string };
+
+/** What differs between the Home Assistant rules and the PC rules (T37); the lifecycle does not. */
+export interface LearnedRuleKind {
+  /** File name in `fast-path/`. */
+  file: string;
+  idPrefix: "lr" | "lp";
+  /** In front of "learned rule(s)" in log lines ("" or "PC "). */
+  label: string;
+  signature(r: Pick<LearnedRuleRecord, "service" | "tool" | "domains" | "binding">): string;
+  /** Inside the current ceilings, and the tokens still compile. */
+  allowed(r: LearnedRuleRecord, config: CompiledRouterConfig): boolean;
+  /** One entry of the file, or undefined when malformed (which quarantines the file). */
+  validate(v: unknown): LearnedRuleRecord | undefined;
+  /** The entry as it is written; absent = as it is. */
+  toFile?(r: LearnedRuleRecord): unknown;
+}
+
 export const LEARNED_RULES_DIR = "fast-path";
 export const LEARNED_RULES_FILE = "rules.json";
 export const MAX_OBSERVING = 200;
@@ -110,7 +136,7 @@ export const MAX_DISCARDED = 200;
 export const BLOCK_AFTER_CONFLICTS = 2;
 
 const STATUSES: ReadonlySet<string> = new Set<LearnedStatus>(["observing", "candidate", "active", "suspended", "rejected", "blocked"]);
-const ID_RE = /^lr-[0-9a-f]{8}$/;
+const ID_RE = /^l[rp]-[0-9a-f]{8}$/;
 const NAME_RE = /^[A-Za-z0-9_.-]{1,128}$/;
 const REASON_RE = /^[a-z_]{1,64}$/;
 
@@ -142,6 +168,8 @@ export interface LearnedRuleStoreOptions {
   dir: string;
   /** router.yaml: ceilings, `min_observations`, `max_failures`, `max_name_words`. */
   config: CompiledRouterConfig;
+  /** Which rules; default the Home Assistant ones. */
+  kind?: LearnedRuleKind;
   /** Default TEXT_NORMALIZER_VERSION (tests change it). */
   normalizer?: number;
   now?: () => number;
@@ -156,13 +184,15 @@ export class LearnedRuleStore {
   readonly file: string;
   private readonly now: () => number;
   private readonly normalizer: number;
+  private readonly kind: LearnedRuleKind;
   private data: LearnedRulesFile | undefined;
   private chain: Promise<unknown> = Promise.resolve();
   private pending = false;
   private active: readonly CompiledLearnedRule[] = [];
 
   constructor(private readonly o: LearnedRuleStoreOptions) {
-    this.file = join(o.dir, LEARNED_RULES_FILE);
+    this.kind = o.kind ?? HOME_LEARNED_RULES;
+    this.file = join(o.dir, this.kind.file);
     this.now = o.now ?? Date.now;
     this.normalizer = o.normalizer ?? TEXT_NORMALIZER_VERSION;
   }
@@ -181,14 +211,14 @@ export class LearnedRuleStore {
   }
 
   /** Counts one observation of an extracted pattern. Never rejects. */
-  observe(x: Extracted): Promise<ObserveResult> {
+  observe(x: ObservedPattern): Promise<ObserveResult> {
     const signature = x.signature;
     return this.change<ObserveResult>(undefined, (data) => {
       const stamp = this.stamp();
       const key = tokenKey(x.tokens);
       const entry = data.rules.find((r) => tokenKey(r.tokens) === key);
       if (!entry) {
-        const id = ruleId(x.tokens, signature);
+        const id = ruleId(x.tokens, signature, this.kind.idPrefix);
         if (data.rules.some((r) => r.id === id)) return { result: undefined, changed: false };
         const rule: LearnedRuleRecord = {
           id,
@@ -219,12 +249,12 @@ export class LearnedRuleStore {
         // Active, suspended, rejected, blocked: the phrasing is known; only its recency changes.
         return { result: summary(entry), changed: true };
       }
-      if (signatureOf(entry) === signature) {
+      if (this.kind.signature(entry) === signature) {
         entry.observations++;
         if (entry.status === "observing" && entry.observations >= this.o.config.learning.minObservations) entry.status = "candidate";
       } else {
         // Same words, another outcome: start again with the new one; twice → never suggested.
-        const id = ruleId(x.tokens, signature);
+        const id = ruleId(x.tokens, signature, this.kind.idPrefix);
         if (data.rules.some((r) => r !== entry && r.id === id)) return { result: undefined, changed: true };
         entry.id = id;
         entry.service = x.service;
@@ -331,7 +361,7 @@ export class LearnedRuleStore {
       entry.lastFailure = reason !== undefined && REASON_RE.test(reason) ? reason : "failed";
       if (entry.consecutiveFailures < this.o.config.learning.maxFailures) return { result: { suspended: false }, changed: true };
       entry.status = "suspended";
-      this.o.log?.(`[shadow-core] learned rule ${entry.id} suspended after ${entry.consecutiveFailures} fallbacks in a row`);
+      this.o.log?.(`[shadow-core] ${this.kind.label}learned rule ${entry.id} suspended after ${entry.consecutiveFailures} fallbacks in a row`);
       return { result: { suspended: true }, changed: true };
     });
   }
@@ -368,17 +398,8 @@ export class LearnedRuleStore {
     return new Date(this.now()).toISOString();
   }
 
-  /** Tool, service and domains inside the current ceilings, and the tokens still compile. */
   private allowed(r: LearnedRuleRecord): boolean {
-    if (r.service !== LEARNABLE_SERVICE || !this.o.config.learning.tools.has(r.tool)) return false;
-    const domains = learnableDomainsFor(r.tool, this.o.config.learning.domains);
-    if (r.domains.length === 0 || !r.domains.every((d) => domains.includes(d))) return false;
-    try {
-      compileLearnedTokens(r.tokens, r.tool, this.o.config.direct.maxNameWords);
-      return true;
-    } catch {
-      return false;
-    }
+    return this.kind.allowed(r, this.o.config);
   }
 
   private prune(data: LearnedRulesFile): void {
@@ -398,17 +419,20 @@ export class LearnedRuleStore {
       .filter((r) => r.status === "active" && this.allowed(r))
       .sort((a, b) => Date.parse(a.activatedAt ?? "") - Date.parse(b.activatedAt ?? "") || (a.id < b.id ? -1 : 1));
     this.active = Object.freeze(
-      rules.map((r) =>
-        compileLearnedRule(
-          { id: r.id, tokens: [...r.tokens], service: r.service, tool: r.tool as LearnableTool, domains: [...r.domains], keywords: [...r.keywords] },
+      rules.map((r) => ({
+        ...compileLearnedRule(
+          { id: r.id, tokens: [...r.tokens], service: r.service, tool: r.tool as LearnableTool | PcLearnableTool, domains: [...r.domains], keywords: [...r.keywords] },
           this.o.config.direct.maxNameWords,
         ),
-      ),
+        activatedAt: Date.parse(r.activatedAt ?? ""),
+      })),
     );
   }
 
   private async write(data: LearnedRulesFile): Promise<void> {
-    await writeFileAtomic(this.file, `${JSON.stringify(data, null, 2)}\n`, { fs: this.o.fs, retryDelaysMs: this.o.retryDelaysMs });
+    const { toFile } = this.kind;
+    const out = toFile ? { ...data, rules: data.rules.map(toFile) } : data;
+    await writeFileAtomic(this.file, `${JSON.stringify(out, null, 2)}\n`, { fs: this.o.fs, retryDelaysMs: this.o.retryDelaysMs });
   }
 
   /**
@@ -422,7 +446,7 @@ export class LearnedRuleStore {
       try {
         data = await this.loaded();
       } catch (err) {
-        this.o.log?.(`[shadow-core] learned rules file could not be read: ${errName(err)}`);
+        this.o.log?.(`[shadow-core] ${this.kind.label}learned rules file could not be read: ${errName(err)}`);
         return fallback;
       }
       const { result, changed } = fn(data);
@@ -432,7 +456,7 @@ export class LearnedRuleStore {
           this.pending = false;
         } catch (err) {
           this.pending = true;
-          this.o.log?.(`[shadow-core] learned rules write failed: ${errName(err)}`);
+          this.o.log?.(`[shadow-core] ${this.kind.label}learned rules write failed: ${errName(err)}`);
         }
       }
       if (changed) this.rebuildSnapshot(data);
@@ -452,7 +476,7 @@ export class LearnedRuleStore {
       try {
         current = await this.loaded();
       } catch (err) {
-        this.o.log?.(`[shadow-core] learned rules file could not be read: ${errName(err)}`);
+        this.o.log?.(`[shadow-core] ${this.kind.label}learned rules file could not be read: ${errName(err)}`);
         return fallback;
       }
       const next = structuredClone(current);
@@ -461,7 +485,7 @@ export class LearnedRuleStore {
       try {
         await this.write(next);
       } catch (err) {
-        this.o.log?.(`[shadow-core] learned rules write failed, change not applied: ${errName(err)}`);
+        this.o.log?.(`[shadow-core] ${this.kind.label}learned rules write failed, change not applied: ${errName(err)}`);
         return { ok: false, reason: "write_failed" };
       }
       this.pending = false;
@@ -476,12 +500,12 @@ export class LearnedRuleStore {
   private async loaded(): Promise<LearnedRulesFile> {
     if (this.data) return this.data;
     let leftInPlace = false;
-    const read = await readJsonOrQuarantine(this.file, validateFile, {
+    const read = await readJsonOrQuarantine(this.file, (v) => validateFile(v, this.kind), {
       fs: this.o.fs,
       retryDelaysMs: this.o.retryDelaysMs,
       now: this.now,
       onQuarantine: (info) => {
-        if (info.movedTo) this.o.log?.("[shadow-core] learned rules file was invalid and was moved aside; starting with no learned rules");
+        if (info.movedTo) this.o.log?.(`[shadow-core] ${this.kind.label}learned rules file was invalid and was moved aside; starting with no ${this.kind.label}learned rules`);
         else leftInPlace = true;
       },
     });
@@ -499,7 +523,7 @@ export class LearnedRuleStore {
         r.status = "suspended";
         r.lastFailure = "not_allowed";
         this.pending = true;
-        this.o.log?.(`[shadow-core] learned rule ${r.id} suspended: no longer allowed by router.yaml`);
+        this.o.log?.(`[shadow-core] ${this.kind.label}learned rule ${r.id} suspended: no longer allowed by router.yaml`);
       }
     }
     this.data = data;
@@ -513,8 +537,8 @@ function tokenKey(tokens: readonly string[]): string {
 }
 
 /** Stable id from the token array and the signature. */
-export function ruleId(tokens: readonly string[], signature: string): string {
-  return `lr-${createHash("sha256").update(JSON.stringify([tokens, signature])).digest("hex").slice(0, 8)}`;
+export function ruleId(tokens: readonly string[], signature: string, prefix: LearnedRuleKind["idPrefix"] = "lr"): string {
+  return `${prefix}-${createHash("sha256").update(JSON.stringify([tokens, signature])).digest("hex").slice(0, 8)}`;
 }
 
 function countResult(entry: LearnedRuleRecord, result: RuleResult): void {
@@ -550,24 +574,60 @@ function validateBinding(v: unknown): Binding | undefined {
   return { name: "ad", ...(o.brightness === "sayi" ? { brightness: "sayi" as const } : {}) };
 }
 
-function validateRule(v: unknown): LearnedRuleRecord | undefined {
+function validateHomeRule(v: unknown): LearnedRuleRecord | undefined {
+  return validateRule(v, "lr", (o, tokens, tool) => {
+    // Plain words and slots only, the slot set the tool needs: no pattern metacharacter is ever compiled from the file.
+    compileLearnedTokens(tokens, tool, 8);
+    if (!isStrings(o.domains, /^[a-z_]{1,64}$/) || o.domains.length === 0) return undefined;
+    if (!isStrings(o.keywords, LEARNED_KEYWORD)) return undefined;
+    const binding = validateBinding(o.binding);
+    return binding ? { domains: [...o.domains], keywords: [...o.keywords], binding } : undefined;
+  });
+}
+
+/** The Home Assistant rules (T7.w.2). */
+export const HOME_LEARNED_RULES: LearnedRuleKind = {
+  file: LEARNED_RULES_FILE,
+  idPrefix: "lr",
+  label: "",
+  signature: (r) => signatureOf({ ...r, binding: r.binding as Binding }),
+  allowed(r, config) {
+    if (r.service !== LEARNABLE_SERVICE || !config.learning.tools.has(r.tool)) return false;
+    const domains = learnableDomainsFor(r.tool, config.learning.domains);
+    if (r.domains.length === 0 || !r.domains.every((d) => domains.includes(d))) return false;
+    try {
+      compileLearnedTokens(r.tokens, r.tool, config.direct.maxNameWords);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  validate: validateHomeRule,
+};
+
+/**
+ * One entry of either file: the fields both have. `own` checks the tokens (a throw = malformed) and gives the
+ * fields only its kind has, or undefined when they are malformed.
+ */
+export function validateRule(
+  v: unknown,
+  idPrefix: LearnedRuleKind["idPrefix"],
+  own: (o: Record<string, unknown>, tokens: string[], tool: string) => Pick<LearnedRuleRecord, "domains" | "keywords" | "binding"> | undefined,
+): LearnedRuleRecord | undefined {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
   const o = v as Record<string, unknown>;
-  if (typeof o.id !== "string" || !ID_RE.test(o.id)) return undefined;
+  if (typeof o.id !== "string" || !ID_RE.test(o.id) || !o.id.startsWith(`${idPrefix}-`)) return undefined;
   if (typeof o.status !== "string" || !STATUSES.has(o.status)) return undefined;
   if (typeof o.service !== "string" || !NAME_RE.test(o.service)) return undefined;
   if (typeof o.tool !== "string" || !NAME_RE.test(o.tool)) return undefined;
   if (!Array.isArray(o.tokens) || !o.tokens.every((t) => typeof t === "string")) return undefined;
+  let fields: ReturnType<typeof own>;
   try {
-    // Plain words and slots only, the slot set the tool needs: no pattern metacharacter is ever compiled from the file.
-    compileLearnedTokens(o.tokens as string[], o.tool, 8);
+    fields = own(o, o.tokens as string[], o.tool);
   } catch {
     return undefined;
   }
-  if (!isStrings(o.domains, /^[a-z_]{1,64}$/) || o.domains.length === 0) return undefined;
-  if (!isStrings(o.keywords, LEARNED_KEYWORD)) return undefined;
-  const binding = validateBinding(o.binding);
-  if (!binding) return undefined;
+  if (!fields) return undefined;
   if (!isCount(o.normalizer) || !isCount(o.observations) || !isCount(o.conflicts) || !isCount(o.uses) || !isCount(o.consecutiveFailures)) return undefined;
   if (!isIso(o.firstSeen) || !isIso(o.lastSeen)) return undefined;
   if (o.activatedAt !== null && !isIso(o.activatedAt)) return undefined;
@@ -584,9 +644,7 @@ function validateRule(v: unknown): LearnedRuleRecord | undefined {
     normalizer: o.normalizer,
     service: o.service,
     tool: o.tool,
-    domains: [...o.domains],
-    keywords: [...o.keywords],
-    binding,
+    ...fields,
     observations: o.observations,
     conflicts: o.conflicts,
     firstSeen: o.firstSeen,
@@ -602,7 +660,7 @@ function validateRule(v: unknown): LearnedRuleRecord | undefined {
 }
 
 /** The whole file or nothing: one malformed entry, a duplicate id or a duplicate phrasing quarantines it. */
-function validateFile(v: unknown): LearnedRulesFile | undefined {
+function validateFile(v: unknown, kind: LearnedRuleKind): LearnedRulesFile | undefined {
   if (typeof v !== "object" || v === null) return undefined;
   const o = v as Record<string, unknown>;
   if (o.version !== 1 || !Array.isArray(o.rules)) return undefined;
@@ -610,7 +668,7 @@ function validateFile(v: unknown): LearnedRulesFile | undefined {
   const ids = new Set<string>();
   const phrasings = new Set<string>();
   for (const raw of o.rules as unknown[]) {
-    const r = validateRule(raw);
+    const r = kind.validate(raw);
     if (!r || ids.has(r.id) || phrasings.has(tokenKey(r.tokens))) return undefined;
     ids.add(r.id);
     phrasings.add(tokenKey(r.tokens));
