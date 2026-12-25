@@ -270,13 +270,27 @@ test("a wake turn runs with the words after the phrase; an ordinary one keeps th
 });
 
 test("a wake turn with nothing but the phrase ends with wake_empty only", async () => {
-  for (const transcript of ["Hey Şado.", ""]) {
+  for (const transcript of ["Hey Şado.", "", "Altyazı M.K.", "Hey Shadow. Altyazı M.K."]) {
     const frames: ServerFrame[] = [];
     const asked: string[] = [];
     await session({ transcript, frames, asked }).handle({ type: "audio", id: "a1", mime: "audio/wav", data: "AAAA", wake: true });
     assert.deepEqual(frames, [{ type: "wake_empty", id: "a1" }]);
     assert.deepEqual(asked, []);
   }
+});
+
+test("T95.4: an ordinary recording with only a subtitle credit ends as an empty one; the word in a request stays", async () => {
+  const run = async (transcript: string) => {
+    const frames: ServerFrame[] = [];
+    const asked: string[] = [];
+    await session({ transcript, frames, asked }).handle({ type: "audio", id: "a1", mime: "audio/wav", data: "AAAA" });
+    return { frames, asked };
+  };
+  const phantom = await run("Altyazı M.K.");
+  assert.deepEqual(phantom, await run(""));
+  assert.deepEqual(phantom.asked, []);
+  assert.ok(phantom.frames.some((f) => f.type === "error" && f.message === "no speech recognized"));
+  assert.equal((await run("Altyazıyı aç")).asked.length, 1);
 });
 
 /** A turn that runs until it is stopped, and one that opens a card. */

@@ -1624,7 +1624,9 @@ sends it to whisper-svc (`language=tr`) and emits `transcript`. Then:
 2. Otherwise, if a turn is running, `error busy`.
 3. Otherwise the transcript is handled exactly like `user_text`.
 
-An empty transcript produces `error bad_request` ("no speech recognized").
+An empty transcript produces `error bad_request` ("no speech recognized"). A transcript that is
+nothing but a subtitle credit Whisper writes for silence ("Altyazı M.K."; the list is in
+`core/src/phantom-text.ts`) counts as empty, also with `wake`.
 
 ## Confirmation flow
 

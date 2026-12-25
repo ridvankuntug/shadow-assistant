@@ -33,6 +33,7 @@ import {
 } from "./dev-notes.js";
 import type { DeviceRegistry } from "./device-registry.js";
 import type { JobRunner } from "./jobs/runner.js";
+import { isPhantomText } from "./phantom-text.js";
 import { withoutPhrase, WakewordError, type WakewordStore } from "./wakeword.js";
 import { jobTimesText, type OfficeDays } from "./jobs/schedule.js";
 import type { JobSetCode } from "./jobs/store.js";
@@ -1993,7 +1994,8 @@ export class Session {
       return;
     }
     if (wake) {
-      const rest = withoutPhrase(text);
+      const said = withoutPhrase(text);
+      const rest = isPhantomText(said) ? "" : said;
       // Nothing was said, or a card opened meanwhile: nothing to say about it. A running turn goes on, and the one
       // before is still the last one.
       if (rest === "" || this.broker.size > 0) {
@@ -2002,7 +2004,7 @@ export class Session {
       }
       text = rest;
       reacts();
-    }
+    } else if (isPhantomText(text)) text = "";
     this.emit({ type: "transcript", id, text });
     // T42: only now is the running turn's place taken. After the transcript: from there on the client ignores what the
     // old turn still says while it ends.
