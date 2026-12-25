@@ -56,4 +56,9 @@ jobs:
           echo "982b5aa772841168f8e380f139e9e787b2a105403e32b94da8676a0e1c0a13ab  $RUNNER_TEMP/rclone.zip" | sha256sum -c -
           sudo unzip -q -j -d /usr/local/bin "$RUNNER_TEMP/rclone.zip" '*/rclone'
 
-      - run: bash "deploy/linux/tests/${{ matrix.test }}.test.sh"
+      # This one gives files other owners, so it needs root; the backup test must not be root.
+      - if: matrix.test == 'shadow-core-update'
+        run: docker run --rm -v "$PWD/deploy/linux:/d:ro" node:22-bookworm bash /d/tests/shadow-core-update.test.sh
+
+      - if: matrix.test != 'shadow-core-update'
+        run: bash "deploy/linux/tests/${{ matrix.test }}.test.sh"

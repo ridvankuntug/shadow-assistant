@@ -468,7 +468,8 @@ runb run
 check '[[ "$(status_field reason)" == not_configured && "$(warnings_json)" == "[]" ]]' "failed in setup: an empty list"
 
 scenario "warnings: their files cannot be written"
-EXTRA=(SHADOW_BACKUP_RCLONE="$W/noisy-rclone" NOTICE="$NOTICE" AFTER_NOTICE="cd $RUNTIME/shadow-backup.* && rm -f rclone.log warnings && mkdir rclone.log warnings && echo blocked >&2; cd /")
+# In a loop: the script may only now be creating the log.
+EXTRA=(SHADOW_BACKUP_RCLONE="$W/noisy-rclone" NOTICE="$NOTICE" AFTER_NOTICE="cd $RUNTIME/shadow-backup.* && until rm -rf rclone.log warnings; mkdir rclone.log warnings; do :; done; echo blocked >&2; cd /")
 printf 'x' > "$REMOTE/foreign.bin"
 runb run
 check '[[ $RC -eq 0 && "$(status_field result)" == ok && "$(warnings_json)" == "[]" ]] && has "blocked"' "the backup is not affected"
