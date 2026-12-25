@@ -176,7 +176,7 @@ public sealed class CoreAudioEndpoints : IAudioEndpoints
         public void SetMuted(bool muted) => Marshal.ThrowExceptionForHR(volume.SetMute(muted, ref NoContext));
     }
 
-    // Also used by WasapiMicrophone.
+    // Also used by WasapiMicrophone and EchoFreeMicrophone.
     internal enum EDataFlow
     {
         Render = 0,
@@ -201,10 +201,22 @@ public sealed class CoreAudioEndpoints : IAudioEndpoints
     internal interface IMMDeviceEnumerator
     {
         [PreserveSig]
-        int EnumAudioEndpoints(EDataFlow dataFlow, uint stateMask, out IntPtr devices);
+        int EnumAudioEndpoints(EDataFlow dataFlow, uint stateMask, out IMMDeviceCollection devices);
 
         [PreserveSig]
         int GetDefaultAudioEndpoint(EDataFlow dataFlow, ERole role, out IMMDevice? endpoint);
+    }
+
+    [ComImport]
+    [Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IMMDeviceCollection
+    {
+        [PreserveSig]
+        int GetCount(out uint count);
+
+        [PreserveSig]
+        int Item(uint index, out IMMDevice device);
     }
 
     [ComImport]

@@ -62,8 +62,19 @@ nobody listens while Shadow speaks, as before.
   hearing is already the weak side: against speech 15 dB below the user 68 % instead of 77 % of
   the calls, at 10 dB 43 % instead of 50 %. A false wake costs a pause of 8 s, a missed call is
   what the user notices.
-- **It needs a quiet speaker or headphones.** When Shadow's voice reaches the microphone as loud
-  as the user's, only about one call in four is heard.
+- **On the PC the echo is taken out** (`EchoFreeMicrophone.cs`): Windows' own canceller, the Voice
+  Capture DSP, removes what the default speaker plays from the microphone, Shadow's voice as well as
+  a video. It is always on. Measured with files (39 calls of one user, 3.6 minutes of
+  speech in simulated rooms): with Shadow as loud as the user 31 calls are heard instead of 12,
+  with Shadow 10 dB louder 28 instead of 11, in a very echoing room 30 instead of 14. In a quiet
+  room it changes nothing worth mentioning (29 instead of 30). A real speaker at high volume
+  distorts more than these files. Where it does not open, or fails in its first minute, the tray takes
+  the plain microphone and writes `no echo cancellation` to its log. It tries again when the default
+  microphone or speaker changes, when listening is switched on again, and after 5 minutes, then at
+  longer intervals up to an hour. The canceller's settings are the measured ones: no noise
+  suppression, no automatic gain.
+- **On the phone it needs a quiet speaker or headphones**, and so does a PC without the canceller.
+  When Shadow's voice reaches the microphone as loud as the user's, few calls are heard.
 - **An answer with "hey", "Shadow" or "Şado" in it** is not listened over: that does wake it. Nor
   is anything whose whole text the page does not know: a voice sample, or an answer that was cut
   by a lost connection, until its end has come.

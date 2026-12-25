@@ -32,6 +32,9 @@ public sealed class WasapiMicrophone : IMicrophone
     /// <summary>One second, in 100 ns: so late may <see cref="Read"/> come without a gap.</summary>
     private const long Buffer = 10_000_000;
 
+    /// <summary>16 kHz, mono, 16 bit.</summary>
+    internal static WaveFormat Format => new() { Tag = 1, Channels = 1, Rate = WakeListener.Rate, BytesPerSecond = WakeListener.Rate * 2, Align = 2, Bits = 16 };
+
     private readonly string _id;
     private readonly IAudioClient _client;
     private readonly IAudioCaptureClient _capture;
@@ -46,14 +49,14 @@ public sealed class WasapiMicrophone : IMicrophone
     /// <exception cref="MicrophoneException">None, refused, or it does not start.</exception>
     public static WasapiMicrophone Open()
     {
-        var device = Default(out var id) ?? throw new MicrophoneException("there is no microphone");
+        var device = Default(EDataFlow.Capture, out var id) ?? throw new MicrophoneException("there is no microphone");
         IAudioClient? client = null;
         try
         {
             var iid = typeof(IAudioClient).GUID;
             Check(device.Activate(ref iid, ClsCtxAll, IntPtr.Zero, out var o));
             client = (IAudioClient)o;
-            var format = new WaveFormat { Tag = 1, Channels = 1, Rate = WakeListener.Rate, BytesPerSecond = WakeListener.Rate * 2, Align = 2, Bits = 16 };
+            var format = Format;
             Check(client.Initialize(0, AutoConvertPcm | DefaultQuality, Buffer, 0, ref format, IntPtr.Zero));
             iid = typeof(IAudioCaptureClient).GUID;
             Check(client.GetService(ref iid, out o));
@@ -71,15 +74,7 @@ public sealed class WasapiMicrophone : IMicrophone
         }
     }
 
-    public bool IsDefault
-    {
-        get
-        {
-            if (Default(out var id) is not { } device) return false;
-            Marshal.ReleaseComObject(device);
-            return id == _id;
-        }
-    }
+    public bool IsDefault => DefaultId(EDataFlow.Capture) == _id;
 
     public int Read(short[] into)
     {
@@ -103,13 +98,21 @@ public sealed class WasapiMicrophone : IMicrophone
         Marshal.ReleaseComObject(_client);
     }
 
-    private static IMMDevice? Default(out string id)
+    /// <summary>The default device of that kind, or null when there is none.</summary>
+    internal static string? DefaultId(EDataFlow flow)
+    {
+        if (Default(flow, out var id) is not { } device) return null;
+        Marshal.ReleaseComObject(device);
+        return id;
+    }
+
+    private static IMMDevice? Default(EDataFlow flow, out string id)
     {
         id = "";
         var all = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
         try
         {
-            var hr = all.GetDefaultAudioEndpoint(EDataFlow.Capture, ERole.Console, out var device);
+            var hr = all.GetDefaultAudioEndpoint(flow, ERole.Console, out var device);
             if (hr == NotFound) return null;
             Check(hr);
             if (device is not null) Check(device.GetId(out id));
@@ -121,7 +124,7 @@ public sealed class WasapiMicrophone : IMicrophone
         }
     }
 
-    private static void Check(int hr)
+    internal static void Check(int hr)
     {
         if (hr >= 0) return;
         throw hr == AccessDenied
@@ -131,7 +134,7 @@ public sealed class WasapiMicrophone : IMicrophone
 
     /// <summary>WAVEFORMATEX.</summary>
     [StructLayout(LayoutKind.Sequential, Pack = 2)]
-    private struct WaveFormat
+    internal struct WaveFormat
     {
         public ushort Tag, Channels;
         public uint Rate, BytesPerSecond;

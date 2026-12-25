@@ -193,7 +193,8 @@ public sealed class TrayApp : ApplicationContext
         };
         // "Hey Shadow" (T42): the service's thread reports, the UI thread acts.
         _wakeStore = new WakeStore(settings.WakeFile, _log.Info);
-        _wake = new WakeService(() => new WakeModel(Path.Combine(AppContext.BaseDirectory, "wakeword"), WakeModelFiles.Read(settings.WakeModelDir), () => _wakeStore.Head), WasapiMicrophone.Open,
+        _wake = new WakeService(() => new WakeModel(Path.Combine(AppContext.BaseDirectory, "wakeword"), WakeModelFiles.Read(settings.WakeModelDir), () => _wakeStore.Head),
+            new EchoFallback(EchoFreeMicrophone.Open, WasapiMicrophone.Open, () => WasapiMicrophone.DefaultId(CoreAudioEndpoints.EDataFlow.Render), _log.Info).Open,
             sound => Post(() => OnWoke(sound)), wav => Post(() => _talk.WakeEnded(wav)), _log.Info);
         _talk.WakeProfile += _wakeStore.SetHead;
         _talk.BusyChanged += () =>
