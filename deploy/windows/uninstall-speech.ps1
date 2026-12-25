@@ -10,7 +10,7 @@
 
 .PARAMETER Restart
     Restart the ShadowAgent service. Needed while the speech services run, since their files
-    are in use: without it they are only turned off for the next start of the service.
+    are in use: without it they are only turned off, that is, not started again once they end.
 .PARAMETER InstallRoot
     Tests only (SHADOW_UPDATE_TEST=1), as -DataRoot and -Platform.
 
@@ -57,7 +57,7 @@ else {
     $lock = Lock-SpeechUpdater $DataRoot
     $stopped = $false
     try {
-        # Off first: whatever happens below, the next start of the service runs nothing from here.
+        # Off first: the service reads this before every start, so whatever happens below, it starts nothing more.
         if (Test-Path -LiteralPath $speech) { Write-SpeechSetting $speech $false ([ordered]@{}) }
         if ($Restart -and (& $hooks.ServiceStatus) -eq 'Running') {
             Write-Output "Stopping     : service $ServiceName"
@@ -66,7 +66,7 @@ else {
         }
         $running = @(& $hooks.ProcessesIn $speech)
         if ($running.Count) {
-            throw "The speech host is off from the next start of the service on, but its services still run (process $($running -join ', ')). Run this again with -Restart to stop them and remove the files."
+            throw "The speech host is turned off and starts nothing more, but the speech services that run now go on (process $($running -join ', ')). Run this again with -Restart to stop them and remove the files."
         }
         foreach ($folder in $folders) { Remove-Item -LiteralPath $folder -Recurse -Force }
         Write-Output "Removed      : $($folders -join ', ')"

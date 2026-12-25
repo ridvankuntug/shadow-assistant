@@ -32,9 +32,9 @@
 .PARAMETER Source
     The prepared folder.
 .PARAMETER Restart
-    Restart the ShadowAgent service, so the speech host starts now. Without it, it starts with
-    the next start of the service (or of the PC). Required when the speech services already run
-    from speech\, since their files are in use.
+    Restart the ShadowAgent service, so the speech host starts at once. Without it a running
+    service finds the new setting and files by itself within a minute. Required when the speech
+    services already run from speech\, since their files are in use.
 .PARAMETER EnvFile
     The .env docker compose uses; its speech settings (voice, idle unload, ...) are taken over.
     Default: .env in the repository. Only the names in speech-common.ps1 are read.
@@ -125,6 +125,11 @@ $stopped = $false
 try {
     # -------------------------------------------------------------- 2. copy
     # Leftovers of an interrupted run. The parent folder is Administrators-only, so they are ours.
+    # Interrupted in the middle of the swap, the old folder is the only complete one: back it goes.
+    if (-not (Test-Path -LiteralPath $speech) -and (Test-Path -LiteralPath $old)) {
+        [IO.Directory]::Move($old, $speech)
+        Write-Output "Restored     : $speech (an earlier run was interrupted)"
+    }
     foreach ($left in @($staging, $old)) {
         if (Test-Path -LiteralPath $left) { Remove-Item -LiteralPath $left -Recurse -Force }
     }
@@ -175,10 +180,17 @@ finally {
 # ------------------------------------------------------------------ what is left to do
 
 Write-Output ''
-if (-not $stopped) { Write-Output "The speech host starts with the next start of the service: Restart-Service $ServiceName (elevated), or restart the PC." }
+if (-not $stopped) {
+    if ((& $hooks.ServiceStatus) -eq 'Running') {
+        Write-Output 'The running service finds this by itself within a minute, no restart needed (after repeated failures'
+        Write-Output "at its next attempt, up to 15 minutes; at once with Restart-Service $ServiceName, elevated)."
+    }
+    else { Write-Output "The service $ServiceName does not run; the speech services start with it." }
+}
 Write-Output "While the Docker containers whisper-svc and tts-svc hold their ports ($SpeechPorts), nothing is started here."
 Write-Output 'Stop them once; the service takes over within a minute:'
 Write-Output "    cd `"$repo\deploy`""
 Write-Output '    docker compose --env-file ../.env stop whisper-svc tts-svc'
 Write-Output "Check: the end of $DataRoot\logs\agent.log says 'whisper-svc ready' and 'tts-svc ready'."
-Write-Output 'Do not start them again from the tray (Konusma servisleri > Baslat, or Oyun modu): that uses the containers.'
+Write-Output 'From now on the tray does not use the containers: Oyun modu closes and starts the services run here.'
+Write-Output 'Exit and start the tray once if it was started before the last update of the service.'

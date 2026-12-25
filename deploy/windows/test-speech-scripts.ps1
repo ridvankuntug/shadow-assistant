@@ -120,7 +120,7 @@ try {
         Assert ((@($setting.env.PSObject.Properties | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' ') -eq 'TTS_VOICE=tr_TR-f2-supertonic WHISPER_IDLE_UNLOAD_MIN=0') "env: $($setting.env)"
         Assert ($out -notmatch 'secret-value') 'a secret of .env in the output'
         Assert (($fake.calls -join ', ') -eq 'acl speech.new, owner speech.new, check speech.new') ($fake.calls -join ', ')
-        Assert ($out -match 'Restart-Service ShadowAgent' -and $out -match 'stop whisper-svc tts-svc') $out
+        Assert ($out -match 'within a minute, no restart needed' -and $out -match 'stop whisper-svc tts-svc') $out
         Assert (-not (Test-Path -LiteralPath (Join-Path $root 'speech.new'))) 'staging left'
     }
 
@@ -134,6 +134,25 @@ try {
         Assert (($fake.calls -join ', ') -eq 'acl speech.new, owner speech.new, check speech.new, stop, start') ($fake.calls -join ', ')
         Assert (-not (Test-Path -LiteralPath (Join-Path $root 'speech\old.txt'))) 'old file kept'
         Assert (-not (Test-Path -LiteralPath (Join-Path $root 'speech\left.txt'))) 'leftover installed'
+        Assert (-not (Test-Path -LiteralPath (Join-Path $root 'speech.old'))) 'old folder kept'
+    }
+
+    Test 'install: a run interrupted in the middle of the swap gets the old folder back first' {
+        $root = New-Root
+        New-File (Join-Path $root 'speech.old\old.txt')
+        $fake.treeProblem = 'x can be changed by S-1-1-0'
+        $out = Install $root
+        Assert ($out -match 'ERROR: x can be changed') $out
+        Assert (Test-Path -LiteralPath (Join-Path $root 'speech\old.txt')) 'the only complete folder is gone'
+
+        # With both there, speech\ is the complete one: the swap was done, only the cleaning up was not.
+        $fake.treeProblem = $null
+        New-File (Join-Path $root 'speech.old\older.txt')
+        $fake.status = 'Stopped'
+        $out = Install $root
+        Assert ($out -notmatch 'ERROR|Restored' -and $out -match 'start with it') $out
+        Assert (Test-Path -LiteralPath (Join-Path $root 'speech\speech-host.json')) 'not installed'
+        Assert (-not (Test-Path -LiteralPath (Join-Path $root 'speech\old.txt'))) 'old file kept'
         Assert (-not (Test-Path -LiteralPath (Join-Path $root 'speech.old'))) 'old folder kept'
     }
 
@@ -211,12 +230,12 @@ try {
         Assert ((Get-SpeechTreeProblem (Join-Path $source 'tts')) -match 'is owned by|can be changed by') 'a user folder accepted'
     }
 
-    Test 'uninstall: running services need -Restart, but are off for the next start' {
+    Test 'uninstall: running services need -Restart, but are not started again' {
         $root = New-Root
         [void](Install $root)
         $fake.processes = @(42)
         $out = Invoke-Script $uninstaller $root
-        Assert ($out -match 'ERROR: .*again with -Restart') $out
+        Assert ($out -match 'ERROR: .*starts nothing more.*again with -Restart') $out
         Assert (([IO.File]::ReadAllText((Join-Path $root 'speech\speech-host.json')) | ConvertFrom-Json).enabled -eq $false) 'still on'
         $fake.calls.Clear()
         $out = Invoke-Script $uninstaller $root @{ Restart = $true }
