@@ -1657,6 +1657,29 @@ project. `HTTP 400` with `badRequest` or `API_KEY_INVALID`: the key is wrong or 
 The Core needs outbound HTTPS to `www.googleapis.com`. To turn it off, delete the file and
 restart; to revoke it, delete the key in the console.
 
+### Hey Shadow model
+
+Optional ([docs/20](20-wake-word.md#the-model)). No package brings a model: without these
+files "Hey Shadow" is not available and everything else works. `<user>` is the Core's
+account; the folder with `hey_shadow.onnx`, `hey_shadow.json` and `negatives.i8` is on the PC:
+
+```bash
+# PC
+ssh <user>@<pi> "mkdir -p -m 0700 wake-model"
+scp hey_shadow.onnx hey_shadow.json negatives.i8 <user>@<pi>:wake-model/
+# Pi
+D=/var/lib/shadow-assistant/data/wakeword
+sudo install -d -o <user> -m 0700 "$D" "$D/model"
+sudo install -o <user> -m 0600 ~/wake-model/* "$D/model/"
+rm -r ~/wake-model
+sudo systemctl restart shadow-core
+journalctl -u shadow-core -n 50 | grep "wake word"   # wake word: model <version> (sha256 …)
+```
+
+`the model in … is not used: …` names what is wrong. The files are read only at the start:
+restart after every change. To remove the model, delete the folder `model` and restart. It is
+in the Core's backup and survives updates.
+
 ### Claude login
 
 The Core's model sessions run the Claude CLI, which needs a Claude login and

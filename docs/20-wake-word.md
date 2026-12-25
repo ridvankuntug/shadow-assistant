@@ -4,6 +4,10 @@ Say "Hey Shadow, ışığı kapat" in one breath instead of pressing the button.
 that listens runs a small model itself; no audio leaves it before the phrase was heard.
 Model files, their format and the scoring: [`wakeword/README.md`](../wakeword/README.md).
 
+**The model is not in this repository and not in any package.** Whoever wants "Hey Shadow"
+puts a model on the Core ([below](#the-model)); every device gets it from there. Without one
+nobody listens and everything else works.
+
 | Where | Who listens | When | Switch |
 |---|---|---|---|
 | Phone, tablet (the app) | the page in the WebView, `ui/src/wake/` | only while the app is on screen | Ayarlar → Hey Shadow, on by default |
@@ -15,7 +19,7 @@ A browser page never listens by itself, so one PC never wakes twice.
 
 `WakeListener` (`listener.ts`) opens the microphone only while all of this holds: the
 switch is on, the app is in front (background and a dark screen close it at once), the
-Core is connected and has the feature `wakeword`, speech to text works, nothing is being
+Core is connected, has the feature `wakeword` and a model, speech to text works, nothing is being
 recorded or spoken, no confirmation is open, and neither the settings nor the connection
 or update screen is shown. A small "“Hey Shadow” dinleniyor" is on the stage meanwhile;
 Android shows its own microphone dot too.
@@ -30,8 +34,8 @@ Path: `captureWorklet.js` (AudioWorklet, 16 kHz, 80 ms steps, no echo cancellati
 suppression or gain control) → `worker.ts` (its own thread: onnxruntime-web, WebAssembly,
 one thread) → `pipeline.ts` (features, score, detection, the command) →
 `AssistantController.beginWake` / `sendWake`. The runtime (15 MB, about 4 MB compressed)
-and the models (3 MB) are loaded with `import()` at the first use, from the same place as
-the page. No CDN.
+and the two general models are loaded with `import()` at the first use, from the same place
+as the page; the phrase model comes from the Core (`modelParts.ts`). No CDN.
 
 **The command** (`command.ts`): from 0.8 s before the detection until 1.5 s of silence, at
 most 30 s; nothing said within 5 s drops it without a sound. "Silence" is relative to the
@@ -62,6 +66,27 @@ tray's too.
 - The head is sent to every client after `welcome` and when it changes.
 - Not in role dev. Frames: [docs/02 "Hey Shadow"](02-core-protocol.md#hey-shadow).
 
+## The model
+
+Three files in `<SHADOW_DATA_DIR>/wakeword/model/` on the Core: `hey_shadow.onnx`,
+`hey_shadow.json` and `negatives.i8`. How to put them there:
+[docs/05 "Hey Shadow model"](05-deploy.md#hey-shadow-model). How to make them:
+[`wakeword/README.md`](../wakeword/README.md#making-your-own-model).
+
+- **The Core** (`core/src/wakeword-model.ts`) reads them once when it starts and checks sizes,
+  the description and the sha256 of the network. One log line says which model it has, that
+  there is none, or what is wrong; the last two mean "no model". A new model counts after a
+  restart. The folder is in the backup like the rest of the data folder; "Tüm kayıtları sil"
+  does not touch it.
+- **Clients** learn the model with `wakeword_profile` and ask for the files with
+  `wakeword_model_get`, over the authenticated socket and without naming a path. The page keeps
+  them in IndexedDB, the tray gets them through its mini window's page (it has no token
+  itself) and keeps them in its own folder. All of them check the sha256 and drop the
+  old files when the Core names another model or none.
+- **Without a model**, and with a Core older than this: no microphone is opened, no permission
+  is asked, Ayarlar → Hey Shadow says that none is installed and where one goes (stored
+  recordings can still be played and deleted), and the tray's menu item says "model yok".
+
 ## Settings and training
 
 Ayarlar → Hey Shadow (`ui/src/ui/WakeSection.tsx`, logic in `studio.ts`): record or upload
@@ -74,7 +99,7 @@ Shadow" is taken as "Hey Shadow değil": it is a conversation, not an example.
 "Yeniden eğit" (`train.ts`, in the page) trains only the last layer: logistic regression on
 the model's 48 values, started at the model's own weights and pulled towards them. Positive:
 the windows around the best place of each example, also louder, quieter and with noise.
-Negative: the model's training bank and the "değil" recordings. The new layer may be above
+Negative: the model's bank (`negatives.i8`) and the "değil" recordings. The new layer may be above
 the threshold on the negatives no more often than the model's own, so training never buys
 recognition with more false wakes there. It then shows how many
 examples are recognised and how often the "değil" recordings trigger, before and after. The

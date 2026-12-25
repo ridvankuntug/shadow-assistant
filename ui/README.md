@@ -33,5 +33,6 @@ speech-to-text result, e.g. `evet` to answer a confirmation by voice),
 `voices` with two sample voices (`MOCK_TTS_FAIL=1` makes it fail too) and logs
 the `voice` of each `speak`.
 
-The mock keeps "Hey Shadow" recordings in memory (`MOCK_WAKEWORD=0`: without the
+The mock keeps "Hey Shadow" recordings in memory (`MOCK_WAKEWORD_MODEL=<folder>`: with the model
+files in it, e.g. `../wakeword/test-model`; `MOCK_WAKEWORD=0`: without the
 feature). The microphone needs a secure context: `localhost` or https.

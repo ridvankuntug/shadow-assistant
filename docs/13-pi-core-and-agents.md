@@ -629,16 +629,20 @@ a small window of its own. After the move it shows:
     completely after 10 minutes without use and in game mode (an answer or a card on
     screen ends first, a recording is dropped at once); then a press only shows a balloon.
 - **"Hey Shadow" (T42)**: the tray listens to the default microphone and runs a small
-  model on the CPU (`WakeModel`, files in `wakeword/`); no audio leaves the PC, is
-  stored or logged before the phrase. When it is heard, the mini window opens as for a
+  model on the CPU (`WakeModel`); no audio leaves the PC, is
+  stored or logged before the phrase. The phrase model comes from the Core
+  ([docs/20](20-wake-word.md#the-model)); without one the tray does not listen. When it is heard, the mini window opens as for a
   press, but **the tray records** (`WakeListener`), because the command follows in the
   same breath: from 0.8 s before the detection until 1.5 s of silence, at most 30 s;
   nothing said within 5 s closes the window silently.
   - *Messages:* `wake` with `listening`, `audio` (the WAV, base64) or `cancel` to the
     page; `wakeProfile` (the personal head, kept in
-    `%LOCALAPPDATA%\ShadowAssistant\wake.json`) and `wakeBusy` back. The tray loads
-    the page hidden to get the profile (1 min after the start, then 5 min, 30 min and
-    every 4 h until it comes). A page that does not answer `wake` (older UI) ends the
+    `%LOCALAPPDATA%\ShadowAssistant\wake.json`) and `wakeBusy` back. `wakeModel` names the
+    Core's model (or `null`); if the tray has another one or none, it answers `wakeModel`
+    `send` and gets `wakeModelFile`, which it uses only with the sha256 that was named and
+    keeps in `%LOCALAPPDATA%\ShadowAssistant\wakeword\`. The tray loads
+    the page hidden to get both (1 min after the start, then 5 min, 30 min and
+    every 4 h until they come; so also while the Core has no model). A page that does not answer `wake` (older UI) ends the
     listening until one does; the hidden load looks for that too.
   - *Not listening:* switched off (menu, `SHADOW_WAKE_WORD=off`), game mode, locked
     session (nobody could see the window, anyone could talk to it): the microphone is
