@@ -40,7 +40,7 @@
 
   <ItemGroup>
     <!-- The mini window (MiniForm); uses the WebView2 runtime installed on the PC. -->
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4443.33" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4443.33" GeneratePathProperty="true" PrivateAssets="all" />
     <!-- Runs the wake word model (WakeModel) on the CPU. -->
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" />
   </ItemGroup>
@@ -49,6 +49,11 @@
     <!-- "Hey Shadow" (T42, wakeword/README.md): the two general models of WakeModel, next to the exe. The phrase model comes from the Core (WakeModelStore). -->
     <WakeFile Include="melspectrogram.onnx;embedding_model.onnx" />
     <Content Include="@(WakeFile->'$(MSBuildThisFileDirectory)..\..\..\..\..\wakeword\model\%(Identity)')" Link="wakeword\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- `dotnet publish` puts the loader only under runtimes\, where the tray does not look for it: next to the exe as well. -->
+    <Content Include="$(PkgMicrosoft_Web_WebView2)\runtimes\win-x64\native\WebView2Loader.dll" Link="WebView2Loader.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

@@ -90,7 +90,7 @@ foreach ($f in $PackedScripts) {
 
 # ---------------------------------------------------------------- check
 foreach ($f in @('VERSION', 'service\ShadowAgent.exe', 'service\ShadowAgent.dll', 'tray\ShadowTray.exe', 'tray\ShadowTray.dll',
-        'tray\onnxruntime.dll', 'tray\wakeword\melspectrogram.onnx', 'tray\wakeword\embedding_model.onnx')) {
+        'tray\WebView2Loader.dll', 'tray\onnxruntime.dll', 'tray\wakeword\melspectrogram.onnx', 'tray\wakeword\embedding_model.onnx')) {
     if (-not (Test-Path -LiteralPath (Join-Path $root $f) -PathType Leaf)) { Fail "package is missing $f" }
 }
 # A "Hey Shadow" model is never part of a package: it comes from the Core (docs/20).
