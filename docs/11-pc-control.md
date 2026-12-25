@@ -845,9 +845,9 @@ to a model (as `declined` today).
   `sent` it waits for the agent channel like the tool (T68.3, docs/13 §2.2).
   Without `/agent` configured it falls back to the model.
 
-**Learning (later, T17.11):** `LEARNABLE_TOOLS` may gain `pc_open_app`,
-`pc_play_game`, `pc_volume`, `pc_media` only; power, close and force-close are
-in the never-learnable ceiling. A learned PC rule runs through the same
+**Learning (T17.11, off by default):** `PC_LEARNABLE_TOOLS` holds `pc_open_app`,
+`pc_play_game` and `pc_open_site` only (T37; `pc_volume` / `pc_media` would be a
+later step); power, close and force-close are in the never-learnable ceiling. A learned PC rule runs through the same
 coordinator, so **with the row off it matches but answers "izinli değil"**:
 the rule never runs an action whose switch is off, without any extra check.
 Observation only counts turns whose PC action ran (`done`). Approving a learned
@@ -1032,7 +1032,7 @@ user decides.
 ## Out of scope and deferred
 
 - Controlling other PCs; waking the PC (T21); hotkey / wake word (T18).
-- Learning PC phrasings (T17.11, after static rules are in use).
+- Learning PC phrasings (T17.11): built, but switched off until the static rules are in daily use (T37.0).
 - `pc-svc` without a user session (impossible by design: the session is what it controls).
 - Proving a physical tap (device-bound user-presence checks).
 
@@ -1084,8 +1084,8 @@ The open tasks carry their v0.2 plan number: T17.3 → T16, T17.4–T17.11 → T
   Video / HBO Max search (and episode links only if verified).
 - [x] **T17.10 — Tier-0 PC rules.** (v0.2 plan: T36) D7 table, `‹hedef›` slot. Acceptance:
   scenario 8 path (typed) without a model call; off row answers without a model.
-- [ ] **T17.11 — Learning for PC phrasings (later).** (v0.2 plan: T37) Only after T17.10 has been
-  in daily use. Design: [T37 / T17.11](#t37--t1711-learning-for-pc-phrasings--design).
+- [~] **T17.11 — Learning for PC phrasings.** (v0.2 plan: T37) Built and off by default
+  (`CORE_PC_LEARNING`); to be switched on only after T17.10 has been in daily use (T37.0). Design: [T37 / T17.11](#t37--t1711-learning-for-pc-phrasings--design).
 - [~] **T77 — PC media and volume.** (v0.2 plan: T77) Design:
   [T77](#t77-pc-media-and-volume-pc_media-pc_volume--design); build T77.2a–e
   (T77.2a–d built; the T77.2e live check is open).
@@ -1223,7 +1223,66 @@ in daily use, the gate task T37.0, which is not met yet: the switch stays off un
   tier 0; off row → "izinli değil" without a model.
 - [x] **T37.5 — Development tab.** Acceptance: `lp-` rules listed as
   "‹hedef› başlatır mısın"; add / remove work under `CORE_DEV_DEVICES`.
-- [ ] **T37.6 — Docs.** Acceptance: docs/08 and docs/04 describe PC rules.
+- [x] **T37.6 — Docs.** Acceptance: docs/08 and docs/04 describe PC rules.
+
+### As built (T37, 2026-12-25)
+
+**The switch.** `CORE_PC_LEARNING` (Core environment, default **off**). Off: the PC
+rule file is not read or written, no PC turn is observed, no PC rule is matched, the
+Development tab shows none (an id of one is `unknown_item`), also when the file holds
+approved rules from an earlier time. It needs `learning.enabled`, `direct.enabled`,
+the tiered router, a non-empty `learning.pc_tools` and `/agent`; a startup warning
+says so when one is missing. **It stays off until T37.0 is met.** The three limits
+(`min_observations` 3, `max_failures` 3, results) are the HA ones; no second setting.
+
+Decisions 1–8 are built as written, in `learn/pc-extract.ts` (turn check, slot),
+`learn/pc-rules.ts` (the second file as a `kind` of the one `LearnedRuleStore`),
+`router-config.ts` (ceilings, matching), `session.ts` and `pc/direct.ts`. The T75
+result counters and the Development rows are the existing ones. What the design left
+open, or what changed since 2026-12-12; always the more careful choice:
+
+- **Wake word (T42):** a turn started by "Hey Shadow" is never evidence, because a
+  false wake must not teach a rule. An approved rule does run for such a turn, as a
+  static rule does.
+- **Music and YouTube (T35.3):** `pc_youtube` / `pc_watch` / `pc_media` are outside the
+  ceiling. In addition a turn is not learned when the opened row is YouTube or YouTube
+  Music, or when a word of the phrasing is about playing or watching ("çal", "müzik",
+  "şarkı", "izle", …): "Spotify'dan müzik çal" asked for more than an open window.
+- **Questions and negations:** a question (`isQuestionTurn`) is no evidence and never
+  runs a learned PC rule. A phrasing with a negated verb ("açma", "açmaz mısın",
+  "istemiyorum") or a word of `direct.name_stop_words` ("ve", "mı", "sonra": a second
+  clause or a question) is refused. The check also refuses a few harmless wordings
+  ("açmayı dener misin"). A rule matches whole sentences, so "Chrome'u açma" is never
+  taken for a learned "Chrome'u aç…".
+- **Order (decision 7):** the static rules all come first, the vacuum and HA ones included. Then
+  HA and PC learned rules by activation time (at the same moment HA first), so a new
+  PC rule never takes a phrasing from an older HA rule, and an older PC rule takes
+  only names that are a row of its own tool.
+- **One phrasing, one tool:** "‹hedef› açıver" learned for apps does not open a game;
+  alternating apps and games counts as a conflict (two of them block the phrasing), as
+  in docs/08. Kept, although games and apps are often opened with the same words.
+- **No row is ever created:** the claim needs an existing row, and if that row is deleted
+  before the call reaches it, nothing runs (`ToolCallOrigin.learnedRule`); a static
+  rule would add it again, switched off.
+- **Name words (decision 5):** checked against the rows that name an app, a game or a
+  site. The labels of the fixed rows ("Bilgisayarı yeniden başlat") are ordinary words
+  and would refuse most phrasings. An app that has **no** row and is mentioned next to
+  the target can therefore still end up as a word of the pattern; the user sees the
+  pattern before approving it.
+- **Suspension:** own failures are `pc_target_gone` (the row leads to another app or none, a
+  refused address) and `pc_alias_moved` (T86.3; the model takes that turn). A renamed or
+  removed app so suspends the phrasing after three in a row; a success with any other
+  app starts the count again. A deleted row is no failure: the name is not claimed and
+  the model handles the request.
+- **Results (T75):** opening the same row again within the window counts as `mixed`, like
+  the same device at home.
+- **T37.4 acceptance phrase:** "‹uygulama›'yı başlatır mısın" is a static `pc-open`
+  phrase by now; the tests use "‹uygulama›'yı açıver".
+- **`learning.pc_tools`** is not in the shipped `router.yaml` (a comment explains it): a
+  Core from before T37 refuses an unknown key at startup, which would break a roll-back.
+
+Not checked live (the switch is off): speech recognition's spelling of the words, and
+which phrasings are left over once the static `pc-open` rule took its own.
 
 ## T77 PC media and volume (`pc_media`, `pc_volume`) — design
 
@@ -1928,3 +1987,6 @@ ver", so the user need not leave the chat (session.ts `offerPcPermission`,
   older tray or service a listed title still opens the search page.
 - 2026-12-25: T35.3 built (see D6 "Playing a song"): Core, service and tray. Needs an API key;
   without one, or with an older tray or service, the search page opens as before.
+- 2026-12-25: T37.1–T37.6 built on the user's request before the gate T37.0 (see
+  [T37 "As built"](#as-built-t37-2026-12-25)): Core and two UI texts. Off by default
+  (`CORE_PC_LEARNING`); T37.0 is not met, so the switch stays off.

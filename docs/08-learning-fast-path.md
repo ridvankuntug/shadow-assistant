@@ -525,10 +525,32 @@ is unaffected). Read-modify-write serialized on one promise chain.
   names (they are slots), arguments, results or tokens. It stays in the data dir
   (backed up with it), is not logged, and is not in `/health`.
 
+### PC phrasings (T37, off by default)
+
+`CORE_PC_LEARNING` (default **off**; it stays off until the gate T37.0 in
+[docs/11](11-pc-control.md#t37--t1711-learning-for-pc-phrasings--design) is met) extends this
+to phrasings that open an app, a game or a site on the PC. The lifecycle, the limits, the
+result counters (T75) and the Development tab are the ones above; only this differs:
+
+| | Home Assistant | PC |
+|---|---|---|
+| File, ids | `rules.json`, `lr-…` | `pc-rules.json`, `lp-…`; without `domains` / `keywords` |
+| Slot | `<ad>`: an entity of the live context | `<hedef>`: a name that exactly one existing PC permission row has |
+| Tools | `LEARNABLE_TOOLS` | `PC_LEARNABLE_TOOLS` = `pc_open_app`, `pc_play_game`, `pc_open_site`; `learning.pc_tools` can only narrow it |
+| Evidence | one action call; reads of the live context allowed | exactly one tool call in the whole turn, ended `done`; no question, not started by the wake word, no music / YouTube turn |
+| Dry run | the same call as the model made | the same row and tool as the model's call opened |
+| Run | `runDirectPlan()` and the gate | the PC flow of a static `pc-open` rule: PC state, lock / fullscreen, permission row, gate |
+| Own failure | fallback to the model | the row leads to another target or none; the user hears the PC flow's answer |
+
+"Kuralı ekle" on a PC rule enables a phrasing, never a permission row: with the row off the
+rule answers "… izinli değil". The files are apart because an older Core would quarantine a
+`rules.json` with PC entries and lose the home rules too. Neither holds a name of a target.
+
 ### Components
 
 | Unit | Kind | Responsibility |
 |---|---|---|
+| `core/src/learn/pc-extract.ts`, `pc-rules.ts` (T37) | pure | the turn check, the pattern and the file entry of PC phrasings |
 | `core/src/learn/extract.ts` (new) | pure | eligibility, steps 1-5, safety layers 1-3, signature; returns tokens or a reject reason |
 | `core/src/learn/outcome.ts` (T75) | pure | result of one use, hit rate, parsing of the stored counts |
 | `core/src/learn/store.ts` (new) | I/O | `rules.json`, lifecycle, counters, caps, load-time re-validation, active snapshot |
@@ -1654,3 +1676,5 @@ T7.w.7 has no task (deferred).
   `cause` fields, own group in the Development tab. Not implemented.
 - 2026-12-23: T75 built: results of learned-rule uses (`outcome.ts`, `results` in `rules.json`),
   hit rate and review suggestion in the Development tab. Not checked live.
+- 2026-12-25: T37 built, off by default: PC phrasings as a second rule file of the same store
+  (see "PC phrasings"). Not checked live.

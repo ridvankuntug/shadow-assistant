@@ -493,6 +493,15 @@ learned from), always fall back to the model when they fail (independent of
 `direct.on_tool_error`) and are off with `CORE_ROUTER=off`,
 `direct.enabled: false` or `learning.enabled: false`.
 
+**PC phrasings (T37)** are learned only with `CORE_PC_LEARNING=on` (default off, and to
+stay off until the gate T37.0 in [docs/11](11-pc-control.md#t37--t1711-learning-for-pc-phrasings--design)
+is met). Such a rule has the slot `<hedef>` instead of `<ad>` and gives the plan of a static
+`pc-open` rule, so the PC state, the permission row and every question stay. It is in the
+one list of learned rules, by activation time; it matches only a name that is a row of its
+own tool, and never in a question. `learning.pc_tools` (default all of `pc_open_app`,
+`pc_play_game`, `pc_open_site`) can narrow the tools; anything else there stops the Core at
+startup. `[]` turns it off too.
+
 ```yaml
 learning:
   enabled: true               # off: nothing is observed, active rules are not used

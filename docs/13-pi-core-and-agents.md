@@ -1637,7 +1637,8 @@ direction:
   - `dev/device-state/<device>.json`
   - `dev/notifications/notifications.json`, `suppressed.json`, `ha-urgency.json`,
     `backup-warnings.json`
-  - `dev/fast-path/rules.json` (learned rules), `dev/device-names/names.json`,
+  - `dev/fast-path/rules.json` (learned rules; `pc-rules.json` only with
+    `CORE_PC_LEARNING`), `dev/device-names/names.json`,
     `dev/pc/permissions.json`, `dev/series/list.json`
   - `dev/dropped-writes.jsonl` (M7)
   Its own state starts empty there (sessions, notifications, learned rules,

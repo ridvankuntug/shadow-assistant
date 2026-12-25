@@ -334,6 +334,8 @@ All optional, set in `.env` (defaults in `.env.example`; details in
   more, read only, after the reset.
 - `CORE_WAKE_CHECK` (default on): a "Hey Shadow" turn without the phrase in its
   transcript is dropped (docs/20).
+- `CORE_PC_LEARNING` (default off): learn phrasings that open an app, a game or a site
+  on the PC (docs/11 T37). Leave it off until the gate T37.0 there is met.
 - Notifications: `CORE_QUIET_HOURS` (default `00:00-09:00`, `off` disables):
   urgent notifications are shown but not spoken in this window (docs/09).
 - `CORE_DEV_DEVICES` (default unset = no device): comma-separated device names
