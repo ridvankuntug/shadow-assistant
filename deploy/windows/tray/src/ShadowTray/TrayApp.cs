@@ -75,6 +75,7 @@ public sealed class TrayApp : ApplicationContext
     /// <summary>The last frame's development mark, and the core_status seen when it changed (see <see cref="Refresh"/>).</summary>
     private bool _lastDevelopment;
     private PipeCoreStatus? _coreAtModeChange;
+    private bool _piConnected;
     private TrayStatus? _shown;
     private CoreRunState _lastDevCoreState = CoreRunState.Stopped;
     private bool _dockerBusy;
@@ -263,6 +264,10 @@ public sealed class TrayApp : ApplicationContext
     private void OnPipeStatus(AgentPipeStatus status)
     {
         if (status.State == AgentPipeState.ServiceDown) _ = ApplyAsync(_dev.PipeDown());
+        // The Pi's Core is back, e.g. from a restart: its "Hey Shadow" model may be another one.
+        var pi = status is { State: AgentPipeState.Connected, Target: LinkTarget.Pi };
+        if (pi && !_piConnected) _talk.LookAgain();
+        _piConnected = pi;
         Refresh(force: false);
     }
 
@@ -609,9 +614,8 @@ public sealed class TrayApp : ApplicationContext
 
     private void OnWakeModelChanged()
     {
-        // Off first when it is gone, so nobody looks for its files.
-        if (!_wakeModels.Has) _wake.On = false;
-        _wake.Reload();
+        // Gone: only switched off, there is nothing to load. A running recording ends first (MayListen, Reload).
+        if (_wakeModels.Has) _wake.Reload();
         RefreshWake();
     }
 
@@ -633,8 +637,7 @@ public sealed class TrayApp : ApplicationContext
     private void RefreshWake()
     {
         var wanted = WakePossible && _wakeStore.Enabled;
-        // A recording that already runs ends first: it decides whether the user is told.
-        _wake.On = WakeWanted && _wakeModels.Has && (!_talk.WakeUnknown || _talk.Waking);
+        _wake.On = WakeWanted && _talk.MayListen;
         _wakeItem.Checked = wanted;
         _wakeItem.Enabled = WakePossible;
         _wakeItem.Text = WakeText.Menu(wanted, _gameMode.On, _talk.WakeUnknown, !_wakeModels.Has, _wake.State);

@@ -139,6 +139,8 @@ public sealed class MiniTalk : IDisposable
     /// <summary>Since when, and after how many tries, <see cref="LoadProfile"/> waits.</summary>
     private long _profileSince;
     private int _profileTries;
+    /// <summary>The Core may have another model than the page last said (<see cref="LookAgain"/>).</summary>
+    private bool _lookDue;
     private bool _wasBusy;
 
     /// <summary><see cref="Busy"/> changed.</summary>
@@ -155,6 +157,12 @@ public sealed class MiniTalk : IDisposable
 
     /// <summary>The page did not answer the wake word: the Pi's UI is older than it. Until a page shows that it knows it.</summary>
     public bool WakeUnknown { get; private set; }
+
+    /// <summary>
+    /// The page knows the wake word and there is a model. A recording that already runs ends first: it decides whether the
+    /// user is told, and a model that was replaced meanwhile must not cut it.
+    /// </summary>
+    public bool MayListen => _waking || (!WakeUnknown && Models?.Has != false);
 
     /// <param name="create">Makes the window for the Pi's UI address; it starts loading at once.</param>
     /// <param name="holdEsc">Registers the global Esc key; null when Windows refuses it.</param>
@@ -267,7 +275,7 @@ public sealed class MiniTalk : IDisposable
     public void LoadProfile(Uri uiBase)
     {
         ArgumentNullException.ThrowIfNull(uiBase);
-        if ((_profileSeen && !WakeUnknown && Models?.Has != false) || _window is not null || _waking || _gameMode()
+        if ((_profileSeen && !_lookDue && !WakeUnknown && Models?.Has != false) || _window is not null || _waking || _gameMode()
             || _time.GetElapsedTime(_profileSince) < ProfileWaits[Math.Min(_profileTries, ProfileWaits.Count - 1)]) return;
         _profileTries++;
         _profileSince = _time.GetTimestamp();
@@ -276,6 +284,16 @@ public sealed class MiniTalk : IDisposable
         _preloadDone = false;
         _held = null;
         _since = _time.GetTimestamp();
+    }
+
+    /// <summary>
+    /// The Core was away and is back, perhaps with another model or none: <see cref="LoadProfile"/> loads the page once more,
+    /// at the earliest 5 minutes after the last time. An open page says it by itself.
+    /// </summary>
+    public void LookAgain()
+    {
+        _lookDue = true;
+        _profileTries = Math.Min(_profileTries, 1);
     }
 
     private void OpenWindow(Uri uiBase)
@@ -345,6 +363,7 @@ public sealed class MiniTalk : IDisposable
                 WakeUnknown = false;
                 _knowsWake = true;
                 _preloadDone = _profileSeen = true;
+                _lookDue = false;
                 WakeProfile?.Invoke(m.Head);
                 break;
             case MiniMessage.WakeBusy m:

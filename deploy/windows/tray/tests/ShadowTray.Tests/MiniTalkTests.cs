@@ -726,6 +726,42 @@ public sealed class MiniTalkTests
     }
 
     [Fact]
+    public void After_a_restart_of_the_Core_the_page_is_loaded_once_more_but_not_often()
+    {
+        LoadProfile();
+        Window.Send(Model);
+        Window.Send("""{"type":"wakeProfile","head":null}""");
+        _talk.Tick();
+        for (var i = 0; i < 3; i++) _talk.LookAgain(); // a connection that comes and goes
+        _talk.LoadProfile(Ui);
+        Assert.Single(_windows);
+        _clock.Advance(MiniTalk.ProfileWaits[1]);
+        _talk.LoadProfile(Ui);
+        Assert.Equal(2, _windows.Count);
+        Window.Send("""{"type":"wakeModel","model":null}""");
+        Assert.False(_models.Has);
+        Window.Send("""{"type":"wakeProfile","head":null}""");
+        _talk.Tick();
+        _models.Has = true;
+        _clock.Advance(TimeSpan.FromDays(1));
+        _talk.LoadProfile(Ui);
+        Assert.Equal(2, _windows.Count);
+    }
+
+    [Fact]
+    public void A_model_that_goes_away_during_a_recording_does_not_end_it()
+    {
+        Assert.True(_talk.MayListen);
+        Wake();
+        Page("hidden");
+        Window.Send("""{"type":"wakeModel","model":null}""");
+        Assert.True(_talk.MayListen);
+        _talk.WakeEnded(Recording);
+        Assert.False(_talk.MayListen);
+        Assert.Equal(0, _dropped);
+    }
+
+    [Fact]
     public void A_head_that_does_not_come_is_tried_again_less_and_less_often()
     {
         var tries = new List<double>();

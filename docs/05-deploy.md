@@ -1677,7 +1677,9 @@ journalctl -u shadow-core -n 50 | grep "wake word"   # wake word: model <version
 ```
 
 `the model in … is not used: …` names what is wrong. The files are read only at the start:
-restart after every change. To remove the model, delete the folder `model` and restart. It is
+restart after every change. The app and the page know it as soon as they are connected again,
+the PC tray usually within 5 minutes; opening its mini window once ("Shadow'a konuş") updates it
+at once. To remove the model, delete the folder `model` and restart. It is
 in the Core's backup and survives updates.
 
 ### Claude login

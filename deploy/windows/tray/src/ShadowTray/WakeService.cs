@@ -82,7 +82,7 @@ public sealed class WakeService : IDisposable
         }
     }
 
-    /// <summary>Another model: loads it if it is on, now or when it is switched on.</summary>
+    /// <summary>Another model: loads it if it is on, now or when it is switched on. A running recording ends first.</summary>
     public void Reload()
     {
         _reload = true;
@@ -103,7 +103,7 @@ public sealed class WakeService : IDisposable
         }
     }
 
-    private bool Go => _on && !_stop && !_reload;
+    private bool Go => _on && !_stop && (!_reload || _listener is { Recording: true });
 
     /// <summary>With one model, until it is not wanted any more or there is another one.</summary>
     private void ListenWhileOn()

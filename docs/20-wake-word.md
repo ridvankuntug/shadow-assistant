@@ -83,6 +83,14 @@ Three files in `<SHADOW_DATA_DIR>/wakeword/model/` on the Core: `hey_shadow.onnx
   them in IndexedDB, the tray gets them through its mini window's page (it has no token
   itself) and keeps them in its own folder. All of them check the sha256 and drop the
   old files when the Core names another model or none.
+- **When the tray notices a change:** its page is not always open, so it loads it hidden once
+  when the agent service's link to the Pi's Core comes back (as after a restart), at most
+  every 5 minutes. Without the agent service only a start of the tray or an open mini
+  window tells it (without a model also the look every 4 hours). Opening the mini window
+  once always updates it at once. A recording that is running ends first.
+- **A model that does not run** (a right sha256, but a network that does not fit its
+  description) is found by scoring silence before the microphone is opened; the app says so in
+  the settings and does not try it again until the model is another one or the page is loaded again.
 - **Without a model**, and with a Core older than this: no microphone is opened, no permission
   is asked, Ayarlar → Hey Shadow says that none is installed and where one goes (stored
   recordings can still be played and deleted), and the tray's menu item says "model yok".

@@ -79,6 +79,12 @@ public sealed class WakeListener
         }
     }
 
+    /// <summary>The phrase was heard and what follows is being recorded.</summary>
+    public bool Recording
+    {
+        get { lock (_gate) return _recording is not null; }
+    }
+
     /// <summary>Drops a recording, without <see cref="Ended"/>.</summary>
     public void Cancel()
     {

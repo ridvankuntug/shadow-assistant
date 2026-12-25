@@ -505,6 +505,22 @@ public sealed class WakeServiceTests : IDisposable
     }
 
     [Fact]
+    public void Another_model_waits_for_the_end_of_a_running_recording()
+    {
+        _service.On = true;
+        Until(() => _microphone is not null);
+        _microphone!.Value = 1;
+        Until(() => _woke == 1);
+        _service.Paused = true; // as while the page shows the turn
+        _service.Reload();
+        Thread.Sleep(200);
+        Assert.Equal((1, 0), (_loads, _ended.Count));
+        _service.Finish();
+        Until(() => _loads == 2 && _loadedNow == 1);
+        Assert.NotNull(Assert.Single(_ended));
+    }
+
+    [Fact]
     public void A_model_that_does_not_load_is_said_once_and_never_opens_the_microphone()
     {
         _loadFails = new DllNotFoundException("onnxruntime");
