@@ -68,6 +68,32 @@ public sealed class MiniTalkTests
     }
 
     [Fact]
+    public void Says_when_the_user_is_recorded_by_the_page_and_by_the_tray()
+    {
+        Open();
+        List<bool> listening = [];
+        _talk.ListeningChanged += () => listening.Add(_talk.Listening);
+        void Now(bool on) => Assert.Equal((on, on), (_talk.Listening, listening[^1]));
+
+        Press();
+        Page("bubble", listening: true);
+        Now(true);
+        Page("bubble");
+        Now(false);
+        Page("hidden");
+
+        _talk.Talk(Ui, TalkSource.WakeWord, TalkEnd.Silence);
+        Now(true);
+        Page("bubble");
+        Now(true);
+        // Sent; the page is still busy with it.
+        Window.Send("""{"type":"wakeBusy","busy":true}""");
+        _talk.WakeEnded([1]);
+        Now(false);
+        Assert.True(_talk.Busy);
+    }
+
+    [Fact]
     public void First_press_opens_the_window_and_talks_once_the_page_is_up()
     {
         Press();

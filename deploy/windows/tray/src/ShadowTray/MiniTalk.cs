@@ -145,11 +145,15 @@ public sealed class MiniTalk : IDisposable
     /// <summary>The Core may have another model than the page last said (<see cref="LookAgain"/>).</summary>
     private bool _lookDue;
     private (bool Busy, bool Speaking) _was;
+    private bool _wasListening;
     /// <summary>What woke it last, until the window hides, the user talks by other means or it is reported (<see cref="KeepFalseWake"/>).</summary>
     private WakeSound? _sound;
 
     /// <summary><see cref="Busy"/> or <see cref="Speaking"/> changed.</summary>
     public event Action? BusyChanged;
+
+    /// <summary><see cref="Listening"/> changed.</summary>
+    public event Action? ListeningChanged;
 
     /// <summary>The personal head of the page; null: none.</summary>
     public event Action<WakeHead?>? WakeProfile;
@@ -171,6 +175,9 @@ public sealed class MiniTalk : IDisposable
 
     /// <summary>Shadow speaks and the wake word is listened for all the same (<see cref="WakeListener.Speaking"/>).</summary>
     public bool Speaking => _speaking;
+
+    /// <summary>The user is being recorded, by the tray or by the page.</summary>
+    public bool Listening => _waking || _listening;
 
     /// <summary>The page did not answer the wake word: the Pi's UI is older than it. Until a page shows that it knows it.</summary>
     public bool WakeUnknown { get; private set; }
@@ -583,6 +590,11 @@ public sealed class MiniTalk : IDisposable
 
     private void Notify()
     {
+        if (_wasListening != Listening)
+        {
+            _wasListening = Listening;
+            ListeningChanged?.Invoke();
+        }
         if (_was == (Busy, Speaking)) return;
         _was = (Busy, Speaking);
         BusyChanged?.Invoke();

@@ -62,6 +62,7 @@ public sealed class TrayApp : ApplicationContext
     private readonly WakeService _wake;
     /// <summary>On the thread of <see cref="_wake"/>.</summary>
     private readonly SpeakerSound _speakerSound = new();
+    private readonly OtherSounds _otherSounds;
     private readonly WakeStore _wakeStore;
     private readonly WakeModelStore _wakeModels;
     private readonly ToolStripMenuItem _uiItem, _talkItem, _wakeItem, _devUiItem, _devItem, _notificationsItem, _permissionsItem, _devSwitchItem,
@@ -198,12 +199,14 @@ public sealed class TrayApp : ApplicationContext
         _wake = new WakeService(() => new WakeModel(Path.Combine(AppContext.BaseDirectory, "wakeword"), WakeModelFiles.Read(settings.WakeModelDir), () => _wakeStore.Head),
             () => new SwitchingMicrophone(EchoFreeMicrophone.Open, WasapiMicrophone.Open, _speakerSound.Now, () => _speakerSound.Id, () => _wake is { Recording: true }, _log.Info),
             sound => Post(() => OnWoke(sound)), wav => Post(() => _talk.WakeEnded(wav)), _log.Info);
+        _otherSounds = new OtherSounds(new WindowsSoundSessions(), settings.LoweredSoundsFile, _log.Info);
         _talk.WakeProfile += _wakeStore.SetHead;
         _talk.BusyChanged += () =>
         {
             _wake.Speaking = _talk.Speaking;
             _wake.Paused = _talk.Busy;
         };
+        _talk.ListeningChanged += () => _otherSounds.Low = _talk.Listening;
         _dispatcher = new PcRequestDispatcher(_pipe, executor, _log.Info);
         _reporter = new TrayStateReporter(_pipe, _pcState, _log.Info);
         _mirror = MirrorCoordinator.Connect(_pipe, new MirrorWriter(mirrorTarget, _log.Info), _log.Info);
@@ -864,6 +867,7 @@ public sealed class TrayApp : ApplicationContext
             _talkHotkey?.Dispose();
             _talk.Dispose();
             _wake.Dispose();
+            _otherSounds.Dispose();
             _notify.Visible = false;
             _notify.Dispose();
             _menu.Dispose();
