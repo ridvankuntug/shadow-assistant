@@ -9,6 +9,8 @@
 #       dir 0700): HA_CORE_TOKEN, DEVICE_TOKEN_<NAME>, CORE_AGENT_TOKEN (/agent)
 #   /etc/credstore/shadow-core.fcm-key             optional: the Firebase service account
 #       key for push notifications (docs/05 section 7 "Push notifications")
+#   /etc/credstore/shadow-core.youtube-key         optional: the YouTube Data API key
+#       for playing a song (docs/05 section 7 "Song search")
 #   /etc/systemd/system/shadow-core.service.d/local.conf
 #       machine-specific drop-in (root:root 0644), see below
 # State: /var/lib/shadow-assistant/ (StateDirectory, owned by <user>) with data/
@@ -80,6 +82,9 @@ LoadCredential=HA_CORE_TOKEN:/etc/credstore/shadow-core.HA_CORE_TOKEN
 # as "no key" (core/src/push/settings.ts) and leaves push off.
 LoadCredential=fcm-key:/etc/credstore/shadow-core.fcm-key
 SetCredential=fcm-key:none
+# The song search (T35.3), optional in the same way (core/src/youtube.ts).
+LoadCredential=youtube-key:/etc/credstore/shadow-core.youtube-key
+SetCredential=youtube-key:none
 Restart=on-failure
 RestartSec=15s
 # The Core's own graceful stop is bounded by 5 s (core/src/shutdown.ts); the
