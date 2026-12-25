@@ -327,6 +327,19 @@ test("three eligible turns of one phrasing make one candidate and no active rule
   assert.equal(h.ha.writes.length, 0);
 });
 
+test("T95.8: a turn started by 'Hey Shadow' is not observed; the same words spoken with the button are", async () => {
+  for (const wake of [true, false]) {
+    const h = harness({ heard: ["salon lambası parlaklığı yüzde 40 olsun"] });
+    h.agent.queue.push({ uses: [setLevel("Salon Lamba", 40)] });
+    await h.session.handle({ type: "audio", id: "a1", mime: "audio/wav", data: "AAAA", ...(wake ? { wake } : {}) });
+    assert.equal(h.agent.calls.length, 1);
+    if (!wake) await until(() => h.observed.length === 1);
+    await drain(h);
+    assert.equal(h.observed.length, wake ? 0 : 1);
+    assert.equal(h.ha.reads, wake ? 0 : 1);
+  }
+});
+
 test("observation is made after the turn, with the learner's own live-context read", async () => {
   const h = harness();
   h.agent.queue.push({ uses: [setLevel("Salon Lamba", 40)] });

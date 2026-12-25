@@ -73,6 +73,8 @@ export interface ObservedTurn {
   completed: boolean;
   /** CORE_READ_ONLY. */
   readOnly: boolean;
+  /** Started by "Hey Shadow" (T42): a false wake must not teach anything. */
+  wake: boolean;
   /** The text the router matched on (see router.ts). */
   text: MatchText;
   /** Every gated call of the turn, across all attempts (an escalated turn has two). */
@@ -83,6 +85,7 @@ export type RejectReason =
   | "not_default"
   | "not_done"
   | "read_only"
+  | "wake"
   | "empty_text"
   | "too_long"
   | "denied"
@@ -157,6 +160,7 @@ export function checkTurn(turn: ObservedTurn, policy: LearnPolicy): Result<Obser
   if (!turn.routedByDefault) return reject("not_default");
   if (!turn.completed) return reject("not_done");
   if (turn.readOnly) return reject("read_only");
+  if (turn.wake) return reject("wake");
   if (turn.text.folded === "") return reject("empty_text");
   if (turn.text.folded.length > TIER0_MAX_CHARS) return reject("too_long");
   if (turn.calls.some((c) => !c.allowed)) return reject("denied");

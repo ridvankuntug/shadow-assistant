@@ -213,6 +213,7 @@ After the turn has **settled** (all `AttemptHandle.settled` promises, not
 | every call allowed by the gate; the action at level `write` (not `confirm`, not denied) | a call that needed a confirmation is never learned |
 | action result present and not `isError` | the model's call worked |
 | action tool and target pass the [safety checks](#safety-allow-list-default-deny) | default deny |
+| not started by "Hey Shadow" (T95.8) | a false wake must not teach a rule |
 | `CORE_READ_ONLY` off; prepared text not empty and ≤ `TIER0_MAX_CHARS` | same limits as matching |
 
 The observation is processed off the turn path (`Session.track()`), so it never

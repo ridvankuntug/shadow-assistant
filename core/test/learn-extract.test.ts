@@ -507,6 +507,7 @@ describe("checkTurn: eligibility", () => {
     routedByDefault: true,
     completed: true,
     readOnly: false,
+    wake: false,
     text: textOf("salon lambası açılsın"),
     calls,
     ...over,
@@ -525,6 +526,7 @@ describe("checkTurn: eligibility", () => {
     assert.equal(reason(turn([on], { routedByDefault: false })), "not_default");
     assert.equal(reason(turn([on], { completed: false })), "not_done");
     assert.equal(reason(turn([on], { readOnly: true })), "read_only");
+    assert.equal(reason(turn([on], { wake: true })), "wake");
     assert.equal(reason(turn([on], { text: textOf("") })), "empty_text");
     assert.equal(reason(turn([on], { text: textOf("a ".repeat(150)) })), "too_long");
     assert.equal(reason(turn([read])), "no_action");

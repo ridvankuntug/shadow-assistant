@@ -487,14 +487,14 @@ interface TurnObservation {
   byUseId: Map<string, ObservedCall>;
   /** More than MAX_OBSERVED_CALLS: never learned from. */
   overflow: boolean;
+  /** Started by "Hey Shadow": a false wake must not teach anything. */
+  wake: boolean;
   /** T37, only with `SessionLearning.pc`: what the PC learner needs beside the gated calls. */
   pc?: {
     /** Tool use ids of every call of the turn, also those that never reached the gate. */
     uses: Set<string>;
     /** PC calls that ended `done`, with their row. */
     ran: PcRan[];
-    /** Started by "Hey Shadow": a false wake must not teach anything. */
-    wake: boolean;
     /** The raw text is a question (`ActiveTurn.question`). */
     question: boolean;
   };
@@ -2311,7 +2311,8 @@ export class Session {
           calls: [],
           byUseId: new Map(),
           overflow: false,
-          ...(this.deps.learning.pc ? { pc: { uses: new Set<string>(), ran: [], wake: heard.wake === true, question: turn.question } } : {}),
+          wake: heard.wake === true,
+          ...(this.deps.learning.pc ? { pc: { uses: new Set<string>(), ran: [], question: turn.question } } : {}),
         };
       }
       await this.runModel(turn, text, decision, routeMs);
@@ -2942,7 +2943,7 @@ export class Session {
     if (learning.pc && obs.pc && obs.calls.length === 1 && obs.calls[0]?.service === PC_SERVICE) {
       return this.learnPcFrom(learning.pc, learning, obs, obs.pc, text, completed);
     }
-    const check = checkTurn({ routedByDefault: true, completed, readOnly: policy.options.readOnly === true, text, calls: obs.calls }, learning.policy);
+    const check = checkTurn({ routedByDefault: true, completed, readOnly: policy.options.readOnly === true, wake: obs.wake, text, calls: obs.calls }, learning.policy);
     if (!check.ok) {
       // Fail closed, but visible: a result the gate's tool use id could not be paired with means nothing is ever learned.
       if (check.reason === "no_result" && !this.unpairedLogged) {
@@ -2989,7 +2990,7 @@ export class Session {
         routedByDefault: true,
         completed,
         readOnly: this.deps.policy.options.readOnly === true,
-        wake: seen.wake,
+        wake: obs.wake,
         question: seen.question,
         text,
         calls: obs.calls,
