@@ -24,6 +24,8 @@ test("real speech is never taken for one", () => {
     "Altyazı",
     "Altyazıyı aç",
     "Altyazı M.K. ne demek?",
+    "Altyazı MK'dan.",
+    "Altyazı MK’yı",
     "Işığı kapat. Altyazı M.K.",
     "Teşekkürler.",
     "İzlediğiniz için teşekkür ederim.",

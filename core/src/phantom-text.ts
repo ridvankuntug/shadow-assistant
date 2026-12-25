@@ -13,5 +13,7 @@ const PHANTOM_RE = /^(?:altyazimk|subtitlesbytheamaraorgcommunity)+$/;
 
 /** Whether `text` is nothing but such a credit. One inside other words does not count. */
 export function isPhantomText(text: string): boolean {
+  // cleanTurkish drops a suffix after an apostrophe: "Altyazı MK'dan" is an answer, not the credit.
+  if (/['’]\p{L}/u.test(text)) return false;
   return PHANTOM_RE.test(fold(cleanTurkish(text)).replaceAll(" ", ""));
 }
