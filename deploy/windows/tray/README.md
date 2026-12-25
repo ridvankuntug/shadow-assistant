@@ -109,9 +109,13 @@ Menu (right click):
     `%LOCALAPPDATA%\ShadowAssistant\wakeword\`. Without one the item says "model yok", the
     microphone stays closed and everything else works.
   - The sound is checked on this PC (onnxruntime on the CPU, one thread; the two general
-    models are in `wakeword\` next to the exe) and kept in memory for a second. Nothing is stored, sent or logged
+    models are in `wakeword\` next to the exe) and kept in memory for three seconds. Nothing is stored, sent or logged
     before the phrase; then the command goes to the page, and the log gets one line
     (`talk: WakeWord`).
+  - **It woke by itself?** The small red dot in the top left corner of the mini window ("Yanlış
+    uyandı") closes it and stores the 3.5 s that woke it in
+    `%LOCALAPPDATA%\ShadowAssistant\wakeword\false-wakes\` (the newest 300, only on this PC,
+    [docs/20](../../../docs/20-wake-word.md#false-wakes)). Delete the files there whenever you like.
   - The personal training and the sensitivity are made in the UI's settings. The tray gets
     them from the mini window's page whenever it is open, and loads it hidden a minute after
     its own start (without an answer or a model again after 5 and 30 minutes, then every 4

@@ -630,13 +630,14 @@ a small window of its own. After the move it shows:
     screen ends first, a recording is dropped at once); then a press only shows a balloon.
 - **"Hey Shadow" (T42)**: the tray listens to the default microphone and runs a small
   model on the CPU (`WakeModel`); no audio leaves the PC, is
-  stored or logged before the phrase. The phrase model comes from the Core
+  stored or logged before the phrase (a wrong wake is stored on the PC when the user reports it,
+  [docs/20](20-wake-word.md#false-wakes)). The phrase model comes from the Core
   ([docs/20](20-wake-word.md#the-model)); without one the tray does not listen. When it is heard, the mini window opens as for a
   press, but **the tray records** (`WakeListener`), because the command may follow in the
   same breath: from the detection until 1.5 s of silence, at most 30 s;
   nothing said within 8 s closes the window silently.
-  - *Messages:* `wake` with `listening`, `audio` (the WAV, base64) or `cancel` to the
-    page; `wakeProfile` (the personal head, kept in
+  - *Messages:* `wake` with `listening` (`report`: the tray takes `falseWake`), `audio` (the
+    WAV, base64) or `cancel` to the page; `falseWake` ("Yanlış uyandı") back; `wakeProfile` (the personal head, kept in
     `%LOCALAPPDATA%\ShadowAssistant\wake.json`) and `wakeBusy` back. `wakeModel` names the
     Core's model (or `null`); if the tray has another one or none, it answers `wakeModel`
     `send` and gets `wakeModelFile`, which it uses only with the sha256 that was named and

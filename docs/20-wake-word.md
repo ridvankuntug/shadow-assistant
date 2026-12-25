@@ -83,6 +83,29 @@ nobody listens while Shadow speaks, as before.
   urgent notification is one single clip: it is not said again, its text stays.
 - Never while a confirmation is open, while the user records, or in game mode.
 
+## False wakes
+
+On the PC, a wrong wake can be reported with one click: the small red dot in the top left corner of
+the mini window ("Yanlış uyandı"; "Kapat" is on the right). It is there only for what the latest
+"Hey Shadow" led to: while it records, thinks, and shows or speaks the answer. Not for a press of the
+key, not while a confirmation card waits, not in the app or the full UI.
+
+- **The click** stops the recording, the turn and its speech, and the window closes. What was already
+  done is not undone. If the wake cut into an answer, that answer goes on, as after any false alarm;
+  once the Core has found words in the recording it was already replaced and does not come back.
+- **The sound** that woke it is stored on this PC: 3 s before the detection and at most 0.5 s after
+  it, less if it had listened for less. Folder:
+  `%LOCALAPPDATA%\ShadowAssistant\wakeword\false-wakes\`, one `false-wake-<UTC time>.wav` (16 kHz, mono,
+  16 bit) and a `.json` of the same name with the `score` of the detection and the version of the
+  `model`. The newest 300 stay; other files there are not touched. They are meant as "Hey Shadow
+  değil" examples for a later training; nothing uses them yet.
+- **Without a click nothing is written.** The sound of the latest wake is only in the tray's memory and
+  dropped when the window hides, at the next wake or at a press of the key. It never goes to the page,
+  the Core or the log.
+- If it cannot be written, a balloon says so and the log has the reason.
+- It needs a tray and a page that both know it: the tray says `report` with `wake`, the page answers
+  `falseWake`. If one of them is older, there is no dot.
+
 ## The Core
 
 - A recording made this way is an ordinary `audio` frame with `wake: true`. If "Hey Shadow" is at
