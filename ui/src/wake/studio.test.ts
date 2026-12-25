@@ -32,6 +32,7 @@ function setup(o: { micErrors?: unknown[]; askPermission?: () => Promise<void> }
     remove: vi.fn(async (id: string) => (stored.delete(id), list())),
     clear: vi.fn(async () => (stored.clear(), (head = null), list())),
     setHead: vi.fn(async (h: WakewordHead | null) => ((head = h), list())),
+    setWhileSpeaking: vi.fn(async () => list()),
     model: vi.fn(async () => Promise.reject(new WakewordRequestError("unknown_item"))),
   } satisfies AssistantController["wakeword"];
   const known = new Set<string>();

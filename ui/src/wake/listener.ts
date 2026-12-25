@@ -1,12 +1,12 @@
 /**
- * "Hey Shadow" in the app (T42, docs/20): listens while the page is in front and nothing else has the microphone or
- * the speaker. The models and the microphone are loaded on first use (`Tools`). Framework-free.
+ * "Hey Shadow" in the app (T42, docs/20): listens while the page is in front and nothing else has the microphone, also
+ * while Shadow speaks unless that is switched off. The models and the microphone are loaded on first use (`Tools`). Framework-free.
  *
  * It never asks for the microphone: where the permission is missing the host refuses at once, and it is tried again
  * after the user's own first recording, on the next return to the app, and when the setting is switched on.
  */
 import type { AssistantController, WakeSource } from "../assistant/controller.ts";
-import { confirmPending, hasFeature, type AssistantState } from "../assistant/state.ts";
+import { confirmPending, hasFeature, listensWhileSpeaking, type AssistantState } from "../assistant/state.ts";
 import { bytesToBase64 } from "../platform/base64.ts";
 import type { WakewordHead, WakewordModel } from "../protocol/types.ts";
 import { sttBlocked, sttStatus } from "../ui/serviceHealth.ts";
@@ -32,13 +32,13 @@ export const RETRY_MS = 15_000;
 
 type Controller = Pick<AssistantController, "getState" | "subscribe" | "beginWake" | "sendWake">;
 
-/** Whether there is a model, and the assistant leaves the microphone and the speaker alone. */
+/** Whether there is a model, and the assistant leaves the microphone alone and says nothing that would wake it. */
 export const mayListen = (s: AssistantState): boolean =>
   s.connection.status === "connected" &&
   hasFeature(s, "wakeword") &&
   !!s.wakewordModel &&
   s.capture === "off" &&
-  s.playing === null &&
+  (s.playing === null || listensWhileSpeaking(s)) &&
   s.awaitingSpeech === null &&
   s.wakeTurn === null &&
   !confirmPending(s) &&

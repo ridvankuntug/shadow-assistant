@@ -26,8 +26,11 @@ export type HostMessage =
   | { type: "wakeModelFile"; onnx: string }
   /** T42: the personal "Hey Shadow" head for the tray's own listener; after connecting and when it changes. */
   | { type: "wakeProfile"; head: WakewordHead | null }
-  /** T42: true while this page records, Shadow speaks or a card is open; the tray does not listen then. */
-  | { type: "wakeBusy"; busy: boolean };
+  /**
+   * T42: true while this page records, Shadow speaks or a card is open; the tray does not listen then. `speaking`: only
+   * because Shadow speaks, and the tray is to listen all the same (an older one does not).
+   */
+  | { type: "wakeBusy"; busy: boolean; speaking?: true };
 
 /**
  * `talk` with `end: "press"`: start listening; the next one sends. `cancel`: Esc. `pointer`: the pointer came over the

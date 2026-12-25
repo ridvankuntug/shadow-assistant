@@ -503,6 +503,34 @@ public sealed class MiniTalkTests
         Assert.False(_busy[^1]);
     }
 
+    /// <summary>"Konuşurken de dinle": the answer on screen gives way to the listening line in the same window.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void The_wake_word_cuts_in_while_Shadow_speaks_without_closing_the_window(bool said)
+    {
+        Open();
+        var window = Window;
+        Page("panel");
+        window.Send("""{"type":"wakeBusy","busy":true,"speaking":true}""");
+        Assert.False(_talk.Busy);
+        window.History.Clear();
+        Wake();
+        Assert.True(_talk.Waking);
+        Assert.Equal(["""{"type":"wake","state":"listening"}"""], window.Posted);
+        Page("bubble", listening: true);
+        _talk.WakeEnded(said ? Recording : null);
+        Page(said ? "bubble" : "panel"); // thinking, or the answer goes on
+        if (!said) Assert.Equal("""{"type":"wake","state":"cancel"}""", window.Posted[^1]);
+        Assert.Equal(["Bubble 100", said ? "Bubble 100" : "Panel 100"], window.History);
+        Assert.Same(window, Assert.Single(_windows));
+        Assert.Null(_esc);
+        Assert.Equal(0, _dropped);
+        // A card, or a page that does not say it: not listened over.
+        window.Send("""{"type":"wakeBusy","busy":true}""");
+        Assert.True(_talk.Busy);
+    }
+
     [Fact]
     public void Game_mode_ends_a_wake_word_turn()
     {
@@ -821,7 +849,17 @@ public sealed class MiniTalkTests
     {
         public event Action<string>? Message;
         public event Action<string>? Failed;
-        public string? Shown { get; private set; }
+        /// <summary>Everything shown, "" for hidden.</summary>
+        public List<string> History { get; } = [];
+        public string? Shown
+        {
+            get;
+            private set
+            {
+                field = value;
+                History.Add(value ?? "");
+            }
+        }
         public List<string> Posted { get; } = [];
         public bool Disposed { get; private set; }
         public bool PointerOver { get; set; }

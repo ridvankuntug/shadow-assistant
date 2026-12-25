@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { AssistantController } from "../assistant/controller.ts";
-import { canGrantPermission, confirmPending } from "../assistant/state.ts";
+import { canGrantPermission } from "../assistant/state.ts";
 import { STORAGE_KEYS, type PlatformAdapter } from "../platform/types.ts";
 import { ConfirmCard } from "../ui/ConfirmCard.tsx";
 import { ConnectScreen } from "../ui/ConnectScreen.tsx";
@@ -8,7 +8,7 @@ import { Conversation } from "../ui/Conversation.tsx";
 import { defaultCoreUrl } from "../ui/coreAddress.ts";
 import { MESSAGE_CLOSE_LABEL, MINI_CONNECTION_LABEL, MINI_ENLARGE_LABEL, noticeText } from "../ui/strings.ts";
 import { MiniTalk } from "./miniTalk.ts";
-import { LINGER_MS, miniContent, shownTurn } from "./miniView.ts";
+import { LINGER_MS, miniContent, shownTurn, wakeBusy } from "./miniView.ts";
 import type { TrayHost } from "./trayHost.ts";
 import "./mini.css";
 
@@ -84,7 +84,8 @@ export function MiniApp({ adapter, controller, host }: Props) {
           if (message.state === "audio") talk.wakeAudio(message.data);
           else if (message.state === "cancel") talk.wakeCancel();
           else {
-            forget();
+            // What is being spoken comes back when nothing is said.
+            if (controller.getState().playing === null) forget();
             setSetup(false);
             talk.wakeListening();
           }
@@ -111,10 +112,10 @@ export function MiniApp({ adapter, controller, host }: Props) {
   useEffect(() => {
     if (head !== undefined) host.post({ type: "wakeProfile", head });
   }, [host, head]);
-  const busy = (state.capture !== "off" && !talk.wakeRuns()) || state.playing !== null || state.awaitingSpeech !== null || state.wakeTurn !== null || confirmPending(state);
+  const { busy, speaking } = wakeBusy(state, talk.wakeRuns());
   useEffect(() => {
-    host.post({ type: "wakeBusy", busy });
-  }, [host, busy]);
+    host.post({ type: "wakeBusy", busy, ...(speaking ? { speaking } : {}) });
+  }, [host, busy, speaking]);
 
   useEffect(() => {
     if (!finished || hover) return;

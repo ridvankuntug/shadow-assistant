@@ -248,6 +248,12 @@ export class WakeStudio {
     return !model ? 0.5 : fits(model, head) ? head.threshold : baseHead(model).threshold;
   }
 
+  setWhileSpeaking(on: boolean): Promise<void> {
+    return this.run({ type: "change" }, async () => {
+      await this.deps.api.setWhileSpeaking(on);
+    });
+  }
+
   setThreshold(threshold: number): Promise<void> {
     const model = this.deps.model();
     if (!model || threshold === this.threshold()) return Promise.resolve();

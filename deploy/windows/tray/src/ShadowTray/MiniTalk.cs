@@ -118,7 +118,7 @@ public sealed class MiniTalk : IDisposable
     private bool _wakeDue;
     /// <summary>That turn's recording, ready before the page was.</summary>
     private byte[]? _wakeAudio;
-    /// <summary>The page says that it records or speaks.</summary>
+    /// <summary>The page says that it records, or speaks and is not to be listened over (<see cref="MiniMessage.WakeBusy"/>).</summary>
     private bool _busy;
     /// <summary>The window was only opened for the personal head and shows nothing (<see cref="Preload"/>).</summary>
     private bool _preload, _preloadDone;
@@ -152,7 +152,10 @@ public sealed class MiniTalk : IDisposable
     /// <summary>Takes the Core's "Hey Shadow" model; null: nobody wants it.</summary>
     public IWakeModels? Models { get; init; }
 
-    /// <summary>The user is talking or being talked to: nobody listens for the wake word.</summary>
+    /// <summary>
+    /// The user is talking or being talked to: nobody listens for the wake word. While Shadow speaks the page may ask for it
+    /// all the same, then this is false.
+    /// </summary>
     public bool Busy => _busy || _listening || _waking || _wanted is not null || _answerDue;
 
     /// <summary>The page did not answer the wake word: the Pi's UI is older than it. Until a page shows that it knows it.</summary>
@@ -594,7 +597,10 @@ public abstract record MiniMessage
     /// <summary>The network of that model, not checked yet.</summary>
     public sealed record WakeModelFile(byte[] Onnx) : MiniMessage;
 
-    /// <summary>The page records or Shadow speaks.</summary>
+    /// <summary>
+    /// The page records or Shadow speaks. Not when it says <c>speaking</c>: Shadow speaks, and the user may cut in with the
+    /// wake word. An older page never says that.
+    /// </summary>
     public sealed record WakeBusy(bool Busy) : MiniMessage;
 
     /// <summary>Null for anything else.</summary>
@@ -609,7 +615,8 @@ public abstract record MiniMessage
             return Text(root, "type") switch
             {
                 "open" => new Open(),
-                "wakeBusy" when root.TryGetProperty("busy", out var b) && b.ValueKind is JsonValueKind.True or JsonValueKind.False => new WakeBusy(b.GetBoolean()),
+                "wakeBusy" when root.TryGetProperty("busy", out var b) && b.ValueKind is JsonValueKind.True or JsonValueKind.False 
+                    => new WakeBusy(b.GetBoolean() && !(root.TryGetProperty("speaking", out var s) && s.ValueKind == JsonValueKind.True)),
                 "wakeModel" when root.TryGetProperty("model", out var model) =>
                     model.ValueKind == JsonValueKind.Null ? new WakeModel(null) : WakeModelInfo.Parse(model) is { } info ? new WakeModel(info) : null,
                 "wakeModelFile" when root.TryGetProperty("onnx", out var o) && o.ValueKind == JsonValueKind.String

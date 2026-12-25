@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { initialState, reducer, type Action, type AssistantState } from "../assistant/state.ts";
 import type { ServerMessage } from "../protocol/types.ts";
 import { MINI_JOINED_TEXT, miniOfflineText } from "../ui/strings.ts";
-import { miniContent, shownTurn, type MiniInput } from "./miniView.ts";
+import { miniContent, shownTurn, wakeBusy, type MiniInput } from "./miniView.ts";
 
 const srv = (msg: ServerMessage): Action => ({ type: "server", msg });
 const connected: Action = { type: "status", ev: { status: "connected", attempt: 0 } };
@@ -111,4 +111,39 @@ it("“Hey Shadow”: thinking while the Core has not answered yet, also with no
   const state = { ...initialState, wakeTurn: { id: "t1", over: null } };
   expect(shownTurn(state, null)).toBe("t1");
   expect(miniContent({ state: { ...state, connection: { status: "connected" } as AssistantState["connection"] }, talk: "none", turn: "t1", setup: false, joining: false })).toMatchObject({ view: "bubble", finished: false });
+});
+
+it("“Hey Shadow” while an answer is spoken: listening, thinking, then the answer again or the new one; never hidden", () => {
+  const messages = [{ key: "1", turnId: "t1", role: "assistant", text: "Uzun bir cevap." }] as unknown as AssistantState["messages"];
+  const speaking = { ...initialState, connection: { ...initialState.connection, status: "connected" }, messages, playing: "t1" } as AssistantState;
+  const view = (patch: Partial<AssistantState>) => {
+    const state = { ...speaking, ...patch };
+    const { view, listening } = miniContent({ state, talk: "none", turn: shownTurn(state, "t1"), setup: false, joining: false });
+    return [view, listening];
+  };
+  expect(view({})).toEqual(["panel", false]);
+  expect(view({ capture: "recording" })).toEqual(["bubble", true]);
+  expect(view({ wakeTurn: { id: "t2", over: "t1" } })).toEqual(["bubble", false]);
+  expect(view({ playing: null, wakeTurn: null })).toEqual(["panel", false]);
+});
+
+it("the tray listens while Shadow speaks only when that is wanted and nothing else forbids it", () => {
+  const s = { ...initialState, playing: "t1", wakewordWhileSpeaking: true, messages: [{ key: "1", turnId: "t1", role: "assistant", text: "Her şey yolunda." }] } as unknown as AssistantState;
+  const busy = (patch: object, trayRecords = false) => wakeBusy({ ...s, ...patch }, trayRecords);
+  expect(busy({})).toEqual({ busy: true, speaking: true });
+  expect(busy({ capture: "recording" }, true)).toEqual({ busy: true, speaking: true });
+  expect(busy({ playing: null })).toEqual({ busy: false, speaking: false });
+  for (const patch of [
+    { wakewordWhileSpeaking: false },
+    { wakewordWhileSpeaking: undefined }, // an older Core
+    { capture: "recording" },
+    { serverState: "awaiting_confirm" },
+    { wakeTurn: { id: "t2", over: "t1" } },
+    { messages: [{ turnId: "t1", role: "assistant", text: "Bana “Hey Shadow” de." }] },
+    { announcement: { id: "t1", text: "Shadow güncellendi." } },
+  ]) {
+    expect(busy(patch), JSON.stringify(patch)).toEqual({ busy: true, speaking: false });
+  }
+  // Another turn's words, and the user's own, do not count.
+  expect(busy({ messages: [{ turnId: "t0", role: "assistant", text: "Hey!" }, { turnId: "t1", role: "user", text: "hey shadow" }] }).speaking).toBe(true);
 });

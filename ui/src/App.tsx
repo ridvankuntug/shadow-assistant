@@ -868,6 +868,7 @@ export default function App({ adapter, controller }: Props) {
                 controller={controller}
                 head={state.wakewordHead ?? null}
                 model={state.wakewordModel}
+                whileSpeaking={state.wakewordWhileSpeaking}
                 connected={connected}
                 here={wakeHere ? { on: wakeOn, status: wakeStatus, onChange: changeWake } : undefined}
               />

@@ -291,6 +291,68 @@ describe("AssistantController", () => {
       expect(t.controller.getState()).toMatchObject({ playing: null, activeTurn: { id: "t2" } });
     });
 
+    /** An answer of three clips, the second one is playing. */
+    const speaking = async () => {
+      const t = setup(undefined, ["wakeword", "speech_stream"]);
+      t.controller.sendText("soru");
+      for (const [seq, mime] of ["audio/a", "audio/b", "audio/c"].entries()) t.receive({ type: "speech_chunk", id: "t1", seq, mime, data: "AAAA", text: "x", ...(seq === 2 ? { final: true } : {}) } as ServerMessage);
+      t.receive({ type: "assistant_done", id: "t1", text: "x" });
+      t.receive({ type: "state", state: "idle" });
+      t.finishPlayback();
+      await flush();
+      const played = () => t.calls.filter((c) => c.startsWith("play:audio/")).map((c) => c.slice(-1)).join("");
+      expect(played()).toBe("ab");
+      return { t, played, s: source() };
+    };
+
+    it("while Shadow speaks: silent at once; after a false alarm it goes on with the clip that was cut", async () => {
+      const { t, played, s } = await speaking();
+      expect(t.controller.beginWake(s)).toBe(true);
+      expect(t.calls.at(-1)).toBe("playback.stop");
+      await flush();
+      expect(played()).toBe("ab");
+      expect(t.controller.getState().playing).toBe("t1");
+      expect(t.phase()).toBe("listening");
+      t.controller.sendWake(s, null); // nothing said
+      await flush();
+      expect(played()).toBe("abb");
+      // Said something, but not a word was understood.
+      t.controller.beginWake(s);
+      t.controller.sendWake(s, "UklG");
+      await flush();
+      expect(played()).toBe("abb");
+      t.receive({ type: "wake_empty", id: "t2" });
+      await flush();
+      expect(played()).toBe("abbb");
+      t.finishPlayback();
+      await flush();
+      t.finishPlayback();
+      await flush();
+      expect(played()).toBe("abbbc");
+      expect(t.controller.getState()).toMatchObject({ playing: null, cancelled: [] });
+      expect(t.sentTypes()).toEqual(["user_text", "audio"]); // nothing was cancelled
+    });
+
+    it("while Shadow speaks: a command ends the answer for good", async () => {
+      const { t, played, s } = await speaking();
+      t.controller.beginWake(s);
+      t.controller.sendWake(s, "UklG");
+      t.receive({ type: "transcript", id: "t2", text: "saat kaç" });
+      await flush();
+      expect(played()).toBe("ab");
+      expect(t.controller.getState()).toMatchObject({ playing: null, activeTurn: { id: "t2" }, cancelled: ["t1"] });
+    });
+
+    it("the switch for listening while speaking comes with the profile and is set with a request", () => {
+      const t = setup(undefined, ["wakeword"]);
+      t.receive({ type: "wakeword_profile", head: null, model: null, whileSpeaking: undefined });
+      expect(t.controller.getState().wakewordWhileSpeaking).toBeUndefined(); // an older Core
+      t.receive({ type: "wakeword_profile", head: null, model: null, whileSpeaking: true });
+      expect(t.controller.getState().wakewordWhileSpeaking).toBe(true);
+      void t.controller.wakeword.setWhileSpeaking(false);
+      expect(t.sent).toEqual([{ type: "wakeword_set_while_speaking", on: false, id: "wakeword-t1" }]);
+    });
+
     it("no second recording while the Core has not answered the first; a lost answer ends after a while", async () => {
       vi.useFakeTimers();
       try {
@@ -387,12 +449,12 @@ describe("AssistantController", () => {
     it("the personal head is known after connecting and when it changes", () => {
       const t = setup(undefined, ["wakeword"]);
       expect(t.controller.getState().wakewordHead).toBeUndefined();
-      t.receive({ type: "wakeword_profile", head: null, model: null });
+      t.receive({ type: "wakeword_profile", head: null, model: null, whileSpeaking: undefined });
       expect(t.controller.getState().wakewordHead).toBeNull();
       expect(t.controller.getState().wakewordModel).toBeNull();
       const model = { version: "1", sha256: "a", dim: 1, frames: 16, weights: [1], bias: 0, threshold: 0.5, negatives: 1, negativesSha256: "b" };
-      t.receive({ type: "wakeword_profile", head: null, model });
-      t.receive({ type: "wakeword_profile", head: null, model: { ...model } });
+      t.receive({ type: "wakeword_profile", head: null, model, whileSpeaking: undefined });
+      t.receive({ type: "wakeword_profile", head: null, model: { ...model }, whileSpeaking: undefined });
       expect(t.controller.getState().wakewordModel).toBe(model); // the same model: nothing restarts
     });
   });

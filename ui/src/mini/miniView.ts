@@ -1,5 +1,5 @@
 /** What the tray's mini window shows for a state (T41.2, docs/13 §3.3). Pure; drawn by MiniApp.tsx. */
-import { confirmPending, currentConfirm, derivePhase, type AssistantState, type ChatMessage, type PendingConfirm } from "../assistant/state.ts";
+import { confirmPending, currentConfirm, derivePhase, listensWhileSpeaking, type AssistantState, type ChatMessage, type PendingConfirm } from "../assistant/state.ts";
 import { CONNECTION_LABEL, MINI_JOINED_TEXT, miniNoticeText, miniOfflineText, PHASE_LABEL, sttMiniText } from "../ui/strings.ts";
 import { sttStatus } from "../ui/serviceHealth.ts";
 import type { TalkStatus } from "./miniTalk.ts";
@@ -34,12 +34,19 @@ export type MiniContent = {
   finished: boolean;
 };
 
+/** T42: what the tray's own listener is told (trayHost.ts `wakeBusy`). `trayRecords`: the running recording is the tray's. */
+export function wakeBusy(s: AssistantState, trayRecords: boolean): { busy: boolean; speaking: boolean } {
+  const barred = (s.capture !== "off" && !trayRecords) || s.awaitingSpeech !== null || s.wakeTurn !== null || confirmPending(s);
+  return { busy: barred || s.playing !== null, speaking: !barred && listensWhileSpeaking(s) };
+}
+
 /**
- * The turn to show: the one that runs or is spoken, else the one shown so far. The conversation the Core gives back
+ * The turn to show: the one that runs, the "Hey Shadow" recording the Core works on (over an answer it cut off), or
+ * the one that is spoken, else the one shown so far. The conversation the Core gives back
  * after a page load belongs to none, so it never opens the window.
  */
 export function shownTurn(s: AssistantState, last: string | null): string | null {
-  return s.activeTurn?.id ?? s.queuedTurn ?? s.playing ?? s.awaitingSpeech ?? s.wakeTurn?.id ?? last;
+  return s.activeTurn?.id ?? s.queuedTurn ?? s.wakeTurn?.id ?? s.playing ?? s.awaitingSpeech ?? last;
 }
 
 export function miniContent({ state: s, talk, turn, setup, joining }: MiniInput): MiniContent {

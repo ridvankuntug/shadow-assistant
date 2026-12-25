@@ -20,7 +20,8 @@ A browser page never listens by itself, so one PC never wakes twice.
 `WakeListener` (`listener.ts`) opens the microphone only while all of this holds: the
 switch is on, the app is in front (background and a dark screen close it at once), the
 Core is connected, has the feature `wakeword` and a model, speech to text works, nothing is being
-recorded or spoken, no confirmation is open, and neither the settings nor the connection
+recorded, nothing is spoken that must not be listened over ([below](#while-shadow-speaks)), no
+confirmation is open, and neither the settings nor the connection
 or update screen is shown. A small "“Hey Shadow” dinleniyor" is on the stage meanwhile;
 Android shows its own microphone dot too.
 
@@ -45,6 +46,33 @@ only after something was said: the user may first look whether it listens. Nothi
 8 s drops it without a sound. "Silence" is relative to the room: the quiet part of the last 5 s
 is the noise floor, so a fan may hum. The tray uses the same times (`WakeListener.cs`).
 
+## While Shadow speaks
+
+"Hey Shadow" cuts in: the speech stops at once and the user is heard. Ayarlar → Hey Shadow →
+"Konuşurken de dinle", on by default, kept on the Core for all devices
+(`<SHADOW_DATA_DIR>/wakeword/settings.json`, `wakeword_set_while_speaking`). The page decides
+(`listensWhileSpeaking` in `ui/src/assistant/state.ts`) and tells the tray in `wakeBusy`
+(`speaking`), so the tray has no switch of its own. If one of Core, page and tray is older,
+nobody listens while Shadow speaks, as before.
+
+- **Its own voice** rarely wakes the model, so the rule is the usual one. Measured with files
+  (default voice, 17 minutes of ordinary answers, each room three times): no false wake without
+  a room, 1 to 4 per hour of speech in ordinary ones, 15 in a very echoing one. A stricter rule
+  (0.9 in three steps instead of 0.7 in two) gives 0 to 1 and 6, but also hears less where
+  hearing is already the weak side: against speech 15 dB below the user 68 % instead of 77 % of
+  the calls, at 10 dB 43 % instead of 50 %. A false wake costs a pause of 8 s, a missed call is
+  what the user notices.
+- **It needs a quiet speaker or headphones.** When Shadow's voice reaches the microphone as loud
+  as the user's, only about one call in four is heard.
+- **An answer with "hey", "Shadow" or "Şado" in it** is not listened over: that does wake it.
+- **No echo cancellation** in the page: the app plays the voice outside of the page, where the
+  page's canceller has nothing to compare with, and it would change what the model hears.
+- **Nothing is cancelled by the phrase.** A running turn goes on. If a command comes, it takes the
+  place of the answer. If nothing is said within 8 s, or the Core finds no words, the answer goes
+  on with the clip that was cut (a sentence or a few), from its beginning. An urgent notification
+  is one single clip: it is not said again, its text stays.
+- Never while a confirmation is open, while the user records, or in game mode.
+
 ## The Core
 
 - A recording made this way is an ordinary `audio` frame with `wake: true`. If "Hey Shadow" is at
@@ -61,13 +89,13 @@ is the noise floor, so a fan may hum. The tray uses the same times (`WakeListene
   the Core has answered, no other recording starts (65 seconds at most, then it is given up).
 - A wake turn never answers a confirmation card, open before it or opened meanwhile: the Core
   ends it with `wake_empty`, and the clients do not start one.
-- It keeps the recordings and the personal head in `<SHADOW_DATA_DIR>/wakeword/`
+- It keeps the recordings, the personal head and the switch in `<SHADOW_DATA_DIR>/wakeword/`
   (`core/src/wakeword.ts`): at most 300 recordings of 0.3 to 180 s, 40 MB together, each
   re-written as a plain 16 kHz mono WAV. Every authenticated device may list, add, play and
   delete them, as with the memory. Neither the log nor an error says more than counts.
 - **Backup:** the folder is part of the encrypted daily backup like the rest of the data
   folder. (The Core keeps no audio of conversations at all, so there is none in it.)
-- The head is sent to every client after `welcome` and when it changes.
+- The head and the switch are sent to every client after `welcome` and when one changes.
 - Not in role dev. Frames: [docs/02 "Hey Shadow"](02-core-protocol.md#hey-shadow).
 
 ## The model

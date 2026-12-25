@@ -202,6 +202,8 @@ type SpeechQueue = {
   done: boolean;
   /** An item is playing. */
   busy: boolean;
+  /** That item, or the last one. */
+  current?: SpeechItem;
   /** `playback_started` was dispatched (the speaking phase is on). */
   started: boolean;
   closed: boolean;
@@ -639,7 +641,8 @@ export class AssistantController {
 
   /**
    * "Hey Shadow" was heard (T42, docs/20): the listener records. It may be a false alarm, so a running turn goes on
-   * and only its speech waits (`speechHeld`). False: something else has the microphone, the Core still works on the
+   * and only its speech waits (`speechHeld`): it stops at once, and unless a command comes it goes on with the clip
+   * that was cut (one sentence or a few), from its beginning. A single whole clip (`play`) ends; its text stays. False: something else has the microphone, the Core still works on the
    * recording before (its command could stop this one), or a card is open, which a false alarm must not answer; the
    * listener drops it.
    */
@@ -648,7 +651,8 @@ export class AssistantController {
     this.adapter.playback.unlock();
     this.captureGen++;
     this.wake = source;
-    // The clip now playing ends; the next one waits.
+    const q = this.speech;
+    if (q && !q.closed && q.busy && q.current && q.items[0] !== q.current) q.items.unshift(q.current);
     this.adapter.playback.stop();
     this.adapter.tts.fallback?.stop();
     this.dispatch({ type: "capture", state: "recording" });
@@ -720,6 +724,7 @@ export class AssistantController {
     get: (recordingId: string) => this.askWakeword<WakewordRecordingMessage>({ type: "wakeword_get", recordingId }),
     remove: (recordingId: string) => this.askWakeword<WakewordMessage>({ type: "wakeword_delete", recordingId }),
     clear: () => this.askWakeword<WakewordMessage>({ type: "wakeword_clear" }),
+    setWhileSpeaking: (on: boolean) => this.askWakeword<WakewordMessage>({ type: "wakeword_set_while_speaking", on }),
     setHead: (head: WakewordHead | null) => this.askWakeword<WakewordMessage>({ type: "wakeword_set_head", head }),
     model: () => this.askWakeword<WakewordModelMessage>({ type: "wakeword_model_get" }),
   };
@@ -1918,6 +1923,7 @@ export class AssistantController {
       return;
     }
     q.busy = true;
+    q.current = item;
     if (!q.started) {
       q.started = true;
       this.dispatch({ type: "playback_started", id: q.turnId });

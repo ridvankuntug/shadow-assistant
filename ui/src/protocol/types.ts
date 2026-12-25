@@ -188,6 +188,7 @@ export type WakewordRequest =
   | { type: "wakeword_delete"; id: string; recordingId: string }
   | { type: "wakeword_clear"; id: string }
   | { type: "wakeword_set_head"; id: string; head: WakewordHead | null }
+  | { type: "wakeword_set_while_speaking"; id: string; on: boolean }
   | { type: "wakeword_model_get"; id: string };
 
 export type ClientMessage =
@@ -565,8 +566,11 @@ export type WakewordRecording = { recordingId: string; kind: WakewordKind; durat
 /** Reply to every `wakeword_*` request but `wakeword_get`. */
 export type WakewordMessage = { type: "wakeword"; id: string; recordings: WakewordRecording[]; head: WakewordHead | null };
 export type WakewordRecordingMessage = { type: "wakeword_recording"; id: string; recordingId: string; mime: "audio/wav"; data: string };
-/** For every device: after `welcome` and when the head changes. `model` null: none is installed, or an older Core. */
-export type WakewordProfileMessage = { type: "wakeword_profile"; head: WakewordHead | null; model: WakewordModel | null };
+/**
+ * For every device: after `welcome` and when the head or the switch changes. `model` null: none is installed, or an
+ * older Core. `whileSpeaking`: listen also while Shadow speaks; absent from an older Core.
+ */
+export type WakewordProfileMessage = { type: "wakeword_profile"; head: WakewordHead | null; model: WakewordModel | null; whileSpeaking: boolean | undefined };
 /** Reply to `wakeword_model_get`; the files are base64. */
 export type WakewordModelMessage = { type: "wakeword_model"; id: string; model: WakewordModel; onnx: string; negatives: string };
 /** An `audio` with `wake` held nothing but "Hey Shadow". */
@@ -1255,7 +1259,7 @@ export function parseServerMessage(raw: string): ServerMessage | null {
     case "wakeword_recording":
       return str(o, "id") && str(o, "recordingId") && str(o, "mime") && str(o, "data") ? (o as WakewordRecordingMessage) : null;
     case "wakeword_profile":
-      return { type: "wakeword_profile", head: toWakewordHead(o.head), model: toWakewordModel(o.model) };
+      return { type: "wakeword_profile", head: toWakewordHead(o.head), model: toWakewordModel(o.model), whileSpeaking: typeof o.whileSpeaking === "boolean" ? o.whileSpeaking : undefined };
     case "wakeword_model": {
       const model = toWakewordModel(o.model);
       return model && str(o, "id") && str(o, "onnx") && str(o, "negatives") ? { ...(o as WakewordModelMessage), model } : null;

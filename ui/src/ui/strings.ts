@@ -1068,7 +1068,9 @@ export const WAKE_UI = {
   title: "Hey Shadow",
   intro: "“Hey Shadow” deyip ne istediğini tek nefeste söyle: “Hey Shadow, ışığı kapat.”",
   enable: "Hey Shadow ile uyandır",
-  enableHint: "Yalnız uygulama ekrandayken dinler; Shadow konuşurken ve ayarlar açıkken dinlemez. Dinlerken Android mikrofon işaretini gösterir.",
+  enableHint: "Yalnız uygulama ekrandayken dinler; ayarlar açıkken dinlemez. Dinlerken Android mikrofon işaretini gösterir.",
+  whileSpeaking: "Konuşurken de dinle",
+  whileSpeakingHint: "Shadow konuşurken “Hey Shadow” dersen susar ve seni dinler; bir şey demezsen kaldığı cümleden devam eder. Tüm cihazlarda ortak.",
   pcHint: "Bilgisayarda tepsideki Shadow dinler; açıp kapatmak tepsi menüsünde. Kayıtlar ve hassasiyet tüm cihazlarda ortak.",
   noModel: [
     "“Hey Shadow” modeli kurulu değil, bu yüzden hiçbir cihaz dinlemiyor. Shadow'un geri kalanı bundan etkilenmez.",

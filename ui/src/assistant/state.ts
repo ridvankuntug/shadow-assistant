@@ -376,6 +376,8 @@ export type AssistantState = {
   wakewordHead: WakewordHead | null | undefined;
   /** T42: the "Hey Shadow" model installed on the Core; null: none, nobody listens. `undefined`: not told yet. */
   wakewordModel: WakewordModel | null | undefined;
+  /** T42: "Konuşurken de dinle", for all devices; `undefined`: not told yet, or a Core that does not know it. */
+  wakewordWhileSpeaking: boolean | undefined;
   /** The open `conversation_request` of this page (T88.1). */
   restoreId: string | null;
   answer: AnswerView | null;
@@ -510,12 +512,27 @@ export const initialState: AssistantState = {
   gameModeOff: { pending: false, requestId: null, shown: null },
   wakewordHead: undefined,
   wakewordModel: undefined,
+  wakewordWhileSpeaking: undefined,
   restoreId: null,
   answer: null,
 };
 
 // ---------------------------------------------------------------------------
 // Phase derivation
+
+/** What sounds like "Hey Shadow" in Shadow's own voice. */
+const OWN_PHRASE_RE = /(?<!\p{L})hey(?!\p{L})|shadow|şado/iu;
+
+/**
+ * T42: Shadow speaks and "Hey Shadow" is listened for all the same: the user can cut in. Not for an answer in which
+ * Shadow says something like it, which would wake it (docs/20).
+ */
+export function listensWhileSpeaking(s: AssistantState): boolean {
+  const turn = s.playing;
+  if (turn === null || s.wakewordWhileSpeaking !== true) return false;
+  if (s.announcement?.id === turn && OWN_PHRASE_RE.test(s.announcement.text)) return false;
+  return !s.messages.some((m) => m.turnId === turn && m.role === "assistant" && OWN_PHRASE_RE.test(m.text));
+}
 
 /** The confirmation shown on screen (the oldest pending one). */
 export function currentConfirm(s: AssistantState): PendingConfirm | null {
@@ -1380,6 +1397,7 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
         pcGameMode: false,
         wakewordHead: undefined,
         wakewordModel: undefined,
+        wakewordWhileSpeaking: undefined,
         // Same for `dev_link` (role dev only).
         devLinkConnected: null,
         serverState: "idle",
@@ -1656,6 +1674,7 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
         wakewordHead: msg.head,
         // The same object while it is the same model, so a new head does not look like a new model.
         wakewordModel: JSON.stringify(msg.model) === JSON.stringify(s.wakewordModel) ? s.wakewordModel : msg.model,
+        wakewordWhileSpeaking: msg.whileSpeaking,
       };
 
     case "wake_empty":

@@ -136,6 +136,30 @@ describe("WakeListener", () => {
     expect(t.mic.open).toBe(0);
   });
 
+  it("goes on listening while Shadow speaks when that is switched on, but not over its own “Hey Shadow” or a card", async () => {
+    const t = setup();
+    t.set({ wakewordWhileSpeaking: true });
+    t.listener.set(t.on);
+    await tick();
+    t.set({ playing: "t1" });
+    expect(t.mic).toEqual({ open: 1, opened: 1 }); // the same microphone
+    t.emit({ type: "heard" });
+    t.emit({ type: "command", pcm: null });
+    expect(t.sent).toEqual([null]);
+    t.set({ serverState: "awaiting_confirm" });
+    expect(t.mic.open).toBe(0);
+    t.set({ serverState: "idle" });
+    await tick();
+    expect(t.mic.open).toBe(1);
+    t.set({ messages: [{ turnId: "t1", role: "assistant", text: "Hey Shadow demen yeterli." }] as unknown as AssistantState["messages"] });
+    expect(t.mic.open).toBe(0);
+    t.set({ playing: null });
+    await tick();
+    expect(t.mic.open).toBe(1);
+    t.set({ wakewordWhileSpeaking: false, messages: [], playing: "t2" });
+    expect(t.mic.open).toBe(0);
+  });
+
   it("a microphone that opens too late is closed again", async () => {
     const t = setup();
     t.listener.set(t.on);

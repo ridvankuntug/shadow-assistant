@@ -520,7 +520,7 @@ function handleNames(ctx, msg) {
 
 // ------------------------------------------------------------- "Hey Shadow"
 // docs/20, feature `wakeword`; in memory, shared across connections.
-const wakewordStore = { recordings: [], head: null };
+const wakewordStore = { recordings: [], head: null, whileSpeaking: true };
 const wakewordModel = readWakewordModel(process.env.MOCK_WAKEWORD_MODEL);
 
 function readWakewordModel(dir) {
@@ -530,7 +530,7 @@ function readWakewordModel(dir) {
   const negativesSha256 = createHash("sha256").update(negatives).digest("hex");
   return { info: { version, sha256, dim, frames, weights, bias, threshold, negatives: rows, negativesSha256 }, onnx, negatives };
 }
-const wakewordProfile = () => ({ type: "wakeword_profile", head: wakewordStore.head, model: wakewordModel?.info ?? null });
+const wakewordProfile = () => ({ type: "wakeword_profile", head: wakewordStore.head, model: wakewordModel?.info ?? null, whileSpeaking: wakewordStore.whileSpeaking });
 
 function handleWakeword(ctx, msg) {
   if (!WAKEWORD) return sendError(ctx.ws, "bad_request", "wakeword is disabled", msg.id);
@@ -560,6 +560,10 @@ function handleWakeword(ctx, msg) {
     recordings.length = 0;
     setHead(null);
   } else if (msg.type === "wakeword_set_head") setHead(msg.head);
+  else if (msg.type === "wakeword_set_while_speaking") {
+    wakewordStore.whileSpeaking = msg.on;
+    for (const ws of authedSockets) send(ws, wakewordProfile());
+  }
   send(ctx.ws, { type: "wakeword", id: msg.id, recordings: recordings.map(({ recordingId, kind, durationMs, addedAt }) => ({ recordingId, kind, durationMs, addedAt })), head: wakewordStore.head });
 }
 
@@ -825,6 +829,7 @@ function handleFrame(ctx, msg) {
     case "wakeword_delete":
     case "wakeword_clear":
     case "wakeword_set_head":
+    case "wakeword_set_while_speaking":
     case "wakeword_model_get":
       return handleWakeword(ctx, msg);
     case "jobs_list":

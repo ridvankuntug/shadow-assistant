@@ -10,7 +10,8 @@ export type Capture = { stop(): void };
  */
 export async function openCapture(to: MessagePort, onEnded: () => void): Promise<Capture> {
   if (!navigator.mediaDevices?.getUserMedia) throw new DOMException("no microphone here", "NotSupportedError");
-  // As the training recordings: nothing "improves" the voice. Shadow does not speak while this is open.
+  // As the training recordings: nothing "improves" the voice. Also while Shadow speaks: its own voice hardly ever wakes it
+  // (docs/20), and the app plays it outside of the page, where the page's echo cancellation does not reach.
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
   });

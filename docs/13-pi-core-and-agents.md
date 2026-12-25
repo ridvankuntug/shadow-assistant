@@ -646,7 +646,9 @@ a small window of its own. After the move it shows:
     listening until one does; the hidden load looks for that too.
   - *Not listening:* switched off (menu, `SHADOW_WAKE_WORD=off`), game mode, locked
     session (nobody could see the window, anyone could talk to it): the microphone is
-    closed. While the user talks or Shadow speaks it stays open and its sound is dropped.
+    closed. While the user talks or a card is open it stays open and its sound is dropped.
+    While Shadow speaks too, unless the page says `speaking` in `wakeBusy`: then the user may
+    cut in ([docs/20](20-wake-word.md#while-shadow-speaks)).
   - *Needs* the Visual C++ runtime on the PC (tray README).
   - *One voice:* an answer goes only to the connection that asked. For an urgent
     notification the Core picks one connection (docs/08), so the mini window and a

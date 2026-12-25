@@ -14,6 +14,8 @@ type Props = {
   head: WakewordHead | null;
   /** The model installed on the Core; null: none. `undefined`: not known (yet). */
   model: WakewordModel | null | undefined;
+  /** "Konuşurken de dinle", kept on the Core for all devices; `undefined`: a Core that does not know it. */
+  whileSpeaking: boolean | undefined;
   connected: boolean;
   /** The switch of this device; absent where the page does not listen (a PC: the tray does). */
   here?: { on: boolean; status: ListenerStatus; onChange(on: boolean): void };
@@ -28,7 +30,7 @@ const MOST = 0.9;
  * personal head with them in the page, the sensitivity and a live trial. The logic is in wake/studio.ts; the models
  * are loaded with the first training or trial. Without a model on the Core it says so and offers nothing that needs one. The caller renders it only with the Core feature `wakeword`.
  */
-export function WakeSection({ adapter, controller, head, model, connected, here }: Props) {
+export function WakeSection({ adapter, controller, head, model, whileSpeaking, connected, here }: Props) {
   const headRef = useRef(head);
   const modelRef = useRef(model);
   useEffect(() => {
@@ -98,6 +100,15 @@ export function WakeSection({ adapter, controller, head, model, connected, here 
         </>
       )}
       {model !== null && !here && <p className="hint">{WAKE_UI.pcHint}</p>}
+      {model && whileSpeaking !== undefined && (
+        <>
+          <label className="switch">
+            <input type="checkbox" role="switch" checked={whileSpeaking} disabled={!idle} onChange={(e) => void studio.setWhileSpeaking(e.target.checked)} />
+            <span>{WAKE_UI.whileSpeaking}</span>
+          </label>
+          <p className="hint">{WAKE_UI.whileSpeakingHint}</p>
+        </>
+      )}
       {!connected && <p className="hint">{WAKE_UI.offline}</p>}
 
       {model && <p className="hint">{wakeHeadText(model, head, fits(model, head))}</p>}
