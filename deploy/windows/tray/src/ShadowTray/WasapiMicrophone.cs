@@ -16,9 +16,11 @@ public interface IMicrophone : IDisposable
 
 /// <summary>Why there is no microphone.</summary>
 /// <param name="denied">Windows' privacy setting (or another rule) refuses it.</param>
-public sealed class MicrophoneException(string message, bool denied = false) : Exception(message)
+/// <param name="silent">It opened, but gives nothing.</param>
+public sealed class MicrophoneException(string message, bool denied = false, bool silent = false) : Exception(message)
 {
     public bool Denied => denied;
+    public bool Silent => silent;
 }
 
 /// <summary>

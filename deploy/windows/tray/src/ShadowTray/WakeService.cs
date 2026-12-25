@@ -40,6 +40,8 @@ public sealed class WakeService : IDisposable
     private volatile bool _on, _stop, _reload;
     private volatile WakeState _state;
     private volatile WakeListener? _listener;
+    private volatile bool _trying;
+    private long _heard;
 
     /// <param name="woke">The phrase was heard, with the sound that did it; on the service's thread, like <paramref name="ended"/>.</param>
     /// <param name="ended">The recording after it: a WAV file, or null when nothing was said.</param>
@@ -56,6 +58,15 @@ public sealed class WakeService : IDisposable
     }
 
     public WakeState State => _state;
+
+    /// <summary>
+    /// The microphone is wanted, and no error says why it would give nothing. Also while the call that opens it does not
+    /// return, which holds up only the service's own thread.
+    /// </summary>
+    public bool WaitingForAudio => _on && _trying;
+
+    /// <summary>How often the microphone has given audio; only that it changes matters.</summary>
+    public long Heard => Interlocked.Read(ref _heard);
 
     public bool On
     {
@@ -150,6 +161,7 @@ public sealed class WakeService : IDisposable
             }
             while (Go)
             {
+                _trying = true;
                 try
                 {
                     using var microphone = _open();
@@ -158,12 +170,14 @@ public sealed class WakeService : IDisposable
                 catch (Exception e)
                 {
                     // Anything a driver throws ends here; the thread must go on.
+                    _trying = e is MicrophoneException { Silent: true };
                     _state = e is MicrophoneException { Denied: true } ? WakeState.Denied : WakeState.NoMicrophone;
                     LogOnce($"warning: wake word: {(e is MicrophoneException ? e.Message : $"{e.GetType().Name}: {e.Message}")}; trying again");
                     listener.Abort();
                     if (Go) _changed.WaitOne(_retry);
                 }
             }
+            _trying = false;
             listener.Abort();
             _listener = null;
         }
@@ -183,9 +197,10 @@ public sealed class WakeService : IDisposable
             if (n > 0)
             {
                 heard = now;
+                Interlocked.Increment(ref _heard);
                 listener.Feed(buffer.AsSpan(0, n));
             }
-            else if (now - heard > NoAudio.TotalMilliseconds) throw new MicrophoneException("the microphone gives no audio");
+            else if (now - heard > NoAudio.TotalMilliseconds) throw new MicrophoneException("the microphone gives no audio", silent: true);
             if (now - check > DeviceCheck.TotalMilliseconds)
             {
                 check = now;

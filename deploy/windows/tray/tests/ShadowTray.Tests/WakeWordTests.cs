@@ -512,6 +512,7 @@ public sealed class WakeServiceTests : IDisposable
     private readonly WakeService _service;
     private volatile Microphone? _microphone;
     private volatile Exception? _openFails, _loadFails;
+    private volatile Action? _opening;
     private int _opened, _openNow, _loadedNow, _loads, _woke, _loudSteps;
 
     public WakeServiceTests() => _service = new WakeService(() =>
@@ -523,6 +524,7 @@ public sealed class WakeServiceTests : IDisposable
     }, () =>
     {
         Interlocked.Increment(ref _opened);
+        _opening?.Invoke();
         if (_openFails is { } e) throw e;
         Interlocked.Increment(ref _openNow);
         return _microphone = new Microphone(this);
@@ -562,6 +564,44 @@ public sealed class WakeServiceTests : IDisposable
         _microphone!.Broken = new MicrophoneException("none");
         Until(() => _openNow == 1 && _microphone.Broken is null);
         Assert.Equal(4, _log.Count);
+    }
+
+    /// <summary>What an unanswered question of an antivirus does.</summary>
+    [Fact]
+    public void An_open_call_that_does_not_return_is_seen_from_outside()
+    {
+        using var answered = new ManualResetEventSlim();
+        _opening = () => answered.Wait(TimeSpan.FromSeconds(10));
+        _service.On = true;
+        Until(() => _opened == 1);
+        Assert.Equal((true, 0L), (_service.WaitingForAudio, _service.Heard));
+        // Locking the PC meanwhile: not wanted any more, nothing to wait for.
+        _service.On = false;
+        Assert.False(_service.WaitingForAudio);
+        _service.On = true;
+        answered.Set();
+        Until(() => _service.Heard > 0);
+        _service.On = false;
+        Until(() => _service.State == WakeState.Off && _openNow == 0);
+        Assert.False(_service.WaitingForAudio);
+    }
+
+    [Fact]
+    public void A_microphone_with_an_error_is_not_waited_for()
+    {
+        _openFails = new MicrophoneException("none");
+        _service.On = true;
+        Until(() => _service.State == WakeState.NoMicrophone);
+        Until(() => !_service.WaitingForAudio);
+        _openFails = new MicrophoneException("silent", silent: true);
+        var opened = _opened;
+        Until(() => _opened > opened + 1); // the last one with the other error is over
+        opened = _opened;
+        Until(() =>
+        {
+            Assert.True(_service.WaitingForAudio);
+            return _opened > opened + 2;
+        });
     }
 
     [Fact]

@@ -99,6 +99,11 @@ Menu (right click):
   - The item says whether it listens: "dinliyor", or why not (no microphone, refused by
     Windows, game mode, the Pi's UI is too old, "model yok"). It uses the default microphone and
     follows a change of it; without one it tries again every 5 s (one log line per cause).
+  - **"Mikrofon açılamıyor"** (a balloon, once): for 12 s the microphone gave neither audio nor
+    an error. An antivirus that asks about every new program does that, and each release is a new
+    program to it: until its window is answered, the audio of the whole PC may wait. Over a
+    fullscreen program the window is not seen, and Windows may keep the balloon back there too.
+    It is shown again only after there was audio in between. Norton is named when its service runs.
   - **The microphone is open all the time it listens**, so Windows shows its microphone
     sign, and an open microphone can keep the PC from going to sleep by itself. A
     Bluetooth headset that is the default microphone stays in its call mode (poorer
