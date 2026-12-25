@@ -22,8 +22,8 @@ export type HostMessage =
    * when it does not have it (`wakeModel` with `send`).
    */
   | { type: "wakeModel"; model: WakewordModel | null }
-  /** `onnx`: base64 of `hey_shadow.onnx`; the tray checks its hash. */
-  | { type: "wakeModelFile"; sha256: string; onnx: string }
+  /** `onnx`: base64 of `hey_shadow.onnx`; the tray checks it against the hash of the model named last. */
+  | { type: "wakeModelFile"; onnx: string }
   /** T42: the personal "Hey Shadow" head for the tray's own listener; after connecting and when it changes. */
   | { type: "wakeProfile"; head: WakewordHead | null }
   /** T42: true while this page records, Shadow speaks or a card is open; the tray does not listen then. */

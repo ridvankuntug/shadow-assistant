@@ -18,7 +18,7 @@ on:
     paths:
       - "core/**"
       - "ui/**"
-      # Bundled into ui/dist.
+      # The two general wake word models, bundled into ui/dist.
       - "wakeword/model/**"
       - "VERSION"
       # The deploy files of the package (.github/scripts/core-package-deploy.sh).

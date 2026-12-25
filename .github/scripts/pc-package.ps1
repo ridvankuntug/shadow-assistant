@@ -90,9 +90,12 @@ foreach ($f in $PackedScripts) {
 
 # ---------------------------------------------------------------- check
 foreach ($f in @('VERSION', 'service\ShadowAgent.exe', 'service\ShadowAgent.dll', 'tray\ShadowTray.exe', 'tray\ShadowTray.dll',
-        'tray\onnxruntime.dll', 'tray\wakeword\melspectrogram.onnx', 'tray\wakeword\embedding_model.onnx', 'tray\wakeword\hey_shadow.onnx', 'tray\wakeword\hey_shadow.json')) {
+        'tray\onnxruntime.dll', 'tray\wakeword\melspectrogram.onnx', 'tray\wakeword\embedding_model.onnx')) {
     if (-not (Test-Path -LiteralPath (Join-Path $root $f) -PathType Leaf)) { Fail "package is missing $f" }
 }
+# A "Hey Shadow" model is never part of a package: it comes from the Core (docs/20).
+$model = @(Get-ChildItem -LiteralPath $root -Recurse -Force -File | Where-Object { $_.Name -like 'hey_shadow*' -or $_.Name -eq 'negatives.i8' })
+if ($model.Count) { Fail "package holds a wake word model: $($model[0].FullName)" }
 foreach ($dll in @('service\ShadowAgent.dll', 'tray\ShadowTray.dll')) {
     # install-agent.ps1 reads the release version from here (ProductVersion = InformationalVersion).
     $reported = (Get-Item -LiteralPath (Join-Path $root $dll)).VersionInfo.ProductVersion

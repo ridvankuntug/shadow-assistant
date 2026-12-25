@@ -134,6 +134,8 @@ public sealed class MiniTalk : IDisposable
     private string? _wakeProblem;
     /// <summary>The page has sent the personal head (or that there is none).</summary>
     private bool _profileSeen;
+    /// <summary>The page was asked for the file of the Core's model.</summary>
+    private bool _modelDue;
     /// <summary>Since when, and after how many tries, <see cref="LoadProfile"/> waits.</summary>
     private long _profileSince;
     private int _profileTries;
@@ -144,6 +146,9 @@ public sealed class MiniTalk : IDisposable
 
     /// <summary>The personal head of the page; null: none.</summary>
     public event Action<WakeHead?>? WakeProfile;
+
+    /// <summary>Takes the Core's "Hey Shadow" model; null: nobody wants it.</summary>
+    public IWakeModels? Models { get; init; }
 
     /// <summary>The user is talking or being talked to: nobody listens for the wake word.</summary>
     public bool Busy => _busy || _listening || _waking || _wanted is not null || _answerDue;
@@ -255,13 +260,14 @@ public sealed class MiniTalk : IDisposable
 
     /// <summary>
     /// To be called about once a second while the wake word is wanted. Loads the page without showing it, so that the
-    /// personal head arrives before the user opens the window, and to see whether a page that was too old has been updated.
-    /// Closed as soon as the head came, or when it does not come; then tried again after <see cref="ProfileWaits"/>.
+    /// model and the personal head arrive before the user opens the window, and to see whether a page that was too old has
+    /// been updated. Closed as soon as they came, or when they do not come; then, and while the Core has no model, tried
+    /// again after <see cref="ProfileWaits"/>.
     /// </summary>
     public void LoadProfile(Uri uiBase)
     {
         ArgumentNullException.ThrowIfNull(uiBase);
-        if ((_profileSeen && !WakeUnknown) || _window is not null || _waking || _gameMode()
+        if ((_profileSeen && !WakeUnknown && Models?.Has != false) || _window is not null || _waking || _gameMode()
             || _time.GetElapsedTime(_profileSince) < ProfileWaits[Math.Min(_profileTries, ProfileWaits.Count - 1)]) return;
         _profileTries++;
         _profileSince = _time.GetTimestamp();
@@ -290,7 +296,8 @@ public sealed class MiniTalk : IDisposable
         if (_preload)
         {
             // Not from inside the page's message: the window goes with the call.
-            if (_preloadDone || waited >= OpenWait || _gameMode()) Close(_preloadDone ? "loaded for the wake word" : "no wake word profile");
+            var done = _preloadDone && !_modelDue;
+            if (done || waited >= OpenWait || _gameMode()) Close(done ? "loaded for the wake word" : "no wake word profile");
             return;
         }
         if (_wakeDue && waited >= AnswerWait) FailWake();
@@ -323,6 +330,16 @@ public sealed class MiniTalk : IDisposable
         {
             case MiniMessage.Open:
                 _openUi();
+                break;
+            case MiniMessage.WakeModel m:
+                WakeUnknown = false;
+                _knowsWake = true;
+                _modelDue = Models?.Offer(m.Info) == true;
+                if (_modelDue) _window?.Post("""{"type":"wakeModel","state":"send"}""");
+                break;
+            case MiniMessage.WakeModelFile m:
+                _modelDue = false;
+                Models?.Store(m.Onnx);
                 break;
             case MiniMessage.WakeProfile m:
                 WakeUnknown = false;
@@ -533,7 +550,7 @@ public sealed class MiniTalk : IDisposable
         _wanted = null;
         _wakeAudio = null;
         _held = null;
-        _answerDue = _listening = _cancelled = _pointerOver = _busy = _preload = _wakeDue = _knowsWake = false;
+        _answerDue = _listening = _cancelled = _pointerOver = _busy = _preload = _wakeDue = _knowsWake = _modelDue = false;
         _wakeTurn = keepWake && _waking;
         if (!keepWake) DropWake();
         _view = MiniView.Hidden;
@@ -552,6 +569,12 @@ public abstract record MiniMessage
     /// <summary>The personal head of the wake word; null: there is none.</summary>
     public sealed record WakeProfile(WakeHead? Head) : MiniMessage;
 
+    /// <summary>The model on the Core; null: none.</summary>
+    public sealed record WakeModel(WakeModelInfo? Info) : MiniMessage;
+
+    /// <summary>The network of that model, not checked yet.</summary>
+    public sealed record WakeModelFile(byte[] Onnx) : MiniMessage;
+
     /// <summary>The page records or Shadow speaks.</summary>
     public sealed record WakeBusy(bool Busy) : MiniMessage;
 
@@ -568,6 +591,11 @@ public abstract record MiniMessage
             {
                 "open" => new Open(),
                 "wakeBusy" when root.TryGetProperty("busy", out var b) && b.ValueKind is JsonValueKind.True or JsonValueKind.False => new WakeBusy(b.GetBoolean()),
+                "wakeModel" when root.TryGetProperty("model", out var model) =>
+                    model.ValueKind == JsonValueKind.Null ? new WakeModel(null) : WakeModelInfo.Parse(model) is { } info ? new WakeModel(info) : null,
+                "wakeModelFile" when root.TryGetProperty("onnx", out var o) && o.ValueKind == JsonValueKind.String
+                                     && o.TryGetBytesFromBase64(out var onnx) && onnx.Length is > 0 and <= WakeModelFiles.MaxOnnxBytes
+                    => new WakeModelFile(onnx),
                 "wakeProfile" when root.TryGetProperty("head", out var head) =>
                     head.ValueKind == JsonValueKind.Null ? new WakeProfile(null) : WakeHead.Parse(head) is { } own ? new WakeProfile(own) : null,
                 "view" when ViewOf(Text(root, "view")) is { } kind

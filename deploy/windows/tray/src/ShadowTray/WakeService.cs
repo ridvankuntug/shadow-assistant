@@ -37,7 +37,7 @@ public sealed class WakeService : IDisposable
     private readonly Thread _thread;
     private readonly object _pauseGate = new();
     private bool _paused;
-    private volatile bool _on, _stop;
+    private volatile bool _on, _stop, _reload;
     private volatile WakeState _state;
     private volatile WakeListener? _listener;
 
@@ -82,6 +82,13 @@ public sealed class WakeService : IDisposable
         }
     }
 
+    /// <summary>Another model: loads it if it is on, now or when it is switched on.</summary>
+    public void Reload()
+    {
+        _reload = true;
+        _changed.Set();
+    }
+
     public void Cancel() => _listener?.Cancel();
 
     public void Finish() => _listener?.Finish();
@@ -96,8 +103,12 @@ public sealed class WakeService : IDisposable
         }
     }
 
+    private bool Go => _on && !_stop && !_reload;
+
+    /// <summary>With one model, until it is not wanted any more or there is another one.</summary>
     private void ListenWhileOn()
     {
+        _reload = false;
         IWakeScorer scorer;
         try
         {
@@ -107,7 +118,7 @@ public sealed class WakeService : IDisposable
         {
             LogOnce("error: wake word: " + LoadProblem(e));
             _state = WakeState.Broken;
-            while (_on && !_stop) _changed.WaitOne();
+            while (Go) _changed.WaitOne();
             return;
         }
         using (scorer)
@@ -120,7 +131,7 @@ public sealed class WakeService : IDisposable
                 _listener = listener;
                 listener.Paused = _paused;
             }
-            while (_on && !_stop)
+            while (Go)
             {
                 try
                 {
@@ -133,7 +144,7 @@ public sealed class WakeService : IDisposable
                     _state = e is MicrophoneException { Denied: true } ? WakeState.Denied : WakeState.NoMicrophone;
                     LogOnce($"warning: wake word: {(e is MicrophoneException ? e.Message : $"{e.GetType().Name}: {e.Message}")}; trying again");
                     listener.Abort();
-                    if (_on && !_stop) _changed.WaitOne(_retry);
+                    if (Go) _changed.WaitOne(_retry);
                 }
             }
             listener.Abort();
@@ -148,7 +159,7 @@ public sealed class WakeService : IDisposable
         LogOnce("wake word: listening on the default microphone");
         var buffer = new short[WakeListener.Rate];
         long opened = Environment.TickCount64, heard = opened, check = opened;
-        while (_on && !_stop)
+        while (Go)
         {
             var n = microphone.Read(buffer);
             var now = Environment.TickCount64;
@@ -252,14 +263,19 @@ public sealed class WakeStore
 /// <summary>What the menu says about listening.</summary>
 public static class WakeText
 {
+    /// <summary>Under the menu item while there is no model.</summary>
+    public const string NoModelHint = "Model çekirdekte kurulu değil ya da henüz alınmadı. Nereye konacağı arayüzde: Ayarlar, Hey Shadow.";
+
     private const string Item = "\"Hey Shadow\" ile uyandır";
 
     /// <param name="wanted">The switch is on.</param>
     /// <param name="oldPage">The Pi's page does not know the wake word.</param>
-    public static string Menu(bool wanted, bool gameMode, bool oldPage, WakeState state) => !wanted ? Item : $"{Item} ({state switch
+    /// <param name="noModel">None is installed on the Core, or the tray has not got it yet.</param>
+    public static string Menu(bool wanted, bool gameMode, bool oldPage, bool noModel, WakeState state) => !wanted ? Item : $"{Item} ({state switch
     {
         _ when gameMode => "oyun modunda kapalı",
         _ when oldPage => "Pi'nin arayüzü eski",
+        _ when noModel => "model yok",
         WakeState.Listening => "dinliyor",
         WakeState.NoMicrophone => "mikrofon yok",
         WakeState.Denied => "Windows mikrofon izni vermiyor",

@@ -84,23 +84,22 @@ public sealed class WakeModel : IWakeScorer
     private readonly float[] _embeddings;
     private readonly float[] _quietMels, _quietEmbeddings;
 
-    /// <param name="folder">Holds the files of <c>wakeword/model</c>.</param>
+    /// <param name="features">Holds the two general models of <c>wakeword/model</c>, which come with the tray.</param>
+    /// <param name="model">The phrase model from the Core (<see cref="WakeModelStore"/>).</param>
     /// <param name="personal">The personal head now, or null; used only when it fits this model.</param>
-    public WakeModel(string folder, Func<WakeHead?> personal)
+    public WakeModel(string features, WakeModelFiles model, Func<WakeHead?> personal)
     {
-        ArgumentNullException.ThrowIfNull(folder);
+        ArgumentNullException.ThrowIfNull(features);
+        ArgumentNullException.ThrowIfNull(model);
         _personal = personal ?? throw new ArgumentNullException(nameof(personal));
-        using (var doc = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(folder, "hey_shadow.json"))))
-        {
-            _base = WakeHead.Parse(doc.RootElement) ?? throw new InvalidDataException("hey_shadow.json is not a wake word head");
-            _embeddings = new float[doc.RootElement.GetProperty("frames").GetInt32() * EmbeddingSize];
-        }
+        _base = model.Info.Head;
+        _embeddings = new float[model.Info.Frames * EmbeddingSize];
         OrtEnv.Instance().DisableTelemetryEvents();
         try
         {
-            _mel = new Model(Path.Combine(folder, "melspectrogram.onnx"), _samples, [1, _samples.Length]);
-            _embed = new Model(Path.Combine(folder, "embedding_model.onnx"), _mels, [1, MelWindow, MelBands, 1]);
-            _phrase = new Model(Path.Combine(folder, "hey_shadow.onnx"), _embeddings, [1, _embeddings.Length / EmbeddingSize, EmbeddingSize]);
+            _mel = new Model(File.ReadAllBytes(Path.Combine(features, "melspectrogram.onnx")), _samples, [1, _samples.Length]);
+            _embed = new Model(File.ReadAllBytes(Path.Combine(features, "embedding_model.onnx")), _mels, [1, MelWindow, MelBands, 1]);
+            _phrase = new Model(model.Onnx, _embeddings, [1, _embeddings.Length / EmbeddingSize, EmbeddingSize]);
             // Start in silence, so the phrase is heard at once and not only when the buffers are full.
             var silence = new short[Step];
             for (var i = 0; i < MelWindow / 8 + 1 + _embeddings.Length / EmbeddingSize; i++) Logit(silence);
@@ -166,10 +165,10 @@ public sealed class WakeModel : IWakeScorer
         private readonly OrtValue _input;
         private readonly string[] _inputs, _outputs;
 
-        public Model(string path, float[] input, long[] shape)
+        public Model(byte[] network, float[] input, long[] shape)
         {
             using var options = new SessionOptions { IntraOpNumThreads = 1, InterOpNumThreads = 1, EnableCpuMemArena = false };
-            _session = new InferenceSession(path, options);
+            _session = new InferenceSession(network, options);
             _inputs = [.. _session.InputNames];
             _outputs = [.. _session.OutputNames];
             _input = OrtValue.CreateTensorValueFromMemory(input, shape);

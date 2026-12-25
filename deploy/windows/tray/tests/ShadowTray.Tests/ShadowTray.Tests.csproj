@@ -18,8 +18,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- What the wake word model must give for a synthetic clip (WakeModelTests). -->
-    <Content Include="..\..\..\..\..\wakeword\model\fixture.*" Link="wakeword\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <!-- A stand-in for the phrase model and what the pipeline must give with it (WakeModelTests; ui/src/wake/standIn.ts). -->
+    <Content Include="..\..\..\..\..\wakeword\test-model\*" Link="wakeword-test\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

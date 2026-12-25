@@ -46,8 +46,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- "Hey Shadow" (T42, wakeword/README.md): what WakeModel loads, next to the exe. -->
-    <WakeFile Include="melspectrogram.onnx;embedding_model.onnx;hey_shadow.onnx;hey_shadow.json" />
+    <!-- "Hey Shadow" (T42, wakeword/README.md): the two general models of WakeModel, next to the exe. The phrase model comes from the Core (WakeModelStore). -->
+    <WakeFile Include="melspectrogram.onnx;embedding_model.onnx" />
     <Content Include="@(WakeFile->'$(MSBuildThisFileDirectory)..\..\..\..\..\wakeword\model\%(Identity)')" Link="wakeword\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

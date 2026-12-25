@@ -94,6 +94,8 @@ public sealed record TraySettings
     public const string WakeWordKey = "SHADOW_WAKE_WORD";
     /// <summary>The menu switch and the personal head (<see cref="WakeStore"/>).</summary>
     public required string WakeFile { get; init; }
+    /// <summary>The "Hey Shadow" model as the Core sent it (<see cref="WakeModelStore"/>).</summary>
+    public required string WakeModelDir { get; init; }
     /// <summary>The browser profile of the mini window (T41.2, <see cref="MiniForm"/>); it holds the device key typed there.</summary>
     public required string MiniProfileDir { get; init; }
     /// <summary>Things that keep the Core from starting (shown in the menu and log).</summary>
@@ -180,6 +182,7 @@ public sealed record TraySettings
             TalkHotkey = talkHotkey,
             WakeWord = wakeWord is null or "on",
             WakeFile = Path.Combine(localAppData, "ShadowAssistant", "wake.json"),
+            WakeModelDir = Path.Combine(localAppData, "ShadowAssistant", "wakeword"),
             MiniProfileDir = Path.Combine(localAppData, "ShadowAssistant", "webview"),
             Problems = problems,
             Warnings = warnings,

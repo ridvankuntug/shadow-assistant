@@ -71,13 +71,16 @@ public sealed class TrayStateStore(string path)
 
     /// <summary>Writes a temp file and moves it over the old one, so a crash never leaves half a file.</summary>
     /// <returns>false (and a logged warning) when it could not be written.</returns>
-    public static bool TryWrite(string path, string text, Action<string> log)
+    public static bool TryWrite(string path, string text, Action<string> log) => TryWrite(path, new UTF8Encoding(false).GetBytes(text), log);
+
+    /// <inheritdoc cref="TryWrite(string, string, Action{string})"/>
+    public static bool TryWrite(string path, byte[] content, Action<string> log)
     {
         var tmp = path + ".tmp";
         try
         {
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
-            File.WriteAllText(tmp, text, new UTF8Encoding(false));
+            File.WriteAllBytes(tmp, content);
             File.Move(tmp, path, overwrite: true);
             return true;
         }

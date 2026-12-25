@@ -94,20 +94,26 @@ Menu (right click):
   than the voice (a television further away) do not count as speech; with one that is
   about as loud it may take up to 30 s, so press the hotkey.
   - The item says whether it listens: "dinliyor", or why not (no microphone, refused by
-    Windows, game mode, the Pi's UI is too old). It uses the default microphone and
+    Windows, game mode, the Pi's UI is too old, "model yok"). It uses the default microphone and
     follows a change of it; without one it tries again every 5 s (one log line per cause).
   - **The microphone is open all the time it listens**, so Windows shows its microphone
     sign, and an open microphone can keep the PC from going to sleep by itself. A
     Bluetooth headset that is the default microphone stays in its call mode (poorer
     sound). It is closed when the item is off, in game mode and while the session is locked.
-  - The sound is checked on this PC (model in `wakeword\` next to the exe, onnxruntime on
-    the CPU, one thread) and kept in memory for a second. Nothing is stored, sent or logged
+  - **The model is not part of the tray.** It is installed on the Core
+    ([docs/20](../../../docs/20-wake-word.md#the-model)); the tray gets it through the mini
+    window's page, checks its sha256 and keeps it in
+    `%LOCALAPPDATA%\ShadowAssistant\wakeword\`. Without one the item says "model yok", the
+    microphone stays closed and everything else works.
+  - The sound is checked on this PC (onnxruntime on the CPU, one thread; the two general
+    models are in `wakeword\` next to the exe) and kept in memory for a second. Nothing is stored, sent or logged
     before the phrase; then the command goes to the page, and the log gets one line
     (`talk: WakeWord`).
   - The personal training and the sensitivity are made in the UI's settings. The tray gets
     them from the mini window's page whenever it is open, and loads it hidden a minute after
-    its own start (without an answer again after 5 and 30 minutes, then every 4 hours; so it
-    also notices that a Pi whose UI was too old has been updated). It keeps them in
+    its own start (without an answer or a model again after 5 and 30 minutes, then every 4
+    hours; so it also notices that a Pi whose UI was too old has been updated, or that a
+    model was installed). It keeps them in
     `%LOCALAPPDATA%\ShadowAssistant\wake.json` with the switch.
 - **Geliştirme (N)** / **Bildirimler (M)** / **İzinler (K)**: open the Pi's UI at
   `#dev` / `#notifications` / `#permissions`. N, M, K are the `core_status` counts

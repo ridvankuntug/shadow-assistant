@@ -3,10 +3,13 @@ using ShadowTray;
 
 namespace ShadowTray.Tests;
 
-/// <summary>"Hey Shadow" (T42): the model against its fixture, and the listener with made-up sound. No real microphone.</summary>
+/// <summary>"Hey Shadow" (T42): the pipeline with a stand-in for the phrase model (wakeword/test-model), and the listener with made-up sound. No real microphone.</summary>
 public sealed class WakeModelTests
 {
-    private static readonly string Folder = Path.Combine(AppContext.BaseDirectory, "wakeword");
+    private static readonly string Features = Path.Combine(AppContext.BaseDirectory, "wakeword");
+    internal static readonly string Folder = Path.Combine(AppContext.BaseDirectory, "wakeword-test");
+
+    private static WakeModel Load(Func<WakeHead?>? personal = null) => new(Features, WakeModelFiles.Read(Folder), personal ?? (() => null));
 
     private static short[] Clip()
     {
@@ -25,25 +28,23 @@ public sealed class WakeModelTests
     }
 
     [Fact]
-    public void Gives_the_scores_of_the_training_pipeline()
+    public void Gives_the_scores_of_the_page()
     {
         using var doc = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(Folder, "fixture.json")));
-        var expected = doc.RootElement.GetProperty("logits").EnumerateArray().Select(e => e.GetDouble()).ToArray();
-        using var model = new WakeModel(Folder, () => null);
+        // Written by the page's pipeline (ui/scripts/make-wake-standin.ts), step by step as here.
+        var expected = doc.RootElement.GetProperty("stream").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+        using var model = Load();
         var logits = Logits(model, Clip());
-        // The first expected score is that of the first 2 s. The stream cuts up to half a step elsewhere, so a score may
-        // lie between its neighbours.
-        for (var i = 1; i < expected.Length - 1; i++)
-        {
-            var near = expected[(i - 1)..(i + 2)];
-            Assert.InRange(logits[2 * WakeListener.Rate / WakeModel.Step - 1 + i], near.Min() - 1, near.Max() + 1);
-        }
+        Assert.Equal(expected.Length, logits.Count);
+        // The two start in different silence, which is gone after the window (16 steps) and the mel frames in front of it.
+        for (var i = 26; i < expected.Length; i++) Assert.InRange(logits[i], expected[i] - 0.05, expected[i] + 0.05);
+        Assert.True(expected[26..].Max() - expected[26..].Min() > 10); // it would not be a comparison otherwise
     }
 
     [Fact]
     public void The_phrase_in_the_clip_is_heard_once_also_right_after_a_reset()
     {
-        using var model = new WakeModel(Folder, () => null);
+        using var model = Load();
         foreach (var clip in new[] { Clip(), Clip()[(3 * WakeListener.Rate / 2)..] })
         {
             var woke = 0;
@@ -63,7 +64,7 @@ public sealed class WakeModelTests
         var own = WakeHead.Parse(doc.RootElement)!;
         var never = own with { Bias = own.Bias - 100 };
         WakeHead? personal = null;
-        using var model = new WakeModel(Folder, () => personal);
+        using var model = Load(() => personal);
         var clip = Clip();
         double Best()
         {
@@ -82,12 +83,8 @@ public sealed class WakeModelTests
     }
 
     [Fact]
-    public void The_model_file_is_the_one_its_description_names()
-    {
-        using var doc = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(Folder, "hey_shadow.json")));
-        Assert.Equal(doc.RootElement.GetProperty("sha256").GetString(),
-            Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(Path.Combine(Folder, "hey_shadow.onnx")))));
-    }
+    public void No_phrase_model_comes_with_the_tray() =>
+        Assert.Equal(["embedding_model.onnx", "melspectrogram.onnx"], Directory.GetFiles(Features).Select(Path.GetFileName).Order());
 
     [Theory]
     [InlineData("null")]
@@ -398,11 +395,12 @@ public sealed class WakeServiceTests : IDisposable
     private readonly WakeService _service;
     private volatile Microphone? _microphone;
     private volatile Exception? _openFails, _loadFails;
-    private int _opened, _openNow, _loadedNow, _woke;
+    private int _opened, _openNow, _loadedNow, _loads, _woke;
 
     public WakeServiceTests() => _service = new WakeService(() =>
     {
         if (_loadFails is { } e) throw e;
+        Interlocked.Increment(ref _loads);
         Interlocked.Increment(ref _loadedNow);
         return new Scorer(() => Interlocked.Decrement(ref _loadedNow));
     }, () =>
@@ -491,6 +489,22 @@ public sealed class WakeServiceTests : IDisposable
     }
 
     [Fact]
+    public void Another_model_is_loaded_in_place_of_the_old_one_also_after_one_that_failed()
+    {
+        _service.On = true;
+        Until(() => _loads == 1 && _service.State == WakeState.Listening);
+        _service.Reload();
+        Until(() => _loads == 2 && _openNow == 1 && _loadedNow == 1);
+        _loadFails = new InvalidDataException("sha256");
+        _service.Reload();
+        Until(() => _service.State == WakeState.Broken && _openNow == 0);
+        _loadFails = null;
+        _service.Reload();
+        Until(() => _service.State == WakeState.Listening);
+        Assert.Equal(1, _loadedNow);
+    }
+
+    [Fact]
     public void A_model_that_does_not_load_is_said_once_and_never_opens_the_microphone()
     {
         _loadFails = new DllNotFoundException("onnxruntime");
@@ -549,11 +563,103 @@ public sealed class WakeStoreTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false, false, false, WakeState.Off, "\"Hey Shadow\" ile uyandır")]
-    [InlineData(true, false, false, WakeState.Listening, "\"Hey Shadow\" ile uyandır (dinliyor)")]
-    [InlineData(true, true, false, WakeState.Off, "\"Hey Shadow\" ile uyandır (oyun modunda kapalı)")]
-    [InlineData(true, false, true, WakeState.Off, "\"Hey Shadow\" ile uyandır (Pi'nin arayüzü eski)")]
-    [InlineData(true, false, false, WakeState.NoMicrophone, "\"Hey Shadow\" ile uyandır (mikrofon yok)")]
-    public void The_menu_says_whether_it_listens(bool wanted, bool gameMode, bool oldPage, WakeState state, string text) =>
-        Assert.Equal(text, WakeText.Menu(wanted, gameMode, oldPage, state));
+    [InlineData(false, false, false, true, WakeState.Off, "\"Hey Shadow\" ile uyandır")]
+    [InlineData(true, false, false, false, WakeState.Listening, "\"Hey Shadow\" ile uyandır (dinliyor)")]
+    [InlineData(true, true, false, false, WakeState.Off, "\"Hey Shadow\" ile uyandır (oyun modunda kapalı)")]
+    [InlineData(true, false, true, false, WakeState.Off, "\"Hey Shadow\" ile uyandır (Pi'nin arayüzü eski)")]
+    [InlineData(true, false, false, false, WakeState.NoMicrophone, "\"Hey Shadow\" ile uyandır (mikrofon yok)")]
+    [InlineData(true, false, false, true, WakeState.Off, "\"Hey Shadow\" ile uyandır (model yok)")]
+    public void The_menu_says_whether_it_listens(bool wanted, bool gameMode, bool oldPage, bool noModel, WakeState state, string text) =>
+        Assert.Equal(text, WakeText.Menu(wanted, gameMode, oldPage, noModel, state));
+}
+
+public sealed class WakeModelStoreTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "shadow-wake-model-" + Guid.NewGuid().ToString("N"));
+    private readonly List<string> _log = [];
+    private int _changed;
+    private static readonly byte[] Network = File.ReadAllBytes(Path.Combine(WakeModelTests.Folder, "hey_shadow.onnx"));
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_dir)) Directory.Delete(_dir, recursive: true);
+    }
+
+    private WakeModelStore Open() => new(_dir, () => _changed++, _log.Add);
+
+    private static WakeModelInfo Info(string? sha = null, string version = "1")
+    {
+        sha ??= Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Network));
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(new { version, sha256 = sha, weights = new[] { 1 }, bias = 0, frames = 16 }));
+        return WakeModelInfo.Parse(doc.RootElement)!;
+    }
+
+    private string[] Files => Directory.Exists(_dir) ? [.. Directory.GetFiles(_dir).Select(p => Path.GetFileName(p)!).Order()] : [];
+
+    [Fact]
+    public void Nothing_stored_is_no_model_and_no_word_about_it()
+    {
+        var store = Open();
+        Assert.False(store.Has);
+        Assert.False(store.Offer(null));
+        Assert.Empty(_log);
+        Assert.Equal(0, _changed);
+    }
+
+    [Fact]
+    public void The_model_of_the_Core_is_asked_for_once_and_there_at_the_next_start()
+    {
+        var store = Open();
+        Assert.True(store.Offer(Info()));
+        Assert.False(store.Has);
+        store.Store(Network);
+        Assert.True(store.Has);
+        Assert.Equal(["hey_shadow.json", "hey_shadow.onnx"], Files);
+        store = Open();
+        Assert.True(store.Has);
+        Assert.False(store.Offer(Info()));
+        Assert.Equal(1, _changed);
+        // The same network with another description: no loading.
+        Assert.False(store.Offer(Info(version: "2")));
+        Assert.Equal(2, _changed);
+        Assert.Equal("2", WakeModelFiles.Read(_dir).Info.Head.Version);
+    }
+
+    [Fact]
+    public void Another_model_or_none_drops_the_old_one()
+    {
+        var store = Open();
+        store.Offer(Info());
+        store.Store(Network);
+        Assert.True(store.Offer(Info(new string('a', 64))));
+        Assert.False(store.Has);
+        Assert.Empty(Files);
+        store.Store(Network); // not the one that was named
+        Assert.False(store.Has);
+        Assert.Empty(Files);
+        Assert.Contains("sha256", _log[^1]);
+        store.Offer(Info());
+        store.Store(Network);
+        Assert.False(store.Offer(null));
+        Assert.False(store.Has);
+        Assert.Empty(Files);
+        store.Store(Network); // nobody asked
+        Assert.Empty(Files);
+    }
+
+    [Fact]
+    public void A_changed_file_is_never_loaded()
+    {
+        var store = Open();
+        store.Offer(Info());
+        store.Store(Network);
+        File.WriteAllBytes(Path.Combine(_dir, "hey_shadow.onnx"), [.. Network, 0]);
+        Assert.Throws<InvalidDataException>(() => WakeModelFiles.Read(_dir));
+        _log.Clear();
+        store = Open();
+        Assert.False(store.Has);
+        Assert.Single(_log);
+        Assert.Empty(Files);
+        Assert.True(store.Offer(Info())); // so it is loaded again
+    }
 }

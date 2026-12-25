@@ -19,6 +19,7 @@ public sealed class MiniTalkTests
     private int _dropped;
     private readonly List<WakeHead?> _heads = [];
     private readonly List<bool> _busy = [];
+    private readonly FakeModels _models = new();
     private Action? _esc;
 
     public MiniTalkTests()
@@ -34,7 +35,7 @@ public sealed class MiniTalkTests
             Assert.Null(_esc);
             _esc = pressed;
             return new Undo(() => _esc = null);
-        }, () => _opened++, _balloons.Add, _ => { }, () => _dropped++, _clock);
+        }, () => _opened++, _balloons.Add, _ => { }, () => _dropped++, _clock) { Models = _models };
         _talk.WakeProfile += _heads.Add;
         _talk.BusyChanged += () => _busy.Add(_talk.Busy);
     }
@@ -656,6 +657,71 @@ public sealed class MiniTalkTests
         _clock.Advance(TimeSpan.FromDays(1));
         _talk.LoadProfile(Ui);
         Assert.Single(_windows);
+        Assert.False(_talk.WakeUnknown);
+    }
+
+    private const string Model = """{"type":"wakeModel","model":{"version":"1","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","weights":[1],"bias":0,"threshold":0.5,"frames":16}}""";
+
+    private sealed class FakeModels : IWakeModels
+    {
+        public bool Has { get; set; } = true;
+        public List<WakeModelInfo?> Offered { get; } = [];
+        public List<byte[]> Stored { get; } = [];
+        public bool Offer(WakeModelInfo? info)
+        {
+            Offered.Add(info);
+            if (info is null) Has = false;
+            return info is not null && !Has;
+        }
+        public void Store(byte[] onnx)
+        {
+            Stored.Add(onnx);
+            Has = true;
+        }
+    }
+
+    [Fact]
+    public void The_model_is_asked_for_only_when_it_is_missing_and_the_page_stays_until_it_came()
+    {
+        LoadProfile();
+        Window.Send(Model);
+        Assert.Empty(Window.Posted); // the tray has it
+        Window.Send("""{"type":"wakeProfile","head":null}""");
+        _talk.Tick();
+        Assert.True(Window.Disposed);
+
+        _models.Has = false;
+        LoadProfile();
+        Window.Send(Model);
+        Assert.Equal(["""{"type":"wakeModel","state":"send"}"""], Window.Posted);
+        Window.Send("""{"type":"wakeProfile","head":null}""");
+        _talk.Tick();
+        Assert.False(Window.Disposed);
+        Window.Send("""{"type":"wakeModelFile","onnx":"%"}""");
+        Assert.Empty(_models.Stored);
+        Window.Send("""{"type":"wakeModelFile","onnx":"AQID"}""");
+        Assert.Equal([1, 2, 3], Assert.Single(_models.Stored));
+        _talk.Tick();
+        Assert.True(Window.Disposed);
+        Assert.Equal(["1", "1"], _models.Offered.Select(m => m!.Head.Version));
+        Assert.Empty(_balloons);
+    }
+
+    [Fact]
+    public void Without_a_model_on_the_Core_it_is_looked_for_again_now_and_then_in_silence()
+    {
+        _models.Has = false;
+        for (var i = 0; i < 2; i++)
+        {
+            LoadProfile();
+            Window.Send("""{"type":"wakeModel","model":null}""");
+            Window.Send("""{"type":"wakeProfile","head":null}""");
+            _talk.Tick();
+            Assert.True(Window.Disposed);
+            _talk.LoadProfile(Ui); // not at once
+        }
+        Assert.Equal(2, _windows.Count);
+        Assert.Empty(_balloons);
         Assert.False(_talk.WakeUnknown);
     }
 

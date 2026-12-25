@@ -61,6 +61,7 @@ public sealed class TrayApp : ApplicationContext
     /// <summary>"Hey Shadow" (T42).</summary>
     private readonly WakeService _wake;
     private readonly WakeStore _wakeStore;
+    private readonly WakeModelStore _wakeModels;
     private readonly ToolStripMenuItem _uiItem, _talkItem, _wakeItem, _devUiItem, _devItem, _notificationsItem, _permissionsItem, _devSwitchItem,
         _dockerUpItem, _dockerDownItem, _gameModeItem;
     private readonly ToolStripSeparator _statusEnd;
@@ -180,13 +181,14 @@ public sealed class TrayApp : ApplicationContext
             // Opened windows and "öne getir" (T92): checked, never assumed.
             front: new WindowFront(new Win32DesktopWindows(), Win32DesktopWindows.DefaultBrowserExe, () => _pcState.Current.Locked,
                 () => _pcState.Current.Fullscreen, _log.Info));
+        _wakeModels = new WakeModelStore(settings.WakeModelDir, OnWakeModelChanged, _log.Info);
         // "Shadow'a konuş" (T41.2).
         _talk = new MiniTalk(ui => new MiniForm(ui, settings.MiniProfileDir, OpenUrl, _log.Info), () => _gameMode.On,
             esc => HotkeyWindow.Register(Hotkey.Escape, esc, _log.Info), () => OpenPiUi(),
-            text => _notify.ShowBalloonTip(5000, "Shadow Assistant", text, ToolTipIcon.Warning), _log.Info, () => _wake?.Cancel());
+            text => _notify.ShowBalloonTip(5000, "Shadow Assistant", text, ToolTipIcon.Warning), _log.Info, () => _wake?.Cancel()) { Models = _wakeModels };
         // "Hey Shadow" (T42): the service's thread reports, the UI thread acts.
         _wakeStore = new WakeStore(settings.WakeFile, _log.Info);
-        _wake = new WakeService(() => new WakeModel(Path.Combine(AppContext.BaseDirectory, "wakeword"), () => _wakeStore.Head), WasapiMicrophone.Open,
+        _wake = new WakeService(() => new WakeModel(Path.Combine(AppContext.BaseDirectory, "wakeword"), WakeModelFiles.Read(settings.WakeModelDir), () => _wakeStore.Head), WasapiMicrophone.Open,
             () => Post(OnWoke), wav => Post(() => _talk.WakeEnded(wav)), _log.Info);
         _talk.WakeProfile += _wakeStore.SetHead;
         _talk.BusyChanged += () => _wake.Paused = _talk.Busy;
@@ -605,6 +607,14 @@ public sealed class TrayApp : ApplicationContext
         else _wake.Cancel();
     }
 
+    private void OnWakeModelChanged()
+    {
+        // Off first when it is gone, so nobody looks for its files.
+        if (!_wakeModels.Has) _wake.On = false;
+        _wake.Reload();
+        RefreshWake();
+    }
+
     private void ToggleWake()
     {
         _wakeStore.SetEnabled(!_wakeStore.Enabled);
@@ -624,11 +634,11 @@ public sealed class TrayApp : ApplicationContext
     {
         var wanted = WakePossible && _wakeStore.Enabled;
         // A recording that already runs ends first: it decides whether the user is told.
-        _wake.On = WakeWanted && (!_talk.WakeUnknown || _talk.Waking);
+        _wake.On = WakeWanted && _wakeModels.Has && (!_talk.WakeUnknown || _talk.Waking);
         _wakeItem.Checked = wanted;
         _wakeItem.Enabled = WakePossible;
-        _wakeItem.Text = WakeText.Menu(wanted, _gameMode.On, _talk.WakeUnknown, _wake.State);
-        _wakeItem.ToolTipText = _settings.WakeWord ? _settings.PiUiProblem ?? "" : $"{TraySettings.WakeWordKey} ile kapatıldı";
+        _wakeItem.Text = WakeText.Menu(wanted, _gameMode.On, _talk.WakeUnknown, !_wakeModels.Has, _wake.State);
+        _wakeItem.ToolTipText = _settings.WakeWord ? _settings.PiUiProblem ?? (wanted && !_wakeModels.Has ? WakeText.NoModelHint : "") : $"{TraySettings.WakeWordKey} ile kapatıldı";
     }
 
     private void OpenDevUi()

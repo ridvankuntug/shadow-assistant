@@ -73,7 +73,7 @@ export function MiniApp({ adapter, controller, host }: Props) {
         if (message.type === "wakeModel") {
           // Without an answer the tray asks again with a later page.
           controller.wakeword.model().then(
-            (m) => host.post({ type: "wakeModelFile", sha256: m.model.sha256, onnx: m.onnx }),
+            (m) => host.post({ type: "wakeModelFile", onnx: m.onnx }),
             () => {},
           );
           return;
