@@ -531,7 +531,7 @@ export class AssistantController {
     }
     // Typing wins over a recording in progress: it would otherwise be sent as
     // a second turn without a barge-in.
-    this.cancelTalk();
+    this.cancelTalk(false);
     this.adapter.playback.unlock();
     this.bargeIn();
     const id = this.newId();
@@ -625,8 +625,11 @@ export class AssistantController {
     this.dispatch({ type: "audio_sent", id, queued: sent === "queued" });
   }
 
-  /** Abandons the current recording without sending it. */
-  cancelTalk(): void {
+  /**
+   * Abandons the current recording without sending it. An answer cut off by "Hey Shadow" goes on; not with
+   * `speakOn: false`, for a caller that ends the speech itself right after this (else a bit of it would be heard).
+   */
+  cancelTalk(speakOn = true): void {
     this.clearMaxTimer();
     this.releaseRequested = false;
     this.captureGen++;
@@ -636,15 +639,16 @@ export class AssistantController {
     if (wake) wake.cancel();
     else this.adapter.mic.cancel();
     this.dispatch({ type: "capture", state: "off" });
-    if (wake) this.pumpSpeech();
+    if (wake && speakOn) this.pumpSpeech();
   }
 
   /**
    * "Hey Shadow" was heard (T42, docs/20): the listener records. It may be a false alarm, so a running turn goes on
    * and only its speech waits (`speechHeld`): it stops at once, and unless a command comes it goes on with the clip
-   * that was cut (one sentence or a few), from its beginning. A single whole clip (`play`) ends; its text stays. False: something else has the microphone, the Core still works on the
-   * recording before (its command could stop this one), or a card is open, which a false alarm must not answer; the
-   * listener drops it.
+   * that was cut (one sentence or a few), from its beginning, not listened over this time (`clipAgain`). A single whole
+   * clip (`play`) ends; its text stays. False: something else has the microphone, the Core still works on the recording
+   * before (its command could stop this one), or a card is open, which a false alarm must not answer; the listener
+   * drops it.
    */
   beginWake(source: WakeSource): boolean {
     if (this.state.capture !== "off" || this.micStartInFlight || this.state.wakeTurn !== null || confirmPending(this.state)) return false;
@@ -652,7 +656,10 @@ export class AssistantController {
     this.captureGen++;
     this.wake = source;
     const q = this.speech;
-    if (q && !q.closed && q.busy && q.current && q.items[0] !== q.current) q.items.unshift(q.current);
+    if (q && !q.closed && q.busy && q.current && q.items[0] !== q.current) {
+      q.items.unshift(q.current);
+      this.dispatch({ type: "clip_again", id: q.turnId });
+    }
     this.adapter.playback.stop();
     this.adapter.tts.fallback?.stop();
     this.dispatch({ type: "capture", state: "recording" });
@@ -772,7 +779,7 @@ export class AssistantController {
    * `speech_chunk` or the after-answer `speak` still to come). Its text still arrives.
    */
   leaveForOtherApp(): void {
-    this.cancelTalk();
+    this.cancelTalk(false);
     for (const turn of [this.state.activeTurn?.id, this.state.queuedTurn]) if (turn) this.droppedSpeech.add(turn);
     this.stopSpeaking(); // also trims droppedSpeech
   }
@@ -1195,7 +1202,7 @@ export class AssistantController {
    */
   newConversation(): boolean {
     if (!canStartConversation(this.state)) return false;
-    this.cancelTalk();
+    this.cancelTalk(false);
     this.bargeIn(true);
     const id = this.newId();
     if (!this.send({ type: "conversation_new", id })) return false;
@@ -1339,6 +1346,8 @@ export class AssistantController {
     // Resolves the pending play(): the queue pumps on and waits for the next chunk.
     this.adapter.playback.stop();
     this.adapter.tts.fallback?.stop();
+    // Nothing was playing (a "Hey Shadow" had cut it off): nothing else would end a queue that has its last chunk.
+    if (!q.busy) this.pumpSpeech();
     return true;
   }
 
@@ -1939,6 +1948,8 @@ export class AssistantController {
     playing.then(
       () => {
         q.busy = false;
+        // Said to its end, not cut (then it waits to be said again).
+        if (this.state.clipAgain === q.turnId && q.items[0] !== item) this.dispatch({ type: "clip_again", id: null });
         this.pumpSpeech();
       },
       (err: unknown) => {

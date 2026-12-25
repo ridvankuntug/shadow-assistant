@@ -64,13 +64,23 @@ nobody listens while Shadow speaks, as before.
   what the user notices.
 - **It needs a quiet speaker or headphones.** When Shadow's voice reaches the microphone as loud
   as the user's, only about one call in four is heard.
-- **An answer with "hey", "Shadow" or "Şado" in it** is not listened over: that does wake it.
+- **An answer with "hey", "Shadow" or "Şado" in it** is not listened over: that does wake it. Nor
+  is anything whose whole text the page does not know: a voice sample, or an answer that was cut
+  by a lost connection, until its end has come.
+- **What is left of its own voice is no command.** The speech stops only after the detection, and
+  the room rings on. So nothing said in the first 0.5 s after such a detection counts as speech;
+  it stays in the recording. Measured with speech that goes on 0 to 0.5 s after the detection:
+  without this, more than half of the false wakes were sent as a command from 0.3 s on; with it
+  none up to 0.3 s in any room, and in ordinary rooms almost none at 0.4 s. A longer time would
+  cost more short commands: **one short word right behind the phrase ("Hey Shadow dur") is mostly
+  taken for nothing said** while Shadow speaks. After a short pause it works.
 - **No echo cancellation** in the page: the app plays the voice outside of the page, where the
   page's canceller has nothing to compare with, and it would change what the model hears.
 - **Nothing is cancelled by the phrase.** A running turn goes on. If a command comes, it takes the
   place of the answer. If nothing is said within 8 s, or the Core finds no words, the answer goes
-  on with the clip that was cut (a sentence or a few), from its beginning. An urgent notification
-  is one single clip: it is not said again, its text stays.
+  on with the clip that was cut (a sentence or a few), from its beginning. That clip is
+  not listened over the second time: if it was what woke the model, it would do so for ever. An
+  urgent notification is one single clip: it is not said again, its text stays.
 - Never while a confirmation is open, while the user records, or in game mode.
 
 ## The Core

@@ -8,7 +8,7 @@ import { Conversation } from "../ui/Conversation.tsx";
 import { defaultCoreUrl } from "../ui/coreAddress.ts";
 import { MESSAGE_CLOSE_LABEL, MINI_CONNECTION_LABEL, MINI_ENLARGE_LABEL, noticeText } from "../ui/strings.ts";
 import { MiniTalk } from "./miniTalk.ts";
-import { LINGER_MS, miniContent, shownTurn, wakeBusy } from "./miniView.ts";
+import { LINGER_MS, keptTurn, miniContent, shownTurn, wakeBusy } from "./miniView.ts";
 import type { TrayHost } from "./trayHost.ts";
 import "./mini.css";
 
@@ -34,7 +34,8 @@ export function MiniApp({ adapter, controller, host }: Props) {
   const [hover, setHover] = useState(false);
 
   const turn = shownTurn(state, lastTurn);
-  if (turn !== lastTurn) setLastTurn(turn);
+  const kept = keptTurn(state, lastTurn);
+  if (kept !== lastTurn) setLastTurn(kept);
   const content = useMemo(
     () => miniContent({ state, talk: talkStatus, turn, setup, joining }),
     [state, talkStatus, turn, setup, joining],
@@ -145,7 +146,7 @@ export function MiniApp({ adapter, controller, host }: Props) {
   }, [report]);
 
   const close = () => {
-    talk.cancel();
+    talk.cancel(false);
     controller.stop();
     setSetup(false);
     forget();

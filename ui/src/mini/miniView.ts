@@ -49,6 +49,15 @@ export function shownTurn(s: AssistantState, last: string | null): string | null
   return s.activeTurn?.id ?? s.queuedTurn ?? s.wakeTurn?.id ?? s.playing ?? s.awaitingSpeech ?? last;
 }
 
+/**
+ * `last` for the next `shownTurn`. Not a "Hey Shadow" recording the Core still works on: when it holds nothing, what was
+ * on screen before comes back.
+ */
+export function keptTurn(s: AssistantState, last: string | null): string | null {
+  const turn = shownTurn(s, last);
+  return turn === s.wakeTurn?.id ? last : turn;
+}
+
 export function miniContent({ state: s, talk, turn, setup, joining }: MiniInput): MiniContent {
   const status = s.connection.status;
   const none: MiniContent = { view: "hidden", listening: false, label: "", messages: [], confirm: null, text: null, offline: false, finished: false };

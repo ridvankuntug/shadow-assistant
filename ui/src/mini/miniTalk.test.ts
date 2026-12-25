@@ -23,7 +23,7 @@ function setup(status: State["connection"]["status"] = "connected", services = U
     },
     startTalk: vi.fn(async () => set({ capture: "recording" })),
     stopTalk: vi.fn(async () => set({ capture: "sending" })),
-    cancelTalk: vi.fn(() => set({ capture: "off" })),
+    cancelTalk: vi.fn((speakOn?: boolean) => (void speakOn, set({ capture: "off" }))),
     beginWake: vi.fn((source: WakeSource) => {
       void source;
       if (state.capture !== "off") return false;
@@ -48,6 +48,17 @@ describe("mini window, \"Hey Shadow\" heard by the tray (T42)", () => {
   beforeEach(() => void vi.useFakeTimers());
   afterEach(() => void vi.useRealTimers());
   const sent = (t: ReturnType<typeof setup>) => t.controller.sendWake.mock.calls.map(([, data]) => data);
+
+  it("a press over the recording: the cut answer goes on only when the press cannot start at once", async () => {
+    for (const [services, status, speakOn] of [[UP, "connected", false], [DOWN, "connected", true], [[], "connected", true], [UP, "reconnecting", true]] as const) {
+      const t = setup(status, services as State["services"]);
+      t.talk.wakeListening();
+      t.talk.press();
+      expect(t.controller.cancelTalk.mock.calls, `${status} ${services.length}`).toEqual([[speakOn]]);
+      expect(t.controller.startTalk).toHaveBeenCalledTimes(speakOn ? 0 : 1);
+      await flush();
+    }
+  });
 
   it("listening, then the tray's recording is sent; the page's microphone stays closed", () => {
     const t = setup();

@@ -53,6 +53,8 @@ export type ChatMessage = {
    * `asking`: the Core will be asked for it; `lost`: it has none, the message stays as it is.
    */
   unfinished?: "asking" | "lost";
+  /** The connection was lost in mid-answer: the Core sends the rest only with `assistant_done`, but may speak it before. */
+  partial?: true;
   /** T88.1: shown again after a reload, but the model does not remember it. */
   forgotten?: true;
   /** T93: this answer refused a PC command that can be allowed right here. */
@@ -378,6 +380,8 @@ export type AssistantState = {
   wakewordModel: WakewordModel | null | undefined;
   /** T42: "Konuşurken de dinle", for all devices; `undefined`: not told yet, or a Core that does not know it. */
   wakewordWhileSpeaking: boolean | undefined;
+  /** T42: the turn whose cut clip is said again after a "Hey Shadow" without a command, until that clip is over. */
+  clipAgain: string | null;
   /** The open `conversation_request` of this page (T88.1). */
   restoreId: string | null;
   answer: AnswerView | null;
@@ -396,6 +400,8 @@ export type Action =
   | { type: "playback_started"; id: string }
   | { type: "playback_ended"; id: string }
   | { type: "speech_stopped" }
+  /** The cut clip of this turn will be said again; null: that is over. */
+  | { type: "clip_again"; id: string | null }
   | { type: "barge_in"; turnId: string }
   | { type: "confirm_sent"; requestId: string }
   | { type: "notice"; notice: Notice }
@@ -513,6 +519,7 @@ export const initialState: AssistantState = {
   wakewordHead: undefined,
   wakewordModel: undefined,
   wakewordWhileSpeaking: undefined,
+  clipAgain: null,
   restoreId: null,
   answer: null,
 };
@@ -524,14 +531,16 @@ export const initialState: AssistantState = {
 const OWN_PHRASE_RE = /(?<!\p{L})hey(?!\p{L})|shadow|şado/iu;
 
 /**
- * T42: Shadow speaks and "Hey Shadow" is listened for all the same: the user can cut in. Not for an answer in which
- * Shadow says something like it, which would wake it (docs/20).
+ * T42: Shadow speaks and "Hey Shadow" is listened for all the same: the user can cut in. Not when Shadow may say
+ * something like it, which would wake it (docs/20): the whole text must be known. Nor while a clip is said again after a
+ * wake that led to nothing: if the clip itself was the cause, it would go on for ever.
  */
 export function listensWhileSpeaking(s: AssistantState): boolean {
   const turn = s.playing;
-  if (turn === null || s.wakewordWhileSpeaking !== true) return false;
-  if (s.announcement?.id === turn && OWN_PHRASE_RE.test(s.announcement.text)) return false;
-  return !s.messages.some((m) => m.turnId === turn && m.role === "assistant" && OWN_PHRASE_RE.test(m.text));
+  if (turn === null || s.wakewordWhileSpeaking !== true || s.clipAgain === turn) return false;
+  const answer = s.messages.find((m) => m.turnId === turn && m.role === "assistant");
+  const text = s.announcement?.id === turn ? s.announcement.text : answer?.partial ? "" : (answer?.text ?? "");
+  return text.trim() !== "" && !OWN_PHRASE_RE.test(text);
 }
 
 /** The confirmation shown on screen (the oldest pending one). */
@@ -1068,7 +1077,9 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
         wakeTurn: null,
         awaitingSpeech: null,
         confirms: [],
-        messages: messages.map((m) => (m.pending ? { ...m, pending: false, failed: m.role === "user" && !m.text } : m)),
+        messages: messages.map((m) =>
+          m.pending ? { ...m, pending: false, failed: m.role === "user" && !m.text, ...(m.role === "assistant" && m.text !== "" ? { partial: true as const } : {}) } : m,
+        ),
       };
     }
 
@@ -1130,6 +1141,9 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
 
     case "playback_ended":
       return s.playing === a.id ? { ...s, playing: null } : s;
+
+    case "clip_again":
+      return { ...s, clipAgain: a.id };
 
     case "speech_stopped":
       return { ...s, playing: null, awaitingSpeech: null };
@@ -1470,7 +1484,7 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
       return {
         ...s,
         ...touchTurn(s, msg.id),
-        messages: upsertMessage(clearCut(s.messages, msg.id), msg.id, "assistant", (m) => ({ ...m, text: msg.text, pending: false })),
+        messages: upsertMessage(clearCut(s.messages, msg.id), msg.id, "assistant", (m) => ({ ...m, text: msg.text, pending: false, partial: undefined })),
       };
 
     case "pc_permission_offer":

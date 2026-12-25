@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { initialState, reducer, type Action, type AssistantState } from "../assistant/state.ts";
 import type { ServerMessage } from "../protocol/types.ts";
 import { MINI_JOINED_TEXT, miniOfflineText } from "../ui/strings.ts";
-import { miniContent, shownTurn, wakeBusy, type MiniInput } from "./miniView.ts";
+import { keptTurn, miniContent, shownTurn, wakeBusy, type MiniInput } from "./miniView.ts";
 
 const srv = (msg: ServerMessage): Action => ({ type: "server", msg });
 const connected: Action = { type: "status", ev: { status: "connected", attempt: 0 } };
@@ -141,9 +141,31 @@ it("the tray listens while Shadow speaks only when that is wanted and nothing el
     { wakeTurn: { id: "t2", over: "t1" } },
     { messages: [{ turnId: "t1", role: "assistant", text: "Bana “Hey Shadow” de." }] },
     { announcement: { id: "t1", text: "Shadow güncellendi." } },
+    { messages: [] }, // a voice sample: its text is in no message
+    { messages: [{ turnId: "t1", role: "assistant", text: "Her şey", partial: true }] },
+    { clipAgain: "t1" }, // after a wake that led to nothing
   ]) {
     expect(busy(patch), JSON.stringify(patch)).toEqual({ busy: true, speaking: false });
   }
+  expect(busy({ clipAgain: "t0" }).speaking).toBe(true);
   // Another turn's words, and the user's own, do not count.
-  expect(busy({ messages: [{ turnId: "t0", role: "assistant", text: "Hey!" }, { turnId: "t1", role: "user", text: "hey shadow" }] }).speaking).toBe(true);
+  expect(busy({ messages: [...s.messages, { turnId: "t0", role: "assistant", text: "Hey!" }, { turnId: "t1", role: "user", text: "hey shadow" }] }).speaking).toBe(true);
+});
+
+it("a spoken notification cut off by a wake that led to nothing is on screen again", () => {
+  let last: string | null = null;
+  const at = (patch: Partial<AssistantState>) => {
+    const state = { ...initialState, connection: { ...initialState.connection, status: "connected" }, announcement: { id: "n1", text: "Kapı açık kaldı." }, ...patch } as AssistantState;
+    const turn = shownTurn(state, last);
+    last = keptTurn(state, last);
+    return miniContent({ state, talk: "none", turn, setup: false, joining: false });
+  };
+  expect(at({ playing: "n1" }).text).toBe("Kapı açık kaldı.");
+  expect(at({ capture: "recording" }).view).toBe("bubble"); // its only clip has ended
+  expect(at({ wakeTurn: { id: "t2", over: null } })).toMatchObject({ view: "bubble", listening: false });
+  expect(at({})).toMatchObject({ view: "panel", text: "Kapı açık kaldı.", finished: true });
+  // A command: from then on its own answer.
+  at({ wakeTurn: { id: "t3", over: null } });
+  at({ activeTurn: { id: "t3", seen: false } });
+  expect(last).toBe("t3");
 });

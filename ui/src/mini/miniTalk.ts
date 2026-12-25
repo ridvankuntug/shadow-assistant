@@ -16,7 +16,7 @@ type TalkController = {
   subscribe(listener: () => void): () => void;
   startTalk(): Promise<void>;
   stopTalk(): Promise<void>;
-  cancelTalk(): void;
+  cancelTalk(speakOn?: boolean): void;
   beginWake(source: WakeSource): boolean;
   sendWake(source: WakeSource, data: string | null): void;
 };
@@ -103,7 +103,8 @@ export class MiniTalk {
 
   press(): void {
     // The key while the tray records after "Hey Shadow": this press wins.
-    if (this.wake) this.cancel();
+    // An answer it cut off goes on only if this press cannot start at once: then nothing else would end it.
+    if (this.wake) this.cancel(!this.canStart());
     const { capture } = this.controller.getState();
     if (capture === "starting" || capture === "recording") void this.controller.stopTalk();
     // Pressed again while still waiting: the user gave up, so the microphone must not open later.
@@ -115,11 +116,20 @@ export class MiniTalk {
     }
   }
 
-  /** Drops a wish, a recording that was not sent yet and the reason the last press started nothing. */
-  cancel(): void {
+  /** Whether `tryStart` would start a recording now. */
+  private canStart(): boolean {
+    const s = this.controller.getState();
+    return s.connection.status === "connected" && s.services.length > 0 && !sttBlocked(sttStatus(s.services));
+  }
+
+  /**
+   * Drops a wish, a recording that was not sent yet and the reason the last press started nothing. `speakOn`: as in the
+   * controller's `cancelTalk`.
+   */
+  cancel(speakOn = true): void {
     this.wake = null;
     this.set("none");
-    this.controller.cancelTalk();
+    this.controller.cancelTalk(speakOn);
   }
 
   private set(status: TalkStatus): void {

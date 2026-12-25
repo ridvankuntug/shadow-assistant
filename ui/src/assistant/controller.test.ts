@@ -29,6 +29,7 @@ import {
   devItemActions,
   devMisunderstoodAvailable,
   gameModeBand,
+  listensWhileSpeaking,
   notificationsBadgeCount,
   notificationsSuppressAvailable,
   notificationsUnavailable,
@@ -331,6 +332,90 @@ describe("AssistantController", () => {
       expect(played()).toBe("abbbc");
       expect(t.controller.getState()).toMatchObject({ playing: null, cancelled: [] });
       expect(t.sentTypes()).toEqual(["user_text", "audio"]); // nothing was cancelled
+    });
+
+    it("while Shadow speaks: the clip that is said again is not listened over, the next one is", async () => {
+      const { t, played, s } = await speaking();
+      t.receive({ type: "wakeword_profile", head: null, model: null, whileSpeaking: true });
+      const listens = () => listensWhileSpeaking(t.controller.getState());
+      expect(listens()).toBe(true);
+      // At no moment in between either: whoever listens looks at every state.
+      const seen: boolean[] = [];
+      t.controller.subscribe(() => seen.push(listens()));
+      t.controller.beginWake(s);
+      await flush();
+      t.controller.sendWake(s, null);
+      await flush();
+      expect(played()).toBe("abb");
+      expect([listens(), seen.slice(1).includes(true)]).toEqual([false, false]);
+      t.finishPlayback();
+      await flush();
+      expect(played()).toBe("abbc");
+      expect(listens()).toBe(true);
+      // The next clip may be cut in its turn.
+      t.controller.beginWake(source());
+      expect(listens()).toBe(false);
+    });
+
+    it("an answer known only in part after a lost connection is not listened over until its whole text is there", () => {
+      const t = setup(undefined, ["wakeword", "speech_stream"]);
+      t.receive({ type: "wakeword_profile", head: null, model: null, whileSpeaking: true });
+      t.controller.sendText("soru");
+      t.receive({ type: "assistant_delta", id: "t1", text: "Merhaba." });
+      t.drop();
+      t.connect(["wakeword", "speech_stream"]);
+      t.receive({ type: "wakeword_profile", head: null, model: null, whileSpeaking: true });
+      // As the Core resumes a turn: named with an empty delta, the rest only at the end, spoken meanwhile.
+      t.receive({ type: "assistant_delta", id: "t1", text: "" });
+      t.receive({ type: "speech_chunk", id: "t1", seq: 0, mime: "audio/a", data: "AAAA", text: "x" } as ServerMessage);
+      expect(t.controller.getState().playing).toBe("t1");
+      expect(listensWhileSpeaking(t.controller.getState())).toBe(false);
+      t.receive({ type: "assistant_done", id: "t1", text: "Merhaba. İyiyim." });
+      expect(listensWhileSpeaking(t.controller.getState())).toBe(true);
+    });
+
+    it("typing, a new conversation or another app over the recording: nothing of the cut answer is heard", async () => {
+      const takeOver = [(c: AssistantController) => void c.sendText("yeni"), (c: AssistantController) => void c.newConversation(), (c: AssistantController) => c.leaveForOtherApp()];
+      for (const act of takeOver) {
+        const { t, played, s } = await speaking();
+        t.receive({ type: "welcome", sessionId: "s", protocol: 1, features: ["wakeword", "speech_stream", "conversation_new"] } as unknown as ServerMessage);
+        t.controller.beginWake(s);
+        await flush();
+        act(t.controller);
+        await flush();
+        expect(played()).toBe("ab");
+        expect(t.controller.getState()).toMatchObject({ playing: null, capture: "off" });
+      }
+      // The user's own recording after it, whose microphone fails: the answer is over, not stuck.
+      const { t, played, s } = await speaking();
+      t.controller.beginWake(s);
+      await flush();
+      t.controller.cancelTalk(false);
+      vi.mocked(t.adapter.mic.start).mockRejectedValueOnce(new Error("busy"));
+      await t.controller.startTalk();
+      await flush();
+      expect(played()).toBe("ab");
+      expect(t.controller.getState()).toMatchObject({ playing: null, capture: "off" });
+      // Cancelled by Esc: it goes on.
+      const esc = await speaking();
+      esc.t.controller.beginWake(esc.s);
+      await flush();
+      esc.t.controller.cancelTalk();
+      await flush();
+      expect(esc.played()).toBe("abb");
+    });
+
+    it("the talk key over the recording while a card is open: the cut speech is not stuck", async () => {
+      const t = setup(undefined, ["wakeword", "speech_stream"]);
+      t.controller.sendText("soru");
+      t.receive({ type: "speech_chunk", id: "t1", seq: 0, mime: "audio/a", data: "AAAA", text: "x", final: true } as ServerMessage);
+      t.controller.beginWake(source());
+      await flush();
+      t.receive({ type: "confirm_request", id: "t1", requestId: "r1", tool: "x", summary: "x", expiresAt: Date.now() + 60_000 } as ServerMessage);
+      t.controller.cancelTalk(false);
+      await t.controller.startTalk();
+      await flush();
+      expect(t.controller.getState()).toMatchObject({ playing: null, capture: "recording" });
     });
 
     it("while Shadow speaks: a command ends the answer for good", async () => {
