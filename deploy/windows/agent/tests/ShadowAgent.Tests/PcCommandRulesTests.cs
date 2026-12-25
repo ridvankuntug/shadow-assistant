@@ -75,6 +75,8 @@ public sealed class PcCommandRulesTests
     [InlineData("""{"op":"run","action":"pc_media","target":"x","params":{"op":"pause"}}""")]
     [InlineData("""{"op":"run","action":"pc_youtube","target":"lofi","params":{"service":"vimeo"}}""")]
     [InlineData("""{"op":"run","action":"pc_youtube","target":"lofi"}""")]
+    [InlineData("""{"op":"run","action":"pc_youtube","target":"x","params":{"service":"youtube_music","titleId":"abc&list=x"}}""")]
+    [InlineData("""{"op":"run","action":"pc_youtube","target":"x","params":{"service":"youtube_music","titleId":"abcdefghi-_","resume":true}}""")]
     [InlineData("""{"op":"run","action":"pc_watch","target":"x","params":{"service":"hbo_max","season":0}}""")]
     [InlineData("""{"op":"run","action":"pc_watch","target":"x","params":{"service":"hbo_max","episode":10000}}""")]
     [InlineData("""{"op":"run","action":"pc_watch","target":"x","params":{"service":"hbo_max","url":"https://example.org/"}}""")]
@@ -131,6 +133,7 @@ public sealed class PcCommandRulesTests
         { """{"op":"run","action":"pc_web_search","target":"hava durumu"}""", PcActionKind.Desktop },
         { """{"op":"run","action":"pc_play_game","target":"steam:570"}""", PcActionKind.Desktop },
         { """{"op":"run","action":"pc_youtube","target":"lofi","params":{"service":"youtube_music"}}""", PcActionKind.Desktop },
+        { """{"op":"run","action":"pc_youtube","target":"lofi","params":{"service":"youtube_music","titleId":"abcdefghi-_"}}""", PcActionKind.Desktop },
         { """{"op":"run","action":"pc_watch","target":"dizi","params":{"service":"prime_video","season":2,"episode":5}}""", PcActionKind.Desktop },
         { """{"op":"run","action":"pc_watch","target":"dizi 2. sezon 3. bölüm","params":{"service":"hbo_max"}}""", PcActionKind.Desktop },
         { """{"op":"run","action":"pc_watch","target":"anime","params":{"service":"anizium"}}""", PcActionKind.Desktop },

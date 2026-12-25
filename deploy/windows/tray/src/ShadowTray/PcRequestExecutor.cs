@@ -112,7 +112,7 @@ public enum PcRequestKind
 /// absent or empty for the others. <c>params</c> only the keys of the action's schema, typed and
 /// bounded (the same schema as the service: <c>pc_volume</c> <c>{op, percent with set only and
 /// then required}</c>, <c>pc_media</c> <c>{op: pause|play|next|previous}</c> (docs/11 T77; the old
-/// <c>play_pause</c> / <c>stop</c> are refused), <c>pc_youtube</c> <c>{service}</c>,
+/// <c>play_pause</c> / <c>stop</c> are refused), <c>pc_youtube</c> <c>{service, titleId?}</c>,
 /// <c>pc_watch</c> <c>{service, season?, episode?, titleId?, resume?}</c>); an empty object counts as none; a key
 /// given twice is refused.
 /// </para>
@@ -155,6 +155,7 @@ public static partial class PcRequestRules
         ["pc_youtube"] = new(PcRequestKind.Search, TargetRule.Required, new Dictionary<string, ParamRule>
         {
             ["service"] = new EnumParam(true, "youtube", "youtube_music"),
+            ["titleId"] = new TitleIdParam(false),
         }),
         // T35: the service's search page; with a titleId (T35.2) that title's page (PcSites.TitleUrl), where
         // season / episode / resume apply. Without one they are not used: the Core puts them in the query text.
@@ -575,7 +576,7 @@ public sealed class PcRequestExecutor
                     _log($"warning: pc_request {r.RequestId} {what} rejected: {(problem == PcSites.SearchProblem.Unknown ? "no template for the service" : "empty query")}");
                     return Answer(r.RequestId, false, PcResponseCodes.Rejected);
             }
-            if (what == "pc_watch" && r.Params!.Value.TryGetProperty("titleId", out var id))
+            if (what != "pc_web_search" && r.Params!.Value.TryGetProperty("titleId", out var id))
             {
                 var p = r.Params.Value;
                 int? Number(string name) => p.TryGetProperty(name, out var v) ? v.GetInt32() : null;

@@ -71,11 +71,16 @@ public static partial class PcSites
     [GeneratedRegex(@"^[A-Z0-9]{10,40}\z")]
     private static partial Regex PrimeIdRe();
 
+    /// <summary>A YouTube video id (T35.3).</summary>
+    [GeneratedRegex(@"^[A-Za-z0-9_-]{11}\z")]
+    private static partial Regex VideoIdRe();
+
     /// <summary>
     /// The page of one title (T35.2, docs/11 D6; addresses verified 2026-12-10), or null when the service has no
     /// stable title page (HBO Max) or the id is not of its form (the Core checks the same, series.ts).
     /// Anizium: the episode only with both numbers (<c>/watch</c> without them is an error page), else the
     /// series page. Prime Video: <paramref name="resume"/> starts playing where the user left off.
+    /// YouTube Music (T35.3, address verified 2026-12-10): the song with its automatic radio; it starts by itself.
     /// </summary>
     public static string? TitleUrl(string service, string? titleId, int? season, int? episode, bool resume)
     {
@@ -88,6 +93,8 @@ public static partial class PcSites
                     : "https://anizium.co/anime/" + titleId;
             case "prime_video" when PrimeIdRe().IsMatch(titleId):
                 return "https://www.primevideo.com/detail/" + titleId + (resume ? "?autoplay=1" : "");
+            case "youtube_music" when VideoIdRe().IsMatch(titleId):
+                return $"https://music.youtube.com/watch?v={titleId}&list=RDAMVM{titleId}";
             default:
                 return null;
         }

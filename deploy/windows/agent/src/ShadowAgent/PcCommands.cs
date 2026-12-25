@@ -72,7 +72,7 @@ public static class PcCodes
 /// Parameter schemas (docs/11 D2; the main argument - app id, host, query, title, game id - is
 /// <c>target</c>): <c>pc_volume</c> <c>{op: set|up|down|mute|unmute, percent: 0-100 with set
 /// only and then required}</c>; <c>pc_media</c> <c>{op: pause|play|next|previous}</c> (docs/11 T77: SMTC; the toggle and stop are gone);
-/// <c>pc_youtube</c> <c>{service: youtube|youtube_music}</c>; <c>pc_watch</c> <c>{service:
+/// <c>pc_youtube</c> <c>{service: youtube|youtube_music, titleId?}</c> (T35.3); <c>pc_watch</c> <c>{service:
 /// prime_video|hbo_max|anizium, season?: 1-999, episode?: 1-9999, titleId?, resume?}</c> (T35.2: an id, never a URL); every other action and the
 /// <c>apps</c> / <c>games</c> ops: no parameters (an empty object counts as none). Power and
 /// lock take no <c>target</c> either: nothing (no delay, no message, no "force") passes through.
@@ -126,6 +126,7 @@ public static partial class PcCommandRules
         ["pc_youtube"] = Desktop(TargetRule.Required, new Dictionary<string, ParamRule>
         {
             ["service"] = new EnumParam(true, "youtube", "youtube_music"),
+            ["titleId"] = new TitleIdParam(false),
         }),
         ["pc_watch"] = Desktop(TargetRule.Required, new Dictionary<string, ParamRule>
         {

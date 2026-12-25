@@ -398,6 +398,30 @@ public sealed class PcRequestExecutorTests
         Assert.Empty(_opener.Opened);
     }
 
+    // T35.3: a song found by the Core; made-up ids.
+    [Fact]
+    public async Task A_song_id_opens_the_song_with_its_radio()
+    {
+        var answer = await SiteExecutor().ExecuteAsync(Run("pc_youtube", "song", """{"service":"youtube_music","titleId":"abcdefghi-_"}"""));
+        Assert.Equal(new PipePcResponse("r-1", true, "done"), answer);
+        Assert.Equal(["https://music.youtube.com/watch?v=abcdefghi-_&list=RDAMVMabcdefghi-_"], _opener.Opened);
+        Assert.DoesNotContain(_log, l => l.Contains("abcdefghi", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("""{"service":"youtube","titleId":"abcdefghi-_"}""")]
+    [InlineData("""{"service":"youtube_music","titleId":"abcdefghi-"}""")]
+    [InlineData("""{"service":"youtube_music","titleId":"abcdefghi-_1"}""")]
+    [InlineData("""{"service":"youtube_music","titleId":"abcdefghi&v"}""")]
+    [InlineData("""{"service":"youtube_music","titleId":"abcdefghij\n"}""")]
+    [InlineData("""{"service":"youtube_music","titleId":""}""")]
+    public async Task A_bad_song_id_is_rejected_and_opens_nothing(string parameters)
+    {
+        var answer = await SiteExecutor().ExecuteAsync(Run("pc_youtube", "song", parameters));
+        Assert.Equal(new PipePcResponse("r-1", false, "rejected"), answer);
+        Assert.Empty(_opener.Opened);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
