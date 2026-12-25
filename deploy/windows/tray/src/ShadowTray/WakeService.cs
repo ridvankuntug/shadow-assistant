@@ -28,7 +28,7 @@ public sealed class WakeService : IDisposable
 
     private readonly Func<IWakeScorer> _load;
     private readonly Func<IMicrophone> _open;
-    private readonly Action _woke;
+    private readonly Action<WakeSound> _woke;
     private readonly Action<byte[]?> _ended;
     private readonly Action<string> _log;
     private readonly TimeSpan _retry;
@@ -41,9 +41,9 @@ public sealed class WakeService : IDisposable
     private volatile WakeState _state;
     private volatile WakeListener? _listener;
 
-    /// <param name="woke">The phrase was heard; on the service's thread, like <paramref name="ended"/>.</param>
+    /// <param name="woke">The phrase was heard, with the sound that did it; on the service's thread, like <paramref name="ended"/>.</param>
     /// <param name="ended">The recording after it: a WAV file, or null when nothing was said.</param>
-    public WakeService(Func<IWakeScorer> load, Func<IMicrophone> open, Action woke, Action<byte[]?> ended, Action<string> log, TimeSpan? retry = null)
+    public WakeService(Func<IWakeScorer> load, Func<IMicrophone> open, Action<WakeSound> woke, Action<byte[]?> ended, Action<string> log, TimeSpan? retry = null)
     {
         _load = load ?? throw new ArgumentNullException(nameof(load));
         _open = open ?? throw new ArgumentNullException(nameof(open));

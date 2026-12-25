@@ -45,12 +45,18 @@ public sealed class WakeListener
     /// </summary>
     private const int OwnVoice = Rate / 2;
 
+    /// <summary>Steps kept from before a detection, for <see cref="WakeSound"/>: 3 s.</summary>
+    private const int HeardSteps = 3 * Rate / Step;
+
     private readonly IWakeScorer _scorer;
     private readonly object _gate = new();
     private readonly short[] _step = new short[Step];
     private int _filled;
     private readonly VoiceLevel _level = new();
     private int _hits, _rest;
+    /// <summary>The last steps listened to, a ring; <see cref="_heardSteps"/> were written since it was cleared.</summary>
+    private readonly short[] _heard = new short[HeardSteps * Step];
+    private int _heardSteps;
     private bool _paused, _speaking;
 
     /// <summary>The recording; null while waiting for the phrase.</summary>
@@ -62,9 +68,11 @@ public sealed class WakeListener
     /// <summary>Nothing counts as voice until so many samples after the detection.</summary>
     private int _ownVoice;
     private double _loudest;
+    /// <summary>What woke it, until it has the sound after the detection too.</summary>
+    private WakeSound? _wokeBy;
 
-    /// <summary>The phrase was heard; the recording runs.</summary>
-    public event Action? Woke;
+    /// <summary>The phrase was heard; the recording runs. With the sound that did it.</summary>
+    public event Action<WakeSound>? Woke;
 
     /// <summary>The recording ended: a WAV file, or null when nothing was said after the phrase.</summary>
     public event Action<byte[]?>? Ended;
@@ -163,6 +171,7 @@ public sealed class WakeListener
     private void Listen()
     {
         for (var i = 0; i < Step; i += VoiceLevel.Frame) _level.Add(_step.AsSpan(i, VoiceLevel.Frame));
+        _step.CopyTo(_heard, _heardSteps++ % HeardSteps * Step);
         _hits = _scorer.Hit(_step) ? _hits + 1 : 0;
         if (_hits < HitsNeeded || _rest > 0) return;
         _rest = RestSteps;
@@ -171,12 +180,22 @@ public sealed class WakeListener
         _phraseOver = false;
         _ownVoice = _speaking ? OwnVoice : 0;
         _loudest = _level.Loudest(PhraseLength);
-        Woke?.Invoke();
+        _wokeBy = new WakeSound(Heard(), _scorer.Score, _scorer.Version);
+        Woke?.Invoke(_wokeBy);
+    }
+
+    /// <summary>The ring, oldest first.</summary>
+    private short[] Heard()
+    {
+        if (_heardSteps <= HeardSteps) return _heard[..(_heardSteps * Step)];
+        var oldest = _heardSteps % HeardSteps * Step;
+        return [.. _heard.AsSpan(oldest), .. _heard.AsSpan(0, oldest)];
     }
 
     private void Record()
     {
         _recording!.AddRange(_step);
+        if (_wokeBy?.Add(_step) == false) _wokeBy = null;
         for (var i = 0; i < Step; i += VoiceLevel.Frame)
         {
             var (level, voiceFrom) = _level.Add(_step.AsSpan(i, VoiceLevel.Frame));
@@ -209,6 +228,9 @@ public sealed class WakeListener
     {
         _filled = 0;
         _hits = 0;
+        _wokeBy = null;
+        _heardSteps = 0;
+        Array.Clear(_heard);
         _scorer.Reset();
     }
 

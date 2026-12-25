@@ -68,6 +68,7 @@ public sealed class MiniTalk : IDisposable
     public const string GameModeText = "Oyun modu açık, konuşma servisleri kapalı. Shadow'a konuşmak için önce oyun modunu kapatın.";
     public const string WakeUnknownText = "Pi'deki arayüz \"Hey Shadow\"u tanımıyor (Pi'yi güncelleyin). Bu düzelene kadar dinlenmiyor.";
     public const string NoKeyText = "\"Hey Shadow\" duyuldu ama mini pencere bağlı değil. Kısayola ya da menüden \"Shadow'a konuş\"a bir kez basıp cihaz anahtarını girin.";
+    public const string FalseWakeFailedText = "Yanlış uyanma kaydedilemedi, loga bakın.";
     public const string NoAnswerText = "Mini pencere açılamadı: Pi'deki arayüz yanıt vermedi ya da mini pencereyi tanımıyor (Pi'yi güncelleyin).";
 
     /// <summary>A window not used this long is closed, to give its memory back.</summary>
@@ -144,6 +145,8 @@ public sealed class MiniTalk : IDisposable
     /// <summary>The Core may have another model than the page last said (<see cref="LookAgain"/>).</summary>
     private bool _lookDue;
     private (bool Busy, bool Speaking) _was;
+    /// <summary>What woke it last, until the window hides, the user talks by other means or it is reported (<see cref="KeepFalseWake"/>).</summary>
+    private WakeSound? _sound;
 
     /// <summary><see cref="Busy"/> or <see cref="Speaking"/> changed.</summary>
     public event Action? BusyChanged;
@@ -153,6 +156,12 @@ public sealed class MiniTalk : IDisposable
 
     /// <summary>Takes the Core's "Hey Shadow" model; null: nobody wants it.</summary>
     public IWakeModels? Models { get; init; }
+
+    /// <summary>
+    /// Keeps the sound of a wake the user calls wrong ("Yanlış uyandı" in the page); false: it could not. Null: the page is
+    /// not told that it may offer that.
+    /// </summary>
+    public Func<WakeSound, bool>? KeepFalseWake { get; init; }
 
     /// <summary>
     /// The user is talking or being talked to: nobody listens for the wake word. While Shadow speaks the page may ask for it
@@ -194,15 +203,16 @@ public sealed class MiniTalk : IDisposable
     /// Starts to listen; with <see cref="TalkEnd.Press"/> the next call sends. Before the page is up, a second call
     /// takes the first one back. While the tray records (<see cref="Waking"/>) a press belongs to that recording.
     /// </summary>
-    public void Talk(Uri uiBase, TalkSource source, TalkEnd end)
+    /// <param name="sound">With <see cref="TalkEnd.Silence"/>: what woke it.</param>
+    public void Talk(Uri uiBase, TalkSource source, TalkEnd end, WakeSound? sound = null)
     {
         ArgumentNullException.ThrowIfNull(uiBase);
         _log($"talk: {source}");
-        Start(uiBase, end);
+        Start(uiBase, end, sound);
         Notify();
     }
 
-    private void Start(Uri uiBase, TalkEnd end)
+    private void Start(Uri uiBase, TalkEnd end, WakeSound? sound)
     {
         var wake = end == TalkEnd.Silence;
         if (_gameMode())
@@ -230,6 +240,7 @@ public sealed class MiniTalk : IDisposable
                 return;
             }
         }
+        _sound = wake ? sound : null;
         if (_window is not null && _ready)
         {
             if (_answerDue) TakeBack();
@@ -380,6 +391,9 @@ public sealed class MiniTalk : IDisposable
                 _busy = m.Busy && !m.Speaking;
                 _speaking = m.Speaking;
                 break;
+            case MiniMessage.FalseWake:
+                OnFalseWake();
+                break;
             case MiniMessage.View m when _preload:
                 // Nothing the user asked for: a connection form or a card waits for the next talk.
                 _ready = true;
@@ -417,6 +431,17 @@ public sealed class MiniTalk : IDisposable
         Notify();
     }
 
+    /// <summary>The page stops what the wake started and hides itself; only the recording is the tray's.</summary>
+    private void OnFalseWake()
+    {
+        // Clicked twice, or the window is hidden already.
+        if (_sound is not { } sound) return;
+        _sound = null;
+        _wakeSaid = false;
+        DropWake();
+        if (KeepFalseWake?.Invoke(sound) == false) _balloon(FalseWakeFailedText);
+    }
+
     private void Apply(MiniMessage.View m)
     {
         _answerDue = false;
@@ -428,6 +453,7 @@ public sealed class MiniTalk : IDisposable
         if (m.Kind == MiniView.Hidden)
         {
             _pointerOver = false; // so does the page
+            if (!_wakeDue) _sound = null; // else it was sent before the page heard of the wake
             if (_view != MiniView.Hidden) _since = _time.GetTimestamp();
             _window?.HideView();
         }
@@ -440,7 +466,9 @@ public sealed class MiniTalk : IDisposable
     {
         _wakeDue = _wakeTurn = end == TalkEnd.Silence;
         if (_wakeDue) _since = _time.GetTimestamp();
-        _window?.Post(_wakeTurn ? """{"type":"wake","state":"listening"}""" : """{"type":"talk","end":"press"}""");
+        _window?.Post(!_wakeTurn ? """{"type":"talk","end":"press"}"""
+            : _sound is not null && KeepFalseWake is not null ? """{"type":"wake","state":"listening","report":true}"""
+            : """{"type":"wake","state":"listening"}""");
     }
 
     private void PostAudio(byte[] wav) =>
@@ -498,6 +526,7 @@ public sealed class MiniTalk : IDisposable
         _answerDue = false;
         _wanted = null;
         _wakeAudio = null;
+        _sound = null;
         _wakeSaid = false;
         HoldEsc(false);
         _window?.HideView();
@@ -577,6 +606,7 @@ public sealed class MiniTalk : IDisposable
         _ready = false;
         _wanted = null;
         _wakeAudio = null;
+        _sound = null;
         _held = null;
         _answerDue = _listening = _cancelled = _pointerOver = _busy = _speaking = _preload = _wakeDue = _knowsWake = _modelDue = false;
         _wakeTurn = keepWake && _waking;
@@ -609,6 +639,9 @@ public abstract record MiniMessage
     /// </summary>
     public sealed record WakeBusy(bool Busy, bool Speaking) : MiniMessage;
 
+    /// <summary>"Yanlış uyandı": the last wake was none.</summary>
+    public sealed record FalseWake : MiniMessage;
+
     /// <summary>Null for anything else.</summary>
     public static MiniMessage? Parse(string json)
     {
@@ -621,6 +654,7 @@ public abstract record MiniMessage
             return Text(root, "type") switch
             {
                 "open" => new Open(),
+                "falseWake" => new FalseWake(),
                 "wakeBusy" when root.TryGetProperty("busy", out var b) && b.ValueKind is JsonValueKind.True or JsonValueKind.False 
                     => new WakeBusy(b.GetBoolean(), root.TryGetProperty("speaking", out var s) && s.ValueKind == JsonValueKind.True),
                 "wakeModel" when root.TryGetProperty("model", out var model) =>

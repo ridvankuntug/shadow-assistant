@@ -9,6 +9,12 @@ public interface IWakeScorer : IDisposable
     /// <summary>Adds the next step; true when the phrase scores at or above the threshold there.</summary>
     bool Hit(ReadOnlySpan<short> step);
 
+    /// <summary>The score of the last step, 0 to 1.</summary>
+    double Score { get; }
+
+    /// <summary>The version of the phrase model.</summary>
+    string Version { get; }
+
     /// <summary>Forgets what it heard, as after a long silence.</summary>
     void Reset();
 }
@@ -115,9 +121,13 @@ public sealed class WakeModel : IWakeScorer
 
     public bool Hit(ReadOnlySpan<short> step)
     {
-        var logit = Logit(step);
-        return 1 / (1 + Math.Exp(-logit)) >= Head.Threshold;
+        Score = 1 / (1 + Math.Exp(-Logit(step)));
+        return Score >= Head.Threshold;
     }
+
+    public double Score { get; private set; }
+
+    public string Version => _base.Version;
 
     public void Reset()
     {

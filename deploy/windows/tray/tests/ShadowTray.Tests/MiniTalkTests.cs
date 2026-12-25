@@ -20,6 +20,8 @@ public sealed class MiniTalkTests
     private readonly List<WakeHead?> _heads = [];
     private readonly List<bool> _busy = [];
     private readonly FakeModels _models = new();
+    private readonly List<WakeSound> _kept = [];
+    private bool _keepFails;
     private Action? _esc;
 
     public MiniTalkTests()
@@ -35,7 +37,15 @@ public sealed class MiniTalkTests
             Assert.Null(_esc);
             _esc = pressed;
             return new Undo(() => _esc = null);
-        }, () => _opened++, _balloons.Add, _ => { }, () => _dropped++, _clock) { Models = _models };
+        }, () => _opened++, _balloons.Add, _ => { }, () => _dropped++, _clock)
+        {
+            Models = _models,
+            KeepFalseWake = sound =>
+            {
+                _kept.Add(sound);
+                return !_keepFails;
+            },
+        };
         _talk.WakeProfile += _heads.Add;
         _talk.BusyChanged += () => _busy.Add(_talk.Busy);
     }
@@ -543,6 +553,98 @@ public sealed class MiniTalkTests
         _talk.Dispose();
         Assert.Equal([false, false], _busy);
         Assert.False(_talk.Speaking);
+    }
+
+    private const string FalseWake = """{"type":"falseWake"}""";
+
+    private WakeSound WakeWithSound()
+    {
+        var sound = new WakeSound([1], 0.9, "1");
+        _talk.Talk(Ui, TalkSource.WakeWord, TalkEnd.Silence, sound);
+        return sound;
+    }
+
+    [Theory]
+    [InlineData("recording")]
+    [InlineData("ended")] // the click and the end of the recording cross
+    [InlineData("thinking")]
+    [InlineData("answer")]
+    public void A_wake_called_wrong_is_kept_once_and_its_recording_dropped(string when)
+    {
+        Open();
+        var sound = WakeWithSound();
+        Assert.Equal("""{"type":"wake","state":"listening","report":true}""", Assert.Single(Window.Posted));
+        Page("bubble", listening: true);
+        if (when != "recording") _talk.WakeEnded(when == "ended" ? null : Recording);
+        if (when is "thinking" or "answer") Page("bubble");
+        if (when == "answer") Page("panel");
+        Window.Send(FalseWake);
+        Window.Send(FalseWake);
+        Assert.Same(sound, Assert.Single(_kept));
+        Assert.Equal(when == "recording" ? 1 : 0, _dropped);
+        Assert.False(_talk.Waking);
+        Page("hidden");
+        Assert.Null(Window.Shown);
+        Assert.Null(_esc);
+        _talk.WakeEnded(Recording); // raced: not sent
+        Assert.Equal(when is "thinking" or "answer" ? 1 : 0, Window.Posted.Count(p => p == WakeAudio));
+        Window.Send(FalseWake);
+        Assert.Single(_kept);
+        Assert.Empty(_balloons);
+    }
+
+    [Fact]
+    public void The_sound_of_a_wake_is_gone_with_the_window_the_next_wake_and_a_press()
+    {
+        Open();
+        WakeWithSound();
+        Page("hidden"); // sent before it heard of the wake: the sound stays
+        Page("bubble", listening: true);
+        Page("hidden");
+        Window.Send(FalseWake);
+        Assert.Empty(_kept);
+
+        WakeWithSound();
+        Page("bubble", listening: true);
+        _talk.WakeEnded(Recording);
+        Page("panel");
+        var second = WakeWithSound();
+        Page("bubble", listening: true);
+        _talk.WakeEnded(Recording);
+        Page("bubble");
+        Window.Send(FalseWake);
+        Assert.Same(second, Assert.Single(_kept));
+
+        WakeWithSound();
+        Page("bubble", listening: true);
+        _talk.WakeEnded(Recording);
+        Page("panel");
+        Press();
+        Window.Send(FalseWake);
+        Assert.Single(_kept);
+    }
+
+    [Fact]
+    public void A_wake_that_opened_the_window_can_be_called_wrong_too()
+    {
+        var sound = WakeWithSound();
+        Page("hidden");
+        Assert.Contains("report", Assert.Single(Window.Posted));
+        Page("bubble", listening: true);
+        Window.Send(FalseWake);
+        Assert.Same(sound, Assert.Single(_kept));
+    }
+
+    [Fact]
+    public void A_wake_that_could_not_be_kept_says_so()
+    {
+        _keepFails = true;
+        Open();
+        WakeWithSound();
+        Page("bubble", listening: true);
+        Window.Send(FalseWake);
+        Assert.Equal([MiniTalk.FalseWakeFailedText], _balloons);
+        Assert.Equal(1, _dropped);
     }
 
     [Fact]

@@ -186,11 +186,15 @@ public sealed class TrayApp : ApplicationContext
         // "Shadow'a konuş" (T41.2).
         _talk = new MiniTalk(ui => new MiniForm(ui, settings.MiniProfileDir, OpenUrl, _log.Info), () => _gameMode.On,
             esc => HotkeyWindow.Register(Hotkey.Escape, esc, _log.Info), () => OpenPiUi(),
-            text => _notify.ShowBalloonTip(5000, "Shadow Assistant", text, ToolTipIcon.Warning), _log.Info, () => _wake?.Cancel()) { Models = _wakeModels };
+            text => _notify.ShowBalloonTip(5000, "Shadow Assistant", text, ToolTipIcon.Warning), _log.Info, () => _wake?.Cancel())
+        {
+            Models = _wakeModels,
+            KeepFalseWake = new FalseWakeStore(Path.Combine(settings.WakeModelDir, "false-wakes"), _log.Info).Save,
+        };
         // "Hey Shadow" (T42): the service's thread reports, the UI thread acts.
         _wakeStore = new WakeStore(settings.WakeFile, _log.Info);
         _wake = new WakeService(() => new WakeModel(Path.Combine(AppContext.BaseDirectory, "wakeword"), WakeModelFiles.Read(settings.WakeModelDir), () => _wakeStore.Head), WasapiMicrophone.Open,
-            () => Post(OnWoke), wav => Post(() => _talk.WakeEnded(wav)), _log.Info);
+            sound => Post(() => OnWoke(sound)), wav => Post(() => _talk.WakeEnded(wav)), _log.Info);
         _talk.WakeProfile += _wakeStore.SetHead;
         _talk.BusyChanged += () =>
         {
@@ -610,9 +614,9 @@ public sealed class TrayApp : ApplicationContext
         else OpenPiUi(); // says why it cannot
     }
 
-    private void OnWoke()
+    private void OnWoke(WakeSound sound)
     {
-        if (_wake.On && _settings.PiUiUrl is { } baseUrl) _talk.Talk(baseUrl, TalkSource.WakeWord, TalkEnd.Silence);
+        if (_wake.On && _settings.PiUiUrl is { } baseUrl) _talk.Talk(baseUrl, TalkSource.WakeWord, TalkEnd.Silence, sound);
         else _wake.Cancel();
     }
 

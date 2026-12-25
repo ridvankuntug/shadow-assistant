@@ -50,7 +50,7 @@ public sealed class WakeModelTests
             var woke = 0;
             model.Reset();
             var listener = new WakeListener(model);
-            listener.Woke += () => woke++;
+            listener.Woke += _ => woke++;
             listener.Feed(clip);
             listener.Feed(new short[3 * WakeListener.Rate]);
             Assert.Equal(1, woke);
@@ -73,6 +73,9 @@ public sealed class WakeModelTests
         }
         var best = Best();
         Assert.True(best > 0);
+        model.Hit(new short[WakeModel.Step]);
+        Assert.InRange(model.Score, 0, 1);
+        Assert.Equal(own.Version, model.Version);
         foreach (var other in new[] { never with { Version = "other" }, never with { Sha256 = "00" }, never with { Weights = [1] } })
         {
             personal = other;
@@ -117,6 +120,8 @@ public sealed class WakeListenerTests
             Steps++;
             return step.Contains(Phrase);
         }
+        public double Score { get; set; } = 0.9;
+        public string Version => "7";
         public void Reset() => Resets++;
         public void Dispose() { }
     }
@@ -126,12 +131,17 @@ public sealed class WakeListenerTests
     private readonly Random _random = new(1);
     private readonly List<byte[]?> _ended = [];
     private int _woke;
+    private WakeSound? _sound;
     private double _hum;
 
     public WakeListenerTests()
     {
         _listener = new WakeListener(_scorer);
-        _listener.Woke += () => _woke++;
+        _listener.Woke += sound =>
+        {
+            _woke++;
+            _sound = sound;
+        };
         _listener.Ended += _ended.Add;
         Room(3);
     }
@@ -162,6 +172,55 @@ public sealed class WakeListenerTests
     }
 
     private static double Seconds(byte[]? wav) => (wav!.Length - 44) / 2.0 / Second;
+
+    /// <summary>The samples in the sound that woke it.</summary>
+    private short[] Woken()
+    {
+        var wav = _sound!.Wav();
+        var samples = new short[(wav.Length - 44) / 2];
+        Buffer.BlockCopy(wav, 44, samples, 0, samples.Length * 2);
+        return samples;
+    }
+
+    [Fact]
+    public void What_woke_it_is_the_last_three_seconds_and_half_a_second_after()
+    {
+        var fed = new List<short>();
+        void Feed(short[] s)
+        {
+            fed.AddRange(s);
+            _listener.Feed(s);
+        }
+        _listener.Paused = true; // starts at a full step, with nothing heard
+        _listener.Paused = false;
+        Feed(Sound(8 * WakeModel.Step * 7 / (double)Second));
+        var phrase = Sound(2 * WakeModel.Step / (double)Second, voice: 1500);
+        phrase[5] = phrase[WakeModel.Step + 5] = Phrase;
+        _scorer.Score = 0.83;
+        Feed(phrase);
+        Assert.Equal((0.83, "7"), (_sound!.Score, _sound.Model));
+        var detection = fed.Count;
+        const int before = 37 * WakeModel.Step; // 2.96 s
+        Assert.Equal(fed[(detection - before)..], Woken());
+        Feed(Sound(2));
+        Assert.Equal(fed[(detection - before)..(detection + Second / 2)], Woken());
+    }
+
+    [Fact]
+    public void What_was_heard_before_a_pause_or_a_recording_is_not_kept()
+    {
+        _listener.Paused = true;
+        _listener.Paused = false;
+        HeyShadow();
+        Assert.Equal(2 * WakeModel.Step, Woken().Length);
+        _listener.Cancel();
+        var kept = Woken();
+        Room(1); // no part of the wake that was dropped
+        Assert.Equal(kept, Woken());
+        Room(1.5);
+        HeyShadow();
+        Assert.InRange(Woken().Length, 2 * WakeModel.Step + 1, (int)(2.7 * Second));
+    }
 
     [Fact]
     public void One_step_is_not_enough_two_are()
@@ -418,6 +477,8 @@ public sealed class WakeServiceTests : IDisposable
     private sealed class Scorer(Action disposed) : IWakeScorer
     {
         public bool Hit(ReadOnlySpan<short> step) => step[0] == 1;
+        public double Score => 1;
+        public string Version => "1";
         public void Reset() { }
         public void Dispose() => disposed();
     }
@@ -465,7 +526,7 @@ public sealed class WakeServiceTests : IDisposable
         if (_openFails is { } e) throw e;
         Interlocked.Increment(ref _openNow);
         return _microphone = new Microphone(this);
-    }, () => Interlocked.Increment(ref _woke), _ended.Enqueue, _log.Enqueue, TimeSpan.FromMilliseconds(20));
+    }, _ => Interlocked.Increment(ref _woke), _ended.Enqueue, _log.Enqueue, TimeSpan.FromMilliseconds(20));
 
     public void Dispose() => _service.Dispose();
 
