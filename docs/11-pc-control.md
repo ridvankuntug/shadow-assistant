@@ -209,7 +209,7 @@ must not be able to lower a level). The **row** is the permission-list key
 | `pc_force_close_app` | `app` | **confirm** | `force_close_app · app:<id>` | Terminates the app's processes. Separate row from `close_app`. |
 | `pc_open_site` | `site` (name or host) | write | `open_site · site:<host>` | Opens `https://<host>/` only; see D5. |
 | `pc_web_search` | `query` (≤ 200) | write | `web_search · search:web` | Default engine's results page (decision Q12). |
-| `pc_youtube` | `query`, `service` (`youtube`\|`youtube_music`) | write | `media_search · search:youtube` / `search:youtube-music` | Opens the search results page (D6). |
+| `pc_youtube` | `query`, `service` (`youtube`\|`youtube_music`), `play?` | write | `media_search · search:youtube` / `search:youtube-music` | Opens the search results page (D6). `play` (YouTube Music only, T35.3): the found song itself, D6 "Playing a song". |
 | `pc_watch` | `query` (≤ 200, the title), `service?` (`prime_video`\|`hbo_max`\|`anizium`), `season?`, `episode?` (1-999), `resume?` | write | `media_search · search:prime-video` / `search:hbo-max` / `search:anizium` | The page of a title in the series list, else the search page (D6 "Series list", T35.2). T35: `query` instead of `title` + `season?` / `episode?` (season and episode go in the text, like the other search tools); since T35.2 `season?` / `episode?` are arguments again and the Core adds them to the search text. T35.1: with no service named, the model uses only the open services (row on and template on), given read-only in the user message of each model turn (`<dizi_film>` block, D3 "Who may switch"). |
 | `pc_volume` | `op` (`set`\|`up`\|`down`\|`mute`\|`unmute`), `percent?` (0–100, `set` only) | write; `up`/`down` **confirm** (T77) | `volume · system:volume` | Core Audio on the default output; `up`/`down` = ±10. T77: relative asks (T38 rule). **As built (T77.2).** |
 | `pc_media` | `op` (`pause`\|`play`\|`next`\|`previous`) (T77; the original `play_pause` / `stop` were dropped) | write | `media · system:media` | SMTC, no media keys ([T77](#t77-pc-media-and-volume-pc_media-pc_volume--design)). **As built (T77.2).** |
@@ -635,7 +635,7 @@ What is **not** known and must not be assumed:
   carries over.
 - **YouTube "X'i aç".** Playing the first result needs a video id, which needs
   the YouTube Data API (a key) or a web search. v1 opens the results page
-  (Q11). A later step may add `youtube.com/watch?v=<id>` from an id that a
+  (Q11); music is done since T35.3 ("Playing a song" below). A later step may add `youtube.com/watch?v=<id>` from an id that a
   T19 search returns, validated by its 11-character form.
 
 **Verification step (T17.9, with the user, one evening):** for each service,
@@ -689,6 +689,36 @@ logged). The Core's own service `shadow-series` keeps it, also with the PC off:
   tray builds the address (`PcSites.TitleUrl`). A tray or service from before
   T35.2 answers the unknown param with `rejected` and opens nothing; the Core
   then sends the search once and says "arama sayfasını açtım".
+
+**Playing a song (T35.3, 2026-12-25).** "Barış Manço Gülpembe çal", "biraz Pink
+Floyd aç" go to the model, which calls `pc_youtube` with `service: youtube_music`
+and `play: true`: same tool, level, permission row and D8 rules as the YouTube Music
+search page. Only after the row (and a D8 question, if any) the Core asks the
+YouTube Data API once ([`youtube.ts`](../core/src/youtube.ts)) and sends
+`params {service, titleId}`; service and tray check the id and the tray opens
+`https://music.youtube.com/watch?v=<id>&list=RDAMVM<id>` (the song, then an automatic
+radio; the address was verified by hand on 2026-12-10).
+
+- **Choice.** Ten results of the music category; most of the asked words in title and
+  channel, then the label's own upload ("‹artist› - Topic"), VEVO / "official", then
+  the API's order. Live, cover, karaoke, acoustic, remix, reaction and hour-long versions
+  lose unless the user names that kind. The answer names the title and channel opened.
+- **Fallback.** No API key: the search page, as before. Nothing found, the day's searches
+  used up, the key refused, an error or 6 s without an answer: the reason in one
+  sentence and the search page. A tray or service from before T35.3 refuses the id
+  (`rejected`, nothing opened) and gets the search instead.
+- **Quota.** 100 searches a day (10,000 free units, 100 each; Google's day starts at
+  midnight Pacific time). One request per call, never repeated. The count and the cache (200
+  songs, 7 days; a miss 10 minutes) are in memory; after a restart Google's
+  `quotaExceeded` closes the day.
+- **Untrusted text.** Title and channel are cleaned, cut and given to the model as
+  `<dis_veri kaynak="youtube">`. Neither they, the query nor the key is logged; the key
+  goes only in a request header.
+- **Not music / not here:** "alarmı çal", a named Home Assistant media device, "müzik
+  çal" without a name (the model asks), "müziği durdur" / "müzik aç" (tier 0, T77).
+- Key setup: [docs/05 "Song search"](05-deploy.md#song-search-t353).
+- Not verified: a real API answer, and whether the page starts by itself when the tray
+  opens it (by hand it did). Something already playing in another tab is not paused.
 
 #### D6 verification checklist (T35 / T17.9, one evening with the user)
 
@@ -1889,3 +1919,5 @@ ver", so the user need not leave the chat (session.ts `offerPcPermission`,
 - 2026-12-24: T93 built (see "T93 Permission buttons in the chat"): Core and UI only.
 - 2026-12-24: T35.2 built (see D6 "Series list"): Core, service and tray. With an
   older tray or service a listed title still opens the search page.
+- 2026-12-25: T35.3 built (see D6 "Playing a song"): Core, service and tray. Needs an API key;
+  without one, or with an older tray or service, the search page opens as before.

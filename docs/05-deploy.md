@@ -835,6 +835,7 @@ progress" for existing links). The PC Core of section 3 is history.*
 | `/etc/shadow-assistant/tls/` | `ca.key` (CA key, never leaves the Pi), `ca.crt` (public, the file the PC imports), `core.crt` (server certificate); created by `shadow-core-tls init` | folder `root 0755`; `ca.key` `0600`, the certificates `0644` |
 | `/etc/credstore/shadow-core.tls-key` | The server certificate's key (credential `tls-key`) | `root:root 0600` |
 | `/etc/credstore/shadow-core.fcm-key` | Optional: the Firebase service account key (credential `fcm-key`), see "Push notifications" | `root:root 0600` |
+| `/etc/credstore/shadow-core.youtube-key` | Optional: the YouTube Data API key (credential `youtube-key`), see "Song search" | `root:root 0600` |
 | `/etc/shadow-assistant/google-services.json` | Optional: Firebase's client values for the phone, see "Push notifications" | `root:root 0644` |
 | `/usr/local/sbin/shadow-core-update` | The updater (`deploy/linux/shadow-core-update.sh`), see "Automatic updates" | `root:root 0755` |
 | `/etc/systemd/system/shadow-core-update.{service,timer}` | The updater's run about every 30 minutes | `root:root 0644` |
@@ -1463,8 +1464,8 @@ The Core reads them from systemd's `$CREDENTIALS_DIRECTORY`
 - IDs that are not upper-case variable names (a TLS key, a deploy key) are
   left to their own readers; the Core logs their names once. The script lists
   only `tls-key` among them in `local.conf` (while `core.env` sets
-  `CORE_TLS_HOST`, see "HTTPS certificate"). `fcm-key` has its line in the
-  unit, with a stand-in (`SetCredential=`), so its file may be missing.
+  `CORE_TLS_HOST`, see "HTTPS certificate"). `fcm-key` and `youtube-key` have
+  their lines in the unit, with a stand-in (`SetCredential=`), so their files may be missing.
 - Secret values never enter the process environment; the Claude CLI and its
   tools also do not get `CREDENTIALS_DIRECTORY`.
 
@@ -1615,6 +1616,44 @@ console, neither of which belongs in the repository, are needed on the Pi:
 The Core needs outbound HTTPS to `oauth2.googleapis.com` and `fcm.googleapis.com`. The
 app must have Google Play services. To turn push off, comment the line of step 4 and
 restart; to revoke it, delete the key in the Firebase console too.
+
+### Song search (T35.3)
+
+Optional. With a YouTube Data API key "Barış Manço Gülpembe çal" opens the song itself on
+the PC in YouTube Music; without one the search page opens
+([docs/11 D6](11-pc-control.md#d6-searches-youtube-youtube-music-prime-video-hbo-max-anizium)
+"Playing a song"). Free: about 100 searches a day.
+
+1. **[USER ACTION]** In the [Google Cloud console](https://console.cloud.google.com/):
+   create a project (or take an existing one), then "APIs & Services", "Library",
+   "YouTube Data API v3", "Enable". No billing account is needed.
+2. **[USER ACTION]** "APIs & Services", "Credentials", "Create credentials", "API key".
+   Open the key, "API restrictions", "Restrict key", choose only **YouTube Data API v3**,
+   save. Leave the application restriction at "None" (the Pi's public address may change).
+3. **[USER ACTION]** The Core release with this feature runs and its unit is installed (the
+   updater does both): `grep youtube-key /etc/systemd/system/shadow-core.service` shows
+   two lines.
+4. **[USER ACTION]** Store the key on the Pi. Do this in your own terminal, not through an
+   assistant, and do not paste the key into a chat. Log in with `ssh <pi>` first, then run
+   the line below and paste the key at the prompt: nothing is shown, and it does not get
+   into the shell history or a command line.
+
+   ```bash
+   read -rsp 'YouTube API key: ' K && printf '%s\n' "$K" | sudo install -m 0600 -o root -g root /dev/stdin /etc/credstore/shadow-core.youtube-key; unset K; echo
+   ```
+
+   Check without showing it: `sudo ls -l /etc/credstore/shadow-core.youtube-key`.
+5. **[USER ACTION]** `sudo systemctl restart shadow-core`, then
+   `journalctl -u shadow-core | grep "song search"` shows `song search: on`. `off (…)`
+   names the reason; the Core runs either way.
+6. **[USER ACTION]** The PC service and tray must be of the same release or newer (with older ones
+   the search page opens). Ask for a song; if the answer is "bu komut izinli değil",
+   allow "YouTube Music araması" there or on the "İzinler" page.
+
+`song search: HTTP 403 accessNotConfigured` in the log: the API is not enabled in the key's
+project. `HTTP 400` with `badRequest` or `API_KEY_INVALID`: the key is wrong or was deleted.
+The Core needs outbound HTTPS to `www.googleapis.com`. To turn it off, delete the file and
+restart; to revoke it, delete the key in the console.
 
 ### Claude login
 
