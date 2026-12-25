@@ -42,6 +42,7 @@ import type { JobDef } from "./jobs/types.js";
 import { LimitRetryQueue } from "./limit-retry.js";
 import { runDelayedRequest, type DelayedRunDeps } from "./limit-retry-run.js";
 import { loadListenerConfig } from "./listeners.js";
+import { PC_LEARNED_RULES } from "./learn/pc-rules.js";
 import { LEARNED_RULES_DIR, LearnedRuleStore } from "./learn/store.js";
 import { MemoryExtractor } from "./memory/extractor.js";
 import { MirrorProvider, resolveMirrorRoots } from "./mirror.js";
@@ -607,6 +608,8 @@ export async function main(): Promise<void> {
   let direct: McpDirectClient | undefined;
   // Learned tier-0 rules (docs/08 T7.w.2): only with the tiered router, direct calls and router.yaml `learning.enabled`.
   let learnedRules: LearnedRuleStore | undefined;
+  // The learned PC rules (T37): only with CORE_PC_LEARNING too (default off); else the file is not even read.
+  let learnedPcRules: LearnedRuleStore | undefined;
   let learning: SessionLearning | undefined;
   // The write gate's router words (docs/14 decision 12): also with learning off.
   let gateWords: SessionGateWords | undefined;
@@ -641,7 +644,23 @@ export async function main(): Promise<void> {
         minObservations: cfg.router.learning.minObservations,
       };
       learnedRules = store;
+      if (cfg.pcLearning && pcToolService && cfg.router.learning.pcTools.size > 0) {
+        const pcStore = new LearnedRuleStore({ dir: join(layout.stateDir, LEARNED_RULES_DIR), config: cfg.router, kind: PC_LEARNED_RULES, log: (m) => logger.warn(m) });
+        await pcStore.load();
+        learned.pcRules = () => pcStore.snapshot();
+        learning.pc = {
+          store: {
+            observe: (x) => pcStore.observe(x).finally(() => devTab?.changed()),
+            recordOutcome: (id, outcome, reason) => pcStore.recordOutcome(id, outcome, reason).finally(() => devTab?.changed()),
+            recordResult: (id, result, usedAt) => pcStore.recordResult(id, result, usedAt),
+          },
+          claim: pcTargetClaim,
+          rows: () => pcPermissions.targets(),
+        };
+        learnedPcRules = pcStore;
+      }
     }
+    if (cfg.pcLearning && !learnedPcRules) logger.warn("[shadow-core] CORE_PC_LEARNING is on, but learning, direct calls, learning.pc_tools or /agent is off: no PC phrasing is learned");
     router = new TieredRouter({
       config: cfg.router,
       models: cfg.models,
@@ -1141,6 +1160,7 @@ export async function main(): Promise<void> {
     `[shadow-core] memory: ${memory ? `on (model ${cfg.memory.model}, idle ${cfg.memory.idleMin} min, every ${cfg.memory.everyTurns} turns)` : "off"}; compaction: ${cfg.memory.compactAtTokens > 0 && registry ? `at ${cfg.memory.compactAtTokens} tokens` : "off"}`,
   );
   logger.info(`[shadow-core] learning: ${learnedRules ? `on (${learnedRules.snapshot().length} active learned rules)` : "off"}`);
+  if (learnedPcRules) logger.info(`[shadow-core] learning of PC phrasings: on (${learnedPcRules.snapshot().length} active learned rules)`);
   logger.info(
     `[shadow-core] development tab: ${devTab.open ?? 0} open; "Kuralı ekle" ${cfg.devDevices.length > 0 ? `for ${cfg.devDevices.join(",")}` : "off (CORE_DEV_DEVICES not set)"}`,
   );
@@ -1241,7 +1261,7 @@ export async function main(): Promise<void> {
           // close step was skipped or hangs (T79.3).
           { name: "turn handover", run: () => server.handOver() },
           { name: "usage log", run: () => usageLog.flush() },
-          { name: "learned rules", run: () => learnedRules?.flush() },
+          { name: "learned rules", run: () => Promise.all([learnedRules?.flush(), learnedPcRules?.flush()]) },
           // Coalesced turn notes not yet on disk.
           { name: "turn notes", run: () => turnNotes.flush() },
           // After the inbox changes in flight: coalesced or failed notification writes.

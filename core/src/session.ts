@@ -37,7 +37,7 @@ import { countFalseAlarm, wakeTranscript, WakewordError, type WakewordStore } fr
 import { jobTimesText, type OfficeDays } from "./jobs/schedule.js";
 import type { JobSetCode } from "./jobs/store.js";
 import type { PcPermissionStore } from "./pc/permissions.js";
-import { PC_DIRECT_TEXT, runPcDirectPlan, type PcCallReport } from "./pc/direct.js";
+import { learnedPcFailure, PC_DIRECT_TEXT, runPcDirectPlan, type PcCallReport, type PcRowTarget } from "./pc/direct.js";
 import { PC_GAME_MODE_OFF_TOOL } from "./pc/game-mode.js";
 import {
   afterRetry,
@@ -65,7 +65,9 @@ import { isSwitchRetryOf, RETRY_DOMAIN } from "./switch-retry.js";
 import { runDirectPlan, type DenyReason, type DirectOutcome, type GatedCall, type TargetProvenanceHint } from "./direct.js";
 import { checkTurn, extractPattern, type LearnPolicy, type ObservedCall } from "./learn/extract.js";
 import { emptyResults, hitRate, judgeNextTurn, judgeSilence, LOW_HIT_RATE, type CallTarget, type RuleResult, type RuleRun } from "./learn/outcome.js";
-import type { LearnedRuleRecord, LearnedRuleStore } from "./learn/store.js";
+import { checkPcTurn, extractPcPattern, type PcRan } from "./learn/pc-extract.js";
+import { isPcRuleId } from "./learn/pc-rules.js";
+import type { LearnedRuleRecord, LearnedRuleStore, ObserveResult } from "./learn/store.js";
 import { fingerprintOf, verifyTarget, type ConfirmedName, type ConfirmedNameStore, type NameTarget } from "./confirmed-names.js";
 import { nameKeys, parseLiveContext, type LiveEntity } from "./live-context.js";
 import type { DirectToolClient } from "./mcp-direct.js";
@@ -121,7 +123,7 @@ import type {
 } from "./protocol.js";
 import type { SuppressionRecord, SuppressionStore } from "./notification-suppressions.js";
 import type { HaUrgencyStore, UrgencyFeedbackPort, UrgencySuggestion } from "./ha-urgency.js";
-import { BASE_DENY_NAME_WORDS, DEFAULT_DIRECT_MESSAGES, LEARNABLE_SERVICE, LIVE_CONTEXT_TOOL, PC_OPEN_RULE_TOOL, staticDenyNameFilter, staticSwitchTarget, type DirectPlan } from "./router-config.js";
+import { BASE_DENY_NAME_WORDS, DEFAULT_DIRECT_MESSAGES, LEARNABLE_SERVICE, LIVE_CONTEXT_TOOL, PC_OPEN_RULE_TOOL, staticDenyNameFilter, staticSwitchTarget, type DirectPlan, type PcTargetClaim } from "./router-config.js";
 import { ESCALATION_MARKER, type ModelTier, type RouteDecision, type Router, type Tier, type UsageOutcome, type UsageRecord } from "./router.js";
 import type { PermissionLevel } from "./services.js";
 import { EMPTY_LEXICON, type Lexicon } from "./pronunciation.js";
@@ -467,6 +469,17 @@ export interface SessionLearning {
   policy: LearnPolicy;
   /** router.yaml `learning.min_observations` (only for the "candidate" log line). */
   minObservations?: number;
+  /** Learning of PC phrasings (T37, CORE_PC_LEARNING); absent (the default) = nothing about the PC is observed or counted. */
+  pc?: SessionPcLearning;
+}
+
+/** What a session needs to learn PC phrasings (T37): the second store and, read only, the permission rows. */
+export interface SessionPcLearning {
+  store: Pick<LearnedRuleStore, "observe" | "recordOutcome" | "recordResult">;
+  /** Tier 0's `<hedef>` claim over the rows. */
+  claim: PcTargetClaim;
+  /** Every row's target, on or off (`PcPermissionStore.targets`). */
+  rows(): readonly PcRowTarget[];
 }
 
 /** The gated calls of one model turn, for the learner (arguments in memory for the turn only). */
@@ -475,6 +488,17 @@ interface TurnObservation {
   byUseId: Map<string, ObservedCall>;
   /** More than MAX_OBSERVED_CALLS: never learned from. */
   overflow: boolean;
+  /** T37, only with `SessionLearning.pc`: what the PC learner needs beside the gated calls. */
+  pc?: {
+    /** Tool use ids of every call of the turn, also those that never reached the gate. */
+    uses: Set<string>;
+    /** PC calls that ended `done`, with their row. */
+    ran: PcRan[];
+    /** Started by "Hey Shadow": a false wake must not teach anything. */
+    wake: boolean;
+    /** The raw text is a question (`ActiveTurn.question`). */
+    question: boolean;
+  };
 }
 
 export interface SessionInfo {
@@ -513,6 +537,8 @@ interface ActiveTurn {
   observed?: TurnObservation;
   /** T75: targets of the turn's non-read home calls (first MAX_HOME_TARGETS), denied ones included. */
   homeTargets: CallTarget[];
+  /** T37 (only while PC learning is on): the rows its PC calls ran for, as targets of the same kind. */
+  pcTargets?: CallTarget[];
   /** T75: tier 0 carried the command out (not only an error text). */
   directDone?: boolean;
   /** T75: the learned rule that answered this turn. */
@@ -2004,7 +2030,7 @@ export class Session {
       await this.handleMisunderstood(id, text, "voice", pinned, heardRun);
       return;
     }
-    await this.startTurn(id, text, "voice", { at: heardAt, run: heardRun });
+    await this.startTurn(id, text, "voice", { at: heardAt, run: heardRun, wake });
   }
 
   /** An utterance that ends without a turn. One spoken to a card (`toCard`) is no request of its own: nothing to hand over. */
@@ -2076,8 +2102,14 @@ export class Session {
     }
   }
 
+  /** The store a learned rule lives in: the PC rules (T37) have their own. */
+  private ruleStore(id: string): SessionLearning["store"] | undefined {
+    const learning = this.deps.learning;
+    return isPcRuleId(id) ? learning?.pc?.store : learning?.store;
+  }
+
   private recordRun(run: RuleRun, result: RuleResult): void {
-    const store = this.deps.learning?.store;
+    const store = this.ruleStore(run.ruleId);
     if (store) this.track(store.recordResult(run.ruleId, result, run.endedAt));
   }
 
@@ -2150,12 +2182,15 @@ export class Session {
     if (stateFrames && this.turn === null) this.emitIdle();
   }
 
-  /** `heard`: arrival of the utterance and the learned-rule run open then; for voice those of the audio, before it was transcribed (T75). */
+  /**
+   * `heard`: arrival of the utterance and the learned-rule run open then; for voice those of the audio, before it was
+   * transcribed (T75). `wake`: "Hey Shadow" started it (T42).
+   */
   private startTurn(
     id: string,
     text: string,
     source: "text" | "voice",
-    heard: { at: number; run: RuleRun | undefined } = { at: Date.now(), run: this.learnedRun },
+    heard: { at: number; run: RuleRun | undefined; wake?: boolean } = { at: Date.now(), run: this.learnedRun },
     grant?: PcGrant,
   ): Promise<void> {
     // Second guard for paths that awaited (e.g. transcription) after handle()'s check.
@@ -2197,7 +2232,7 @@ export class Session {
     id: string,
     text: string,
     source: "text" | "voice",
-    heard: { at: number; run: RuleRun | undefined },
+    heard: { at: number; run: RuleRun | undefined; wake?: boolean },
     grant?: PcGrant,
   ): Promise<void> {
     const utterance: UserUtterance = { text };
@@ -2261,7 +2296,12 @@ export class Session {
         return;
       }
       if (decision.source === "default" && decision.text && this.deps.learning) {
-        turn.observed = { calls: [], byUseId: new Map(), overflow: false };
+        turn.observed = {
+          calls: [],
+          byUseId: new Map(),
+          overflow: false,
+          ...(this.deps.learning.pc ? { pc: { uses: new Set<string>(), ran: [], wake: heard.wake === true, question: turn.question } } : {}),
+        };
       }
       await this.runModel(turn, text, decision, routeMs);
     } catch (err) {
@@ -2286,7 +2326,13 @@ export class Session {
       // T75: this turn is the reaction to the learned rule used before the user spoke. One used since then
       // (typed during the transcription) got no reaction that can be told: it is not counted.
       this.judgeRun(heard.run, (run) =>
-        judgeNextTurn(run, { text, heardAt: heard.at, completed, direct: turn.directDone === true, targets: turn.homeTargets }),
+        judgeNextTurn(run, {
+          text,
+          heardAt: heard.at,
+          completed,
+          direct: turn.directDone === true,
+          targets: turn.pcTargets ? [...turn.homeTargets, ...turn.pcTargets] : turn.homeTargets,
+        }),
       );
       this.learnedRun = undefined;
       if (turn.completed && completed && !grant) {
@@ -2304,7 +2350,7 @@ export class Session {
             ruleId: turn.learnedDone,
             text,
             endedAt: Date.now(),
-            target: turn.homeTargets.at(-1),
+            target: isPcRuleId(turn.learnedDone) ? turn.pcTargets?.at(-1) : turn.homeTargets.at(-1),
             ...(this.detachedAt !== undefined ? { quietUntil: this.detachedAt } : {}),
           };
         }
@@ -2554,7 +2600,7 @@ export class Session {
     } else if (plan.service === PC_SERVICE || plan.service === WAKE_SERVICE) {
       outcome = plan.rule === PC_RETRY_RULE && !plan.pcRetry
         ? { kind: "reply", text: PC_RETRY_TEXT.already, status: "done" }
-        : await this.runPcDirect(turn, plan, tools);
+        : await this.runPcDirect(turn, plan, tools, decision.source === "learned");
       // T87: the row of the retried call is still off.
       if (plan.rule === PC_RETRY_RULE && plan.pcRetry && outcome.kind === "reply" && turn.pcRefused) outcome = { ...outcome, text: PC_RETRY_TEXT.stillOff(plan.pcRetry.label, this.canOfferPc()) };
     } else if (plan.service === WEATHER_SERVICE) {
@@ -2645,9 +2691,10 @@ export class Session {
 
   /**
    * A PC tier-0 plan (docs/11 D7, T36; the wake rule, T36.1): through the gateway's PC flow with this turn's gate
-   * (tier 0 in the action log), never around it. `tools` gets the tool once the gate allowed it.
+   * (tier 0 in the action log), never around it. `tools` gets the tool once the gate allowed it. `learned` (T37): a
+   * learned rule's plan takes the same way and, in addition, never creates a permission row (`ToolCallOrigin.learnedRule`).
    */
-  private async runPcDirect(turn: ActiveTurn, plan: DirectPlan, tools: string[]): Promise<DirectOutcome> {
+  private async runPcDirect(turn: ActiveTurn, plan: DirectPlan, tools: string[], learned = false): Promise<DirectOutcome> {
     // `shadow-wake` (T36.1) or `shadow-pc`: each with its own gateway call.
     const service = plan.service;
     const pc = service === WAKE_SERVICE ? this.deps.wakeDirect : this.deps.pcDirect;
@@ -2656,7 +2703,7 @@ export class Session {
     return runPcDirectPlan(plan, {
       state: () => pc.state(),
       call: (tool, args, expectRowId, grantOnce) =>
-        this.gatewayDirectCall(turn, service, tool, tools, (gate) => pc.call(tool, args, gate, turn.abort.signal, expectRowId, grantOnce)),
+        this.gatewayDirectCall(turn, service, tool, tools, (gate) => pc.call(tool, args, gate, turn.abort.signal, expectRowId, grantOnce), learned),
     });
   }
 
@@ -2691,6 +2738,7 @@ export class Session {
     tool: string,
     tools: string[],
     invoke: (gate: PermissionCallback) => Promise<GatewayToolResult>,
+    learnedRule = false,
   ): Promise<PcCallReport> {
     const gate = this.gate(turn, undefined, 0);
     let decision: PermissionDecision | undefined;
@@ -2700,7 +2748,11 @@ export class Session {
         if (decision.behavior === "allow") tools.push(tool);
         return decision;
       },
-      { turnId: gate.turnId, ...(gate.origin ? { origin: gate.origin } : {}), ...(gate.turnCommand ? { turnCommand: gate.turnCommand } : {}) },
+      {
+        turnId: gate.turnId,
+        ...(gate.origin ? { origin: learnedRule ? { ...gate.origin, learnedRule: true as const } : gate.origin } : {}),
+        ...(gate.turnCommand ? { turnCommand: gate.turnCommand } : {}),
+      },
     );
     const result = await invoke(watched);
     turn.wakeCalls?.clear(); // tier 0 runs one call at a time
@@ -2711,19 +2763,21 @@ export class Session {
 
   /**
    * Counts one run of an active learned rule (off the turn path): a success,
-   * a fallback of the rule's own (toward suspension) or neutral.
+   * a fallback of the rule's own (toward suspension) or neutral. A PC rule (T37)
+   * fails on its own only when its claimed target is not there any more
+   * (`learnedPcFailure`); a row that is off, a PC that is off or a "no" is neutral.
    */
   private reportLearned(id: string, outcome: DirectOutcome, turn: ActiveTurn): void {
-    const store = this.deps.learning?.store;
+    const store = this.ruleStore(id);
     if (!store) return;
     let p: Promise<unknown> | undefined;
+    const reason = isPcRuleId(id) ? learnedPcFailure(outcome) : outcome.kind === "fallback" && LEARNED_FAILURES.has(outcome.reason) ? outcome.reason : undefined;
     if (outcome.kind === "reply" && outcome.status === "done") {
       turn.learnedDone = id; // judged later, by what the user does next (T75)
       p = store.recordOutcome(id, "success");
-    } else if (outcome.kind === "fallback" && LEARNED_FAILURES.has(outcome.reason)) {
-      const reason = outcome.reason;
+    } else if (reason !== undefined) {
       p = store.recordOutcome(id, "failure", reason).then((r) => {
-        // The reason is the fallback's enum value (LEARNED_FAILURES), never a message.
+        // The reason is an enum value (LEARNED_FAILURES, learnedPcFailure), never a message.
         if (r.suspended) this.note({ kind: "rule_suspended", ruleId: id, reason, turnId: turn.id }, turn);
       });
     }
@@ -2851,6 +2905,7 @@ export class Session {
 
   /** Pairs a tool result with its observed call. */
   private observeResult(turn: ActiveTurn, toolUseId: string, isError: boolean): void {
+    turn.observed?.pc?.uses.add(toolUseId);
     const call = turn.observed?.byUseId.get(toolUseId);
     if (call) call.isError = call.isError === true || isError;
   }
@@ -2872,6 +2927,10 @@ export class Session {
   private async learnFrom(learning: SessionLearning, obs: TurnObservation, text: NonNullable<RouteDecision["text"]>, completed: boolean): Promise<void> {
     if (obs.overflow) return;
     const policy = this.deps.policy;
+    // One single PC call: the PC learner's (T37); for the HA learner below it is no call it knows.
+    if (learning.pc && obs.pc && obs.calls.length === 1 && obs.calls[0]?.service === PC_SERVICE) {
+      return this.learnPcFrom(learning.pc, learning, obs, obs.pc, text, completed);
+    }
     const check = checkTurn({ routedByDefault: true, completed, readOnly: policy.options.readOnly === true, text, calls: obs.calls }, learning.policy);
     if (!check.ok) {
       // Fail closed, but visible: a result the gate's tool use id could not be paired with means nothing is ever learned.
@@ -2895,10 +2954,42 @@ export class Session {
     }
     const x = extractPattern(text, check.value, entities, learning.policy);
     if (!x.ok) return;
-    const r = await learning.store.observe(x.value);
+    this.logCandidate(await learning.store.observe(x.value), learning);
+  }
+
+  private logCandidate(r: ObserveResult, learning: SessionLearning): void {
     if (r?.status === "candidate" && r.observations === learning.minObservations) {
       this.deps.logger.info(`[shadow-core] learned rule ${r.id} is a candidate (waits for approval)`);
     }
+  }
+
+  /** T37: a turn whose one call opened something on the PC (docs/11 "T37 / T17.11"). The rows are only read. */
+  private async learnPcFrom(
+    pc: SessionPcLearning,
+    learning: SessionLearning,
+    obs: TurnObservation,
+    seen: NonNullable<TurnObservation["pc"]>,
+    text: NonNullable<RouteDecision["text"]>,
+    completed: boolean,
+  ): Promise<void> {
+    const cfg = learning.policy.config;
+    const check = checkPcTurn(
+      {
+        routedByDefault: true,
+        completed,
+        readOnly: this.deps.policy.options.readOnly === true,
+        wake: seen.wake,
+        question: seen.question,
+        text,
+        calls: obs.calls,
+        toolUses: new Set([...seen.uses, ...obs.byUseId.keys()]).size,
+        ran: seen.ran,
+      },
+      cfg,
+    );
+    if (!check.ok) return;
+    const x = extractPcPattern(text, check.value, pc.rows(), pc.claim, cfg);
+    if (x.ok) this.logCandidate(await pc.store.observe(x.value), learning);
   }
 
   /**
@@ -3457,6 +3548,8 @@ export class Session {
     // (legacy runner; `GatewayGate.turnId`), for turn dev-notes such as `unknown_tool`;
     // `turnCommand`: that turn's command, copied into such a note (T69; never logged).
     // `origin`: who makes the calls, for the PC action log (docs/11 D9).
+    const seen = turn.observed?.pc;
+    const learnsPc = this.deps.learning?.pc !== undefined;
     const origin: ToolCallOrigin = {
       device: this.info.device,
       sessionId: this.info.sessionId,
@@ -3465,7 +3558,12 @@ export class Session {
       replied: () => this.replied(turn),
       tell: (text) => this.tell(text),
       pcRefused: (call) => void (turn.pcRefused ??= []).push(call),
-      pcRan: (call) => void (turn.pcRefused = settleRefused(turn.pcRefused, call)),
+      pcRan: (call) => {
+        turn.pcRefused = settleRefused(turn.pcRefused, call);
+        seen?.ran.push({ tool: call.tool, rowId: call.rowId });
+        if (learnsPc) (turn.pcTargets ??= []).push({ name: `pc:${call.rowId}` });
+      },
+      ...(seen ? { toolCall: (toolUseID: string) => void seen.uses.add(toolUseID) } : {}),
     };
     const gate = async (toolName: string, input: Record<string, unknown>, opts: GateCallOptions): Promise<PermissionDecision> => {
       this.countToolCall(turn, toolName);

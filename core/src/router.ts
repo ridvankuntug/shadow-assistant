@@ -18,11 +18,14 @@
  *
  * Learned tier-0 rules (T7.w.2, docs/08) are tried only after every
  * router.yaml rule missed, from an in-memory snapshot of the active rules
- * (swapped by the store when it changes), so routing stays synchronous.
+ * (swapped by the store when it changes), so routing stays synchronous. Learned
+ * PC rules (T37, only with CORE_PC_LEARNING) are in the same list, in the order
+ * of their activation; a question ("Chrome'u açıver?") never runs one.
  */
 import type { LiveEntity } from "./live-context.js";
 import { prepareNumbers } from "./numbers.js";
 import {
+  inActivationOrder,
   matchLearnedRules,
   matchRules,
   type CompiledLearnedRule,
@@ -33,6 +36,7 @@ import {
 } from "./router-config.js";
 import { prepareText } from "./turkish.js";
 import type { VacuumClaim } from "./vacuum.js";
+import { isQuestionTurn } from "./write-gate.js";
 
 export type Tier = 0 | 1 | 2 | 3;
 
@@ -144,6 +148,8 @@ export interface TieredRouterOptions {
   learned?: {
     rules: () => readonly CompiledLearnedRule[];
     targetFilter: (entity: LiveEntity) => boolean;
+    /** Active learned PC rules (T37, learn/pc-rules.ts); absent = none, whatever the claim below says. */
+    pcRules?: () => readonly CompiledLearnedRule[];
   };
   /**
    * The `<hedef>` claim of the PC rules (T36): the row target for a spoken name, read
@@ -208,7 +214,9 @@ export class TieredRouter implements Router {
     // Learned rules: after every static rule; they always fall back to the model when they fail.
     const learned = this.opts.learned;
     if (learned && cfg.direct.enabled && cfg.learning.enabled) {
-      const lhit = matchLearnedRules(cfg, learned.rules(), text, learned.targetFilter);
+      const pcRules = learned.pcRules?.() ?? [];
+      const pcClaim = pcRules.length > 0 && !isQuestionTurn(input.text) ? this.opts.pc?.claim : undefined;
+      const lhit = matchLearnedRules(cfg, inActivationOrder(learned.rules(), pcRules), text, learned.targetFilter, pcClaim);
       if (lhit) {
         return {
           model: models[1],

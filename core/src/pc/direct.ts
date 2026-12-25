@@ -43,6 +43,9 @@
  * D5): when a game row and other rows fit the same name, the game row is the one claimed (the
  * same rule as `pc_open_app`, which never opens a game as an app, e.g. an old "World of
  * Warcraft" app row from before T33).
+ *
+ * **Learned PC rules** (T37, off by default) give the same plan as `pc-open`, so all of the above holds for
+ * them; the session only adds that such a call never creates a row (`ToolCallOrigin.learnedRule`).
  */
 import type { DirectOutcome } from "../direct.js";
 import { userTextOf, type GatewayToolResult } from "../mcp-gateway.js";
@@ -51,7 +54,8 @@ import type { PcStateName } from "../pc-state.js";
 import { PC_FOCUS_RULE_TOOL, PC_OPEN_RULE_TOOL, type DirectPlan, type PcOpenTarget, type PcTargetPurpose } from "../router-config.js";
 import { cleanTurkish, fold } from "../turkish.js";
 import { APPS_USER_TEXT, spokenAppForms } from "./apps.js";
-import { siteArgForRow } from "./sites.js";
+import { GAMES_USER_TEXT } from "./games.js";
+import { SITES_USER_TEXT, siteArgForRow } from "./sites.js";
 import { PC_STATE_TEXT, pcToolVisible } from "./tool-availability.js";
 import { PC_USER_TEXT } from "./tools.js";
 import { WAKE_TOOL, WAKE_USER_TEXT, wakeToolVisible } from "./wake-tool.js";
@@ -95,6 +99,25 @@ export function pcPlanCall(plan: DirectPlan): { tool: string; args: Record<strin
 
 /** Answers that say an alias does not lead to its row's app any more (header); a refusal, a missing list or a locked PC is final. */
 const ALIAS_MOVED: ReadonlySet<string> = new Set([PC_USER_TEXT.targetChanged, APPS_USER_TEXT.notFound, APPS_USER_TEXT.denied]);
+
+/** Answers of the PC flow that say a claimed target is not there any more, or may not be opened (T37). */
+const TARGET_GONE: ReadonlySet<string> = new Set([
+  ...ALIAS_MOVED,
+  GAMES_USER_TEXT.notFound,
+  SITES_USER_TEXT.notFound,
+  SITES_USER_TEXT.notHost,
+  SITES_USER_TEXT.privateAddress,
+]);
+
+/**
+ * T37: why a run of a learned PC rule failed on the rule's own account (counts toward its suspension): the row it
+ * claimed leads to another target now, or to none (renamed, removed, denied). Undefined for everything else: a
+ * success, and the neutral ends (row off, PC off or locked, no session, a "no", cancelled, an uncertain run).
+ */
+export function learnedPcFailure(outcome: DirectOutcome): string | undefined {
+  if (outcome.kind === "fallback") return outcome.reason === "pc_alias_moved" ? outcome.reason : undefined;
+  return outcome.kind === "reply" && outcome.status !== "done" && TARGET_GONE.has(outcome.text) ? "pc_target_gone" : undefined;
+}
 
 /** Runs one PC tier-0 plan (header). Never throws (the gateway's call does not). */
 export async function runPcDirectPlan(plan: DirectPlan, deps: PcDirectDeps): Promise<DirectOutcome> {

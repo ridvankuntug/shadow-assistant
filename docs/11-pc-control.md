@@ -1218,7 +1218,7 @@ in daily use, the gate task T37.0, which is not met yet: the switch stays off un
 - [x] **T37.2 — Second store file.** Acceptance: `pc-rules.json` round trip;
   corrupt PC file leaves HA rules loaded.
 - [x] **T37.3 — PC extraction.** Acceptance: decision 4 and 5 table tests green.
-- [ ] **T37.4 — Observe and run.** Acceptance: three typed "‹uygulama›'yı
+- [x] **T37.4 — Observe and run.** Acceptance: three typed "‹uygulama›'yı
   başlatır mısın" turns → candidate; after "Kuralı ekle" the fourth runs at
   tier 0; off row → "izinli değil" without a model.
 - [ ] **T37.5 — Development tab.** Acceptance: `lp-` rules listed as
