@@ -8,6 +8,8 @@
  */
 import { compileLearnedPcTokens, isPcLearnableTool } from "../router-config.js";
 import { PC_SERVICE } from "../pc/tool-availability.js";
+import { fold } from "../turkish.js";
+import { isNegatedWord } from "./negation.js";
 import { PC_BINDING, pcSignatureOf } from "./pc-extract.js";
 import { validateRule, type LearnedRuleKind } from "./store.js";
 
@@ -29,6 +31,8 @@ export const PC_LEARNED_RULES: LearnedRuleKind = {
   signature: (r) => pcSignatureOf(r.tool),
   allowed(r, config) {
     if (r.service !== PC_SERVICE || !isPcLearnableTool(r.tool) || !config.learning.pcTools.has(r.tool)) return false;
+    // Here and not in `validate`: a negated rule must not cost the other rules of the file (quarantine).
+    if (r.tokens.some((t) => isNegatedWord(fold(t)))) return false;
     try {
       compileLearnedPcTokens(r.tokens, config.direct.maxNameWords);
       return true;

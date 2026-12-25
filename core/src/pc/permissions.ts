@@ -288,7 +288,7 @@ export type PcLookup = { state: "unavailable"; only?: true } | { state: "invalid
 
 export type PcRefusalResult =
   | { ok: true; rowId: string; created: boolean }
-  | { ok: false; reason: "unavailable" | "invalid" | "full" | "write_failed" };
+  | { ok: false; reason: "unavailable" | "invalid" | "full" | "write_failed" | "missing" };
 
 export type PcSetResult =
   | { ok: true; changed: boolean }
@@ -314,7 +314,12 @@ export interface PcPermissionListing {
  */
 export interface PcPermissionView {
   lookup(ref: Omit<PcTargetRef, "label" | "alias">): PcLookup;
-  recordRefusal(ref: PcTargetRef): Promise<PcRefusalResult>;
+  recordRefusal(ref: PcTargetRef, options?: PcRefusalOptions): Promise<PcRefusalResult>;
+}
+
+export interface PcRefusalOptions {
+  /** T37: only an existing row is updated; without one nothing is written (`missing`). Decided in turn with the other changes. */
+  existingOnly?: boolean;
 }
 
 export interface PcPermissionStoreOptions {
@@ -601,8 +606,9 @@ export class PcPermissionStore {
    * A request was refused (row missing or off): creates the row **off** and
    * unseen, or bumps its counter and alias list. Never changes `enabled` or
    * `seen` of an existing row. At the row limit nothing is added (`full`).
+   * With `existingOnly` no row is ever created, also not one whose deletion was still being written.
    */
-  recordRefusal(ref: PcTargetRef): Promise<PcRefusalResult> {
+  recordRefusal(ref: PcTargetRef, options: PcRefusalOptions = {}): Promise<PcRefusalResult> {
     return this.serial(async (): Promise<PcRefusalResult> => {
       if (!this.rows || (MORE_ACTIONS.has(ref.action) && !this.moreAvailable)) return { ok: false, reason: "unavailable" };
       const key = rowKey(ref);
@@ -613,6 +619,7 @@ export class PcPermissionStore {
       const at = new Date(this.now()).toISOString();
       const index = this.rows.findIndex((r) => r.id === key.rowId);
       const cur = this.rows[index];
+      if (!cur && options.existingOnly) return { ok: false, reason: "missing" };
       let next: PcPermissionRow[];
       if (cur) {
         next = [...this.rows];
@@ -731,7 +738,7 @@ export class PcPermissionStore {
 export function pcPermissionView(store: PcPermissionStore): PcPermissionView {
   return Object.freeze({
     lookup: (ref: Omit<PcTargetRef, "label" | "alias">) => store.lookup(ref),
-    recordRefusal: (ref: PcTargetRef) => store.recordRefusal(ref),
+    recordRefusal: (ref: PcTargetRef, options?: PcRefusalOptions) => store.recordRefusal(ref, options),
   });
 }
 

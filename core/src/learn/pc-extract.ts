@@ -32,6 +32,7 @@ import type { PcRowTarget } from "../pc/direct.js";
 import { PC_SERVICE } from "../pc/tool-availability.js";
 import { cleanTurkish, fold } from "../turkish.js";
 import { isHomeNameWord, type ObservedCall } from "./extract.js";
+import { isNegatedWord } from "./negation.js";
 
 /** A PC call that ended `done`, with the permission row it ran for (`ToolCallOrigin.pcRan`). */
 export interface PcRan {
@@ -130,11 +131,7 @@ export function checkPcTurn(turn: ObservedPcTurn, cfg: CompiledRouterConfig): Pc
 /** Rows that name an app, a game or a site; the others ("Bilgisayarı yeniden başlat", "Web araması") are fixed Core words. */
 const NAMED_KINDS: ReadonlySet<string> = new Set(["app", "site", "steam", "epic", "battlenet"]);
 
-/**
- * Folded words that turn the phrasing around: a negated verb ("açma", "açmayın", "açmasana", "açmaz",
- * "istemiyorum") or a word that says no. Also takes harmless words ("açmayı dener misin"): refusing is safe.
- */
-const NEGATION = /m[ae](?:$|[yzsd])|m[iu]yor|^(?:degil|sakin|hayir|yok|asla|iptal|vazgec|istemem|olmaz)/;
+
 /** Folded words about playing, listening or watching ("çal", but not "çalıştır"); "oyna" is for games. */
 const MUSIC = /^(?:cal(?!is)|muzi[kg]|sarki|parca|dinle|izle|seyret|oynat|video|klip|album|playlist|radyo|podcast|film|dizi|bolum)/;
 
@@ -191,7 +188,7 @@ export function extractPcPattern(
     if (!LEARNED_WORD.test(w)) return reject("bad_word");
     if (isHomeNameWord(w, names)) return reject("name_word_in_pattern");
     if (cfg.direct.nameStopWords.has(folded)) return reject("stop_word");
-    if (NEGATION.test(folded)) return reject("negation");
+    if (isNegatedWord(folded)) return reject("negation");
     if (MUSIC.test(folded)) return reject("music_word");
     tokens.push(w);
   }

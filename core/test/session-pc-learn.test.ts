@@ -88,6 +88,7 @@ async function harness(o: { learn?: boolean; on?: PcTargetRef[]; off?: PcTargetR
       return { requestId: `r-${sent.length}`, ok: answer.code === "done", code: answer.code };
     },
   };
+  const games = [{ launcher: "battlenet" as const, id: "WoW", name: WOW.label }];
   /** Runs while the app list is read: after the rule matched, before the row is looked up. */
   const hooks: { listing?: () => Promise<unknown> } = {};
   const apps = [STEAM, DISCORD, SPOTIFY].map((a) => ({ id: a.id, name: a.label, kind: "win32" as const, exe: `${a.label.toLowerCase()}.exe` }));
@@ -101,7 +102,7 @@ async function harness(o: { learn?: boolean; on?: PcTargetRef[]; off?: PcTargetR
         return { ok: true, apps };
       },
     },
-    games: { list: async () => ({ ok: true, items: [{ launcher: "battlenet", id: "WoW", name: WOW.label }] }) },
+    games: { list: async () => ({ ok: true, items: games }) },
   });
   const gateway = new McpGateway({ availability: pcToolAvailability(tracker), sources: [pc.source] });
   const claim: PcTargetClaim = (s, p) => claimPcTarget(s, permissions.targets(), p);
@@ -196,7 +197,7 @@ async function harness(o: { learn?: boolean; on?: PcTargetRef[]; off?: PcTargetR
   };
   const list = async () => (await rules.list()).map((r) => `${r.tokens.join(" ")} ${r.status} ${r.observations}`);
   const pcFile = join(rulesDir, PC_LEARNED_RULES_FILE);
-  return { say, wake, list, rules, home, permissions, agent, sent, answer, frames, logs, outcomes, results, desktop, tracker, session, apps, hooks, pcFile, dir, settle };
+  return { say, wake, list, rules, home, permissions, agent, sent, answer, frames, logs, outcomes, results, desktop, tracker, session, apps, games, hooks, pcFile, dir, settle };
 }
 type H = Awaited<ReturnType<typeof harness>>;
 
@@ -341,6 +342,40 @@ test("a row deleted between the match and the call: nothing runs and it is not c
   assert.equal(await h.say("Steam'i açıver"), PC_USER_TEXT.targetChanged);
   assert.deepEqual(h.sent, []);
   assert.equal((await h.permissions.list()).rows.some((r) => r.label === "Steam"), false);
+});
+
+test("a row whose deletion is still being written is not created again", async () => {
+  const { h } = await withRule({ off: [SPOTIFY] });
+  const row = (await h.permissions.list()).rows.find((r) => r.label === "Spotify");
+  // Only started: the in-memory list still has the row when the call looks it up.
+  let deleted: Promise<unknown> | undefined;
+  h.hooks.listing = async () => void (deleted = h.permissions.deleteRow(MANAGER, row?.rowId ?? ""));
+  assert.equal(await h.say("Spotify'ı açıver"), PC_USER_TEXT.targetChanged);
+  await deleted;
+  assert.equal((await h.permissions.list()).rows.some((r) => r.label === "Spotify"), false);
+  assert.deepEqual(h.sent, []);
+});
+
+test("the PC no longer finds the app: the rule's own failure; another failure of the PC is neutral", async () => {
+  const { h } = await withRule();
+  h.answer.code = "not_found";
+  await h.say("Steam'i açıver");
+  assert.deepEqual(h.outcomes, [["failure", "pc_target_gone"]]);
+  h.answer.code = "failed";
+  await h.say("Steam'i açıver");
+  assert.equal(h.outcomes.length, 1);
+});
+
+test("a game the PC no longer finds or that is not installed is the rule's own failure", async () => {
+  const h = await harness({ learn: true, on: [WOW] });
+  for (let i = 0; i < 3; i++) await h.say("WoW'u açıver", ["pc_play_game", { game: "wow" }]);
+  assert.equal((await h.rules.activate((await h.rules.list())[0]?.id ?? "", MANAGER)).ok, true);
+  h.answer.code = "not_found";
+  await h.say("WoW'u açıver");
+  h.answer.code = "done";
+  h.games.length = 0; // known to the catalogue, not on the PC
+  assert.match((await h.say("WoW'u açıver")) ?? "", /kurulu değil/);
+  assert.deepEqual(h.outcomes, [["failure", "pc_target_gone"], ["failure", "pc_target_gone"]]);
 });
 
 test("an app phrasing never opens a game", async () => {

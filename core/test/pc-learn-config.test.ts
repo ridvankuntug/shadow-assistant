@@ -85,6 +85,14 @@ test("a learned PC rule matches only a claimed row of its own tool, and never wi
   assert.equal(matchLearnedRules(parseRouterConfig(withTools("pc_open_site")), [rule("pc_open_app")], prepareText("Steam'i açıver"), undefined, claim), undefined);
 });
 
+test("a rule with a negated word never matches, wherever it came from", () => {
+  const cfg = parseRouterConfig("version: 1");
+  const match = (words: string[], t: string) =>
+    matchLearnedRules(cfg, [compileLearnedRule({ id: "lp-00000002", tokens: ["<hedef>", ...words], service: "shadow-pc", tool: "pc_open_app", domains: [], keywords: [] }, 4)], prepareText(t), undefined, claim);
+  for (const w of ["açma", "açmamalısın", "açmam", "açmasın", "açma sakın", "açmadan"]) assert.equal(match(w.split(" "), `Steam'i ${w}`), undefined, w);
+  assert.ok(match(["açıver"], "Steam'i açıver"));
+});
+
 test("HA and PC rules are tried in the order of their activation", () => {
   const home = { ...compileLearnedRule({ id: "lr-1", tokens: ["<ad>", "açıver"], service: "home-assistant", tool: "intent__HassTurnOn", domains: ["light"], keywords: [] }, 4) };
   const pc = rule("pc_open_app");

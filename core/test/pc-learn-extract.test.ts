@@ -110,6 +110,11 @@ test("what the model opened must be what was said", () => {
   assert.equal(extract("Steam'i açıver", "p-steam", "pc_open_app", [...ROWS, { rowId: "p-2", action: "open_app", kind: "app", id: "s2", label: "Steam", aliases: [] }]), "!target_not_in_text");
 });
 
+const NEGATED = [
+  "açmamalısın", "açmam", "açmamanı istiyorum", "açmamak", "açmasana", "açmayıver", "açmasın", "açma sakın", "açmadan", "açma",
+  "açmazsan", "açmadın", "açmıyorsun", "açamazsın", "açtırma", "aç ma", "açmamak lazım", "istemiyorum", "boşver",
+];
+
 test("words that must not become a rule", () => {
   assert.equal(extract("Steam"), "!bare_name");
   assert.equal(extract("Steam'den Steam'i açıver"), "!target_ambiguous");
@@ -119,6 +124,8 @@ test("words that must not become a rule", () => {
   for (const s of ["Steam'i açma", "Steam'i açmayın", "Steam'i açmasana", "Steam'i açmaz mısın", "Steam'i sakın elleme", "Steam'i açmanı istemiyorum", "Steam değil"]) {
     assert.equal(extract(s), "!negation", s);
   }
+  for (const w of NEGATED) assert.equal(extract(`Steam'i ${w}`), "!negation", w);
+  for (const w of ["açmak istiyorum", "hemen açıver", "tamam açıver"]) assert.doesNotMatch(extract(`Steam'i ${w}`), /^!/, w);
   assert.equal(extract("Steam'i açıver ve indirmeleri göster"), "!stop_word");
   assert.equal(extract("Steam açık mı"), "!stop_word");
   // T35.3: music and YouTube turns, whatever tool the model took.

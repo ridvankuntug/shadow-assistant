@@ -78,8 +78,8 @@ export interface GatedCallOptions {
 export type GatedCall = (tool: string, args: Record<string, unknown>, opts?: GatedCallOptions) => Promise<GatedCallResult>;
 
 export type DirectOutcome =
-  /** Answer the user with `text` (success or a short Turkish error). */
-  | { kind: "reply"; text: string; status: "done" | "error" | "denied" }
+  /** Answer the user with `text` (success or a short Turkish error). `targetGone`: `LocalUserText.targetGone` (T37). */
+  | { kind: "reply"; text: string; status: "done" | "error" | "denied"; targetGone?: true }
   /** Hand the turn to the model; nothing was changed in the home. */
   | { kind: "fallback"; reason: string }
   /** Turn cancelled by the user: no answer. */

@@ -94,6 +94,8 @@ export interface LocalCallContext {
 export interface LocalUserText {
   text: string;
   status: "done" | "denied" | "error";
+  /** The target of the call does not exist (any more) or may never be opened (T37, shadow-pc): not a row that is off. */
+  targetGone?: true;
 }
 
 /** A local tool's result: the text for the model, and optionally the one for a model-free caller. */
@@ -266,7 +268,7 @@ export function userTextOf(r: GatewayToolResult): LocalUserText | undefined {
 /** A local tool's result as a gateway result, its user text (if any) kept in `userTexts`. */
 function localResult(r: LocalToolResult): GatewayToolResult {
   const out = text(r.text, r.isError);
-  if (r.user) userTexts.set(out, { text: r.user.text, status: r.user.status });
+  if (r.user) userTexts.set(out, { text: r.user.text, status: r.user.status, ...(r.user.targetGone ? { targetGone: true as const } : {}) });
   return out;
 }
 

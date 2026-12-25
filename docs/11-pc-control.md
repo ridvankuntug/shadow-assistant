@@ -1249,11 +1249,13 @@ open, or what changed since 2026-12-12; always the more careful choice:
   Music, or when a word of the phrasing is about playing or watching ("çal", "müzik",
   "şarkı", "izle", …): "Spotify'dan müzik çal" asked for more than an open window.
 - **Questions and negations:** a question (`isQuestionTurn`) is no evidence and never
-  runs a learned PC rule. A phrasing with a negated verb ("açma", "açmaz mısın",
-  "istemiyorum") or a word of `direct.name_stop_words` ("ve", "mı", "sonra": a second
-  clause or a question) is refused. The check also refuses a few harmless wordings
-  ("açmayı dener misin"). A rule matches whole sentences, so "Chrome'u açma" is never
-  taken for a learned "Chrome'u aç…".
+  runs a learned PC rule. A phrasing with a negated word (`learn/negation.ts`: "açma",
+  "açmamalısın", "açmasın", "istemiyorum", …) or a word of `direct.name_stop_words`
+  ("ve", "mı", "sonra": a second clause or a question) is refused. The negation check is
+  broad on purpose and also refuses harmless wordings ("açmanı istiyorum"; "açmak
+  istiyorum" is fine). It is repeated when a rule is approved, when the file is loaded (an
+  edited rule is suspended, the others stay) and at every match. A rule matches whole
+  sentences, so "Chrome'u açma" is never taken for a learned "Chrome'u aç…".
 - **Order (decision 7):** the static rules all come first, the vacuum and HA ones included. Then
   HA and PC learned rules by activation time (at the same moment HA first), so a new
   PC rule never takes a phrasing from an older HA rule, and an older PC rule takes
@@ -1263,14 +1265,16 @@ open, or what changed since 2026-12-12; always the more careful choice:
   in docs/08. Kept, although games and apps are often opened with the same words.
 - **No row is ever created:** the claim needs an existing row, and if that row is deleted
   before the call reaches it, nothing runs (`ToolCallOrigin.learnedRule`); a static
-  rule would add it again, switched off.
+  rule would add it again, switched off. For a deletion still being written, the list
+  itself decides, in turn with its other changes (`recordRefusal` with `existingOnly`).
 - **Name words (decision 5):** checked against the rows that name an app, a game or a
   site. The labels of the fixed rows ("Bilgisayarı yeniden başlat") are ordinary words
   and would refuse most phrasings. An app that has **no** row and is mentioned next to
   the target can therefore still end up as a word of the pattern; the user sees the
   pattern before approving it.
 - **Suspension:** own failures are `pc_target_gone` (the row leads to another app or none, a
-  refused address) and `pc_alias_moved` (T86.3; the model takes that turn). A renamed or
+  game that is not installed, the PC's `not_found`, a refused address; marked by the PC flow as
+  `LocalUserText.targetGone`, never read from the text) and `pc_alias_moved` (T86.3; the model takes that turn). A renamed or
   removed app so suspends the phrasing after three in a row; a success with any other
   app starts the count again. A deleted row is no failure: the name is not claimed and
   the model handles the request.

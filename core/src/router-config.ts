@@ -55,6 +55,7 @@ import { readFileSync } from "node:fs";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { CLOCK_ASKS, CLOCK_SERVICE, CLOCK_TOOL, type ClockAsk } from "./clock.js";
+import { isNegatedWord } from "./learn/negation.js";
 import type { LiveEntity } from "./live-context.js";
 import { PC_GAME_MODE_OFF_TOOL, PC_GAME_MODE_ON_TOOL } from "./pc/game-mode.js";
 import { PC_MEDIA_OPS, PC_MEDIA_TOOL, PC_VOLUME_OPS, PC_VOLUME_TOOL } from "./pc/media.js";
@@ -1158,6 +1159,8 @@ export function matchLearnedRules(
 function matchLearnedPcRule(cfg: CompiledRouterConfig, rule: CompiledLearnedRule, subject: string, text: MatchText, claim: PcTargetClaim): DirectPlan | undefined {
   const { def } = rule;
   if (!isPcLearnableTool(def.tool) || !cfg.learning.pcTools.has(def.tool)) return undefined;
+  // The whole sentence is the target and these words, so a negated command could only match through one of them.
+  if (def.tokens.some((t) => isNegatedWord(fold(t)))) return undefined;
   const cap = capture(cfg, rule.pattern, subject, text);
   if (cap?.name === undefined) return undefined;
   const pcTarget = claim(cap.name, "open");

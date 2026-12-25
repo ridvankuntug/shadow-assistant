@@ -437,6 +437,14 @@ function notAllowedResult(ref: PcTargetRef, rowAdded: boolean): LocalToolResult 
   };
 }
 
+/** `user` marked as "the target is not there (any more) or may never be opened" (`LocalUserText.targetGone`, T37). */
+const targetGone = (user: LocalUserText): LocalUserText => ({ ...user, targetGone: true });
+
+/** The name leads to another row than the claimed one, or to none. */
+function targetChangedResult(): LocalToolResult {
+  return { text: PC_USER_TEXT.targetChanged, isError: true, user: targetGone(userText(PC_USER_TEXT.targetChanged, "error")) };
+}
+
 function rowRef(spec: PcToolSpec): PcTargetRef {
   return { action: spec.action, kind: "system", id: spec.action, label: spec.label };
 }
@@ -622,8 +630,14 @@ export function pcTools(
         void record(ctx, "not_allowed", ref, null, null);
         return notAllowedResult(ref, false);
       }
-      const rec = await o.permissions.recordRefusal(ref);
+      // T37: a learned rule never creates a row, also when the row is only being deleted while it is looked up above.
+      const rec = await o.permissions.recordRefusal(ref, ctx.origin.learnedRule === true ? { existingOnly: true } : undefined);
       if (row.state === "missing" && !(rec.ok && rec.created)) releaseNewRow(key);
+      if (!rec.ok && rec.reason === "missing") {
+        log("info", `${spec.name}: target is not the claimed row`);
+        void record(ctx, "not_found", undefined, null);
+        return targetChangedResult();
+      }
       log("info", `${spec.name}: not allowed (row ${row.rowId} ${row.state}${rec.ok ? "" : `, not recorded: ${rec.reason}`})`);
       void record(ctx, "not_allowed", ref, null, row.rowId);
       return notAllowedResult(ref, rec.ok);
@@ -641,8 +655,10 @@ export function pcTools(
         if (!res.ok) {
           log("info", `${spec.name}: target ${res.decision}`);
           void record(ctx, res.decision, undefined, null);
-          const status = res.decision === "not_allowed" ? "denied" : "error";
-          return { text: res.text, isError: true, ...(res.user !== undefined ? { user: userText(res.user, status) } : {}) };
+          if (res.user === undefined) return { text: res.text, isError: true };
+          const user = userText(res.user, res.decision === "not_allowed" ? "denied" : "error");
+          const gone = spec.opensWindow === true && (res.decision === "not_found" || res.decision === "not_allowed");
+          return { text: res.text, isError: true, user: gone ? targetGone(user) : user };
         }
         // Tier 0 (T36): the call must reach the row its `‹hedef›` claimed, never another one the name
         // resolves to now (e.g. a prefix match after that app was removed). Nothing runs, no row changes.
@@ -653,7 +669,7 @@ export function pcTools(
           if (gone || ("rowId" in looked && looked.rowId !== ctx.expectRowId)) {
             log("info", `${spec.name}: target is not the claimed row`);
             void record(ctx, "not_found", undefined, null);
-            return { text: PC_USER_TEXT.targetChanged, isError: true, user: userText(PC_USER_TEXT.targetChanged, "error") };
+            return targetChangedResult();
           }
         }
         // b. Desktop state (docs/11 D8), window-opening actions only. Locked: tried anyway (T31.1; games too since T33
@@ -780,6 +796,7 @@ export function pcTools(
         // A power action that went through, or whose PC dropped the channel while going down, is already logged.
         if (!power || (decision !== "done" && r.code !== "interrupted")) void record(ctx, decision, prepared.ref, prepared.confirm);
         let result = ran(pcResponseText(spec, r, params, prepared.ref.label, completed?.title ?? prepared.title, completed?.titleSource));
+        if (spec.opensWindow && r.code === "not_found" && result.user) result = { ...result, user: targetGone(result.user) };
         if (completed?.note !== undefined && !result.isError) {
           result = { ...result, text: `${completed.note} ${result.text}`, user: userText(`${completed.note} ${result.user?.text ?? result.text}`, "done") };
         }

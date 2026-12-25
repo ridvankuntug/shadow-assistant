@@ -54,8 +54,7 @@ import type { PcStateName } from "../pc-state.js";
 import { PC_FOCUS_RULE_TOOL, PC_OPEN_RULE_TOOL, type DirectPlan, type PcOpenTarget, type PcTargetPurpose } from "../router-config.js";
 import { cleanTurkish, fold } from "../turkish.js";
 import { APPS_USER_TEXT, spokenAppForms } from "./apps.js";
-import { GAMES_USER_TEXT } from "./games.js";
-import { SITES_USER_TEXT, siteArgForRow } from "./sites.js";
+import { siteArgForRow } from "./sites.js";
 import { PC_STATE_TEXT, pcToolVisible } from "./tool-availability.js";
 import { PC_USER_TEXT } from "./tools.js";
 import { WAKE_TOOL, WAKE_USER_TEXT, wakeToolVisible } from "./wake-tool.js";
@@ -100,23 +99,14 @@ export function pcPlanCall(plan: DirectPlan): { tool: string; args: Record<strin
 /** Answers that say an alias does not lead to its row's app any more (header); a refusal, a missing list or a locked PC is final. */
 const ALIAS_MOVED: ReadonlySet<string> = new Set([PC_USER_TEXT.targetChanged, APPS_USER_TEXT.notFound, APPS_USER_TEXT.denied]);
 
-/** Answers of the PC flow that say a claimed target is not there any more, or may not be opened (T37). */
-const TARGET_GONE: ReadonlySet<string> = new Set([
-  ...ALIAS_MOVED,
-  GAMES_USER_TEXT.notFound,
-  SITES_USER_TEXT.notFound,
-  SITES_USER_TEXT.notHost,
-  SITES_USER_TEXT.privateAddress,
-]);
-
 /**
  * T37: why a run of a learned PC rule failed on the rule's own account (counts toward its suspension): the row it
- * claimed leads to another target now, or to none (renamed, removed, denied). Undefined for everything else: a
+ * claimed leads to another target now, or to none (renamed, removed, denied), as the PC flow marked it (`targetGone`). Undefined for everything else: a
  * success, and the neutral ends (row off, PC off or locked, no session, a "no", cancelled, an uncertain run).
  */
 export function learnedPcFailure(outcome: DirectOutcome): string | undefined {
   if (outcome.kind === "fallback") return outcome.reason === "pc_alias_moved" ? outcome.reason : undefined;
-  return outcome.kind === "reply" && outcome.status !== "done" && TARGET_GONE.has(outcome.text) ? "pc_target_gone" : undefined;
+  return outcome.kind === "reply" && outcome.targetGone ? "pc_target_gone" : undefined;
 }
 
 /** Runs one PC tier-0 plan (header). Never throws (the gateway's call does not). */
@@ -136,7 +126,7 @@ export async function runPcDirectPlan(plan: DirectPlan, deps: PcDirectDeps): Pro
   const user = userTextOf(r.result);
   // Nothing ran and no row changed: the name is another app's, or none's, by now (header).
   if (plan.pcTarget?.byAlias && !r.gate && user && ALIAS_MOVED.has(user.text)) return { kind: "fallback", reason: "pc_alias_moved" };
-  if (user) return { kind: "reply", text: user.text, status: user.status };
+  if (user) return { kind: "reply", text: user.text, status: user.status, ...(user.targetGone ? { targetGone: true as const } : {}) };
   if (!r.gate) return { kind: "fallback", reason: "pc_not_run" };
   if (r.gate.behavior === "deny") {
     switch (r.gate.reason) {

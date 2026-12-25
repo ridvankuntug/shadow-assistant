@@ -152,3 +152,21 @@ test("many changes at once are written one after the other; the file holds all o
   const again = pcStore(dir).s;
   assert.deepEqual((await again.list()).map((r) => [r.tokens[1], r.status]), words.map((w) => [w, "candidate"]));
 });
+
+test("a rule with a negated word is neither approved nor kept active, and does not cost the other rules", async () => {
+  const dir = freshDir();
+  const { s } = pcStore(dir);
+  for (let i = 0; i < 3; i++) await s.observe(pattern(["<hedef>", "açmasın"]));
+  const id = (await s.list())[0]?.id ?? "";
+  assert.deepEqual(await s.activate(id, "pc"), { ok: false, reason: "not_allowed" });
+  await active(s, pattern());
+  // Edited by hand to active.
+  const file = JSON.parse(read(dir)) as { rules: Array<Record<string, unknown>> };
+  const stamp = file.rules.find((r) => r.status === "active")?.activatedAt;
+  for (const r of file.rules) if (r.id === id) Object.assign(r, { status: "active", activatedAt: stamp, activatedBy: "pc" });
+  writeFileSync(join(dir, PC_LEARNED_RULES_FILE), JSON.stringify(file));
+  const again = pcStore(dir).s;
+  await again.load();
+  assert.deepEqual(again.snapshot().map((r) => r.def.tokens.join(" ")), ["<hedef> açıver"]);
+  assert.deepEqual((await again.list()).filter((r) => r.id === id).map((r) => [r.status, r.lastFailure]), [["suspended", "not_allowed"]]);
+});
