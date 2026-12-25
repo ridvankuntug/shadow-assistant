@@ -256,9 +256,11 @@ function Invoke-Installer([scriptblock] $Call) {
 
 # The -WhatIf plan ("What if: ..." lines) of a script run in a child process of the same
 # PowerShell: those lines go to the host, which in this process no redirection captures.
+# The empty pipe closes its stdin: install-agent.ps1 takes piped lines, so it would wait for the
+# end of an stdin inherited from whatever runs these tests, for ever if that stays open.
 function Invoke-Plan([string] $Script, [string[]] $Arguments) {
     $exe = (Get-Process -Id $PID).Path
-    $out = & $exe -NoProfile -NonInteractive -File $Script @Arguments 2>&1 | Out-String
+    $out = @() | & $exe -NoProfile -NonInteractive -File $Script @Arguments 2>&1 | Out-String
     return "$out`nEXIT $LASTEXITCODE"
 }
 
