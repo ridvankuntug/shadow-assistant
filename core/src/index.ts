@@ -660,7 +660,6 @@ export async function main(): Promise<void> {
         learnedPcRules = pcStore;
       }
     }
-    if (cfg.pcLearning && !learnedPcRules) logger.warn("[shadow-core] CORE_PC_LEARNING is on, but learning, direct calls, learning.pc_tools or /agent is off: no PC phrasing is learned");
     router = new TieredRouter({
       config: cfg.router,
       models: cfg.models,
@@ -700,6 +699,7 @@ export async function main(): Promise<void> {
         });
   devTab = new DevelopmentTab({
     rules: learnedRules,
+    ...(learnedPcRules ? { pcRules: learnedPcRules } : {}),
     toolNotes,
     turnNotes,
     haUrgency,
@@ -1161,6 +1161,7 @@ export async function main(): Promise<void> {
   );
   logger.info(`[shadow-core] learning: ${learnedRules ? `on (${learnedRules.snapshot().length} active learned rules)` : "off"}`);
   if (learnedPcRules) logger.info(`[shadow-core] learning of PC phrasings: on (${learnedPcRules.snapshot().length} active learned rules)`);
+  else if (cfg.pcLearning) logger.warn("[shadow-core] CORE_PC_LEARNING is on, but the router, learning, direct calls, learning.pc_tools or /agent is off: no PC phrasing is learned");
   logger.info(
     `[shadow-core] development tab: ${devTab.open ?? 0} open; "Kuralı ekle" ${cfg.devDevices.length > 0 ? `for ${cfg.devDevices.join(",")}` : "off (CORE_DEV_DEVICES not set)"}`,
   );

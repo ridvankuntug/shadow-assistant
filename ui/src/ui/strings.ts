@@ -360,6 +360,9 @@ const DEV_TOOL: Record<string, string> = {
   intent__HassTurnOn: "aç",
   intent__HassTurnOff: "kapat",
   light__HassLightSet: "parlaklık ayarla",
+  pc_open_app: "bilgisayarda uygulama aç",
+  pc_play_game: "bilgisayarda oyun aç",
+  pc_open_site: "bilgisayarda site aç",
 };
 
 /** What a learned rule does, as a Turkish label; unknown tools by name. */
@@ -378,7 +381,7 @@ export function devDomainsText(domains: readonly string[]): string {
   return domains.map((d) => DEV_DOMAIN[d] ?? d).join(", ");
 }
 
-const DEV_SLOT: Record<string, string> = { "<ad>": "‹cihaz›", "<sayi>": "‹sayı›" };
+const DEV_SLOT: Record<string, string> = { "<ad>": "‹cihaz›", "<sayi>": "‹sayı›", "<hedef>": "‹hedef›" };
 
 /** The rule pattern with its slots: `[<ad>, yüzde, <sayi>, yap]` → "‹cihaz› yüzde ‹sayı› yap". */
 export function devPatternText(tokens: readonly string[]): string {

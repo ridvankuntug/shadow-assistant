@@ -363,7 +363,7 @@ export type MemoryMessage = {
 };
 /** `rule`: a learned fast-path rule; `note`: a dev-note. */
 export type DevItemType = "rule" | "note";
-/** How far a learned rule generalizes; tokens use the slots `<ad>` / `<sayi>`. */
+/** How far a learned rule generalizes; tokens use the slots `<ad>` / `<sayi>`, a PC phrasing `<hedef>` (T37). */
 export type DevRuleInfo = {
   tokens: string[];
   tool: string;

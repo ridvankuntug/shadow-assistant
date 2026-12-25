@@ -4105,6 +4105,8 @@ export function memoryFrame(id: string, snap: MemorySnapshot): MemoryFrame {
 /** Where the tab's items come from; each source is optional (learning off = no rules). */
 export interface DevelopmentSources {
   rules?: Pick<LearnedRuleStore, "list" | "activate" | "reject" | "remove">;
+  /** The learned PC rules (T37), listed and handled like `rules`; absent (CORE_PC_LEARNING off) = not shown. */
+  pcRules?: Pick<LearnedRuleStore, "list" | "activate" | "reject" | "remove">;
   /** `dev-notes/tools.json` (MCP gateway's tool lists). */
   toolNotes?: Pick<DevNotes, "read" | "setStatus" | "setStatusAll">;
   /** `dev-notes/turns.json` (T7.w.3); `setCause` (T28.3) absent = the cause actions answer `not_allowed`. */
@@ -4378,7 +4380,8 @@ export class DevelopmentTab {
   }
 
   private async actOnRule(device: string, itemId: string, action: DevAction): Promise<DevActResult> {
-    const rules = this.o.rules;
+    // `r-lp-…` is a PC rule (T37): its own store.
+    const rules = itemId.startsWith(ruleItemId("lp-")) ? this.o.pcRules : this.o.rules;
     if (!rules) return unknownItem();
     const find = async () => (await rules.list()).find((r) => ruleItemId(r.id) === itemId);
     const rule = await find();
@@ -4492,13 +4495,14 @@ export class DevelopmentTab {
 
   /** `complete: false`: the urgency file cannot be read, so its suggestions are missing from `items`. */
   private async collect(): Promise<{ items: DevItem[]; open: number; complete: boolean }> {
-    const [rules, tools, turns, urgency] = await Promise.all([
+    const [homeRules, pcRules, tools, turns, urgency] = await Promise.all([
       this.o.rules ? this.o.rules.list() : Promise.resolve([]),
+      this.o.pcRules ? this.o.pcRules.list() : Promise.resolve([]),
       this.o.toolNotes ? this.o.toolNotes.read().then((f) => f.notes) : Promise.resolve([]),
       this.o.turnNotes ? this.o.turnNotes.read().then((f) => f.notes) : Promise.resolve([]),
       this.o.haUrgency ? this.o.haUrgency.suggestions() : Promise.resolve([]),
     ]);
-    const ruleItems = rules.filter((r) => LISTED_RULE_STATUSES.has(r.status)).map(ruleItem);
+    const ruleItems = [...homeRules, ...pcRules].filter((r) => LISTED_RULE_STATUSES.has(r.status)).map(ruleItem);
     // Added / removed tools: one item per service and day (T27), not one per tool.
     const toolGroups = groupToolChanges(tools);
     const noteItems = [

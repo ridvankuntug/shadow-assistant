@@ -711,7 +711,7 @@ export type DevItemType = "rule" | "note";
 
 /** The generalization of a learned rule, shown before "Kuralı ekle". */
 export interface DevRuleInfo {
-  /** Pattern tokens; slots are `<ad>` (device name) and `<sayi>` (number). */
+  /** Pattern tokens; slots are `<ad>` (device name), `<sayi>` (number) and `<hedef>` (app, game or site on the PC; T37). */
   tokens: string[];
   tool: string;
   domains: string[];

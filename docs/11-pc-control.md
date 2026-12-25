@@ -1221,7 +1221,7 @@ in daily use, the gate task T37.0, which is not met yet: the switch stays off un
 - [x] **T37.4 — Observe and run.** Acceptance: three typed "‹uygulama›'yı
   başlatır mısın" turns → candidate; after "Kuralı ekle" the fourth runs at
   tier 0; off row → "izinli değil" without a model.
-- [ ] **T37.5 — Development tab.** Acceptance: `lp-` rules listed as
+- [x] **T37.5 — Development tab.** Acceptance: `lp-` rules listed as
   "‹hedef› başlatır mısın"; add / remove work under `CORE_DEV_DEVICES`.
 - [ ] **T37.6 — Docs.** Acceptance: docs/08 and docs/04 describe PC rules.
 

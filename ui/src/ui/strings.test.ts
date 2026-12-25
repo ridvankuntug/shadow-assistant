@@ -78,6 +78,16 @@ describe("development panel texts", () => {
     ]);
   });
 
+  it("a PC phrasing (T37): its slot, its action, no device type", () => {
+    expect(devPatternText(["bana", "<hedef>", "açıver"])).toBe("bana ‹hedef› açıver");
+    expect(devRuleDetails({ tokens: ["<hedef>", "açıver"], tool: "pc_open_app", domains: [], observations: 3 })).toEqual([
+      "Eylem: bilgisayarda uygulama aç",
+      "3 kez görüldü",
+    ]);
+    expect(devToolText("pc_play_game")).toBe("bilgisayarda oyun aç");
+    expect(devToolText("pc_open_site")).toBe("bilgisayarda site aç");
+  });
+
   it("rule results: none yet, too few for a rate, a rate (T75)", () => {
     const rule = { tokens: ["<ad>"], tool: "intent__HassTurnOn", domains: [], observations: 3 };
     const lines = (results: { worked: number; mixed: number; failed: number; unknown: number }, hitRate?: number) =>

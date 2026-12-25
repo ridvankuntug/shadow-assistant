@@ -27,7 +27,7 @@ import type { ServerFrame } from "../src/protocol.js";
 import { loadRouterFile, type PcTargetClaim } from "../src/router-config.js";
 import { TieredRouter } from "../src/router.js";
 import { parseServices } from "../src/services.js";
-import { Session } from "../src/session.js";
+import { DevelopmentTab, Session } from "../src/session.js";
 
 const cfg = loadRouterFile(fileURLToPath(new URL("../../router.yaml", import.meta.url)));
 const base = mkdtempSync(join(tmpdir(), "shadow-session-pc-learn-"));
@@ -403,4 +403,64 @@ test("T75 for PC rules: the same app again or an objection = mixed, another comm
   assert.deepEqual(rule?.results, { worked: 1, mixed: 2, failed: 4, unknown: 0 });
   assert.equal(rule?.status, "active", "K3: a note does not suspend the rule");
   assert.deepEqual(await h.home.list(), []);
+});
+
+// ------------------------------------------------------------------ Development tab (T37.5)
+
+const devTab = (h: H, withPc = true) =>
+  new DevelopmentTab({ rules: h.home, ...(withPc ? { pcRules: h.rules } : {}), managers: [MANAGER], logger: { info: (m) => void h.logs.push(m), warn: () => {} } });
+
+test("the Development tab lists, adds, ignores and removes PC rules under CORE_DEV_DEVICES", async () => {
+  const h = await harness({ learn: true, on: [STEAM] });
+  const tab = devTab(h);
+  for (let i = 0; i < 3; i++) await h.say("Steam'i açıver", openApp("Steam"));
+  for (let i = 0; i < 3; i++) await h.say("bana Steam'i açıver", openApp("Steam"));
+  const v = await tab.view();
+  assert.equal(v.open, 2);
+  assert.deepEqual(v.items.map((i) => [i.kind, i.status, i.rule?.tokens.join(" "), i.rule?.tool, i.rule?.domains]), [
+    ["learned_rule", "candidate", "<hedef> açıver", "pc_open_app", []],
+    ["learned_rule", "candidate", "bana <hedef> açıver", "pc_open_app", []],
+  ]);
+  const [first, second] = v.items.map((i) => i.itemId) as [string, string];
+  assert.match(first, /^r-lp-[0-9a-f]{8}$/);
+  // Another device may not add or remove.
+  for (const action of ["add_rule", "remove_rule"] as const) {
+    const r = await tab.act("phone", first, action);
+    assert.equal(r.ok ? "ok" : r.code, "not_allowed");
+  }
+  const rows = JSON.stringify((await h.permissions.list()).rows);
+  assert.deepEqual(await tab.act(MANAGER, first, "add_rule"), { ok: true });
+  assert.deepEqual(await tab.act("phone", second, "ignore"), { ok: true });
+  assert.equal(JSON.stringify((await h.permissions.list()).rows), rows, "approving a phrasing changes no permission");
+  h.agent.calls = 0;
+  await h.say("Steam'i açıver");
+  assert.equal(h.agent.calls, 0);
+  assert.deepEqual((await tab.view()).items.map((i) => [i.status, i.rule?.results]), [["active", { worked: 0, mixed: 0, failed: 0, unknown: 0 }]]);
+  // "Kaldır": from the next command on the model takes the phrasing again, and it is not suggested again.
+  assert.deepEqual(await tab.act(MANAGER, first, "remove_rule"), { ok: true });
+  for (let i = 0; i < 4; i++) await h.say("Steam'i açıver", openApp("Steam"));
+  assert.equal(h.agent.calls, 4);
+  assert.deepEqual((await tab.view()).items, []);
+  tab.close();
+});
+
+test("off: a PC rule in the file is neither listed nor counted, and its id is unknown", async () => {
+  const { h, id } = await withRule();
+  const tab = devTab(h, false);
+  assert.deepEqual(await tab.view().then((v) => [v.items, v.open]), [[], 0]);
+  const r = await tab.act(MANAGER, `r-${id}`, "remove_rule");
+  assert.equal(r.ok ? "ok" : r.code, "unknown_item");
+  tab.close();
+});
+
+test("a suspended PC rule can be re-opened from the tab", async () => {
+  const { h, id } = await withRule();
+  const tab = devTab(h);
+  const gone = h.apps.splice(0, 1);
+  for (let i = 0; i < 3; i++) await h.say("Steam'i açıver");
+  assert.deepEqual(await tab.view().then((v) => [v.items[0]?.status, v.open]), ["suspended", 1]);
+  h.apps.unshift(...gone);
+  assert.deepEqual(await tab.act(MANAGER, `r-${id}`, "add_rule"), { ok: true });
+  assert.equal(await h.say("Steam'i açıver"), "Steam bilgisayarda açıldı.");
+  tab.close();
 });
