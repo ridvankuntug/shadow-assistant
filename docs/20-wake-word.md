@@ -91,8 +91,8 @@ the mini window ("Yanlış uyandı"; "Kapat" is on the right). It is there only 
 key, not while a confirmation card waits, not in the app or the full UI.
 
 - **The click** stops the recording, the turn and its speech, and the window closes. What was already
-  done is not undone. If the wake cut into an answer, that answer goes on, as after any false alarm;
-  once the Core has found words in the recording it was already replaced and does not come back.
+  done is not undone. If the wake cut into an answer, the window stays and that answer goes on, as
+  after any false alarm; once the Core has found words in the recording it was already replaced and does not come back.
 - **The sound** that woke it is stored on this PC: 3 s before the detection and at most 0.5 s after
   it, less if it had listened for less. Folder:
   `%LOCALAPPDATA%\ShadowAssistant\wakeword\false-wakes\`, one `false-wake-<UTC time>.wav` (16 kHz, mono,
@@ -100,8 +100,10 @@ key, not while a confirmation card waits, not in the app or the full UI.
   `model`. The newest 300 stay; other files there are not touched. They are meant as "Hey Shadow
   değil" examples for a later training; nothing uses them yet.
 - **Without a click nothing is written.** The sound of the latest wake is only in the tray's memory and
-  dropped when the window hides, at the next wake or at a press of the key. It never goes to the page,
-  the Core or the log.
+  dropped when the window hides, at the next wake or when the key starts a turn (a press during the
+  recording only sends it). It never goes to the page, the Core or the log.
+- **When nothing was said** the window closes by itself after the recording, and the dot with it: such
+  a wake can be reported only until then.
 - If it cannot be written, a balloon says so and the log has the reason.
 - It needs a tray and a page that both know it: the tray says `report` with `wake`, the page answers
   `falseWake`. If one of them is older, there is no dot.

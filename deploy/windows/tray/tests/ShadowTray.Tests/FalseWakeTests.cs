@@ -54,6 +54,19 @@ public sealed class FalseWakeStoreTests : IDisposable
     }
 
     [Fact]
+    public void An_old_file_in_use_does_not_keep_the_other_old_ones()
+    {
+        Directory.CreateDirectory(Folder);
+        for (var i = 0; i < FalseWakeStore.Limit + 2; i++) File.WriteAllText(Path.Combine(Folder, $"false-wake-20010101T{i:D9}Z.wav"), "x");
+        var before = Files;
+        // The newest of the three that go, so it is the first one tried.
+        using (File.Open(Path.Combine(Folder, before[2]), FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.True(Store().Save(new WakeSound([1], 1, "1")));
+        Assert.Equal(before[..2], before.Except(Files));
+        Assert.Single(_log, l => l.StartsWith("warning:", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void A_folder_that_cannot_be_written_gives_one_log_line()
     {
         Directory.CreateDirectory(_root);

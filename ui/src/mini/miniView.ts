@@ -60,12 +60,11 @@ export function keptTurn(s: AssistantState, last: string | null): string | null 
 
 /**
  * T42: "Yanlış uyandı" is offered: what is on screen (`turn`: `shownTurn`) comes from the latest "Hey Shadow". Not while
- * that waits for a card, which is answered with its own buttons.
+ * a card waits, which is answered with its own buttons.
  */
 export function offersFalseWake(s: AssistantState, report: WakeReport | null, turn: string | null): boolean {
-  if (report === null) return false;
-  if (report.turn === null) return true;
-  return !confirmPending(s) && [turn, s.wakeTurn?.id, s.notice?.turnId].includes(report.turn);
+  if (report === null || confirmPending(s)) return false;
+  return report.turn === null || [turn, s.wakeTurn?.id, s.notice?.turnId].includes(report.turn);
 }
 
 export function miniContent({ state: s, talk, turn, setup, joining }: MiniInput): MiniContent {

@@ -137,6 +137,8 @@ it("“Yanlış uyandı” is offered only for what the latest wake led to, and 
   expect(offersFalseWake(initialState, { turn: "w1" }, null)).toBe(false);
   expect(offersFalseWake({ ...initialState, notice: { code: "stt_failed", turnId: "w1" } }, { turn: "w1" }, null)).toBe(true);
   expect(offersFalseWake({ ...initialState, serverState: "awaiting_confirm" }, { turn: "w1" }, "w1")).toBe(false);
+  // The running turn asks while the next wake is still being recorded.
+  expect(offersFalseWake({ ...initialState, serverState: "awaiting_confirm" }, { turn: null }, "t1")).toBe(false);
 });
 
 it("the tray listens while Shadow speaks only when that is wanted and nothing else forbids it", () => {

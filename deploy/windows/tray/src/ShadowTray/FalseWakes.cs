@@ -72,16 +72,23 @@ public sealed partial class FalseWakeStore(string folder, Action<string> log, Ti
 
     private void DeleteOldest()
     {
+        string? problem = null;
         try
         {
             var own = Directory.EnumerateFiles(folder).Where(p => OwnName().IsMatch(Path.GetFileName(p)))
                 .GroupBy(p => Path.GetFileNameWithoutExtension(p)).OrderByDescending(g => g.Key, StringComparer.Ordinal);
-            foreach (var path in own.Skip(Limit).SelectMany(g => g).ToList()) File.Delete(path);
+            foreach (var path in own.Skip(Limit).SelectMany(g => g).ToList())
+            {
+                // One file that is in use or read-only does not keep the others.
+                try { File.Delete(path); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { problem = e.Message; }
+            }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            log($"warning: could not delete the oldest false wakes: {e.Message}");
+            problem = e.Message;
         }
+        if (problem is not null) log($"warning: could not delete the oldest false wakes: {problem}");
     }
 
     [GeneratedRegex(@"\Afalse-wake-[0-9]{8}T[0-9]{9}Z\.(wav|json)\z")]
