@@ -341,6 +341,11 @@ export type AssistantState = {
   queuedTurn: string | null;
   /** Audio sent as a (possible) voice answer to a pending confirmation. */
   voiceAnswer: string | null;
+  /**
+   * T42: a "Hey Shadow" recording sent while the turn `over` ran or was spoken. That one goes on until the Core has
+   * found words for Shadow in the recording (`transcript`), or for good when there are none (`wake_empty`).
+   */
+  wakeTurn: { id: string; over: string } | null;
   messages: ChatMessage[];
   history: HistoryItem[];
   historyLoaded: boolean;
@@ -376,7 +381,7 @@ export type Action =
   | { type: "status"; ev: StatusEvent }
   | { type: "server"; msg: ServerMessage }
   | { type: "user_text_sent"; id: string; text: string; queued?: boolean }
-  | { type: "audio_sent"; id: string; queued?: boolean }
+  | { type: "audio_sent"; id: string; queued?: boolean; over?: string }
   | { type: "pc_grant_sent"; id: string; offerId: string }
   | { type: "queued_turn_sent"; id: string }
   | { type: "queued_turn_dropped"; id: string }
@@ -449,6 +454,7 @@ export const initialState: AssistantState = {
   activeTurn: null,
   queuedTurn: null,
   voiceAnswer: null,
+  wakeTurn: null,
   messages: [],
   history: [],
   historyLoaded: false,
@@ -522,6 +528,7 @@ export function derivePhase(s: AssistantState): Phase {
     s.activeTurn !== null ||
     s.queuedTurn !== null ||
     s.voiceAnswer !== null ||
+    s.wakeTurn !== null ||
     s.awaitingSpeech !== null ||
     s.capture === "sending"
   ) {
@@ -567,7 +574,8 @@ export function canPreviewVoice(s: AssistantState): boolean {
     s.serverState === "idle" &&
     s.activeTurn === null &&
     s.queuedTurn === null &&
-    s.voiceAnswer === null
+    s.voiceAnswer === null &&
+    s.wakeTurn === null
   );
 }
 
@@ -603,7 +611,8 @@ export function canGrantPermission(s: AssistantState): boolean {
     !confirmPending(s) &&
     s.activeTurn === null &&
     s.queuedTurn === null &&
-    s.voiceAnswer === null
+    s.voiceAnswer === null &&
+    s.wakeTurn === null
   );
 }
 
@@ -1034,6 +1043,7 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
         activeTurn: null,
         queuedTurn: null,
         voiceAnswer: null,
+        wakeTurn: null,
         awaitingSpeech: null,
         confirms: [],
         messages: messages.map((m) => (m.pending ? { ...m, pending: false, failed: m.role === "user" && !m.text } : m)),
@@ -1051,7 +1061,8 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
     case "audio_sent": {
       // While a confirm is pending the utterance is first a possible voice
       // answer: it must not replace the paused turn as the active one.
-      const turn = confirmPending(s) && !a.queued ? { voiceAnswer: a.id } : startTurn(s, a.id, a.queued);
+      const turn =
+        a.over !== undefined ? { wakeTurn: { id: a.id, over: a.over } } : confirmPending(s) && !a.queued ? { voiceAnswer: a.id } : startTurn(s, a.id, a.queued);
       return {
         ...s,
         ...turn,
@@ -1108,6 +1119,7 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
         awaitingSpeech: s.awaitingSpeech === a.turnId ? null : s.awaitingSpeech,
         activeTurn: s.activeTurn?.id === a.turnId ? null : s.activeTurn,
         queuedTurn: s.queuedTurn === a.turnId ? null : s.queuedTurn,
+        wakeTurn: s.wakeTurn?.id === a.turnId ? null : s.wakeTurn,
         cancelled: [...s.cancelled.filter((id) => id !== a.turnId), a.turnId].slice(-MAX_CANCELLED),
         messages: s.messages.map((m) =>
           m.turnId === a.turnId && ((m.role === "assistant" && m.pending) || s.queuedTurn === a.turnId)
@@ -1133,7 +1145,7 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
       const left = [
         ...s.messages.filter((m) => m.pending).map((m) => m.turnId),
         ...s.confirms.map((c) => c.turnId),
-        ...[s.activeTurn?.id, s.queuedTurn, s.voiceAnswer, s.playing, s.awaitingSpeech].filter((id) => typeof id === "string"),
+        ...[s.activeTurn?.id, s.queuedTurn, s.voiceAnswer, s.wakeTurn?.id, s.playing, s.awaitingSpeech].filter((id) => typeof id === "string"),
       ];
       return {
         ...s,
@@ -1144,6 +1156,7 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
         activeTurn: null,
         queuedTurn: null,
         voiceAnswer: null,
+        wakeTurn: null,
         playing: null,
         awaitingSpeech: null,
         confirms: [],
@@ -1367,6 +1380,7 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
         activeTurn: null,
         queuedTurn: null,
         voiceAnswer: null,
+        wakeTurn: null,
         awaitingSpeech: null,
         confirms: [],
         // A (possibly different) Core sends its own list right after welcome.
@@ -1413,7 +1427,9 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
         ...s,
         // A transcript alone does not promote a voice answer: the Core may
         // still apply it to the confirm (then `confirm_resolved` follows).
-        activeTurn: s.voiceAnswer === msg.id ? s.activeTurn : touchTurn(s, msg.id).activeTurn,
+        // Not `seen`: the replaced turn's `idle` still comes (T42).
+        activeTurn: s.wakeTurn?.id === msg.id ? { id: msg.id, seen: false } : s.voiceAnswer === msg.id ? s.activeTurn : touchTurn(s, msg.id).activeTurn,
+        wakeTurn: s.wakeTurn?.id === msg.id ? null : s.wakeTurn,
         messages: upsertMessage(clearCut(s.messages, msg.id), msg.id, "user", (m) => ({ ...m, text: msg.text, pending: false, failed: false })),
       };
 
@@ -1601,6 +1617,7 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
       return {
         ...next,
         voiceAnswer: s.voiceAnswer === id ? null : s.voiceAnswer,
+        wakeTurn: s.wakeTurn?.id === id ? null : s.wakeTurn,
         activeTurn: s.activeTurn?.id === id ? null : s.activeTurn,
         awaitingSpeech: s.awaitingSpeech === id ? null : s.awaitingSpeech,
         // T93: refused by the Core (`busy`, `not_allowed`): the notice says why.
@@ -1636,6 +1653,7 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
         ...s,
         activeTurn: s.activeTurn?.id === msg.id ? null : s.activeTurn,
         voiceAnswer: s.voiceAnswer === msg.id ? null : s.voiceAnswer,
+        wakeTurn: s.wakeTurn?.id === msg.id ? null : s.wakeTurn,
         messages: s.messages.filter((m) => m.turnId !== msg.id),
       };
 

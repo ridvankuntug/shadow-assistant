@@ -225,6 +225,62 @@ describe("AssistantController", () => {
       expect(t.phase()).toBe("idle");
     });
 
+    it("a running turn goes on until the Core has found words for Shadow in the recording", async () => {
+      const t = setup(undefined, ["wakeword", "speech_stream"]);
+      t.controller.sendText("uzun soru");
+      const s = source();
+      t.controller.beginWake(s);
+      expect(t.sentTypes()).toEqual(["user_text"]); // no cancel
+      t.receive({ type: "assistant_delta", id: "t1", text: "Bir" });
+      t.receive({ type: "speech_chunk", id: "t1", seq: 0, mime: "audio/wav", data: "AAAA", text: "Bir" } as ServerMessage);
+      t.controller.sendWake(s, "UklG");
+      expect(t.sentTypes()).toEqual(["user_text", "audio"]);
+      expect(t.calls.filter((c) => c === "play")).toEqual([]); // held back
+      expect(t.controller.getState()).toMatchObject({ activeTurn: { id: "t1" }, wakeTurn: { id: "t2", over: "t1" } });
+
+      // A false alarm: as if nothing had happened, and it is spoken now.
+      t.receive({ type: "wake_empty", id: "t2" });
+      await flush();
+      expect(t.controller.getState()).toMatchObject({ activeTurn: { id: "t1" }, wakeTurn: null, playing: "t1", cancelled: [] });
+      expect(t.controller.getState().messages.map((m) => m.turnId)).toEqual(["t1", "t1"]);
+
+      // A command: it takes the turn's place.
+      t.controller.beginWake(s);
+      t.controller.sendWake(s, "UklG");
+      t.receive({ type: "transcript", id: "t3", text: "saat kaç" });
+      expect(t.controller.getState()).toMatchObject({ activeTurn: { id: "t3" }, wakeTurn: null, playing: null, cancelled: ["t1"] });
+      // What the old one still says while the Core ends it.
+      t.receive({ type: "assistant_delta", id: "t1", text: " geç" });
+      t.receive({ type: "assistant_done", id: "t1", text: "" });
+      t.receive({ type: "state", state: "idle" });
+      expect(t.phase()).toBe("thinking");
+      t.receive({ type: "state", state: "thinking" });
+      t.receive({ type: "assistant_done", id: "t3", text: "Dokuz." });
+      expect(t.controller.getState().messages.filter((m) => m.role === "assistant").map((m) => m.text)).toEqual(["Bir", "Dokuz."]);
+    });
+
+    it("“Durdur” also stops a recording the Core still listens to", () => {
+      const t = setup(undefined, ["wakeword"]);
+      t.controller.sendText("uzun soru");
+      const s = source();
+      t.controller.beginWake(s);
+      t.controller.sendWake(s, "UklG");
+      t.controller.stop();
+      expect(t.sent.slice(2)).toEqual([{ type: "cancel", id: "t2" }, { type: "cancel", id: "t1", stop: true }]);
+      expect(t.controller.getState()).toMatchObject({ activeTurn: null, wakeTurn: null });
+    });
+
+    it("never while a card is open, nor for one that opens during the recording", () => {
+      const t = setup(undefined, ["wakeword"]);
+      t.controller.sendText("kapıyı aç");
+      const s = source();
+      expect(t.controller.beginWake(s)).toBe(true);
+      t.receive({ type: "state", state: "awaiting_confirm" });
+      t.controller.sendWake(s, "UklG");
+      expect(t.sentTypes()).toEqual(["user_text"]);
+      expect(t.controller.beginWake(source())).toBe(false);
+    });
+
     it("an older Core gets an ordinary recording and no wakeword frames", async () => {
       const t = setup(undefined, []);
       const s = source();

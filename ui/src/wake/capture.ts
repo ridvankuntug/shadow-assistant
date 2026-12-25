@@ -4,19 +4,33 @@ import { RATE } from "./wav.ts";
 
 export type Capture = { stop(): void };
 
-/** Where the steps go: a worker's port, so the page's own work never delays them. Rejects with the browser's DOMException. */
-export async function openCapture(to: MessagePort): Promise<Capture> {
+/**
+ * `to`: where the steps go, a worker's port, so the page's own work never delays them. `onEnded`: the microphone was
+ * taken away (unplugged, permission withdrawn); it is closed then. Rejects with the browser's DOMException.
+ */
+export async function openCapture(to: MessagePort, onEnded: () => void): Promise<Capture> {
   if (!navigator.mediaDevices?.getUserMedia) throw new DOMException("no microphone here", "NotSupportedError");
   // As the training recordings: nothing "improves" the voice. Shadow does not speak while this is open.
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
   });
   let context: AudioContext | null = null;
+  // Not fired by our own `stop()`.
+  let ended = false;
+  let opened = false;
   const stop = () => {
     for (const t of stream.getTracks()) t.stop();
     void context?.close().catch(() => {});
     context = null;
   };
+  for (const t of stream.getAudioTracks()) {
+    t.onended = () => {
+      ended = true;
+      if (!opened) return;
+      stop();
+      onEnded();
+    };
+  }
   try {
     context = new AudioContext({ sampleRate: RATE });
     await context.audioWorklet.addModule(workletUrl);
@@ -24,6 +38,8 @@ export async function openCapture(to: MessagePort): Promise<Capture> {
     node.port.postMessage(to, [to]);
     context.createMediaStreamSource(stream).connect(node);
     void context.resume().catch(() => {});
+    if (ended) throw new DOMException("the microphone is gone", "NotReadableError");
+    opened = true;
   } catch (err) {
     stop();
     throw err;

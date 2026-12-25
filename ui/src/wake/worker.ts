@@ -10,7 +10,7 @@ import { headInUse, type ModelInfo } from "./head.ts";
 import { WakeModel, type Ort } from "./model.ts";
 import { WakePipeline } from "./pipeline.ts";
 import type { FromWorker, ToWorker } from "./engine.ts";
-import { analyse, evaluate, train, type Analysed } from "./train.ts";
+import { analyse, train, type Analysed } from "./train.ts";
 
 const scope = self as unknown as { postMessage(m: FromWorker, transfer?: Transferable[]): void; onmessage: ((e: MessageEvent<ToWorker>) => void) | null };
 
@@ -58,6 +58,7 @@ scope.onmessage = ({ data: m }) => {
           scope.postMessage({ type: "wake", session, event }, event.type === "command" && event.pcm ? [event.pcm.buffer] : []),
         );
         listener = { port, pipeline };
+        scope.postMessage({ type: "ready", session });
         port.onmessage = (e: MessageEvent<Float32Array>) => {
           inTurn(async () => {
             if (listener?.port === port) await pipeline.push(e.data);
@@ -99,18 +100,9 @@ async function answer(ask: Extract<ToWorker, { type: "ask" }>["ask"]): Promise<u
     case "analyse":
       known.set(ask.recording.id, await analyse(w, ask.recording));
       return null;
-    case "forget":
-      if (ask.id === null) known.clear();
-      else known.delete(ask.id);
-      return null;
     case "train": {
       const recordings = ask.ids.map((id) => known.get(id)).filter((r) => r !== undefined);
       return train(w, recordings, ask.threshold, headInUse(w.info, ask.head));
-    }
-    case "evaluate": {
-      const recordings = ask.ids.map((id) => known.get(id)).filter((r) => r !== undefined);
-      const head = headInUse(w.info, ask.head);
-      return evaluate(w, recordings, () => head);
     }
   }
 }

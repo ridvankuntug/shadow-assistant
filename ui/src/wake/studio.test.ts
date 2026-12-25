@@ -4,7 +4,7 @@ import { base64ToBytes, bytesToBase64 } from "../platform/base64.ts";
 import type { WakewordHead, WakewordKind, WakewordRecording } from "../protocol/types.ts";
 import type { ModelInfo } from "./head.ts";
 import type { WakeEvent } from "./pipeline.ts";
-import { WakeStudio, type StudioTools } from "./studio.ts";
+import { TRIAL_MS, WakeStudio, type StudioTools } from "./studio.ts";
 import { decodeWav, encodeWav, RATE } from "./wav.ts";
 import { wakeHeadText, wakeMessageLines } from "../ui/strings.ts";
 
@@ -35,21 +35,22 @@ function setup(o: { micErrors?: unknown[]; askPermission?: () => Promise<void> }
   } satisfies AssistantController["wakeword"];
   const known = new Set<string>();
   let emit: (e: WakeEvent) => void = () => {};
-  const mic = { open: 0, port: null as MessagePort | null };
+  const mic = { open: 0, port: null as MessagePort | null, ended: () => {} };
+  const page = { visible: true };
   const engine = {
     listen: vi.fn((l: { onEvent(e: WakeEvent): void }) => {
       emit = l.onEvent;
-      return { port: {} as MessagePort, setHead: vi.fn(), finish: vi.fn(), stop: vi.fn() };
+      return { ready: Promise.resolve(), port: {} as MessagePort, setHead: vi.fn(), finish: vi.fn(), stop: vi.fn() };
     }),
     known: vi.fn(async (ids: string[]) => ids.filter((id) => known.has(id))),
     analyse: vi.fn(async (r: { id: string }) => (known.add(r.id), null)),
-    forget: vi.fn(async () => null),
     train: vi.fn(async () => ({ weights: [3, 4], bias: 1, before: RESULT, after: { ...RESULT, heard: 3, falseAlarms: 0 } })),
   };
   const tools: StudioTools = {
     model: MODEL,
     engine: () => engine as unknown as ReturnType<StudioTools["engine"]>,
-    openCapture: async (port) => {
+    openCapture: async (port, onEnded) => {
+      mic.ended = onEnded;
       const err = o.micErrors?.shift();
       if (err) throw err;
       mic.open++;
@@ -67,12 +68,13 @@ function setup(o: { micErrors?: unknown[]; askPermission?: () => Promise<void> }
     api,
     head: () => head,
     load: async () => tools,
+    visible: () => page.visible,
     play: async (c) => void played.push(c.data),
     stopPlaying: vi.fn(),
     ...(o.askPermission ? { askPermission: o.askPermission } : {}),
   });
   const file = (name: string, seconds: number | string) => new File([String(seconds)], name);
-  return { studio, api, engine, mic, stored, played, file, setHead: (h: WakewordHead | null) => (head = h), head: () => head, emit: (e: WakeEvent) => emit(e) };
+  return { page, studio, api, engine, mic, stored, played, file, setHead: (h: WakewordHead | null) => (head = h), head: () => head, emit: (e: WakeEvent) => emit(e) };
 }
 
 /** Sends `ms` of sound through the opened port (real MessagePorts: they answer in later tasks). */
@@ -120,6 +122,52 @@ describe("WakeStudio", () => {
     await t.studio.open();
     await t.studio.startTrial();
     expect(t.studio.getState()).toMatchObject({ work: null, message: { type: "error", code: "no_permission" } });
+  });
+
+  it("in the background the microphone closes at once: a trial ends, a half recording is thrown away", async () => {
+    const t = setup();
+    await t.studio.open();
+    await t.studio.startTrial();
+    expect(t.mic.open).toBe(1);
+    t.studio.hide();
+    expect(t.mic.open).toBe(0);
+    const recording = t.studio.record("other");
+    await later();
+    await sound(t.mic.port, 2000);
+    t.studio.hide();
+    await recording;
+    expect(t.mic.open).toBe(0);
+    expect(t.api.add).not.toHaveBeenCalled();
+    // Opened only after the page had gone.
+    t.page.visible = false;
+    await t.studio.startTrial();
+    await t.studio.record("phrase");
+    expect(t.mic.open).toBe(0);
+    expect(t.studio.getState().work).toBeNull();
+  });
+
+  it("a trial ends by itself; a microphone taken away is said", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup();
+      await t.studio.open();
+      await t.studio.startTrial();
+      await vi.advanceTimersByTimeAsync(TRIAL_MS - 1);
+      expect(t.mic.open).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(t.mic.open).toBe(0);
+      expect(t.studio.getState()).toMatchObject({ work: null, message: null });
+      await t.studio.startTrial();
+      t.mic.ended();
+      expect(t.studio.getState()).toMatchObject({ work: null, message: { type: "error", code: "no_microphone" } });
+      const recording = t.studio.record("phrase");
+      await vi.advanceTimersByTimeAsync(0);
+      t.mic.ended();
+      await recording;
+      expect(t.studio.getState()).toMatchObject({ work: null, message: { type: "error", code: "no_microphone" } });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("uploads several files: long ones count as not the phrase, very long ones in pieces", async () => {

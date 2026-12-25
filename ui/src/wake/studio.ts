@@ -14,8 +14,8 @@ import { decodeWav, encodeWav, RATE } from "./wav.ts";
 
 export type StudioTools = {
   model: ModelInfo;
-  engine(): Pick<WakeEngine, "listen" | "known" | "analyse" | "forget" | "train">;
-  openCapture(to: MessagePort): Promise<Capture>;
+  engine(): Pick<WakeEngine, "listen" | "known" | "analyse" | "train">;
+  openCapture(to: MessagePort, onEnded: () => void): Promise<Capture>;
   decodeFile(file: Blob): Promise<Float32Array<ArrayBuffer>>;
 };
 
@@ -24,6 +24,8 @@ type Deps = {
   /** The stored head as the Core last told it. */
   head(): WakewordHead | null;
   load(): Promise<StudioTools>;
+  /** The page is in front. */
+  visible(): boolean;
   /** Android: asks for the microphone permission (the user just pressed a button that needs it). */
   askPermission?(): Promise<void>;
   play(clip: { mime: string; data: string }): Promise<void>;
@@ -56,6 +58,8 @@ export type StudioState = {
 export const PHRASE_MS = 2_500;
 /** Something else, unless ended before. */
 export const OTHER_MS = 60_000;
+/** "Dene" ends by itself: the microphone must not stay open because it was forgotten. */
+export const TRIAL_MS = 60_000;
 /** An upload longer than this is no example of the phrase but a conversation: it counts as "not the phrase". */
 export const LONGEST_PHRASE_S = 20;
 /** The Core takes at most three minutes in one recording. */
@@ -68,7 +72,9 @@ export class WakeStudio {
   private readonly deps: Deps;
   private readonly listeners = new Set<() => void>();
   private state: StudioState = { recordings: null, model: null, work: null, message: null };
-  private endRecording: (() => void) | null = null;
+  /** Ends the running recording: `kept`, or thrown away with a reason. */
+  private endRecording: ((why: "kept" | "closed" | "failed") => void) | null = null;
+  private trialTimer: ReturnType<typeof setTimeout> | undefined;
   private trial: { listening: Listening; capture?: Capture } | null = null;
   private closed = false;
 
@@ -114,21 +120,26 @@ export class WakeStudio {
   /** The section is gone: no microphone and no sound stays on. */
   close(): void {
     this.closed = true;
-    this.endRecording?.();
-    this.stopTrial();
+    this.hide();
     if (this.state.work?.type === "play") this.deps.stopPlaying();
   }
 
-  private async microphone(tools: StudioTools, port: MessagePort): Promise<Capture> {
+  /** The page went to the background: the microphone is closed at once, a half recording is not kept. */
+  hide(): void {
+    this.endRecording?.("closed");
+    this.stopTrial();
+  }
+
+  private async microphone(tools: StudioTools, port: MessagePort, onEnded: () => void): Promise<Capture> {
     let capture: Capture;
     try {
-      capture = await tools.openCapture(port);
+      capture = await tools.openCapture(port, onEnded);
     } catch (err) {
       if (!this.deps.askPermission || !isRefused(err)) throw err;
       await this.deps.askPermission();
-      capture = await tools.openCapture(port);
+      capture = await tools.openCapture(port, onEnded);
     }
-    if (!this.closed) return capture;
+    if (!this.closed && this.deps.visible()) return capture;
     capture.stop();
     throw new DOMException("closed", "AbortError");
   }
@@ -139,21 +150,26 @@ export class WakeStudio {
       const { port1, port2 } = new MessageChannel();
       const steps: Float32Array[] = [];
       const limit = ((kind === "phrase" ? PHRASE_MS : OTHER_MS) / 1000) * RATE;
-      const recorded = new Promise<void>((resolve) => {
+      const recorded = new Promise<"kept" | "closed" | "failed">((resolve) => {
         this.endRecording = resolve;
         port1.onmessage = (e: MessageEvent<Float32Array>) => {
           // From the first sound on: opening the microphone takes a moment.
           if (steps.length === 0) this.set({ work: { type: "record", kind, startedAt: Date.now() } });
           steps.push(e.data);
-          if (steps.length * e.data.length >= limit) resolve();
+          if (steps.length * e.data.length >= limit) resolve("kept");
         };
       });
-      const capture = await this.microphone(tools, port2);
-      await recorded;
-      this.endRecording = null;
-      capture.stop();
-      port1.close();
-      if (this.closed) return;
+      let why: Awaited<typeof recorded>;
+      try {
+        const capture = await this.microphone(tools, port2, () => this.endRecording?.("failed"));
+        why = await recorded;
+        capture.stop();
+      } finally {
+        this.endRecording = null;
+        port1.close();
+      }
+      if (why === "failed") return { type: "error", code: "no_microphone" };
+      if (why === "closed" || steps.length === 0) return;
       this.set({ work: { type: "save" } });
       await this.add(kind, concat(steps));
     });
@@ -161,7 +177,7 @@ export class WakeStudio {
 
   /** Ends a running recording; what was recorded is kept. */
   finishRecording(): void {
-    this.endRecording?.();
+    this.endRecording?.("kept");
   }
 
   private async add(kind: WakewordKind, pcm: Float32Array): Promise<void> {
@@ -299,11 +315,16 @@ export class WakeStudio {
       });
       const trial: { listening: Listening; capture?: Capture } = { listening };
       this.trial = trial;
-      const capture = await this.microphone(tools, listening.port);
+      this.trialTimer = setTimeout(() => this.endTrial(null), TRIAL_MS);
+      await listening.ready;
+      if (this.trial !== trial) return;
+      const capture = await this.microphone(tools, listening.port, () => {
+        if (this.trial === trial) this.endTrial("no_microphone");
+      });
       if (this.trial === trial) trial.capture = capture;
       else capture.stop();
     } catch (err) {
-      this.endTrial(errorCode(err));
+      this.endTrial(errorCode(err)); // nothing when it was ended already
     }
   }
 
@@ -314,6 +335,7 @@ export class WakeStudio {
   private endTrial(code: string | null): void {
     const trial = this.trial;
     this.trial = null;
+    clearTimeout(this.trialTimer);
     trial?.capture?.stop();
     trial?.listening.stop();
     if (this.state.work?.type === "try") this.set({ work: null, message: code === null || code === "closed" ? null : { type: "error", code } });

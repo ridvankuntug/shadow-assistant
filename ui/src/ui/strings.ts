@@ -1068,7 +1068,7 @@ export const WAKE_UI = {
   enableHint: "Yalnız uygulama ekrandayken dinler; Shadow konuşurken ve ayarlar açıkken dinlemez. Dinlerken Android mikrofon işaretini gösterir.",
   pcHint: "Bilgisayarda tepsideki Shadow dinler; açıp kapatmak tepsi menüsünde. Kayıtlar ve hassasiyet tüm cihazlarda ortak.",
   blocked: "Mikrofon izni yok. Bir kez düğmeyle konuş ya da aşağıda bir örnek kaydet; izin sorulur.",
-  failed: "Dinleme başlatılamadı. Uygulamaya yeniden dönünce tekrar denenir.",
+  failed: "Dinleme başlatılamadı. Kendiliğinden yeniden denenir.",
   offline: "Kayıtlar için çekirdeğe bağlı olmak gerekir.",
   examples: "Ses örnekleri",
   examplesHint: "Kendi sesinle örnekler tanımayı iyileştirir. “Hey Shadow değil” örnekleri (sohbet, televizyon) yanlış uyanmayı azaltır. Kayıtlar yalnız senin çekirdeğinde durur.",
@@ -1092,6 +1092,7 @@ export const WAKE_UI = {
   tryStop: "Denemeyi bitir",
   tryHint: "“Hey Shadow” de; çubuk çizgiyi geçince duyulmuş sayılır.",
   listening: "“Hey Shadow” dinleniyor",
+  notListening: "“Hey Shadow” dinlenemiyor",
 } as const;
 
 export const WAKE_KIND = { phrase: "Hey Shadow", other: "Hey Shadow değil" } as const;
@@ -1115,6 +1116,7 @@ const WAKE_ERROR: Record<string, string> = {
   not_connected: "Çekirdeğe bağlı değil.",
   timeout: "Çekirdek cevap vermedi.",
   no_permission: "Mikrofon izni verilmedi.",
+  no_microphone: "Mikrofon kapandı (çıkarıldı ya da başka uygulama aldı). Tekrar dene.",
   full: "Yer kalmadı: bazı kayıtları sil.",
   bad_request: "Çekirdek kaydı kabul etmedi (en az 0,3 saniye olmalı).",
   unknown_item: "Bu kayıt artık yok.",

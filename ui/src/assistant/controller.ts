@@ -371,8 +371,12 @@ export class AssistantController {
   private dispatch(action: Action): void {
     const next = reducer(this.state, action);
     if (next === this.state) return;
+    const held = this.state.wakeTurn !== null;
     this.state = next;
     for (const l of this.listeners) l();
+    // T42: it was not meant for Shadow (or the connection is gone): what was held back is spoken now. Later, so a
+    // turn that is being replaced is closed first.
+    if (held && next.wakeTurn === null) queueMicrotask(() => this.pumpSpeech());
     if (this.hasAnnouncements()) this.scheduleAnnouncement();
     this.syncNotificationsRetry();
   }
@@ -620,18 +624,22 @@ export class AssistantController {
     if (wake) wake.cancel();
     else this.adapter.mic.cancel();
     this.dispatch({ type: "capture", state: "off" });
+    if (wake) this.pumpSpeech();
   }
 
   /**
-   * "Hey Shadow" was heard (T42, docs/20): as startTalk, but the listener records. False: something else has the
-   * microphone, the listener drops it.
+   * "Hey Shadow" was heard (T42, docs/20): the listener records. It may be a false alarm, so a running turn goes on
+   * and only its speech waits (`speechHeld`). False: something else has the microphone, or a card is open, which a
+   * false alarm must not answer; the listener drops it.
    */
   beginWake(source: WakeSource): boolean {
-    if (this.state.capture !== "off" || this.micStartInFlight) return false;
+    if (this.state.capture !== "off" || this.micStartInFlight || confirmPending(this.state)) return false;
     this.adapter.playback.unlock();
-    this.bargeIn();
     this.captureGen++;
     this.wake = source;
+    // The clip now playing ends; the next one waits.
+    this.adapter.playback.stop();
+    this.adapter.tts.fallback?.stop();
     this.dispatch({ type: "capture", state: "recording" });
     this.adapter.vibrate([12]);
     // The listener ends it much earlier.
@@ -644,16 +652,44 @@ export class AssistantController {
     if (this.wake !== source) return;
     this.wake = null;
     this.clearMaxTimer();
-    if (data !== null) {
+    // A card opened meanwhile is not answered by it.
+    if (data !== null && !confirmPending(this.state)) {
       const id = this.newId();
-      // An older Core gets it as an ordinary recording.
-      const sent = this.sendTurn({ type: "audio", id, mime: "audio/wav", data, ...(hasFeature(this.state, "wakeword") ? { wake: true as const } : {}) });
-      if (sent) {
-        this.dispatch({ type: "audio_sent", id, queued: sent === "queued" });
-        return;
+      const audio = { type: "audio", id, mime: "audio/wav", data } as const;
+      if (hasFeature(this.state, "wakeword")) {
+        // At once, also next to a running turn: the Core ends that one only if this is meant for Shadow.
+        const over = bargeInTarget(this.state) ?? undefined;
+        if (this.send({ ...audio, wake: true })) {
+          this.dispatch({ type: "audio_sent", id, over });
+          return;
+        }
+      } else {
+        // An older Core takes it as an ordinary recording.
+        this.bargeIn();
+        const sent = this.sendTurn(audio);
+        if (sent) {
+          this.dispatch({ type: "audio_sent", id, queued: sent === "queued" });
+          return;
+        }
       }
     }
     this.dispatch({ type: "capture", state: "off" });
+    this.pumpSpeech();
+  }
+
+  /** T42: nothing is spoken while a listener records, nor until the Core has said whether that was for Shadow. */
+  private speechHeld(): boolean {
+    return this.wake !== null || this.state.wakeTurn !== null;
+  }
+
+  /** The Core took the recording of "Hey Shadow" as a new turn and ended the one that ran: the same here. */
+  private wakeAccepted(over: string): void {
+    const target = bargeInTarget(this.state);
+    if (target && this.queuedTurn?.id === target) this.queuedTurn = null;
+    else if (target) this.sendCancel(target); // what is still being spoken
+    this.dropPendingSpeech();
+    this.stopLocalAudio();
+    for (const turnId of new Set([over, target ?? over])) this.dispatch({ type: "barge_in", turnId });
   }
 
   /** The stored "Hey Shadow" recordings and the personal head (T42, docs/20). These reject with WakewordRequestError. */
@@ -1229,6 +1265,11 @@ export class AssistantController {
    * `stop`: the user pressed "Durdur", which the Core is told (T91.5).
    */
   private bargeIn(stop = false): void {
+    const wake = this.state.wakeTurn;
+    if (wake) {
+      this.sendCancel(wake.id);
+      this.dispatch({ type: "barge_in", turnId: wake.id });
+    }
     const target = bargeInTarget(this.state);
     this.dropPendingSpeech();
     if (!target && this.silenceForConfirm()) return;
@@ -1383,6 +1424,8 @@ export class AssistantController {
       else if (msg.type === "wakeword" || msg.type === "wakeword_recording") request?.resolve(msg);
       return;
     }
+    const wakeTurn = this.state.wakeTurn;
+    if (msg.type === "transcript" && msg.id === wakeTurn?.id) this.wakeAccepted(wakeTurn.over);
     // Read before the reducer clears `awaitingSpeech` for the error.
     const failedSpeak = msg.type === "error" ? this.failedSpeakReply(msg.id) : null;
     // Read before the reducer clears `acting`: only a list (not a switch or a seen) leads to `pc_permissions_seen`.
@@ -1539,7 +1582,9 @@ export class AssistantController {
         if (msg.id !== undefined && msg.code !== "tts_unavailable" && this.speechStreaming()) this.speechTurnEnded(msg.id);
         break;
       case "speech":
-        if (shouldPlaySpeech(this.state, msg.id)) this.play(msg.id, { mime: msg.mime, data: msg.data });
+        // A whole clip cannot wait: the text stays.
+        if (this.speechHeld()) this.dispatch({ type: "speech_stopped" });
+        else if (shouldPlaySpeech(this.state, msg.id)) this.play(msg.id, { mime: msg.mime, data: msg.data });
         break;
       case "confirm_request":
         if (isCancelled(this.state, msg.id)) break; // dropped by the reducer too
@@ -1844,7 +1889,7 @@ export class AssistantController {
   /** Plays the next queued item when nothing is playing; ends the queue after `final`. */
   private pumpSpeech(): void {
     const q = this.speech;
-    if (!q || q.closed || q.busy) return;
+    if (!q || q.closed || q.busy || this.speechHeld()) return;
     const item = q.items.shift();
     if (!item) {
       if (q.final && !q.awaitingText) this.finishSpeech(q);

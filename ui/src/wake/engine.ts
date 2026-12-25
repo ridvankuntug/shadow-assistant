@@ -1,14 +1,12 @@
 /** The page's side of the wake word thread (worker.ts). One for the whole page, started when first used. */
 import type { WakewordHead } from "../protocol/types.ts";
 import type { WakeEvent } from "./pipeline.ts";
-import type { Result, Trained, TrainRecording } from "./train.ts";
+import type { Trained, TrainRecording } from "./train.ts";
 
 type Ask =
   | { type: "known"; ids: string[] }
   | { type: "analyse"; recording: TrainRecording }
-  | { type: "forget"; id: string | null }
-  | { type: "train"; ids: string[]; threshold: number; head: WakewordHead | null }
-  | { type: "evaluate"; ids: string[]; head: WakewordHead | null };
+  | { type: "train"; ids: string[]; threshold: number; head: WakewordHead | null };
 
 export type ToWorker =
   | { type: "listen"; session: number; port: MessagePort; head: WakewordHead | null; withCommand: boolean }
@@ -18,11 +16,18 @@ export type ToWorker =
   | { type: "ask"; n: number; ask: Ask };
 
 export type FromWorker =
+  /** The models are there and the port is listened to. */
+  | { type: "ready"; session: number }
   | { type: "wake"; session: number; event: WakeEvent }
   | { type: "failed"; message: string }
   | { type: "answer"; n: number; value?: unknown; error?: string };
 
+/** The models are 18 MB to load, perhaps from far away. */
+export const READY_TIMEOUT_MS = 90_000;
+
 export type Listening = {
+  /** Something takes the steps: only then may the microphone be opened. Rejects when it could not start or was stopped. */
+  ready: Promise<void>;
   /** Where the microphone sends its steps. */
   port: MessagePort;
   setHead(head: WakewordHead | null): void;
@@ -31,18 +36,22 @@ export type Listening = {
 };
 
 export class WakeEngine {
-  private readonly worker: Worker;
+  private readonly worker: Pick<Worker, "postMessage" | "terminate" | "onmessage" | "onerror" | "onmessageerror">;
   private readonly asked = new Map<number, { resolve(v: unknown): void; reject(e: Error): void }>();
   private n = 0;
   private session = 0;
-  private onWake: { event(e: WakeEvent): void; failed(message: string): void } | null = null;
+  private onWake: { ready(): void; event(e: WakeEvent): void; failed(message: string): void; dropped(): void } | null = null;
+  /** The thread is gone; `wakeEngine()` gives a new one. */
+  dead = false;
 
-  constructor(worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" })) {
+  constructor(worker: Pick<Worker, "postMessage" | "terminate" | "onmessage" | "onerror" | "onmessageerror"> = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" })) {
     this.worker = worker;
     worker.onmessage = ({ data: m }: MessageEvent<FromWorker>) => {
       if (m.type === "wake") {
         if (m.session === this.session) this.onWake?.event(m.event);
-      } else if (m.type === "failed") this.onWake?.failed(m.message);
+      } else if (m.type === "ready") {
+        if (m.session === this.session) this.onWake?.ready();
+      } else if (m.type === "failed") this.broken(m.message);
       else {
         const a = this.asked.get(m.n);
         this.asked.delete(m.n);
@@ -50,35 +59,70 @@ export class WakeEngine {
         else a?.reject(new Error(m.error));
       }
     };
-    // The script itself did not load.
-    worker.onerror = () => this.broken("the wake word thread did not start");
+    // The script itself did not load, or something in it went wrong for good.
+    worker.onerror = () => this.broken("the wake word thread failed");
+    worker.onmessageerror = () => this.broken("the wake word thread failed");
   }
 
+  /** Nothing waits for a thread that will not answer: everybody is told, and the next use starts another one. */
   private broken(message: string): void {
-    this.onWake?.failed(message);
+    if (this.dead) return;
+    this.dead = true;
+    this.worker.terminate();
+    const onWake = this.onWake;
+    this.onWake = null;
+    onWake?.failed(message);
     for (const a of this.asked.values()) a.reject(new Error(message));
     this.asked.clear();
   }
 
   private post(m: ToWorker, transfer: Transferable[] = []): void {
-    this.worker.postMessage(m, transfer);
+    if (!this.dead) this.worker.postMessage(m, transfer);
   }
 
   /** One at a time: a new one replaces the last. */
   listen(o: { head: WakewordHead | null; withCommand: boolean; onEvent(e: WakeEvent): void; onFailed(message: string): void }): Listening {
+    this.onWake?.dropped();
     const session = ++this.session;
     const { port1, port2 } = new MessageChannel();
-    this.onWake = { event: o.onEvent, failed: o.onFailed };
-    this.post({ type: "listen", session, port: port2, head: o.head, withCommand: o.withCommand }, [port2]);
+    let settle: { resolve(): void; reject(e: Error): void } = { resolve: () => {}, reject: () => {} };
+    const ready = new Promise<void>((resolve, reject) => {
+      settle = { resolve, reject };
+    });
+    ready.catch(() => {}); // `onFailed` tells it too
+    const timer = setTimeout(() => this.broken("the wake word models did not load in time"), READY_TIMEOUT_MS);
+    this.onWake = {
+      ready: () => {
+        clearTimeout(timer);
+        settle.resolve();
+      },
+      event: o.onEvent,
+      failed: (message) => {
+        clearTimeout(timer);
+        settle.reject(new Error(message));
+        o.onFailed(message);
+      },
+      dropped: () => {
+        clearTimeout(timer);
+        settle.reject(new Error("stopped"));
+      },
+    };
+    if (this.dead) {
+      const { failed } = this.onWake;
+      this.onWake = null;
+      queueMicrotask(() => failed("the wake word thread is gone"));
+    } else this.post({ type: "listen", session, port: port2, head: o.head, withCommand: o.withCommand }, [port2]);
     const mine = (act: () => void) => () => {
       if (this.session === session) act();
     };
     return {
+      ready,
       port: port1,
       setHead: (head) => mine(() => this.post({ type: "head", head }))(),
       finish: mine(() => this.post({ type: "finish" })),
       stop: mine(() => {
         this.session++;
+        this.onWake?.dropped();
         this.onWake = null;
         this.post({ type: "stop" });
       }),
@@ -87,6 +131,10 @@ export class WakeEngine {
 
   private ask<T>(ask: Ask, transfer: Transferable[] = []): Promise<T> {
     return new Promise<T>((resolve, reject) => {
+      if (this.dead) {
+        reject(new Error("the wake word thread is gone"));
+        return;
+      }
       const n = ++this.n;
       this.asked.set(n, { resolve: resolve as (v: unknown) => void, reject });
       this.post({ type: "ask", n, ask }, transfer);
@@ -97,12 +145,9 @@ export class WakeEngine {
   known = (ids: string[]) => this.ask<string[]>({ type: "known", ids });
   /** Takes the samples over. */
   analyse = (recording: TrainRecording) => this.ask<null>({ type: "analyse", recording }, [recording.pcm.buffer]);
-  /** `null`: all. */
-  forget = (id: string | null) => this.ask<null>({ type: "forget", id });
   /** With the analysed recordings; `head`: the stored one, for the comparison. */
   train = (ids: string[], threshold: number, head: WakewordHead | null) => this.ask<Trained>({ type: "train", ids, threshold, head });
-  evaluate = (ids: string[], head: WakewordHead | null) => this.ask<Result>({ type: "evaluate", ids, head });
 }
 
 let shared: WakeEngine | null = null;
-export const wakeEngine = (): WakeEngine => (shared ??= new WakeEngine());
+export const wakeEngine = (): WakeEngine => (shared && !shared.dead ? shared : (shared = new WakeEngine()));

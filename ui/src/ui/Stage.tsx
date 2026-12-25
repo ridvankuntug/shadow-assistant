@@ -45,7 +45,7 @@ class SceneBoundary extends Component<{ children: ReactNode }, { failed: boolean
   }
 }
 
-export function Stage({ status, wake, ...props }: SceneProps & { phase: Phase; status: ConnectionStatus; wake?: boolean }) {
+export function Stage({ status, wake, ...props }: SceneProps & { phase: Phase; status: ConnectionStatus; wake?: "listening" | "failed" }) {
   const webgl = hasWebGL();
   const offline = stageOffline(props.phase, status);
   return (
@@ -61,11 +61,11 @@ export function Stage({ status, wake, ...props }: SceneProps & { phase: Phase; s
           <FallbackOrb />
         )}
       </div>
-      {/* T42: the microphone is open for "Hey Shadow". Not announced: it comes and goes with every answer. */}
+      {/* T42: the microphone is open for "Hey Shadow" (or could not be opened). Not announced: it comes and goes with every answer. */}
       {wake && (
         <p className="wake-sign">
-          <span className="dot" aria-hidden="true" />
-          {WAKE_UI.listening}
+          {wake === "listening" && <span className="dot" aria-hidden="true" />}
+          {wake === "listening" ? WAKE_UI.listening : WAKE_UI.notListening}
         </p>
       )}
       {/* While offline the top bar's status already announces each retry: not twice. */}

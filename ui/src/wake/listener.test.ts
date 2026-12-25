@@ -2,14 +2,14 @@ import { describe, expect, it, vi } from "vitest";
 import type { AssistantController, WakeSource } from "../assistant/controller.ts";
 import { initialState, type AssistantState } from "../assistant/state.ts";
 import type { WakewordHead } from "../protocol/types.ts";
-import { WakeListener, type Tools } from "./listener.ts";
+import { RETRY_MS, WakeListener, type Tools } from "./listener.ts";
 import type { WakeEvent } from "./pipeline.ts";
 import { encodeWav } from "./wav.ts";
 
 const HEAD = { version: "1" } as WakewordHead;
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-function setup(o: { micError?: () => unknown } = {}) {
+function setup(o: { micError?: () => unknown; ready?: () => Promise<void> } = {}) {
   let state: AssistantState = { ...initialState, connection: { ...initialState.connection, status: "connected" }, features: ["wakeword"] };
   const subs = new Set<() => void>();
   const set = (patch: Partial<AssistantState>) => {
@@ -38,13 +38,17 @@ function setup(o: { micError?: () => unknown } = {}) {
   } as unknown as Pick<AssistantController, "getState" | "subscribe" | "beginWake" | "sendWake">;
   let emit: (e: WakeEvent) => void = () => {};
   const mic = { open: 0, opened: 0 };
-  const session = { port: {} as MessagePort, setHead: vi.fn(), finish: vi.fn(), stop: vi.fn() };
+  let ended: () => void = () => {};
+  let failed: (m: string) => void = () => {};
+  const session = { ready: Promise.resolve(), port: {} as MessagePort, setHead: vi.fn(), finish: vi.fn(), stop: vi.fn() };
   const tools: Tools = {
     listen: (l) => {
       emit = l.onEvent;
-      return session;
+      failed = l.onFailed;
+      return o.ready ? { ...session, ready: o.ready() } : session;
     },
-    openCapture: async () => {
+    openCapture: async (_to, onEnded) => {
+      ended = onEnded;
       const err = o.micError?.();
       if (err) throw err;
       mic.open++;
@@ -57,7 +61,7 @@ function setup(o: { micError?: () => unknown } = {}) {
   const listener = new WakeListener(controller, load);
   const detach = listener.attach();
   const on = { enabled: true, visible: true, held: false };
-  return { listener, set, sent, mic, session, load, detach, on, emit: (e: WakeEvent) => emit(e), cancel: () => (wake?.cancel(), (wake = null), set({ capture: "off" })), controller };
+  return { ended: () => ended(), failed: () => failed("x"), listener, set, sent, mic, session, load, detach, on, emit: (e: WakeEvent) => emit(e), cancel: () => (wake?.cancel(), (wake = null), set({ capture: "off" })), controller };
 }
 
 describe("WakeListener", () => {
@@ -173,6 +177,46 @@ describe("WakeListener", () => {
     t.listener.set(t.on);
     await tick();
     expect(t.listener.status()).toBe("listening");
+  });
+
+  it("a microphone taken away, or a dead thread, is shown and tried again after a while", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup();
+      t.listener.set(t.on);
+      await vi.advanceTimersByTimeAsync(0);
+      for (const lose of [t.ended, t.failed]) {
+        lose();
+        expect(t.listener.status()).toBe("failed");
+        await vi.advanceTimersByTimeAsync(RETRY_MS - 1);
+        expect(t.listener.status()).toBe("failed");
+        await vi.advanceTimersByTimeAsync(1);
+        expect(t.listener.status()).toBe("listening");
+      }
+      t.failed();
+      t.detach();
+      const { opened } = t.mic;
+      await vi.advanceTimersByTimeAsync(RETRY_MS * 2);
+      expect(t.mic.opened).toBe(opened);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("opens the microphone only when the models are ready", async () => {
+    let ready: () => void = () => {};
+    const t = setup({ ready: () => new Promise((r) => (ready = r)) });
+    t.listener.set(t.on);
+    await tick();
+    expect(t.mic.opened).toBe(0);
+    ready();
+    await tick();
+    expect(t.mic.open).toBe(1);
+    const dead = setup({ ready: () => Promise.reject(new Error("no models")) });
+    dead.listener.set(dead.on);
+    await tick();
+    expect(dead.mic.opened).toBe(0);
+    expect(dead.listener.status()).toBe("failed");
   });
 
   it("a new personal head is used at once", async () => {

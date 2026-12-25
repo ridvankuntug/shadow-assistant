@@ -738,7 +738,7 @@ export default function App({ adapter, controller }: Props) {
         </nav>
       </header>
 
-      <Stage phase={phase} status={status} quality={quality} active={visible} reducedMotion={reducedMotion} level={level} wake={wakeStatus === "listening" && phase !== "listening"} />
+      <Stage phase={phase} status={status} quality={quality} active={visible} reducedMotion={reducedMotion} level={level} wake={phase !== "listening" && (wakeStatus === "listening" || wakeStatus === "failed") ? wakeStatus : undefined} />
 
       <section className="chat" aria-label="Konuşma">
         {/* Rehearsal Core (T11.5): stays while connected to it, goes with a welcome without `rehearsal`. */}

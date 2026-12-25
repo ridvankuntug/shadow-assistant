@@ -43,9 +43,12 @@ export function WakeSection({ adapter, controller, head, connected, here }: Prop
               askPermission: async () => {
                 await adapter.mic.start();
                 adapter.mic.cancel();
+                // The answer comes while the dialog still covers the page, which gets no microphone until it is in front.
+                await inFront(adapter);
               },
             }
           : {}),
+        visible: () => adapter.isVisible(),
         play: (clip) => adapter.playback.play(clip),
         stopPlaying: () => adapter.playback.stop(),
       }),
@@ -56,6 +59,9 @@ export function WakeSection({ adapter, controller, head, connected, here }: Prop
     void studio.open();
     return () => studio.close();
   }, [studio, connected]);
+
+  // At once, not with the next drawing: a page in the background may draw no more.
+  useEffect(() => adapter.onVisibilityChange((visible) => void (visible || studio.hide())), [adapter, studio]);
 
   const [kind, setKind] = useState<WakewordKind>("phrase");
   /** What "Silinsin mi?" is asked about: a recording, or all of them. */
@@ -244,6 +250,21 @@ export function WakeSection({ adapter, controller, head, connected, here }: Prop
       )}
     </section>
   );
+}
+
+const IN_FRONT_MS = 3_000;
+
+function inFront(adapter: PlatformAdapter): Promise<void> {
+  if (adapter.isVisible()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      off();
+      resolve();
+    };
+    const timer = setTimeout(done, IN_FRONT_MS);
+    const off = adapter.onVisibilityChange((visible) => void (visible && done()));
+  });
 }
 
 /** Sent when the slider is let go, not for every step on the way. */

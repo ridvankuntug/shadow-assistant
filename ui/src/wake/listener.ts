@@ -17,12 +17,15 @@ import type { WakeEvent } from "./pipeline.ts";
 /** Loaded when first needed (tools.ts). */
 export type Tools = {
   listen(o: { head: WakewordHead | null; withCommand: boolean; onEvent(e: WakeEvent): void; onFailed(message: string): void }): Listening;
-  openCapture(to: MessagePort): Promise<Capture>;
+  openCapture(to: MessagePort, onEnded: () => void): Promise<Capture>;
   encodeWav(pcm: Float32Array): Uint8Array;
 };
 
-/** `blocked`: no microphone permission. `failed`: anything else; tried again on the next return to the app. */
+/** `blocked`: no microphone permission. `failed`: anything else; tried again after a while and on the next return to the app. */
 export type ListenerStatus = "off" | "starting" | "listening" | "blocked" | "failed";
+
+/** After a failure (the microphone was taken away, the models did not load) it is tried again this often. */
+export const RETRY_MS = 15_000;
 
 type Controller = Pick<AssistantController, "getState" | "subscribe" | "beginWake" | "sendWake">;
 
@@ -44,6 +47,7 @@ export class WakeListener {
   private enabled = false;
   private visible = false;
   private held = false;
+  private retry: ReturnType<typeof setTimeout> | undefined;
   private lastCapture: AssistantState["capture"] = "off";
   /** The running session; another value means a late step of an old one. */
   private session: { listening?: Listening; capture?: Capture; head: WakewordHead | null; source?: WakeSource } | null = null;
@@ -86,6 +90,13 @@ export class WakeListener {
   }
 
   private show(status: ListenerStatus): void {
+    clearTimeout(this.retry);
+    if (status === "failed") {
+      this.retry = setTimeout(() => {
+        this.forgive();
+        this.sync();
+      }, RETRY_MS);
+    }
     if (status === this.current) return;
     this.current = status;
     for (const l of [...this.listeners]) l();
@@ -129,7 +140,12 @@ export class WakeListener {
         },
       });
       session.listening = listening;
-      const capture = await tools.openCapture(listening.port);
+      // Never a microphone nobody listens to.
+      await listening.ready;
+      if (this.session !== session) return;
+      const capture = await tools.openCapture(listening.port, () => {
+        if (this.session === session) this.close("failed");
+      });
       if (this.session !== session) {
         capture.stop();
         return;
