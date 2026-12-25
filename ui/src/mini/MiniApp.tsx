@@ -213,7 +213,6 @@ export function MiniApp({ adapter, controller, host }: Props) {
       ) : (
         <>
           <header className="mini-bar">
-            {falseWakeButton}
             <span className="brand">SHADOW</span>
             {listening && <span className="mini-dot mini-dot-live" role="status" aria-label={content.label} />}
             <button type="button" className="btn btn-ghost" onClick={() => host.post({ type: "open" })}>
@@ -225,6 +224,7 @@ export function MiniApp({ adapter, controller, host }: Props) {
                 {MESSAGE_CLOSE_LABEL}
               </button>
             )}
+            {falseWakeButton}
           </header>
           {content.messages.length > 0 && (
             <Conversation

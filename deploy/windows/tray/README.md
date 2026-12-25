@@ -112,7 +112,7 @@ Menu (right click):
     models are in `wakeword\` next to the exe) and kept in memory for three seconds. Nothing is stored, sent or logged
     before the phrase; then the command goes to the page, and the log gets one line
     (`talk: WakeWord`).
-  - **It woke by itself?** The small red dot in the top left corner of the mini window ("Yanlış
+  - **It woke by itself?** The small red dot in the top right corner of the mini window ("Yanlış
     uyandı") closes it and stores the 3.5 s that woke it in
     `%LOCALAPPDATA%\ShadowAssistant\wakeword\false-wakes\` (the newest 300, only on this PC,
     [docs/20](../../../docs/20-wake-word.md#false-wakes)). Delete the files there whenever you like.

@@ -85,8 +85,8 @@ nobody listens while Shadow speaks, as before.
 
 ## False wakes
 
-On the PC, a wrong wake can be reported with one click: the small red dot in the top left corner of
-the mini window ("Yanlış uyandı"; "Kapat" is on the right). It is there only for what the latest
+On the PC, a wrong wake can be reported with one click: the small red dot in the top right corner of
+the mini window ("Yanlış uyandı", after "Kapat"). It is there only for what the latest
 "Hey Shadow" led to: while it records, thinks, and shows or speaks the answer. Not for a press of the
 key, not while a confirmation card waits, not in the app or the full UI.
 

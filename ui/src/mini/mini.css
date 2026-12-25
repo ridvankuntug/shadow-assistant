@@ -39,8 +39,8 @@
   }
 }
 /*
- * "Yanlış uyandı": a small red dot in the top left corner, away from "Kapat" on the right; the button around it is
- * larger, and square: rounded corners would not take a click.
+ * "Yanlış uyandı": a small red dot in the top right corner, after "Kapat"; the button around it is larger, and
+ * square: rounded corners would not take a click.
  */
 .mini-false-wake {
   flex: none;
@@ -79,13 +79,13 @@
 .mini-bubble .mini-false-wake {
   position: absolute;
   top: 0;
-  left: 0;
+  right: 0;
 }
 .mini-bubble .mini-line:has(+ .mini-false-wake) {
-  padding-left: 34px;
+  padding-right: 34px;
 }
 .mini-bar .mini-false-wake {
-  margin: 0 -2px 0 -8px;
+  margin: 0 -8px 0 -2px;
 }
 .mini-bar {
   display: flex;
