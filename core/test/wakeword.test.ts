@@ -13,7 +13,7 @@ import { PermissionPolicy } from "../src/permissions.js";
 import { parseClientFrame, type ServerFrame, type WakewordHead } from "../src/protocol.js";
 import { createCoreServer } from "../src/server.js";
 import { Session, type SessionInfo } from "../src/session.js";
-import { MAX_WAKEWORD_RECORDINGS, wakeTranscript, WakewordError, WakewordStore, wavPcm } from "../src/wakeword.js";
+import { MAX_WAKEWORD_RECORDINGS, withoutPhrase, WakewordError, WakewordStore, wavPcm } from "../src/wakeword.js";
 
 const base = mkdtempSync(join(tmpdir(), "shadow-wakeword-test-"));
 const closers: Array<() => Promise<unknown>> = [];
@@ -82,7 +82,7 @@ test("the leading phrase goes, however speech to text writes it", () => {
     ["Hey Shadow. Hey Shadow, saat kaç?", "saat kaç?"],
     ["Shadow, saat kaç?", "saat kaç?"],
     ["... Hay Şado ... saat kaç", "saat kaç"],
-    // A word of before, from the pre-roll.
+    // A word of before, from an older client.
     ["Evet. Hey Shadow, ışığı kapat.", "ışığı kapat."],
     ["ya tamam hey şado ışığı kapat", "ışığı kapat"],
     // Signs that belong to the command.
@@ -97,18 +97,16 @@ test("the leading phrase goes, however speech to text writes it", () => {
     ["Hey Shadow.", ""],
     ["Heyşadov!", ""],
   ] as const) {
-    assert.deepEqual(wakeTranscript(said), { heard: true, rest }, said);
+    assert.equal(withoutPhrase(said), rest, said);
   }
 });
 
-test("called, but the name belongs to the sentence: nothing is taken away", () => {
-  for (const said of ["Şadoya selam söyle", "Shadow'un sesini kıs", "Işığı Shadow kapatsın"]) {
-    assert.deepEqual(wakeTranscript(said), { heard: true, rest: said });
-  }
-});
-
-test("a false alarm has no phrase", () => {
+test("anything else stays as it is", () => {
   for (const said of [
+    "Şadoya selam söyle",
+    "Shadow'un sesini kıs",
+    "Işığı Shadow kapatsın",
+    "ışığı kapat",
     "telefonu şarja taktım",
     "her şey dolu olursa",
     "önce şalteri tamir",
@@ -120,10 +118,10 @@ test("a false alarm has no phrase", () => {
     "Heyecan",
     "Işığı kapat sonra Shadow",
   ]) {
-    assert.deepEqual(wakeTranscript(said), { heard: false, rest: said });
+    assert.equal(withoutPhrase(said), said);
   }
-  assert.deepEqual(wakeTranscript("Hey."), { heard: false, rest: "" });
-  assert.deepEqual(wakeTranscript(""), { heard: false, rest: "" });
+  assert.equal(withoutPhrase("Hey."), "");
+  assert.equal(withoutPhrase(""), "");
 });
 
 // ------------------------------------------------------------------ the store
@@ -213,7 +211,7 @@ test("a head or an id that is something else is refused by the parser", () => {
 
 // ------------------------------------------------------------------ the session
 
-function session(o: { transcript?: string; wakeword?: WakewordStore; frames: ServerFrame[]; asked?: string[]; logs?: string[]; agent?: ConstructorParameters<typeof Session>[0]["agent"]; sttWait?: Promise<void>; wakeCheck?: boolean }, info?: SessionInfo) {
+function session(o: { transcript?: string; wakeword?: WakewordStore; frames: ServerFrame[]; asked?: string[]; logs?: string[]; agent?: ConstructorParameters<typeof Session>[0]["agent"]; sttWait?: Promise<void>}, info?: SessionInfo) {
   const s = new Session(
     {
       agent: o.agent ?? {
@@ -231,7 +229,6 @@ function session(o: { transcript?: string; wakeword?: WakewordStore; frames: Ser
       logger: { info: (m) => o.logs?.push(m), warn: (m) => o.logs?.push(m) },
       confirmTimeoutMs: 1000,
       ...(o.wakeword ? { wakeword: o.wakeword } : {}),
-      ...(o.wakeCheck === undefined ? {} : { wakeCheck: o.wakeCheck }),
     },
     info ?? { sessionId: `s${n}`, device: "phone" },
     (f) => o.frames.push(f),
@@ -273,17 +270,14 @@ const running = (o: { card?: boolean } = {}) => ({
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
 const wakeAudio = (id: string) => ({ type: "audio", id, mime: "audio/wav", data: "AAAA", wake: true }) as const;
 
-test("a false alarm ends quietly and a running turn goes on; it is counted without its words", async () => {
+test("a wake turn with nothing said ends quietly and a running turn goes on", async () => {
   const frames: ServerFrame[] = [];
-  const logs: string[] = [];
-  const s = session({ transcript: "telefonu şarja taktım", frames, logs, agent: running() });
+  const s = session({ transcript: "", frames, agent: running() });
   const turn = s.handle({ type: "user_text", id: "t1", text: "uzun soru" });
   await tick();
   frames.length = 0;
   await s.handle(wakeAudio("a1"));
   assert.deepEqual(frames, [{ type: "wake_empty", id: "a1" }]);
-  assert.equal(logs.filter((l) => /false alarm/.test(l)).length, 1);
-  assert.ok(logs.every((l) => !l.includes("şarja")));
   await s.handle({ type: "cancel", id: "t1" });
   await turn;
 });
@@ -325,9 +319,9 @@ test("a wake turn never answers a card, open before it or opened while it is tra
   }
 });
 
-test("CORE_WAKE_CHECK=off: words without the phrase are a request", async () => {
+test("a recording from the detection on: words without the phrase are a request", async () => {
   const frames: ServerFrame[] = [];
-  await session({ transcript: "saat kaç", frames, wakeCheck: false }).handle(wakeAudio("a1"));
+  await session({ transcript: "saat kaç", frames }).handle(wakeAudio("a1"));
   assert.ok(frames.some((f) => f.type === "transcript" && f.text === "saat kaç"));
 });
 

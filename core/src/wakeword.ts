@@ -266,11 +266,9 @@ function ignoreMissing(err: NodeJS.ErrnoException): void {
 const NAME_RE = /^(?:(?:sch?|sh?|ch?|j)[ae]d+o\p{L}{0,4}|sc?h?at+o[wvfu]?)$/u;
 /** The name alone, without a greeting: only close spellings ("Shadow'un sesi" and "Şadoya" are something else). */
 const BARE_RE = /^(?:sch|sh|s)ad+o[wvfugh]?$/u;
-/** Starts with the name: enough to believe that it was called, not to take it away. */
-const NAMED_RE = /^(?:sch|sh|s)ad+o/u;
 const GREETING_RE = /^(?:he+y+|ha+y+|hei|hej|e+y+|ay|he|hi)$/u;
 const JOINED_RE = /^(?:he+y|hay|hei|ey|he)(\p{L}+)$/u;
-/** Words before the phrase that the pre-roll may bring along. */
+/** Words before the phrase in a recording that begins before it. */
 const MAX_STRAY = 2;
 /** What separates the phrase from the command. Never a sign that belongs to it ("%50", "-5"). */
 const SEPARATORS_RE = /^["”’»]?(?:[\s,.;:!?…]|[-–—](?=\s))*/u;
@@ -297,11 +295,12 @@ function phraseEnd(w: readonly Word[], i: number): number | undefined {
 }
 
 /**
- * The transcript of a wake turn (T42). `heard`: something like "Hey Shadow" is said near its beginning; `rest`: the
- * words after it, "" when nothing else was said. A bare "Shadow" is taken away only at the very beginning, and once:
- * the next one belongs to the command ("Hey Shadow, Shadow Fight oyununu aç").
+ * The transcript of a wake turn (T42) without a "Hey Shadow" near its beginning; "" when nothing else was said. The
+ * clients record from the detection on, so it is there only when it was said again, or from an older client. A bare
+ * "Shadow" is taken away only at the very beginning, and once: the next one belongs to the command ("Hey Shadow, Shadow
+ * Fight oyununu aç").
  */
-export function wakeTranscript(text: string): { heard: boolean; rest: string } {
+export function withoutPhrase(text: string): string {
   let rest = text.normalize("NFC").trim();
   const w = words(rest);
   const cut = (end: number) => {
@@ -320,15 +319,8 @@ export function wakeTranscript(text: string): { heard: boolean; rest: string } {
     heard = true;
     cut(first.end);
   }
-  if (!heard) {
-    if (w.length === 1 && first && GREETING_RE.test(first.text)) rest = "";
-    return { heard: w.slice(0, 2).some((x) => NAMED_RE.test(x.text)), rest };
-  }
+  if (!heard) return w.length === 1 && first && GREETING_RE.test(first.text) ? "" : rest;
   // Said twice when the first one seemed unheard.
   for (let end = phraseEnd(words(rest), 0); end !== undefined; end = phraseEnd(words(rest), 0)) cut(end);
-  return { heard, rest };
+  return rest;
 }
-
-let falseAlarms = 0;
-/** Wake turns dropped since the start because nobody said the phrase, this one included. */
-export const countFalseAlarm = (): number => ++falseAlarms;

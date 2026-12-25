@@ -33,8 +33,6 @@ export interface CoreConfig {
   dailyBudgetUsd?: number;
   /** CORE_LIMIT_RETRY (T73.2, default on): requests at the usage limit wait for its reset (limit-retry.ts). */
   limitRetry: boolean;
-  /** CORE_WAKE_CHECK (T42, default on): "Hey Shadow" turns without the phrase in their transcript are dropped (docs/20). */
-  wakeCheck: boolean;
   /**
    * CORE_PC_LEARNING (T37, default off): learn phrasings that open an app, a game or a site on the PC (docs/11
    * "T37 / T17.11"). Off: nothing about the PC is observed, stored, matched or shown.
@@ -339,7 +337,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CoreConfig {
     routerEnabled,
     ...(dailyBudgetUsd !== undefined ? { dailyBudgetUsd } : {}),
     limitRetry: onByDefault(env.CORE_LIMIT_RETRY),
-    wakeCheck: onByDefault(env.CORE_WAKE_CHECK),
     pcLearning: flag(env.CORE_PC_LEARNING),
     router,
     readOnly: flag(env.CORE_READ_ONLY),

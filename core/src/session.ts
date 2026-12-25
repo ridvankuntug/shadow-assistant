@@ -33,7 +33,7 @@ import {
 } from "./dev-notes.js";
 import type { DeviceRegistry } from "./device-registry.js";
 import type { JobRunner } from "./jobs/runner.js";
-import { countFalseAlarm, wakeTranscript, WakewordError, type WakewordStore } from "./wakeword.js";
+import { withoutPhrase, WakewordError, type WakewordStore } from "./wakeword.js";
 import { jobTimesText, type OfficeDays } from "./jobs/schedule.js";
 import type { JobSetCode } from "./jobs/store.js";
 import type { PcPermissionStore } from "./pc/permissions.js";
@@ -386,8 +386,6 @@ export interface SessionDeps {
    * `bad_request`. Only handleJobs() uses it: no turn, router rule or tool changes a job.
    */
   jobs?: Pick<JobRunner, "available" | "canManage" | "list" | "set">;
-  /** CORE_WAKE_CHECK (T42, default on): a wake turn whose transcript does not begin with something like "Hey Shadow" is dropped. */
-  wakeCheck?: boolean;
   /** T42 (feature `wakeword`): the "Hey Shadow" recordings and the personal head; absent = `wakeword_*` is `bad_request`. */
   wakeword?: Pick<WakewordStore, "head" | "model" | "list" | "add" | "get" | "delete" | "clear" | "setHead">;
   /**
@@ -1990,12 +1988,10 @@ export class Session {
       return;
     }
     if (wake) {
-      const { heard, rest } = wakeTranscript(text);
-      const falseAlarm = this.deps.wakeCheck !== false && !heard;
-      if (falseAlarm) this.deps.logger.info(`[shadow-core] wake word: false alarm of device ${this.info.device} dropped (${countFalseAlarm()} since start)`);
-      // Only "Hey Shadow", a false alarm, or a card that opened meanwhile: nothing to say about it. A running turn
-      // goes on, and the one before is still the last one.
-      if (falseAlarm || rest === "" || this.broker.size > 0) {
+      const rest = withoutPhrase(text);
+      // Nothing was said, or a card opened meanwhile: nothing to say about it. A running turn goes on, and the one
+      // before is still the last one.
+      if (rest === "" || this.broker.size > 0) {
         this.emit({ type: "wake_empty", id });
         return;
       }
