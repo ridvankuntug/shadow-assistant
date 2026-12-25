@@ -71,6 +71,11 @@ export const MAX_SPEAK_CHARS = 2000;
 export const HISTORY_LIMIT = 20;
 /** A `wakeword_*` request (T42) without an answer; long, since a recording of three minutes is 8 MB to send. */
 export const WAKEWORD_TIMEOUT_MS = 60_000;
+/**
+ * A "Hey Shadow" recording without `transcript`, `wake_empty` or `error` is given up after this, so that a lost answer
+ * leaves nobody deaf. Longer than the Core waits for speech to text (60 s).
+ */
+export const WAKE_ANSWER_MS = 65_000;
 const WAKEWORD_ID = "wakeword-";
 
 /**
@@ -268,6 +273,7 @@ export class AssistantController {
   private maxTimer: ReturnType<typeof setTimeout> | null = null;
   /** T42: the running recording is this listener's. */
   private wake: WakeSource | null = null;
+  private wakeAnswerTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly wakewordRequests = new Map<string, { resolve(m: WakewordAnswer): void; reject(e: WakewordRequestError): void; timer: ReturnType<typeof setTimeout> }>();
   /** Speak assistant replies aloud (user setting). */
   private voiceReplies = true;
@@ -376,7 +382,10 @@ export class AssistantController {
     for (const l of this.listeners) l();
     // T42: it was not meant for Shadow (or the connection is gone): what was held back is spoken now. Later, so a
     // turn that is being replaced is closed first.
-    if (held && next.wakeTurn === null) queueMicrotask(() => this.pumpSpeech());
+    if (held && next.wakeTurn === null) {
+      clearTimeout(this.wakeAnswerTimer);
+      queueMicrotask(() => this.pumpSpeech());
+    }
     if (this.hasAnnouncements()) this.scheduleAnnouncement();
     this.syncNotificationsRetry();
   }
@@ -629,11 +638,12 @@ export class AssistantController {
 
   /**
    * "Hey Shadow" was heard (T42, docs/20): the listener records. It may be a false alarm, so a running turn goes on
-   * and only its speech waits (`speechHeld`). False: something else has the microphone, or a card is open, which a
-   * false alarm must not answer; the listener drops it.
+   * and only its speech waits (`speechHeld`). False: something else has the microphone, the Core still works on the
+   * recording before (its command could stop this one), or a card is open, which a false alarm must not answer; the
+   * listener drops it.
    */
   beginWake(source: WakeSource): boolean {
-    if (this.state.capture !== "off" || this.micStartInFlight || confirmPending(this.state)) return false;
+    if (this.state.capture !== "off" || this.micStartInFlight || this.state.wakeTurn !== null || confirmPending(this.state)) return false;
     this.adapter.playback.unlock();
     this.captureGen++;
     this.wake = source;
@@ -658,9 +668,9 @@ export class AssistantController {
       const audio = { type: "audio", id, mime: "audio/wav", data } as const;
       if (hasFeature(this.state, "wakeword")) {
         // At once, also next to a running turn: the Core ends that one only if this is meant for Shadow.
-        const over = bargeInTarget(this.state) ?? undefined;
         if (this.send({ ...audio, wake: true })) {
-          this.dispatch({ type: "audio_sent", id, over });
+          this.dispatch({ type: "audio_sent", id, over: bargeInTarget(this.state) });
+          this.wakeAnswerTimer = setTimeout(() => this.giveUpWake(id), WAKE_ANSWER_MS);
           return;
         }
       } else {
@@ -683,13 +693,23 @@ export class AssistantController {
   }
 
   /** The Core took the recording of "Hey Shadow" as a new turn and ended the one that ran: the same here. */
-  private wakeAccepted(over: string): void {
+  private wakeAccepted(over: string | null): void {
+    // An answer that was complete but still held back is no barge-in target.
+    const held = this.speech && !this.speech.closed ? this.speech.turnId : null;
     const target = bargeInTarget(this.state);
     if (target && this.queuedTurn?.id === target) this.queuedTurn = null;
     else if (target) this.sendCancel(target); // what is still being spoken
     this.dropPendingSpeech();
     this.stopLocalAudio();
-    for (const turnId of new Set([over, target ?? over])) this.dispatch({ type: "barge_in", turnId });
+    for (const turnId of new Set([over, target, held])) if (turnId !== null) this.dispatch({ type: "barge_in", turnId });
+  }
+
+  /** The Core never said what was in the recording `id`: as if it had been a false alarm. */
+  private giveUpWake(id: string): void {
+    if (this.state.wakeTurn?.id !== id) return;
+    this.sendCancel(id);
+    this.dispatch({ type: "barge_in", turnId: id }); // a late answer is ignored
+    this.dispatch({ type: "server", msg: { type: "wake_empty", id } });
   }
 
   /** The stored "Hey Shadow" recordings and the personal head (T42, docs/20). These reject with WakewordRequestError. */

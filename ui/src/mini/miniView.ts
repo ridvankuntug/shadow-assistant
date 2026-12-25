@@ -39,7 +39,7 @@ export type MiniContent = {
  * after a page load belongs to none, so it never opens the window.
  */
 export function shownTurn(s: AssistantState, last: string | null): string | null {
-  return s.activeTurn?.id ?? s.queuedTurn ?? s.playing ?? s.awaitingSpeech ?? last;
+  return s.activeTurn?.id ?? s.queuedTurn ?? s.playing ?? s.awaitingSpeech ?? s.wakeTurn?.id ?? last;
 }
 
 export function miniContent({ state: s, talk, turn, setup, joining }: MiniInput): MiniContent {

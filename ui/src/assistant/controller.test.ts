@@ -8,6 +8,7 @@ import {
   CATCH_UP_SUMMARY_ID,
   DEV_TIMEOUT_MS,
   MAX_UTTERANCE_MS,
+  WAKE_ANSWER_MS,
   MEMORY_TIMEOUT_MS,
   NAMES_TIMEOUT_MS,
   NOTIFICATIONS_RETRY_MS,
@@ -235,7 +236,7 @@ describe("AssistantController", () => {
       t.receive({ type: "speech_chunk", id: "t1", seq: 0, mime: "audio/wav", data: "AAAA", text: "Bir" } as ServerMessage);
       t.controller.sendWake(s, "UklG");
       expect(t.sentTypes()).toEqual(["user_text", "audio"]);
-      expect(t.calls.filter((c) => c === "play")).toEqual([]); // held back
+      expect(t.calls.filter((c) => c.startsWith("play:"))).toEqual([]); // held back
       expect(t.controller.getState()).toMatchObject({ activeTurn: { id: "t1" }, wakeTurn: { id: "t2", over: "t1" } });
 
       // A false alarm: as if nothing had happened, and it is spoken now.
@@ -257,6 +258,80 @@ describe("AssistantController", () => {
       t.receive({ type: "state", state: "thinking" });
       t.receive({ type: "assistant_done", id: "t3", text: "Dokuz." });
       expect(t.controller.getState().messages.filter((m) => m.role === "assistant").map((m) => m.text)).toEqual(["Bir", "Dokuz."]);
+    });
+
+    /** A turn whose whole answer arrives while a (false) wake is recorded: nothing of it was spoken yet. */
+    const answeredMeanwhile = () => {
+      const t = setup(undefined, ["wakeword", "speech_stream"]);
+      t.controller.sendText("soru");
+      const s = source();
+      t.controller.beginWake(s);
+      t.receive({ type: "speech_chunk", id: "t1", seq: 0, mime: "audio/wav", data: "AAAA", text: "Bir" } as ServerMessage);
+      t.receive({ type: "speech_chunk", id: "t1", seq: 1, mime: "audio/wav", data: "", text: "", final: true } as ServerMessage);
+      t.receive({ type: "assistant_done", id: "t1", text: "Bir" });
+      t.receive({ type: "state", state: "idle" });
+      t.controller.sendWake(s, "UklG");
+      expect(t.calls).not.toContain("play:audio/wav");
+      return t;
+    };
+
+    it("an answer that was complete before the recording was sent is spoken after a false alarm", async () => {
+      const t = answeredMeanwhile();
+      t.receive({ type: "wake_empty", id: "t2" });
+      await flush();
+      expect(t.controller.getState().playing).toBe("t1");
+      expect(t.calls).toContain("play:audio/wav");
+    });
+
+    it("and never spoken when it was a command", async () => {
+      const t = answeredMeanwhile();
+      t.receive({ type: "transcript", id: "t2", text: "saat kaç" });
+      await flush();
+      expect(t.calls).not.toContain("play:audio/wav");
+      expect(t.controller.getState()).toMatchObject({ playing: null, activeTurn: { id: "t2" } });
+    });
+
+    it("no second recording while the Core has not answered the first; a lost answer ends after a while", async () => {
+      vi.useFakeTimers();
+      try {
+        for (const running of [false, true]) {
+          const t = setup(undefined, ["wakeword"]);
+          if (running) t.controller.sendText("uzun soru");
+          const s = source();
+          t.controller.beginWake(s);
+          t.controller.sendWake(s, "UklG");
+          const { id } = t.sent.at(-1) as { id: string };
+          expect(t.controller.beginWake(source())).toBe(false);
+          await vi.advanceTimersByTimeAsync(WAKE_ANSWER_MS - 1);
+          expect(t.controller.beginWake(source())).toBe(false);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(t.sent.at(-1)).toEqual({ type: "cancel", id });
+          expect(t.controller.getState().messages.some((m) => m.turnId === id)).toBe(false);
+          // Too late: it does not come back.
+          t.receive({ type: "transcript", id, text: "saat kaç" });
+          expect(t.controller.getState()).toMatchObject({ wakeTurn: null, activeTurn: running ? { id: "t1" } : null });
+          expect(t.controller.beginWake(source())).toBe(true);
+          t.controller.cancelTalk();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("an answered recording has no time limit any more", async () => {
+      vi.useFakeTimers();
+      try {
+        const t = setup(undefined, ["wakeword"]);
+        const s = source();
+        t.controller.beginWake(s);
+        t.controller.sendWake(s, "UklG");
+        t.receive({ type: "transcript", id: "t1", text: "saat kaç" });
+        await vi.advanceTimersByTimeAsync(WAKE_ANSWER_MS * 2);
+        expect(t.controller.getState()).toMatchObject({ activeTurn: { id: "t1" }, cancelled: [] });
+        expect(t.sentTypes()).toEqual(["audio"]);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("“Durdur” also stops a recording the Core still listens to", () => {

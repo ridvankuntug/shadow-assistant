@@ -99,7 +99,7 @@ export function MiniApp({ adapter, controller, host }: Props) {
   useEffect(() => {
     if (head !== undefined) host.post({ type: "wakeProfile", head });
   }, [host, head]);
-  const busy = (state.capture !== "off" && !talk.wakeRuns()) || state.playing !== null || state.awaitingSpeech !== null || confirmPending(state);
+  const busy = (state.capture !== "off" && !talk.wakeRuns()) || state.playing !== null || state.awaitingSpeech !== null || state.wakeTurn !== null || confirmPending(state);
   useEffect(() => {
     host.post({ type: "wakeBusy", busy });
   }, [host, busy]);

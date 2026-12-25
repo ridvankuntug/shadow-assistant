@@ -57,8 +57,9 @@ export class MiniTalk {
     };
   }
 
-  /** T42: the tray heard "Hey Shadow" and records. */
+  /** T42: the tray heard "Hey Shadow" and records. Not while the recording before still waits for the connection. */
   wakeListening(): void {
+    if (this.wake?.data !== undefined) return;
     this.set("none");
     this.wake = null;
     const wake = {
@@ -77,7 +78,7 @@ export class MiniTalk {
 
   /** The tray's recording: sent like after a second press, once there is a connection. Dropped when it was cancelled here. */
   wakeAudio(data: string): void {
-    if (!this.wake) return;
+    if (!this.wake || this.wake.data !== undefined) return;
     this.wake.data = data;
     this.set("waiting");
     this.wishTimer = setTimeout(() => this.dropWake("offline"), WISH_MS);
@@ -85,7 +86,7 @@ export class MiniTalk {
   }
 
   wakeCancel(): void {
-    if (this.wake) this.dropWake("none");
+    if (this.wake && this.wake.data === undefined) this.dropWake("none");
   }
 
   private dropWake(status: TalkStatus): void {
@@ -95,9 +96,9 @@ export class MiniTalk {
     if (wake) this.controller.sendWake(wake.source, null);
   }
 
-  /** Whether the microphone in use is the tray's own (then it may go on listening). */
+  /** Whether the tray is recording a command now (then it may go on listening). */
   wakeRuns(): boolean {
-    return this.wake !== null;
+    return this.wake !== null && this.wake.data === undefined;
   }
 
   press(): void {

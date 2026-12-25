@@ -106,3 +106,9 @@ describe("mini window view", () => {
     expect(run([], { joining: true })).toMatchObject({ view: "panel", text: MINI_JOINED_TEXT, finished: true });
   });
 });
+
+it("“Hey Shadow”: thinking while the Core has not answered yet, also with nothing running (T42)", () => {
+  const state = { ...initialState, wakeTurn: { id: "t1", over: null } };
+  expect(shownTurn(state, null)).toBe("t1");
+  expect(miniContent({ state: { ...state, connection: { status: "connected" } as AssistantState["connection"] }, talk: "none", turn: "t1", setup: false, joining: false })).toMatchObject({ view: "bubble", finished: false });
+});

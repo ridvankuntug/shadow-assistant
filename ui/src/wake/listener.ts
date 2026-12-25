@@ -36,6 +36,7 @@ export const mayListen = (s: AssistantState): boolean =>
   s.capture === "off" &&
   s.playing === null &&
   s.awaitingSpeech === null &&
+  s.wakeTurn === null &&
   !confirmPending(s) &&
   !sttBlocked(sttStatus(s.services));
 

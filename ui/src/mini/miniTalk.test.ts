@@ -112,6 +112,19 @@ describe("mini window, \"Hey Shadow\" heard by the tray (T42)", () => {
     expect(late.talk.status()).toBe("offline");
   });
 
+  it("a second one does not take the place of a recording that waits for the connection", async () => {
+    const t = setup("connecting", []);
+    t.talk.wakeListening();
+    t.talk.wakeAudio("QQ==");
+    expect(t.talk.wakeRuns()).toBe(false); // the tray is told to wait
+    t.talk.wakeListening();
+    t.talk.wakeAudio("Qg==");
+    t.talk.wakeCancel();
+    t.connect();
+    await flush();
+    expect(sent(t)).toEqual(["QQ=="]);
+  });
+
   it("without speech to text it says so", () => {
     const t = setup("connected", DOWN);
     t.talk.wakeListening();

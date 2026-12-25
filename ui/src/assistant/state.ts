@@ -342,10 +342,11 @@ export type AssistantState = {
   /** Audio sent as a (possible) voice answer to a pending confirmation. */
   voiceAnswer: string | null;
   /**
-   * T42: a "Hey Shadow" recording sent while the turn `over` ran or was spoken. That one goes on until the Core has
-   * found words for Shadow in the recording (`transcript`), or for good when there are none (`wake_empty`).
+   * T42: a "Hey Shadow" recording the Core has not answered yet. The turn `over` that ran or was spoken when it was
+   * sent goes on until the Core has found words for Shadow in it (`transcript`), or for good when there are none
+   * (`wake_empty`). Speech waits and no other recording starts meanwhile.
    */
-  wakeTurn: { id: string; over: string } | null;
+  wakeTurn: { id: string; over: string | null } | null;
   messages: ChatMessage[];
   history: HistoryItem[];
   historyLoaded: boolean;
@@ -381,7 +382,7 @@ export type Action =
   | { type: "status"; ev: StatusEvent }
   | { type: "server"; msg: ServerMessage }
   | { type: "user_text_sent"; id: string; text: string; queued?: boolean }
-  | { type: "audio_sent"; id: string; queued?: boolean; over?: string }
+  | { type: "audio_sent"; id: string; queued?: boolean; /** Set for a "Hey Shadow" recording (`wakeTurn`). */ over?: string | null }
   | { type: "pc_grant_sent"; id: string; offerId: string }
   | { type: "queued_turn_sent"; id: string }
   | { type: "queued_turn_dropped"; id: string }

@@ -219,6 +219,17 @@ describe("WakeListener", () => {
     expect(dead.listener.status()).toBe("failed");
   });
 
+  it("not while the Core still works on the recording before", async () => {
+    const t = setup();
+    t.listener.set(t.on);
+    await tick();
+    t.set({ wakeTurn: { id: "t1", over: null } });
+    expect(t.mic.open).toBe(0);
+    t.set({ wakeTurn: null });
+    await tick();
+    expect(t.mic.open).toBe(1);
+  });
+
   it("a new personal head is used at once", async () => {
     const t = setup();
     t.listener.set(t.on);

@@ -49,7 +49,8 @@ tray's too.
   `core/src/wakeword.ts`). One log line with a count, never the words. `CORE_WAKE_CHECK=off`
   switches it off (then everything after a detection is a request).
 - A detection may be wrong, so it changes nothing by itself: a running turn goes on, only its
-  speech waits. The turn is replaced when the Core has found a command in the recording.
+  speech waits. The turn is replaced when the Core has found a command in the recording. Until
+  the Core has answered, no other recording starts (65 seconds at most, then it is given up).
 - A wake turn never answers a confirmation card, open before it or opened meanwhile: the Core
   ends it with `wake_empty`, and the clients do not start one.
 - It keeps the recordings and the personal head in `<SHADOW_DATA_DIR>/wakeword/`
