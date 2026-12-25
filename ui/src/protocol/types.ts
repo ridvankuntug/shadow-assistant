@@ -167,6 +167,18 @@ export type WakewordHead = {
   /** 0: the model's own weights with another threshold. */
   recordings: number;
 };
+/** The "Hey Shadow" model installed on the Core, without its two files (`wakeword_model`). Any difference means another model. */
+export type WakewordModel = {
+  version: string;
+  sha256: string;
+  dim: number;
+  frames: number;
+  weights: number[];
+  bias: number;
+  threshold: number;
+  negatives: number;
+  negativesSha256: string;
+};
 /** `phrase`: "Hey Shadow" is said in it; `other`: it is not. */
 export type WakewordKind = "phrase" | "other";
 export type WakewordRequest =
@@ -175,7 +187,8 @@ export type WakewordRequest =
   | { type: "wakeword_get"; id: string; recordingId: string }
   | { type: "wakeword_delete"; id: string; recordingId: string }
   | { type: "wakeword_clear"; id: string }
-  | { type: "wakeword_set_head"; id: string; head: WakewordHead | null };
+  | { type: "wakeword_set_head"; id: string; head: WakewordHead | null }
+  | { type: "wakeword_model_get"; id: string };
 
 export type ClientMessage =
   | HelloMessage
@@ -552,8 +565,10 @@ export type WakewordRecording = { recordingId: string; kind: WakewordKind; durat
 /** Reply to every `wakeword_*` request but `wakeword_get`. */
 export type WakewordMessage = { type: "wakeword"; id: string; recordings: WakewordRecording[]; head: WakewordHead | null };
 export type WakewordRecordingMessage = { type: "wakeword_recording"; id: string; recordingId: string; mime: "audio/wav"; data: string };
-/** The head for every device: after `welcome` and when it changes. */
-export type WakewordProfileMessage = { type: "wakeword_profile"; head: WakewordHead | null };
+/** For every device: after `welcome` and when the head changes. `model` null: none is installed, or an older Core. */
+export type WakewordProfileMessage = { type: "wakeword_profile"; head: WakewordHead | null; model: WakewordModel | null };
+/** Reply to `wakeword_model_get`; the files are base64. */
+export type WakewordModelMessage = { type: "wakeword_model"; id: string; model: WakewordModel; onnx: string; negatives: string };
 /** An `audio` with `wake` held nothing but "Hey Shadow". */
 export type WakeEmptyMessage = { type: "wake_empty"; id: string };
 
@@ -609,6 +624,7 @@ export type ServerMessage =
   | WakewordMessage
   | WakewordRecordingMessage
   | WakewordProfileMessage
+  | WakewordModelMessage
   | WakeEmptyMessage
   | PcWakeResultMessage
   | PcGameModeResultMessage
@@ -1097,6 +1113,13 @@ function toWakewordHead(v: unknown): WakewordHead | null {
   return Array.isArray(v.weights) && v.weights.every((w) => typeof w === "number") ? (v as WakewordHead) : null;
 }
 
+/** Null for anything that is no usable model: nobody listens then. */
+function toWakewordModel(v: unknown): WakewordModel | null {
+  if (!isObj(v) || !str(v, "version") || !str(v, "sha256") || !str(v, "negativesSha256")) return null;
+  if (!num(v, "dim") || !num(v, "frames") || !num(v, "bias") || !num(v, "threshold") || !num(v, "negatives")) return null;
+  return Array.isArray(v.weights) && v.weights.length === v.dim && v.weights.every((w) => typeof w === "number") ? (v as WakewordModel) : null;
+}
+
 const isWakewordRecording = (v: unknown): v is WakewordRecording =>
   isObj(v) && str(v, "recordingId") && oneOf(v, "kind", ["phrase", "other"]) && num(v, "durationMs") && num(v, "addedAt");
 
@@ -1232,7 +1255,11 @@ export function parseServerMessage(raw: string): ServerMessage | null {
     case "wakeword_recording":
       return str(o, "id") && str(o, "recordingId") && str(o, "mime") && str(o, "data") ? (o as WakewordRecordingMessage) : null;
     case "wakeword_profile":
-      return { type: "wakeword_profile", head: toWakewordHead(o.head) };
+      return { type: "wakeword_profile", head: toWakewordHead(o.head), model: toWakewordModel(o.model) };
+    case "wakeword_model": {
+      const model = toWakewordModel(o.model);
+      return model && str(o, "id") && str(o, "onnx") && str(o, "negatives") ? { ...(o as WakewordModelMessage), model } : null;
+    }
     case "wake_empty":
       return str(o, "id") ? (o as WakeEmptyMessage) : null;
     case "names":

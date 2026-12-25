@@ -1,6 +1,7 @@
 /** "Hey Shadow" (T42, docs/20): the store, the phrase in front of a transcript, the frames. No microphone, invented audio. */
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -363,8 +364,8 @@ test("without the feature wakeword_* is bad_request", async () => {
 
 // ------------------------------------------------------------------ the server
 
-test("every connected client gets the head after welcome and when it changes", async () => {
-  const { s: wakeword } = await store();
+test("every connected client gets the model and the head after welcome and when it changes", async () => {
+  const { s: wakeword } = await withModel(files());
   const token = "test-token-0123456789abcdef0123456789";
   const server = createCoreServer({
     tokens: loadDeviceTokens({ DEVICE_TOKEN_PHONE: token }),
@@ -385,7 +386,8 @@ test("every connected client gets the head after welcome and when it changes", a
     ws.on("message", (d) => got.push(JSON.parse(String(d)) as ServerFrame));
     await new Promise((r) => ws.once("open", r));
     ws.send(JSON.stringify({ type: "hello", protocol: 1, token }));
-    return { ws, profiles: () => got.filter((f) => f.type === "wakeword_profile").map((f) => f.head) };
+    const all = () => got.filter((f) => f.type === "wakeword_profile");
+    return { ws, profiles: () => all().map((f) => f.head), models: () => all().map((f) => f.model?.version) };
   };
   const until = async (ok: () => boolean) => {
     for (let i = 0; i < 200 && !ok(); i++) await new Promise((r) => setTimeout(r, 10));
@@ -397,6 +399,75 @@ test("every connected client gets the head after welcome and when it changes", a
   a.ws.send(JSON.stringify({ type: "wakeword_set_head", id: "w", head: HEAD }));
   await until(() => b.profiles().length === 2 && a.profiles().length === 2);
   assert.deepEqual(b.profiles(), [null, HEAD]);
+  assert.deepEqual(b.models(), ["7.1", "7.1"]);
   a.ws.close();
   b.ws.close();
 });
+
+// ------------------------------------------------------------------ the installed model
+
+const ONNX = Buffer.from("not a network, and the Core does not look");
+const INFO = {
+  version: "7.1",
+  sha256: createHash("sha256").update(ONNX).digest("hex"),
+  dim: 2,
+  frames: 16,
+  weights: [0.5, -1],
+  bias: 0.25,
+  negatives: 3,
+  threshold: 0.7,
+};
+const BANK = Buffer.from([1, 2, 3, 4, 5, 6]);
+
+async function withModel(files: Record<string, Buffer | string | undefined>) {
+  const dir = join(base, `m${++n}`);
+  mkdirSync(join(dir, "model"), { recursive: true });
+  for (const [name, content] of Object.entries(files)) if (content !== undefined) writeFileSync(join(dir, "model", name), content);
+  const warned: string[] = [];
+  const told: string[] = [];
+  const s = new WakewordStore({ dir, log: (m) => warned.push(m), info: (m) => told.push(m) });
+  await s.load();
+  return { s, warned, told };
+}
+const files = (info: object = {}) => ({ "hey_shadow.onnx": ONNX, "hey_shadow.json": JSON.stringify({ ...INFO, ...info }), "negatives.i8": BANK });
+
+test("the installed model is offered and sent to the asking socket", async () => {
+  const { s: wakeword, warned, told } = await withModel(files());
+  assert.deepEqual(wakeword.model?.info, { ...INFO, negativesSha256: createHash("sha256").update(BANK).digest("hex") });
+  assert.equal(warned.length, 0);
+  assert.match(told.join(), /model 7\.1/);
+  const frames: ServerFrame[] = [];
+  await session({ wakeword, frames }).handle({ type: "wakeword_model_get", id: "w1" });
+  assert.deepEqual(frames, [
+    { type: "wakeword_model", id: "w1", model: wakeword.model?.info, onnx: ONNX.toString("base64"), negatives: BANK.toString("base64") },
+  ]);
+});
+
+test("without a model: said once in the log, and asking for it is unknown_item", async () => {
+  const { s: wakeword, warned, told } = await withModel({});
+  assert.equal(wakeword.model, null);
+  assert.deepEqual([warned.length, told.length], [0, 1]);
+  const frames: ServerFrame[] = [];
+  await session({ wakeword, frames }).handle({ type: "wakeword_model_get", id: "w1" });
+  assert.partialDeepStrictEqual(frames, [{ type: "error", id: "w1", code: "unknown_item" }]);
+});
+
+for (const [name, content, why] of [
+  ["one file is missing", { ...files(), "negatives.i8": undefined }, /negatives\.i8 missing/],
+  ["the network is another one", { ...files(), "hey_shadow.onnx": Buffer.from("other") }, /sha256/],
+  ["half a description", { ...files(), "hey_shadow.json": JSON.stringify(INFO).slice(0, 40) }, /not JSON/],
+  ["null", { ...files(), "hey_shadow.json": "null" }, /no usable/],
+  ["a threshold out of range", files({ threshold: 1 }), /no usable/],
+  ["a path as version", files({ version: "../x" }), /no usable/],
+  ["dim and weights differ", files({ dim: 3 }), /dim/],
+  ["no frames", files({ frames: 0 }), /frames/],
+  ["a bank of another size", { ...files(), "negatives.i8": BANK.subarray(1) }, /negatives × dim/],
+  ["a file that is too large", { ...files(), "hey_shadow.json": Buffer.alloc(65 * 1024, 32) }, /too large/],
+] as const) {
+  test(`a broken model is none, with one log line: ${name}`, async () => {
+    const { s, warned } = await withModel(content);
+    assert.equal(s.model, null);
+    assert.equal(warned.length, 1);
+    assert.match(warned[0] as string, why);
+  });
+}

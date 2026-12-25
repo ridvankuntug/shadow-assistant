@@ -387,8 +387,13 @@ describe("AssistantController", () => {
     it("the personal head is known after connecting and when it changes", () => {
       const t = setup(undefined, ["wakeword"]);
       expect(t.controller.getState().wakewordHead).toBeUndefined();
-      t.receive({ type: "wakeword_profile", head: null });
+      t.receive({ type: "wakeword_profile", head: null, model: null });
       expect(t.controller.getState().wakewordHead).toBeNull();
+      expect(t.controller.getState().wakewordModel).toBeNull();
+      const model = { version: "1", sha256: "a", dim: 1, frames: 16, weights: [1], bias: 0, threshold: 0.5, negatives: 1, negativesSha256: "b" };
+      t.receive({ type: "wakeword_profile", head: null, model });
+      t.receive({ type: "wakeword_profile", head: null, model: { ...model } });
+      expect(t.controller.getState().wakewordModel).toBe(model); // the same model: nothing restarts
     });
   });
 

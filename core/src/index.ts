@@ -973,7 +973,7 @@ export async function main(): Promise<void> {
 
   // "Hey Shadow" (T42, docs/20). Not in role dev: the tray keeps the head it was given last, and that is the live Core's.
   const wakeword =
-    cfg.role === "dev" ? undefined : new WakewordStore({ dir: join(layout.stateDir, WAKEWORD_DIR), log: (m) => logger.warn(m) });
+    cfg.role === "dev" ? undefined : new WakewordStore({ dir: join(layout.stateDir, WAKEWORD_DIR), log: (m) => logger.warn(m), info: (m) => logger.info(m) });
   await wakeword?.load();
 
   const server = createCoreServer({

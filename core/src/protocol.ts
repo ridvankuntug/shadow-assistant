@@ -410,6 +410,32 @@ export interface WakewordSetHeadFrame {
   head: WakewordHead | null;
 }
 
+/** Answered by `wakeword_model`, or `unknown_item` without a model. */
+export interface WakewordModelGetFrame {
+  type: "wakeword_model_get";
+  id: string;
+}
+
+/**
+ * The installed "Hey Shadow" model (core/src/wakeword-model.ts) without its two files: `hey_shadow.json` as checked at
+ * the start. Any difference means another model.
+ */
+export interface WakewordModel {
+  version: string;
+  /** Of `hey_shadow.onnx`, 64 lower-case hex digits. */
+  sha256: string;
+  /** Values in front of the last layer. */
+  dim: number;
+  /** Embeddings (80 ms each) in one window. */
+  frames: number;
+  weights: number[];
+  bias: number;
+  threshold: number;
+  /** Rows of `negatives.i8`, `dim` bytes each. */
+  negatives: number;
+  negativesSha256: string;
+}
+
 /**
  * The last layer of the wake word model (wakeword/README.md). Used only while `version` and `sha256` name the model
  * a device has. `recordings` 0: the model's own weights with another `threshold`.
@@ -465,7 +491,8 @@ export type ClientFrame =
   | WakewordGetFrame
   | WakewordDeleteFrame
   | WakewordClearFrame
-  | WakewordSetHeadFrame;
+  | WakewordSetHeadFrame
+  | WakewordModelGetFrame;
 
 // ------------------------------------------------- role dev session (T21.3)
 
@@ -1095,10 +1122,23 @@ export interface WakewordRecordingFrame {
   data: string;
 }
 
-/** The head every device uses (feature `wakeword`): after `welcome` and to every authenticated socket when it changes. */
+/** The model and the head every device uses (feature `wakeword`): after `welcome` and to every authenticated socket when the head changes. */
 export interface WakewordProfileFrame {
   type: "wakeword_profile";
   head: WakewordHead | null;
+  /** null: none is installed, and no device listens. An older Core does not send it, which means the same. */
+  model: WakewordModel | null;
+}
+
+/** Reply to `wakeword_model_get`: the installed model with its files. */
+export interface WakewordModelFrame {
+  type: "wakeword_model";
+  id: string;
+  model: WakewordModel;
+  /** base64 of `hey_shadow.onnx`. */
+  onnx: string;
+  /** base64 of `negatives.i8`. */
+  negatives: string;
 }
 
 /** An `audio` with `wake` that held nothing but "Hey Shadow": there is no turn and nothing to show. */
@@ -1163,6 +1203,7 @@ export type ServerFrame =
   | WakewordFrame
   | WakewordRecordingFrame
   | WakewordProfileFrame
+  | WakewordModelFrame
   | WakeEmptyFrame
   | DevWriteResultFrame
   /** `retryAt` (epoch ms): only on `usage_limit`, when the reset time is known. */
@@ -1447,6 +1488,9 @@ export function parseClientFrame(raw: string): ParseResult {
     case "wakeword_clear":
       if (!isId(data.id)) return bad("wakeword_clear.id must be a non-empty string");
       return { ok: true, frame: { type: "wakeword_clear", id: data.id } };
+    case "wakeword_model_get":
+      if (!isId(data.id)) return bad("wakeword_model_get.id must be a non-empty string");
+      return { ok: true, frame: { type: "wakeword_model_get", id: data.id } };
     case "wakeword_add":
       if (!isId(data.id)) return bad("wakeword_add.id must be a non-empty string");
       if (data.kind !== "phrase" && data.kind !== "other") return bad("wakeword_add.kind must be phrase or other");

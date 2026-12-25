@@ -24,6 +24,7 @@ import {
   type ServerState,
   type ToolStatus,
   type WakewordHead,
+  type WakewordModel,
 } from "../src/protocol.js";
 
 /** The committed file, at the repository root because both packages read it. */
@@ -37,6 +38,17 @@ const WAKEWORD_HEAD: WakewordHead = {
   threshold: 0.6,
   trainedAt: "2026-01-02T03:04:05.000Z",
   recordings: 12,
+};
+const WAKEWORD_MODEL: WakewordModel = {
+  version: "1.0",
+  sha256: "0".repeat(64),
+  dim: 2,
+  frames: 16,
+  weights: [0.5, -0.25],
+  bias: 0.1,
+  threshold: 0.5,
+  negatives: 1,
+  negativesSha256: "1".repeat(64),
 };
 
 const TIME = "2030-01-02T03:04:05.000Z";
@@ -105,6 +117,7 @@ const clientToCore: Record<string, ClientFrame> = {
   wakeword_delete: { type: "wakeword_delete", id: "w5", recordingId: "n-mhx1abcd-0a1b2c3d" },
   wakeword_clear: { type: "wakeword_clear", id: "w6" },
   "wakeword_set_head: trained": { type: "wakeword_set_head", id: "w7", head: WAKEWORD_HEAD },
+  wakeword_model_get: { type: "wakeword_model_get", id: "w9" },
   "wakeword_set_head: none": { type: "wakeword_set_head", id: "w8", head: null },
   names_delete: { type: "names_delete", id: "n2", ids: ["n-0a1b2c", "n-3d4e5f"] },
   pc_wake: { type: "pc_wake", id: "w1" },
@@ -410,8 +423,9 @@ const coreToClient: Record<string, ServerFrame> = {
   },
   "wakeword: nothing stored": { type: "wakeword", id: "w1", recordings: [], head: null },
   wakeword_recording: { type: "wakeword_recording", id: "w4", recordingId: "p-mhx1abcd-0a1b2c3d", mime: "audio/wav", data: "AAAA" },
-  wakeword_profile: { type: "wakeword_profile", head: WAKEWORD_HEAD },
-  "wakeword_profile: none": { type: "wakeword_profile", head: null },
+  wakeword_profile: { type: "wakeword_profile", head: WAKEWORD_HEAD, model: WAKEWORD_MODEL },
+  "wakeword_profile: none": { type: "wakeword_profile", head: null, model: null },
+  wakeword_model: { type: "wakeword_model", id: "w9", model: WAKEWORD_MODEL, onnx: "AAAA", negatives: "AAAA" },
   wake_empty: { type: "wake_empty", id: "t2" },
   names: {
     type: "names",

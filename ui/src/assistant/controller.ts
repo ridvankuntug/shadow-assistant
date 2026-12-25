@@ -23,6 +23,7 @@ import type {
   WakewordHead,
   WakewordKind,
   WakewordMessage,
+  WakewordModelMessage,
   WakewordRecordingMessage,
   WakewordRequest,
 } from "../protocol/types.ts";
@@ -93,7 +94,7 @@ export class WakewordRequestError extends Error {
   }
 }
 
-type WakewordAnswer = WakewordMessage | WakewordRecordingMessage;
+type WakewordAnswer = WakewordMessage | WakewordRecordingMessage | WakewordModelMessage;
 /**
  * After cancelling a running server turn, a new turn frame waits this long at
  * most for the Core's `state: idle`. The Core aborts asynchronously and
@@ -712,7 +713,7 @@ export class AssistantController {
     this.dispatch({ type: "server", msg: { type: "wake_empty", id } });
   }
 
-  /** The stored "Hey Shadow" recordings and the personal head (T42, docs/20). These reject with WakewordRequestError. */
+  /** The stored "Hey Shadow" recordings, the personal head and the installed model (T42, docs/20). These reject with WakewordRequestError. */
   readonly wakeword = {
     list: () => this.askWakeword<WakewordMessage>({ type: "wakeword_list" }),
     add: (kind: WakewordKind, data: string) => this.askWakeword<WakewordMessage>({ type: "wakeword_add", kind, data }),
@@ -720,6 +721,7 @@ export class AssistantController {
     remove: (recordingId: string) => this.askWakeword<WakewordMessage>({ type: "wakeword_delete", recordingId }),
     clear: () => this.askWakeword<WakewordMessage>({ type: "wakeword_clear" }),
     setHead: (head: WakewordHead | null) => this.askWakeword<WakewordMessage>({ type: "wakeword_set_head", head }),
+    model: () => this.askWakeword<WakewordModelMessage>({ type: "wakeword_model_get" }),
   };
 
   private askWakeword<T extends WakewordAnswer>(frame: WakewordRequest extends infer R ? (R extends WakewordRequest ? Omit<R, "id"> : never) : never): Promise<T> {
@@ -1441,7 +1443,7 @@ export class AssistantController {
     if ("id" in msg && msg.id?.startsWith(WAKEWORD_ID)) {
       const request = this.settleWakeword(msg.id);
       if (msg.type === "error") request?.reject(new WakewordRequestError(msg.code, msg.message));
-      else if (msg.type === "wakeword" || msg.type === "wakeword_recording") request?.resolve(msg);
+      else if (msg.type === "wakeword" || msg.type === "wakeword_recording" || msg.type === "wakeword_model") request?.resolve(msg);
       return;
     }
     const wakeTurn = this.state.wakeTurn;

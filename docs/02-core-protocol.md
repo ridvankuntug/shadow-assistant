@@ -565,7 +565,7 @@ variants of one message type (variants are counted together; today only
 | `{"type":"pc_game_mode_off","id":"g1"}` | Turn game mode on the PC off (feature `pc_game_mode`); answered by `pc_game_mode_result`. See *PC state*. |
 | `{"type":"visibility","visible":false}` | Whether the page is in front (feature `push`): sent after `welcome` and on each change; no answer. Until the first one the Core takes the page as visible. See *Push notifications*. |
 | `{"type":"pc_wake","id":"w1"}` | Wake the PC through the Core (feature `pc_wake`); answered by `pc_wake_result`. See *Waking the PC*. |
-| `{"type":"wakeword_list","id":"w1"}`, `wakeword_add` `{kind, data}`, `wakeword_get` / `wakeword_delete` `{recordingId}`, `wakeword_clear`, `wakeword_set_head` `{head}` | The "Hey Shadow" recordings and personal head (feature `wakeword`). See *Hey Shadow*. |
+| `{"type":"wakeword_list","id":"w1"}`, `wakeword_add` `{kind, data}`, `wakeword_get` / `wakeword_delete` `{recordingId}`, `wakeword_clear`, `wakeword_set_head` `{head}`, `wakeword_model_get` | The "Hey Shadow" recordings, personal head and installed model (feature `wakeword`). See *Hey Shadow*. |
 
 ## Core → Client
 
@@ -596,9 +596,10 @@ variants of one message type (variants are counted together; today only
 | `{"type":"pc_wake_result","id":"w1","result":"sent"\|"locked"\|"rate_limited"\|"unreachable"\|"not_configured"\|"rejected"\|"failed"\|"read_only","message":"…","retryAfterS"?:30,"waitS"?:240}` | Reply to `pc_wake`, to the requesting socket only. See *Waking the PC*. |
 | `{"type":"dev_link","connected":false}` | Only from the development Core (feature `dev_core`): whether its link to the Pi is up; after `welcome` + `state` (+ `services`, `pc`) and to every authenticated socket on change. `false`: the UI shows "[dev] Pi'ye ulaşılamıyor, yazmalar yerelde kaydediliyor". See *Development Core link*. |
 | `{"type":"jobs","id":"j1","canManage":true,"items":[…]}` | Reply to `jobs_list` / `job_set`. See *Scheduled jobs*. |
-| `{"type":"wakeword","id":"w1","recordings":[…],"head":{…}\|null}` | Reply to every `wakeword_*` but `wakeword_get`. See *Hey Shadow*. |
+| `{"type":"wakeword","id":"w1","recordings":[…],"head":{…}\|null}` | Reply to every `wakeword_*` but `wakeword_get` and `wakeword_model_get`. See *Hey Shadow*. |
 | `{"type":"wakeword_recording","id":"w2","recordingId":"…","mime":"audio/wav","data":"<base64>"}` | Reply to `wakeword_get`. See *Hey Shadow*. |
-| `{"type":"wakeword_profile","head":{…}\|null}` | The personal head: after `welcome` and to every client when it changes (feature `wakeword`). See *Hey Shadow*. |
+| `{"type":"wakeword_model","id":"w3","model":{…},"onnx":"<base64>","negatives":"<base64>"}` | Reply to `wakeword_model_get`. See *Hey Shadow*. |
+| `{"type":"wakeword_profile","head":{…}\|null,"model":{…}\|null}` | The personal head and the installed model: after `welcome` and to every client when the head changes (feature `wakeword`). See *Hey Shadow*. |
 | `{"type":"wake_empty","id":"t2"}` | An `audio` with `wake` held nothing but "Hey Shadow": no transcript and no turn follow. See *Hey Shadow*. |
 | `{"type":"names","id":"n1","items":[…]}` | Reply to `names_list` / `names_delete`. See *Device names*. |
 | `{"type":"voices","id":"v1","default":"tr_TR-dfki-medium","voices":[{"id":"tr_TR-dfki-medium","label":"DFKI (orta kalite)","quality"?:"medium","engine"?:"supertonic"}]}` | Reply to a `voices` request. Added in protocol 1 without a version bump. |
@@ -1327,6 +1328,12 @@ With the feature `wakeword` (T42). Design: [`docs/20-wake-word.md`](20-wake-word
 - `wakeword_set_head` `{head}`: the personal head, or `null` for none: `{version, sha256,
   weights, bias, threshold, trainedAt, recordings}`. `recordings: 0`: the model's own weights
   with another threshold. `wakeword_clear` deletes the recordings **and** the head.
+- `model`: the installed "Hey Shadow" model as `{version, sha256, dim, frames, weights, bias,
+  threshold, negatives, negativesSha256}` (the hashes are those of the two files), or `null`:
+  none is installed and no device listens. An older Core leaves it out, which means the same.
+  It changes only with a restart of the Core. `wakeword_model_get` brings the files; without
+  a model it is `unknown_item`. A client keeps them by hash, asks only when the hash is a new
+  one, and does not use a file whose hash is another.
 - `recordings[]`: `{recordingId, kind, durationMs, addedAt}`, newest first.
 - Every authenticated device may use them. Errors (with `id`): another audio format, a length
   out of range or no room (300 recordings, 40 MB) → `bad_request`; unknown recording →

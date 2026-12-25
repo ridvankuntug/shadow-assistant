@@ -9,6 +9,7 @@ import type { StatusEvent } from "../protocol/client.ts";
 import { applyTurn, clearCut, markCut, markLost, restoreConversation } from "./restore.ts";
 import type {
   WakewordHead,
+  WakewordModel,
   ConfirmRemember,
   ConfirmResolvedBy,
   ConversationItem,
@@ -373,6 +374,8 @@ export type AssistantState = {
   gameModeOff: GameModeView;
   /** The personal "Hey Shadow" head of the Core (T42); undefined before one was named (or from a Core without the feature). */
   wakewordHead: WakewordHead | null | undefined;
+  /** T42: the "Hey Shadow" model installed on the Core; null: none, nobody listens. `undefined`: not told yet. */
+  wakewordModel: WakewordModel | null | undefined;
   /** The open `conversation_request` of this page (T88.1). */
   restoreId: string | null;
   answer: AnswerView | null;
@@ -506,6 +509,7 @@ export const initialState: AssistantState = {
   pcWake: { pending: false, requestId: null, shown: null },
   gameModeOff: { pending: false, requestId: null, shown: null },
   wakewordHead: undefined,
+  wakewordModel: undefined,
   restoreId: null,
   answer: null,
 };
@@ -1375,6 +1379,7 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
         pcState: null,
         pcGameMode: false,
         wakewordHead: undefined,
+        wakewordModel: undefined,
         // Same for `dev_link` (role dev only).
         devLinkConnected: null,
         serverState: "idle",
@@ -1646,7 +1651,12 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
       return { ...s, voices: { status: "ready", requestId: msg.id, defaultVoice: msg.default, voices: msg.voices } };
 
     case "wakeword_profile":
-      return { ...s, wakewordHead: msg.head };
+      return {
+        ...s,
+        wakewordHead: msg.head,
+        // The same object while it is the same model, so a new head does not look like a new model.
+        wakewordModel: JSON.stringify(msg.model) === JSON.stringify(s.wakewordModel) ? s.wakewordModel : msg.model,
+      };
 
     case "wake_empty":
       // T42: only "Hey Shadow" was said, or it was a false alarm: as if nothing had been sent.
@@ -1660,6 +1670,7 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
 
     case "wakeword": // answers of the settings section, taken by the controller
     case "wakeword_recording":
+    case "wakeword_model":
     case "pong":
     case "dev_write_result": // only on the development Core's link
       return s;

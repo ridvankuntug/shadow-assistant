@@ -123,8 +123,8 @@ export interface CoreServerOptions {
   serviceHealth?: ServiceHealthSource;
   /** Store of `POST /device/state` readings; absent = the route answers 404 like any unknown path. */
   deviceState?: DeviceStateSink;
-  /** The personal "Hey Shadow" head (T42): sent as `wakeword_profile` after `welcome` and on every change. Absent = no frame. */
-  wakeword?: Pick<WakewordStore, "head" | "subscribe">;
+  /** The "Hey Shadow" model and personal head (T42): sent as `wakeword_profile` after `welcome` and on every change. Absent = no frame. */
+  wakeword?: Pick<WakewordStore, "head" | "model" | "subscribe">;
   /** Registration of phones for push notifications (T60); absent (not configured) = `/device/push` answers 404. */
   push?: PushEndpoint;
   /** Body timeout of `POST /device/state` and `/device/push`; default DEVICE_STATE_BODY_TIMEOUT_MS. */
@@ -584,7 +584,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
   });
 
   const unsubscribeWakeword = opts.wakeword?.subscribe((head) => {
-    for (const send of authed) send({ type: "wakeword_profile", head });
+    for (const send of authed) send({ type: "wakeword_profile", head, model: opts.wakeword?.model?.info ?? null });
   });
 
   /**
@@ -811,7 +811,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
       if (items) send({ type: "services", items });
       if (opts.pcState) send(pcFrame(opts.pcState.snapshot()));
       if (opts.devLink) send({ type: "dev_link", connected: opts.devLink.connected });
-      if (opts.wakeword) send({ type: "wakeword_profile", head: opts.wakeword.head });
+      if (opts.wakeword) send({ type: "wakeword_profile", head: opts.wakeword.head, model: opts.wakeword.model?.info ?? null });
       authed.add(send);
       startLiveness();
     };

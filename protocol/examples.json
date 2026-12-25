@@ -414,6 +414,10 @@
         "recordings": 12
       }
     },
+    "wakeword_model_get": {
+      "type": "wakeword_model_get",
+      "id": "w9"
+    },
     "wakeword_set_head: none": {
       "type": "wakeword_set_head",
       "id": "w8",
@@ -1607,11 +1611,46 @@
         "threshold": 0.6,
         "trainedAt": "2026-01-02T03:04:05.000Z",
         "recordings": 12
+      },
+      "model": {
+        "version": "1.0",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "dim": 2,
+        "frames": 16,
+        "weights": [
+          0.5,
+          -0.25
+        ],
+        "bias": 0.1,
+        "threshold": 0.5,
+        "negatives": 1,
+        "negativesSha256": "1111111111111111111111111111111111111111111111111111111111111111"
       }
     },
     "wakeword_profile: none": {
       "type": "wakeword_profile",
-      "head": null
+      "head": null,
+      "model": null
+    },
+    "wakeword_model": {
+      "type": "wakeword_model",
+      "id": "w9",
+      "model": {
+        "version": "1.0",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "dim": 2,
+        "frames": 16,
+        "weights": [
+          0.5,
+          -0.25
+        ],
+        "bias": 0.1,
+        "threshold": 0.5,
+        "negatives": 1,
+        "negativesSha256": "1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "onnx": "AAAA",
+      "negatives": "AAAA"
     },
     "wake_empty": {
       "type": "wake_empty",

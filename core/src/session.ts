@@ -389,7 +389,7 @@ export interface SessionDeps {
   /** CORE_WAKE_CHECK (T42, default on): a wake turn whose transcript does not begin with something like "Hey Shadow" is dropped. */
   wakeCheck?: boolean;
   /** T42 (feature `wakeword`): the "Hey Shadow" recordings and the personal head; absent = `wakeword_*` is `bad_request`. */
-  wakeword?: Pick<WakewordStore, "head" | "list" | "add" | "get" | "delete" | "clear" | "setHead">;
+  wakeword?: Pick<WakewordStore, "head" | "model" | "list" | "add" | "get" | "delete" | "clear" | "setHead">;
   /**
    * T35.1: a short read-only block for the user message of every model turn (the turn envelope,
    * after the memory block), today the PC's open series / film services (pc/sites.ts
@@ -1346,6 +1346,7 @@ export class Session {
       case "wakeword_delete":
       case "wakeword_clear":
       case "wakeword_set_head":
+      case "wakeword_model_get":
         await this.handleWakeword(frame);
         return;
       case "jobs_list":
@@ -1704,7 +1705,7 @@ export class Session {
 
   // ------------------------------------------------------------ "Hey Shadow" (T42)
 
-  /** The `wakeword_*` requests (docs/20): a fresh `wakeword` frame, the recording, or an `error` with the request id. */
+  /** The `wakeword_*` requests (docs/20): a fresh `wakeword` frame, the recording, the model, or an `error` with the request id. */
   private async handleWakeword(frame: Extract<ClientFrame, { type: `wakeword_${string}` }>): Promise<void> {
     const { id } = frame;
     const store = this.deps.wakeword;
@@ -1718,6 +1719,13 @@ export class Session {
           const file = await store.get(frame.recordingId);
           if (file) this.emit({ type: "wakeword_recording", id, recordingId: frame.recordingId, mime: "audio/wav", data: file.toString("base64") });
           else this.error("unknown_item", "no such recording", id);
+          return;
+        }
+        case "wakeword_model_get": {
+          const { model } = store;
+          if (model) {
+            this.emit({ type: "wakeword_model", id, model: model.info, onnx: model.onnx.toString("base64"), negatives: model.negatives.toString("base64") });
+          } else this.error("unknown_item", "no model is installed", id);
           return;
         }
         case "wakeword_add":

@@ -1,5 +1,6 @@
 /**
- * "Hey Shadow" (T42, docs/20-wake-word.md): the user's recordings and the personal head.
+ * "Hey Shadow" (T42, docs/20-wake-word.md): the user's recordings, the personal head and the installed model
+ * (`wakeword-model.ts`).
  *
  * `<state dir>/wakeword/recordings/<id>.wav` and `<state dir>/wakeword/head.json`. The Core never listens and
  * never trains: a client records, trains the head in the page and stores both here, so every device uses the same.
@@ -18,6 +19,7 @@ import { isAtomicTempName, readJsonOrQuarantine, writeFileAtomic } from "./atomi
 import { assertDataWrite } from "./dev-writes.js";
 import { isWakewordHead, WAKEWORD_ID_RE, type WakewordHead, type WakewordKind, type WakewordRecording } from "./protocol.js";
 import { fold } from "./turkish.js";
+import { loadWakewordModel, WAKEWORD_MODEL_DIR, type LoadedWakewordModel } from "./wakeword-model.js";
 
 export const WAKEWORD_DIR = "wakeword";
 export const WAKEWORD_HEAD_FILE = "head.json";
@@ -104,17 +106,19 @@ export class WakewordStore {
   private readonly dir: string;
   private readonly headFile: string;
   private current: WakewordHead | null = null;
+  private installed: LoadedWakewordModel | null = null;
   private readonly listeners = new Set<(head: WakewordHead | null) => void>();
   /** Changes run one after another, so the limits hold. */
   private chain: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly o: { dir: string; log: (msg: string) => void; now?: () => number }) {
+  constructor(private readonly o: { dir: string; log: (msg: string) => void; info?: (msg: string) => void; now?: () => number }) {
     this.dir = join(o.dir, RECORDINGS_DIR);
     this.headFile = join(o.dir, WAKEWORD_HEAD_FILE);
   }
 
-  /** Reads the head; one that cannot be read counts as none (the clients then use the base head). */
+  /** Reads the model and the head; one that cannot be read counts as none (without a head the clients use the model's own). */
   async load(): Promise<void> {
+    this.installed = await loadWakewordModel(join(this.o.dir, WAKEWORD_MODEL_DIR), { info: this.o.info ?? (() => {}), warn: this.o.log });
     try {
       const file = await readJsonOrQuarantine(this.headFile, parseHeadFile, {
         onQuarantine: () => this.o.log("[shadow-core] wake word: the personal head was invalid and is not used"),
@@ -127,6 +131,11 @@ export class WakewordStore {
 
   get head(): WakewordHead | null {
     return this.current;
+  }
+
+  /** As it was when the Core started; null: none. */
+  get model(): LoadedWakewordModel | null {
+    return this.installed;
   }
 
   /** Called with every new head (also null). */
