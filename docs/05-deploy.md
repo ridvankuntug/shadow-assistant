@@ -124,7 +124,9 @@ While on, the tray icon shows a pause mark, the tooltip starts with
 "(oyun modu)", and both services read "oyun modu" instead of turning the icon
 yellow. The setting survives restarts
 (`%LOCALAPPDATA%\ShadowAssistant\tray-state.json`); a tray started with game
-mode on says so (balloon) and stops them again. If a docker command
+mode on says so (balloon) and stops them again. When the PC service runs the speech
+services itself (section 8, "Speech services without Docker"), no docker command is
+run: the service closes and starts them. If a docker command
 fails, the check does not move (see `core.log`), and the next *aç* or *kapat* runs
 docker again, also after the tray restarted in the middle of the command. *Konuşma
 servisleri → Başlat* starts the services and so ends game mode. Shadow can switch it too (T91,
@@ -2445,8 +2447,8 @@ installed the containers of section 2 are used and nothing changes.
 
    It copies everything to `%ProgramFiles%\ShadowAssistant\speech\` (about 6 GB;
    Administrators and SYSTEM write, the service and Users read), takes over the speech
-   settings of `.env` and restarts the service. Without `-Restart` it takes effect at the
-   next start of the service or PC.
+   settings of `.env` and restarts the service. Without `-Restart` a running service finds
+   it within a minute. Exit and start the tray once if it was started before step 2.
 5. **Stop the containers.** While they hold ports 8701 and 8702 the service starts
    nothing; afterwards it takes over within a minute:
 
@@ -2462,11 +2464,13 @@ installed the containers of section 2 are used and nothing changes.
 After a change of the speech settings in `.env`, of `services/` or of a model, run step 4
 again. Updates of the service leave `speech\` alone.
 
-The tray's *Konuşma servisleri* and *Oyun modu* still switch the containers only: game
-mode does not free the GPU of services run this way, and turning it off (or *Başlat*)
-starts the containers again.
+*Oyun modu* then closes both services and starts them again, without Docker; the tray's
+*Konuşma servisleri* has no start and stop any more ("Shadow servisi çalıştırıyor").
+This needs the tray installed with the service. Containers that still run are not
+touched by game mode, so do step 5.
 
-**Undo** (elevated), then start the containers as the script prints:
+**Undo** (elevated; without `-Restart` nothing more is started, but running services go
+on and keep their files), then start the containers as the script prints:
 
 ```powershell
 .\uninstall-speech.ps1 -Restart

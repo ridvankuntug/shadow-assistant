@@ -74,7 +74,8 @@ token) and checks hello -> welcome, ping -> pong, `agent_bye`, a wrong token
   `speech\speech-host.json` beside `releases\`. Then whisper-svc and tts-svc run as
   children of the service on the forwarder's addresses, are started again when they
   end, and end with the service. A taken port (the Docker containers) is left alone.
-  The setting is read once at start.
+  Game mode (reported by the tray) closes them.
+  The setting is read again before every start and every minute while it is off.
 - **Missing or bad configuration.** The service keeps running, logs the
   problem once and checks again every 60 s. It does not exit: an exit would
   only hand the same failure to the SCM restart actions (5 s, 10 s, 60 s, then

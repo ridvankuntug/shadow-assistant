@@ -971,6 +971,17 @@ it nothing changes and the containers serve as before.
   `error`, e.g. the GPU driver not ready at boot; whisper-svc itself does not try
   again), is started again after 3 s, 10 s, 30 s, 1 min, 5 min, then every 15 min;
   10 min of running resets the steps. `/health` is asked only until it is ready.
+- **The setting** is read again before every start, and every minute while it is off:
+  installing needs no restart, and after `"enabled":false` or without the file nothing
+  more is started. A child that runs keeps running with what it was started with.
+- **Game mode** (docs/11 T91). While the tray reports `gameMode: true` both children are
+  closed, which frees the GPU; when it is over they start at once. It counts as no
+  failure for the restart steps. Without a tray (nobody signed in) they run. Two gaps
+  are bridged, so whisper-svc does not come back during a game: a tray that is gone
+  while game mode is on counts for 2 more minutes, and a service that starts while
+  someone is signed in waits up to 35 s for the tray's first report, which then decides.
+- **Service stop.** Both children are closed at the same time and not on the thread that
+  stops the service, so the goodbye to the Core does not wait for them.
 - **Port taken** (the containers still run): left alone, logged once, looked at
   again every minute. Nothing is started and nobody's process is ended.
 - **Logs.** `logs\whisper-svc.log`, `logs\tts-svc.log`, 5 MB x 3 each. The services
@@ -2378,3 +2389,6 @@ that uses it.
   (`SpeechHost.cs`, `SpeechHostConfig.cs`, `SpeechProcess.cs`,
   `SpeechFolderCheck.cs`, `ServiceTokenDacl.cs`), `install-speech.ps1` and
   `uninstall-speech.ps1`. Off until installed; not yet run as the real service.
+  Same day, after the review: game mode (`SpeechPause.cs`, tray `SpeechHostSetting.cs`),
+  the setting is read again, a stop does not wait for the children, an interrupted
+  installation is repaired by the next run.

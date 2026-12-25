@@ -1560,6 +1560,13 @@ phrases; a visible button turns game mode off.
   also when game mode was turned on from the tray. It passes the same row; with
   the row off the answer says where to turn it on.
 - **Tier 0:** `pc-game-mode-on` / `pc-game-mode-off` (docs/04).
+- **Without Docker (T95.3, 2026-12-26):** when the service runs the speech services
+  itself (docs/13 §5.4; the tray reads `speech\speech-host.json` of its installation at
+  every change), the tray neither looks for nor runs docker: it saves the setting,
+  reports it (`tray_state.pc.gameMode`) and the service closes or starts both. `done`
+  then means the setting changed; none of the docker reasons can come. The answers of
+  the Core, the button and the texts are the same, and speech fails as with stopped
+  containers (`unreachable`). With the speech host off everything above holds as it was.
 - Live check open (T91.4).
 
 ## T92 Windows to the front (as built, 2026-12-23)
@@ -2000,5 +2007,7 @@ ver", so the user need not leave the chat (session.ts `offerPcPermission`,
 - 2026-12-25: T37.1–T37.6 built on the user's request before the gate T37.0 (see
   [T37 "As built"](#as-built-t37-2026-12-25)): Core and two UI texts. Off by default
   (`CORE_PC_LEARNING`); T37.0 is not met, so the switch stays off.
+- 2026-12-26: T95.3: game mode closes and starts the speech services the PC service runs
+  (see "T91 Game mode from Shadow", "Without Docker"). Tray and service.
 - 2026-12-26: T95.7 built (see D6 "Playing a song"): what plays is paused before a song is
   opened. Tray only.
