@@ -39,8 +39,13 @@ internal sealed class FakeMediaTransport : IMediaTransport
 {
     public MediaSnapshot? Snapshot { get; set; } = new([], null);
     public bool Throw { get; set; }
+    public Action? OnRead { get; set; }
 
-    public MediaSnapshot? Read() => Throw ? throw new InvalidOperationException("smtc") : Snapshot;
+    public MediaSnapshot? Read()
+    {
+        OnRead?.Invoke();
+        return Throw ? throw new InvalidOperationException("smtc") : Snapshot;
+    }
 }
 
 internal sealed class FakeEndpoint : IAudioEndpoint
@@ -155,6 +160,83 @@ public sealed class PcMediaControlTests
         var b = new FakeMediaSession(MediaPlayback.Playing);
         Sessions(null, a, b);
         Assert.Equal("done", Control().Run("pause").Code);
+    }
+
+    // --- A song pauses what plays (T95.7) ---
+
+    private readonly FakeOpener _opener = new();
+
+    private async Task<string> Open(string action, string parameters)
+    {
+        var executor = new PcRequestExecutor(new FakeLock(), () => _locked, _ => { }, urls: _opener, media: Control());
+        var request = new PipePcRequest("r-1", "run", action, "x", JsonDocument.Parse(parameters).RootElement.Clone());
+        return (await executor.ExecuteAsync(request)).Code;
+    }
+
+    private const string Song = """{"service":"youtube_music","titleId":"abcdefghi-_"}""";
+
+    [Fact]
+    public async Task A_song_pauses_what_plays_before_it_is_opened()
+    {
+        var film = new FakeMediaSession(MediaPlayback.Playing, "film");
+        var music = new FakeMediaSession(MediaPlayback.Playing, "music");
+        var paused = new FakeMediaSession(MediaPlayback.Paused, "paused");
+        Sessions(film, film, music, paused);
+        var before = 0;
+        var song = new FakeMediaSession(MediaPlayback.Playing, "song");
+        _opener.OnOpen = () =>
+        {
+            before = film.Calls.Count + music.Calls.Count;
+            Sessions(song, film, music, paused, song);
+        };
+        Assert.Equal("done", await Open("pc_youtube", Song));
+        Assert.Equal(2, before);
+        Assert.Equal(["pause"], film.Calls);
+        Assert.Equal(["pause"], music.Calls);
+        Assert.Empty(paused.Calls);
+        Assert.Empty(song.Calls);
+    }
+
+    [Theory]
+    [InlineData("pc_youtube", """{"service":"youtube_music"}""")]
+    [InlineData("pc_youtube", """{"service":"youtube"}""")]
+    [InlineData("pc_watch", """{"service":"anizium","titleId":"12345"}""")]
+    public async Task A_page_that_is_no_song_pauses_nothing(string action, string parameters)
+    {
+        var film = new FakeMediaSession(MediaPlayback.Playing);
+        Sessions(film, film);
+        Assert.Equal("done", await Open(action, parameters));
+        Assert.Empty(film.Calls);
+    }
+
+    [Theory]
+    [InlineData("refused")]
+    [InlineData("throws")]
+    [InlineData("hangs")]
+    [InlineData("unreadable")]
+    [InlineData("no smtc")]
+    public async Task The_song_is_opened_also_when_nothing_could_be_paused(string how)
+    {
+        var film = new FakeMediaSession(MediaPlayback.Playing) { Result = how != "refused", Throw = how == "throws", Hang = how == "hangs" };
+        Sessions(film, film);
+        _transport.Throw = how == "unreadable";
+        if (how == "no smtc") _transport.Snapshot = null;
+        Assert.Equal("done", await Open("pc_youtube", Song));
+        Assert.Single(_opener.Opened);
+    }
+
+    [Fact]
+    public async Task A_pause_that_comes_too_late_is_not_sent()
+    {
+        // The song has started by the time the sessions are read: it must not be the one that is paused.
+        var song = new FakeMediaSession(MediaPlayback.Playing);
+        Sessions(song, song);
+        using var opened = new ManualResetEventSlim();
+        _transport.OnRead = () => opened.Wait(TimeSpan.FromSeconds(30));
+        Assert.Equal("done", await Open("pc_youtube", Song));
+        opened.Set();
+        await Task.Delay(200);
+        Assert.Empty(song.Calls);
     }
 
     [Theory]

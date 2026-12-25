@@ -723,8 +723,13 @@ radio; the address was verified by hand on 2026-12-10).
 - **Not music / not here:** "alarmı çal", a named Home Assistant media device, "müzik
   çal" without a name (the model asks), "müziği durdur" / "müzik aç" (tier 0, T77).
 - Key setup: [docs/05 "Song search"](05-deploy.md#song-search-t353).
-- Not verified: a real API answer, and whether the page starts by itself when the tray
-  opens it (by hand it did). Something already playing in another tab is not paused.
+- **What plays is paused first (T95.7).** Right before it opens the song the tray pauses every
+  playing media session, as `pc_media pause` does; the search page pauses nothing. The song
+  waits at most 1 s for that and is opened whatever comes of it; a pause that would come later is
+  not sent, so it cannot hit the song. Only programs that Windows lists as media sessions are
+  paused, and a browser may list one session for all its tabs.
+- Not verified: a real API answer, whether the page starts by itself when the tray
+  opens it (by hand it did), and the pause with a real browser.
 
 #### D6 verification checklist (T35 / T17.9, one evening with the user)
 
@@ -1994,3 +1999,5 @@ ver", so the user need not leave the chat (session.ts `offerPcPermission`,
 - 2026-12-25: T37.1–T37.6 built on the user's request before the gate T37.0 (see
   [T37 "As built"](#as-built-t37-2026-12-25)): Core and two UI texts. Off by default
   (`CORE_PC_LEARNING`); T37.0 is not met, so the switch stays off.
+- 2026-12-26: T95.7 built (see D6 "Playing a song"): what plays is paused before a song is
+  opened. Tray only.

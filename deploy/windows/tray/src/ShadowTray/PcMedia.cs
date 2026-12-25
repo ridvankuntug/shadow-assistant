@@ -91,8 +91,26 @@ public sealed class PcMediaControl
         _timeout = timeout ?? CallTimeout;
     }
 
+    /// <summary>
+    /// <c>pause</c> before something new starts to play (T95.7), which waits at most <paramref name="limit"/> for it. When
+    /// the sessions were not read by then nothing is sent any more: it could pause what has started meanwhile.
+    /// </summary>
+    public MediaOutcome PauseWithin(TimeSpan limit)
+    {
+        // Whoever comes first: the pause is sent, or it is given up.
+        var decided = 0;
+        bool First() => Interlocked.Exchange(ref decided, 1) == 0;
+        var pause = Task.Run(() => Run("pause", First));
+        if (pause.Wait(limit)) return pause.Result;
+        First();
+        return new MediaOutcome(PcResponseCodes.Failed);
+    }
+
     /// <summary>Runs <paramref name="op"/> (one of <see cref="Ops"/>, already checked). Never throws for SMTC errors.</summary>
-    public MediaOutcome Run(string op)
+    public MediaOutcome Run(string op) => Run(op, () => true);
+
+    /// <param name="maySend">Asked once, right before a pause is sent.</param>
+    private MediaOutcome Run(string op, Func<bool> maySend)
     {
         MediaSnapshot? snap;
         try
@@ -129,6 +147,7 @@ public sealed class PcMediaControl
                 if (snap.Current is { } pc && status[pc] == MediaPlayback.Playing && !targets.Contains(pc, ReferenceEqualityComparer.Instance))
                     targets.Add(pc);
                 if (targets.Count == 0) return new MediaOutcome(PcResponseCodes.Done, Already: true);
+                if (!maySend()) return Fail();
                 var results = Task.WhenAll(targets.Select(s => Call(s.PauseAsync))).GetAwaiter().GetResult();
                 return results.Any(ok => ok) ? new MediaOutcome(PcResponseCodes.Done) : Fail();
             case "play":

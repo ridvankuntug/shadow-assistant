@@ -294,7 +294,8 @@ public static partial class PcRequestRules
 /// template (an invalid host or an empty query: <c>rejected</c>; a disabled template:
 /// <c>unsupported</c>) and opened through <see cref="IUrlOpener"/> (<c>done</c>, or <c>failed</c>
 /// when it could not be started). Without an opener they are <c>unsupported</c>. Neither the host
-/// nor the query is logged.
+/// nor the query is logged. A song (T35.3) starts by itself, so what plays is paused right before it is
+/// opened (T95.7); it is opened whatever comes of that.
 /// </para>
 /// <para>
 /// Games (T33): <c>games</c> answers the installed games (<see cref="IGameCatalog"/>, without one
@@ -356,6 +357,12 @@ public sealed class PcRequestExecutor
     /// <see cref="WindowFront.StepsUntil"/>. Later windows: <see cref="WindowFront.LateWatch"/>.
     /// </summary>
     public static readonly TimeSpan WindowBudget = TimeSpan.FromSeconds(5.5);
+
+    /// <summary>
+    /// How long a song waits for the pause of what plays (T95.7). Reading the sessions takes about 0.2 s (measured). Not longer:
+    /// an open may take up to 8 s (<see cref="DesktopUrlOpener"/>), and the service waits 9 s.
+    /// </summary>
+    public static readonly TimeSpan PauseBeforeSong = TimeSpan.FromSeconds(1);
 
     private readonly IWorkstationLock _lock;
     private readonly IUrlOpener? _urls;
@@ -552,6 +559,7 @@ public sealed class PcRequestExecutor
             return Answer(r.RequestId, false, PcResponseCodes.Unsupported);
         }
         string? url;
+        var song = false;
         if (kind == PcRequestKind.OpenSite)
         {
             url = PcSites.SiteUrl(r.Target);
@@ -586,9 +594,16 @@ public sealed class PcRequestExecutor
                     _log($"warning: pc_request {r.RequestId} {what} rejected: no title page for the service or a bad title id");
                     return Answer(r.RequestId, false, PcResponseCodes.Rejected);
                 }
+                song = service == "youtube_music";
             }
         }
         var started = _time.GetTimestamp();
+        // The song starts by itself (docs/11 "Playing a song"); whatever comes of the pause, it is opened.
+        if (song && _media is not null)
+        {
+            var paused = _media.PauseWithin(PauseBeforeSong);
+            _log($"pc_request {r.RequestId} {what}: pause what plays: {paused.Code}{(paused.Already ? " (already)" : "")}");
+        }
         var before = _front?.Look();
         if (_urls.Open(url!)) return Opened(r, before, _front?.Page(), started);
         // Not opened while the session is locked (with the policy off the opener refuses a session locked meanwhile).
