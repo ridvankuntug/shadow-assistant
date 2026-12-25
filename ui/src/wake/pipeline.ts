@@ -1,8 +1,7 @@
 /** One listener without a microphone: sound in, "heard" and the command out. Steps are handled one after another. */
-import { Command, Loudness, PRE_ROLL_S } from "./command.ts";
+import { Command, Loudness } from "./command.ts";
 import { Detector, logit, sigmoid, type Head } from "./head.ts";
 import { concat, STEP, WakeStream, type WakeModel } from "./model.ts";
-import { RATE } from "./wav.ts";
 
 export type WakeEvent =
   | { type: "score"; score: number }
@@ -19,7 +18,6 @@ export class WakePipeline {
   private readonly detector: Detector;
   private loudness = new Loudness();
   private stream: WakeStream | null = null;
-  private before: Float32Array[] = [];
   private command: Command | null = null;
   private rest: Float32Array = new Float32Array(0);
 
@@ -56,19 +54,16 @@ export class WakePipeline {
     }
     this.stream ??= await WakeStream.start(this.model);
     const z = await this.stream.push(pcm);
-    this.before.push(pcm);
-    if (this.before.length > Math.ceil((PRE_ROLL_S * RATE) / STEP)) this.before.shift();
     const score = sigmoid(logit(z, this.head));
     this.emit({ type: "score", score });
     if (!this.detector.push(score)) return;
-    if (this.withCommand) this.command = new Command(concat(this.before));
+    if (this.withCommand) this.command = new Command();
     this.emit({ type: "heard" });
   }
 
   private end(state: "done" | "nothing"): void {
     const pcm = state === "done" ? (this.command?.pcm() ?? null) : null;
     this.command = null;
-    this.before = [];
     // The phrase is two commands ago: listen as if just started.
     this.stream = null;
     this.emit({ type: "command", pcm });

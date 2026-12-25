@@ -632,9 +632,9 @@ a small window of its own. After the move it shows:
   model on the CPU (`WakeModel`); no audio leaves the PC, is
   stored or logged before the phrase. The phrase model comes from the Core
   ([docs/20](20-wake-word.md#the-model)); without one the tray does not listen. When it is heard, the mini window opens as for a
-  press, but **the tray records** (`WakeListener`), because the command follows in the
-  same breath: from 0.8 s before the detection until 1.5 s of silence, at most 30 s;
-  nothing said within 5 s closes the window silently.
+  press, but **the tray records** (`WakeListener`), because the command may follow in the
+  same breath: from the detection until 1.5 s of silence, at most 30 s;
+  nothing said within 8 s closes the window silently.
   - *Messages:* `wake` with `listening`, `audio` (the WAV, base64) or `cancel` to the
     page; `wakeProfile` (the personal head, kept in
     `%LOCALAPPDATA%\ShadowAssistant\wake.json`) and `wakeBusy` back. `wakeModel` names the

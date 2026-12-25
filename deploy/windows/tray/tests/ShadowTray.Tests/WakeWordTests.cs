@@ -174,15 +174,15 @@ public sealed class WakeListenerTests
     }
 
     [Fact]
-    public void The_command_in_the_same_breath_is_recorded_from_before_the_phrase_until_silence()
+    public void The_command_in_the_same_breath_is_recorded_from_the_detection_until_silence()
     {
         HeyShadow();
         Say(2);
         Room(1.2);
         Assert.Empty(_ended);
         Room(0.6);
-        // 0.8 s before the detection, 2 s of speech, 1.5 s of silence.
-        Assert.InRange(Seconds(Assert.Single(_ended)), 4.1, 4.5);
+        // 2 s of speech, 1.5 s of silence; nothing of the phrase.
+        Assert.InRange(Seconds(Assert.Single(_ended)), 3.4, 3.7);
     }
 
     [Fact]
@@ -196,19 +196,30 @@ public sealed class WakeListenerTests
         Say(1);
         Assert.Empty(_ended);
         Room(2);
-        Assert.InRange(Seconds(Assert.Single(_ended)), 8.5, 9.2);
+        Assert.InRange(Seconds(Assert.Single(_ended)), 7.8, 8.4);
     }
 
     [Fact]
-    public void Nothing_said_ends_after_five_seconds_without_a_recording()
+    public void Nothing_said_ends_after_eight_seconds_without_a_recording()
     {
         HeyShadow();
         Say(0.1);
-        Room(2);
-        Room(2.7);
+        Room(7.7);
         Assert.Empty(_ended);
         Room(0.5);
         Assert.Null(Assert.Single(_ended));
+    }
+
+    [Fact]
+    public void A_user_who_waits_for_the_window_is_waited_for()
+    {
+        HeyShadow();
+        Say(0.1);
+        Room(6);
+        Assert.Empty(_ended);
+        Say(1);
+        Room(2);
+        Assert.NotNull(Assert.Single(_ended));
     }
 
     [Theory]
@@ -234,7 +245,7 @@ public sealed class WakeListenerTests
     {
         HeyShadow();
         Say(voice);
-        Room(3);
+        Room(6);
         Assert.Empty(_ended);
         Room(2);
         Assert.NotNull(Assert.Single(_ended));
@@ -255,7 +266,7 @@ public sealed class WakeListenerTests
     public void Clicks_are_no_command_and_do_not_hold_it_open()
     {
         HeyShadow();
-        Clicks(5.1);
+        Clicks(8.1);
         Assert.Null(Assert.Single(_ended));
         HeyShadow();
         Say(1);
@@ -269,7 +280,7 @@ public sealed class WakeListenerTests
         HeyShadow();
         Say(2);
         for (var i = 0; i < 8; i++) _listener.Feed(Sound(0.25, voice: 200)); // well above the room, far below the user
-        Assert.InRange(Seconds(Assert.Single(_ended)), 4, 4.8);
+        Assert.InRange(Seconds(Assert.Single(_ended)), 3.2, 4);
     }
 
     [Fact]
@@ -288,7 +299,7 @@ public sealed class WakeListenerTests
         var loud = Sound(8);
         for (var i = 0; i < loud.Length; i++) loud[i] *= 3;
         _listener.Feed(loud);
-        Assert.InRange(Seconds(Assert.Single(_ended)), 5, 9);
+        Assert.InRange(Seconds(Assert.Single(_ended)), 4.2, 8.2);
     }
 
     [Fact]
@@ -323,7 +334,7 @@ public sealed class WakeListenerTests
         _listener.Paused = true; // the page listens now: the recording goes on
         Say(1);
         Room(2);
-        Assert.InRange(Seconds(Assert.Single(_ended)), 2.5, 3);
+        Assert.InRange(Seconds(Assert.Single(_ended)), 2.4, 2.7);
     }
 
     [Fact]
@@ -332,7 +343,7 @@ public sealed class WakeListenerTests
         HeyShadow();
         Say(1);
         _listener.Finish();
-        Assert.InRange(Seconds(_ended[0]), 1.5, 2);
+        Assert.InRange(Seconds(_ended[0]), 0.9, 1.1);
         _listener.Finish();
         Assert.Single(_ended);
         Room(2);

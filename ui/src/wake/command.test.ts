@@ -22,7 +22,7 @@ function run(room: (s: number) => Float32Array, said: Float32Array, seconds: num
   const loudness = new Loudness();
   const before = room(3);
   for (let at = 0; at + STEP <= before.length; at += STEP) loudness.push(before.slice(at, at + STEP));
-  const command = new Command(before);
+  const command = new Command();
   const after = over(room(seconds), said);
   let state: CommandState = "recording";
   let at = 0;
@@ -41,13 +41,25 @@ describe("the command after the phrase", () => {
       expect(r.state).toBe("done");
       expect(r.at).toBeGreaterThan(3.8);
       expect(r.at).toBeLessThan(4.3);
-      // 0.8 s before it, the words, a short end.
-      expect(r.seconds).toBeGreaterThan(3.2);
-      expect(r.seconds).toBeLessThan(3.8);
+      // The words from the first one on, a short end.
+      expect(r.seconds).toBeGreaterThan(2.4);
+      expect(r.seconds).toBeLessThan(3);
     });
-    it(`is dropped after 5 s when nothing is said in ${name}`, () => {
+    it(`is dropped after 8 s when nothing is said in ${name}`, () => {
       const r = run(room, speech(0.15, 4000), 12); // the end of the phrase itself
-      expect(r).toMatchObject({ state: "nothing", at: 5.04 });
+      expect(r).toMatchObject({ state: "nothing", at: 8 });
+    });
+    it(`waits for a user who first looks whether it listens in ${name}`, () => {
+      // The end of the phrase, five seconds, the command.
+      const r = run(room, concat([speech(0.2, 4000), new Float32Array(RATE * 5), speech(1, 4000)]), 14);
+      expect(r.state).toBe("done");
+      expect(r.at).toBeGreaterThan(7.5);
+      expect(r.seconds).toBeGreaterThan(6);
+    });
+    it(`a single short word is a command in ${name}`, () => {
+      const r = run(room, concat([new Float32Array(RATE), speech(0.25, 4000)]), 12);
+      expect(r.state).toBe("done");
+      expect(r.at).toBeLessThan(3.2);
     });
   }
 

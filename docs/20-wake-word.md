@@ -37,21 +37,25 @@ one thread) → `pipeline.ts` (features, score, detection, the command) →
 and the two general models are loaded with `import()` at the first use, from the same place
 as the page; the phrase model comes from the Core (`modelParts.ts`). No CDN.
 
-**The command** (`command.ts`): from 0.8 s before the detection until 1.5 s of silence, at
-most 30 s; nothing said within 5 s drops it without a sound. "Silence" is relative to the
-room: the quiet part of the last 5 s is the noise floor, so a fan may hum. Values are the
-tray's too.
+**The command** (`command.ts`): from the detection until 1.5 s of silence, at most 30 s. The
+detection comes when the phrase has just been said, so the phrase is not in the recording and a
+command in the same breath is there from its first word. What the phrase may leave behind (at
+most 0.2 s) counts as no speech and is never sent alone. The silence that ends it is counted
+only after something was said: the user may first look whether it listens. Nothing said within
+8 s drops it without a sound. "Silence" is relative to the room: the quiet part of the last 5 s
+is the noise floor, so a fan may hum. The tray uses the same times (`WakeListener.cs`).
 
 ## The Core
 
-- A recording made this way is an ordinary `audio` frame with `wake: true`. The Core takes
-  "Hey Shadow" and what speech to text makes of it (Hey Şado, Heyşadov, …) off the front of
-  the transcript, with a word or two of before that the pre-roll may hold. Nothing left:
-  `wake_empty`, and the turn never happened.
-- **Second check against false alarms:** if nothing like the phrase stands near the beginning of
-  the transcript, the turn ends the same quiet way. Spelling is taken loosely (`wakeTranscript` in
-  `core/src/wakeword.ts`). One log line with a count, never the words. `CORE_WAKE_CHECK=off`
-  switches it off (then everything after a detection is a request).
+- A recording made this way is an ordinary `audio` frame with `wake: true`. If "Hey Shadow" is at
+  the front of the transcript all the same (said twice, or an older client that records from
+  before the detection), the Core takes it off, however speech to text writes it (Hey Şado,
+  Heyşadov, …; `withoutPhrase` in `core/src/wakeword.ts`). Nothing left: `wake_empty`, and the
+  turn never happened.
+- Everything said after a detection is a request, also after a wrong one. The Core once dropped
+  transcripts without the phrase (`CORE_WAKE_CHECK`); the phrase is not in the recording any more,
+  so that check is gone and the setting does nothing. **A Core that still has it drops every
+  command of the new clients: update the Core first.**
 - A detection may be wrong, so it changes nothing by itself: a running turn goes on, only its
   speech waits. The turn is replaced when the Core has found a command in the recording. Until
   the Core has answered, no other recording starts (65 seconds at most, then it is given up).

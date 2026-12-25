@@ -24,7 +24,7 @@ describe("listening", () => {
   }
 
   it("the phrase alone is heard and dropped; it listens again afterwards", async () => {
-    const quiet = noise(RATE * 6, 12, 2);
+    const quiet = noise(RATE * 9, 12, 2);
     const events = (await listen(concat([fixture, quiet, fixture, quiet]))).filter((e) => e.type !== "score");
     expect(events).toEqual([{ type: "heard" }, { type: "command", pcm: null }, { type: "heard" }, { type: "command", pcm: null }]);
   });

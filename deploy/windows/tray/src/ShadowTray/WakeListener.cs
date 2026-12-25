@@ -3,8 +3,9 @@ using System.Buffers.Binary;
 namespace ShadowTray;
 
 /// <summary>
-/// "Hey Shadow" in a running stream (T42): waits for the phrase and then records the command itself, because the user says
-/// both in one breath. All times are counted in samples. The audio stays in memory. Any thread; the events come on the
+/// "Hey Shadow" in a running stream (T42): waits for the phrase and then records the command itself, because the user may say
+/// both in one breath. The recording starts at the detection, which comes when the phrase has just been said, so the phrase
+/// is not in it. All times are counted in samples; the page uses the same (ui/src/wake/command.ts). The audio stays in memory. Any thread; the events come on the
 /// feeding thread, inside the lock: handlers only pass them on.
 /// </summary>
 public sealed class WakeListener
@@ -15,21 +16,18 @@ public sealed class WakeListener
     private const int HitsNeeded = 2;
     /// <summary>After the phrase, no other one for this long.</summary>
     private const int RestSteps = 2 * Rate / Step;
-    /// <summary>
-    /// Recorded from before the detection, in steps: 0.8 s. The phrase is heard 0.5-0.75 s after it began, and the Core only
-    /// takes it off the command when it is whole.
-    /// </summary>
-    private const int PreRollSteps = Rate * 8 / 10 / Step;
+    /// <summary>Where the loudest of the phrase is looked for, before the detection.</summary>
+    private const int PhraseLength = Rate * 8 / 10;
     /// <summary>
     /// The end of the phrase itself may still come after the detection: voice counts after this time, or after a first
     /// <see cref="PhraseGap"/>.
     /// </summary>
     private const int PhraseTail = Rate * 3 / 10, PhraseGap = Rate / 10;
-    /// <summary>So much voice after that is a command ("dur"). Less may be one: sent too, but only after waiting for more.</summary>
+    /// <summary>So much voice after that is a command ("dur").</summary>
     private const int CommandVoice = Rate / 10;
     /// <summary>
-    /// The phrase alone leaves at most 0.2 s of voice after the detection (measured). With more, a short word may have
-    /// followed without a gap: sent as well.
+    /// The phrase alone leaves at most 0.2 s of voice after the detection (measured) and is never sent. With more, a short
+    /// word may have followed without a gap: sent as well.
     /// </summary>
     private const int PhraseVoice = Rate * 22 / 100;
     /// <summary>
@@ -37,13 +35,14 @@ public sealed class WakeListener
     /// microphone, but e.g. a television.
     /// </summary>
     private const double Background = 15;
-    private const int EndSilence = Rate * 3 / 2, NothingSaid = Rate * 5, MaxLength = Rate * 30;
+    private const int EndSilence = Rate * 3 / 2, MaxLength = Rate * 30;
+    /// <summary>The user may first wait for the window to open, which takes a few seconds when the page has to load.</summary>
+    private const int NothingSaid = Rate * 8;
 
     private readonly IWakeScorer _scorer;
     private readonly object _gate = new();
     private readonly short[] _step = new short[Step];
     private int _filled;
-    private readonly Queue<short[]> _preRoll = new();
     private readonly VoiceLevel _level = new();
     private int _hits, _rest;
     private bool _paused;
@@ -142,19 +141,13 @@ public sealed class WakeListener
     private void Listen()
     {
         for (var i = 0; i < Step; i += VoiceLevel.Frame) _level.Add(_step.AsSpan(i, VoiceLevel.Frame));
-        // The oldest array goes round again.
-        var kept = _preRoll.Count == PreRollSteps ? _preRoll.Dequeue() : new short[Step];
-        _step.CopyTo(kept, 0);
-        _preRoll.Enqueue(kept);
-
         _hits = _scorer.Hit(_step) ? _hits + 1 : 0;
         if (_hits < HitsNeeded || _rest > 0) return;
         _rest = RestSteps;
         _recording = new List<short>(10 * Rate);
-        foreach (var step in _preRoll) _recording.AddRange(step);
         _since = _sound = _voice = _silence = 0;
         _phraseOver = false;
-        _loudest = _level.Loudest(PreRollSteps * Step);
+        _loudest = _level.Loudest(PhraseLength);
         Woke?.Invoke();
     }
 
@@ -174,7 +167,7 @@ public sealed class WakeListener
         }
         if (_voice < CommandVoice)
         {
-            if (_since >= NothingSaid) End(said: _voice > 0 || _sound > PhraseVoice);
+            if (_since >= NothingSaid) End(said: _sound > PhraseVoice);
         }
         else if (_silence >= EndSilence || _recording.Count >= MaxLength) End(said: true);
     }
@@ -192,7 +185,6 @@ public sealed class WakeListener
     {
         _filled = 0;
         _hits = 0;
-        _preRoll.Clear();
         _scorer.Reset();
     }
 

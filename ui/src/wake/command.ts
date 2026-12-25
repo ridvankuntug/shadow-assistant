@@ -1,14 +1,13 @@
 /**
- * What is said after "Hey Shadow": from shortly before the detection until it has been silent for a while, measured
- * against a running noise floor (a fan may hum all the time). Pure; fed with the same steps as the detector.
+ * What is said after "Hey Shadow": from the detection, which comes when the phrase has just been said, until it has been
+ * silent for a while, measured against a running noise floor (a fan may hum all the time). Pure; fed with the same steps
+ * as the detector. The Windows tray uses the same times.
  */
 import { RATE } from "./wav.ts";
 
-/** The phrase is heard 0.46-0.74 s after it begins (measured); the Windows tray uses the same. */
-export const PRE_ROLL_S = 0.8;
 export const END_SILENCE_S = 1.5;
-/** Nothing said by then: the command is dropped. */
-export const NOTHING_SAID_S = 5;
+/** Nothing said by then: the command is dropped. The user may first wait to see that it listens (a window that opens). */
+export const NOTHING_SAID_S = 8;
 export const MAX_COMMAND_S = 30;
 /** Kept behind the last word. */
 const TAIL_S = 0.4;
@@ -21,8 +20,13 @@ const FLOOR_PERCENTILE = 0.15;
 const SPEECH_ABOVE_FLOOR_DB = 9;
 /** Below this it is never speech (a microphone that gives almost nothing). */
 const MIN_SPEECH_DB = 12;
-/** Speech in total after the detection that makes a command: more than the end of the phrase itself. */
-const SAID_FRAMES = Math.round(0.3 * FRAMES_PER_S);
+/** The end of the phrase itself may still come: speech counts after this time, or after a first gap. */
+const PHRASE_TAIL_S = 0.3;
+const PHRASE_GAP_FRAMES = 0.1 * FRAMES_PER_S;
+/** So much speech after that is a command. */
+const SAID_FRAMES = 0.1 * FRAMES_PER_S;
+/** The phrase alone leaves at most 0.2 s (measured): with more, a short word followed without a gap. Sent, after waiting for more. */
+const PHRASE_FRAMES = 0.24 * FRAMES_PER_S;
 
 /** Loudness per frame and the noise floor; runs all the time, so the floor is known when a command starts. */
 export class Loudness {
@@ -57,44 +61,46 @@ export class Loudness {
 export type CommandState = "recording" | "done" | "nothing";
 
 export class Command {
-  private readonly parts: Float32Array[];
-  private readonly preRoll: number;
+  private readonly parts: Float32Array[] = [];
   private samples = 0;
+  /** Frames of speech since the detection, those of the command, and of silence since the last one. */
+  private sound = 0;
   private said = 0;
+  private gap = 0;
+  private phraseOver = false;
   /** Speech in the last 5 frames, so a single click is no speech. */
   private window: boolean[] = [];
-  /** End of the last speech, in samples after the detection. */
+  /** End of the last speech, in samples. */
   private lastSpeech = 0;
-
-  /** `before`: the sound before the detection, at least the pre-roll. */
-  constructor(before: Float32Array) {
-    this.preRoll = Math.min(before.length, PRE_ROLL_S * RATE);
-    this.parts = [before.slice(before.length - this.preRoll)];
-  }
 
   push(pcm: Float32Array, speech: readonly boolean[]): CommandState {
     this.parts.push(pcm.slice());
     speech.forEach((s, i) => {
       this.window = [...this.window, s].slice(-5);
-      if (this.window.filter(Boolean).length < 3) return;
-      this.said++;
-      this.lastSpeech = this.samples + (i + 1) * FRAME;
+      const at = this.samples + (i + 1) * FRAME;
+      const speaks = this.window.filter(Boolean).length >= 3;
+      this.gap = speaks ? 0 : this.gap + 1;
+      this.phraseOver ||= at > PHRASE_TAIL_S * RATE || this.gap >= PHRASE_GAP_FRAMES;
+      if (!speaks) return;
+      this.sound++;
+      if (this.phraseOver) this.said++;
+      this.lastSpeech = at;
     });
     this.samples += pcm.length;
     const seconds = this.samples / RATE;
     if (seconds >= MAX_COMMAND_S) return this.finish();
     if (this.said >= SAID_FRAMES) return seconds - this.lastSpeech / RATE >= END_SILENCE_S ? "done" : "recording";
-    return seconds >= NOTHING_SAID_S ? "nothing" : "recording";
+    return seconds >= NOTHING_SAID_S ? this.finish() : "recording";
   }
 
   /** Ended by the user or the time limit: whether there is something to send. */
   finish(): "done" | "nothing" {
-    return this.said >= SAID_FRAMES ? "done" : "nothing";
+    return this.said >= SAID_FRAMES || this.sound > PHRASE_FRAMES ? "done" : "nothing";
   }
 
   /** The command without the silence behind it. */
   pcm(): Float32Array<ArrayBuffer> {
-    const length = this.preRoll + Math.min(this.samples, this.lastSpeech + TAIL_S * RATE);
+    const length = Math.min(this.samples, this.lastSpeech + TAIL_S * RATE);
     const out = new Float32Array(length);
     let at = 0;
     for (const p of this.parts) {
