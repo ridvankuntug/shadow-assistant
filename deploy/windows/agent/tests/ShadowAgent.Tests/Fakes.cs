@@ -52,10 +52,10 @@ internal sealed class ManualTime : TimeProvider
         lock (_gate) return _timers.Where(t => t.Due is not null).Select(t => t.Duration).ToList();
     }
 
-    /// <summary>Waits (real time, up to 5 s) until a timer of exactly <paramref name="duration"/> is armed.</summary>
+    /// <summary>Waits (real time, up to 30 s) until a timer of exactly <paramref name="duration"/> is armed.</summary>
     public async Task WaitArmedAsync(TimeSpan duration)
     {
-        var end = DateTime.UtcNow.AddSeconds(5);
+        var end = DateTime.UtcNow.AddSeconds(30);
         while (!Armed().Contains(duration))
         {
             if (DateTime.UtcNow > end) throw new TimeoutException($"no timer of {duration} armed; armed: {string.Join(", ", Armed())}");
@@ -288,7 +288,7 @@ internal sealed class ListAudit : IAuditLog
 
 internal static class Wait
 {
-    public static async Task UntilAsync(Func<bool> condition, string what, int timeoutMs = 5000)
+    public static async Task UntilAsync(Func<bool> condition, string what, int timeoutMs = 30_000)
     {
         var end = DateTime.UtcNow.AddMilliseconds(timeoutMs);
         while (!condition())

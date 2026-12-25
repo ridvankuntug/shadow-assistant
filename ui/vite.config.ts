@@ -45,5 +45,7 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["src/**/*.test.ts"],
+    // Only a hanging test ends here; the default of 5 s also hits a slow or busy computer.
+    testTimeout: 30_000,
   },
 });

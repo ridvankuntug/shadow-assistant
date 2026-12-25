@@ -103,7 +103,7 @@ public sealed class PcStateMonitorTests
         m.Changed += s => changed.TrySetResult(s);
         m.Start();
         _probe.Fullscreen = true;
-        var s = await changed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var s = await changed.Task.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.True(s.Fullscreen);
     }
 

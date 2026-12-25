@@ -123,7 +123,7 @@ public sealed class PipeSecurityTests(ITestOutputHelper output) : IAsyncDisposab
         var buffer = new byte[1];
         try
         {
-            var n = await s.ReadAsync(buffer).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            var n = await s.ReadAsync(buffer).AsTask().WaitAsync(TimeSpan.FromSeconds(30));
             return n == 0 ? -1 : buffer[0];
         }
         catch (IOException)

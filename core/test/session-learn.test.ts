@@ -283,7 +283,7 @@ function harness(o: { misunderstood?: boolean; devRole?: boolean; heard?: Array<
 }
 
 /** Waits until `pred` holds (observations run in turn tails, off the turn path). */
-async function until(pred: () => boolean | Promise<boolean>, ms = 2000): Promise<void> {
+async function until(pred: () => boolean | Promise<boolean>, ms = 30_000): Promise<void> {
   const end = Date.now() + ms;
   while (!(await pred())) {
     if (Date.now() > end) throw new Error("condition not reached");

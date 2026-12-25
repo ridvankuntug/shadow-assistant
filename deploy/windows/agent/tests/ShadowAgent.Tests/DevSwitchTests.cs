@@ -45,7 +45,7 @@ public sealed class DevSwitchTests : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         _stop.Cancel();
-        if (_run is not null) await _run.WaitAsync(TimeSpan.FromSeconds(5));
+        if (_run is not null) await _run.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.DoesNotContain(_log.Lines, l => l.Contains(AgentLinkTests.TokenValue, StringComparison.Ordinal));
     }
 
@@ -79,7 +79,7 @@ public sealed class DevSwitchTests : IAsyncDisposable
         var pi = await WelcomeAsync(0);
         var enter = _link.EnterDevAsync(Dev, CancellationToken.None);
         Ack(pi, await ModeRequestAsync(pi));
-        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(30)));
         return await WelcomeAsync(1, "dev");
     }
 
@@ -95,7 +95,7 @@ public sealed class DevSwitchTests : IAsyncDisposable
         Assert.Equal(1, _sockets.Count); // nothing switches before the ack
 
         Ack(pi, id);
-        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(30)));
         Assert.True(_link.DevMode);
         Assert.Equal(LinkTarget.Dev, _link.Status.ToPipeLink().Target); // published before the result
         await Wait.UntilAsync(() => pi.Closes.Contains((4000, "dev_mode")), "4000 dev_mode");
@@ -118,7 +118,7 @@ public sealed class DevSwitchTests : IAsyncDisposable
         var enter = _link.EnterDevAsync(Dev, CancellationToken.None);
         var id = await ModeRequestAsync(pi);
         await _time.FireAsync(AckTimeout);
-        Assert.False(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(await enter.WaitAsync(TimeSpan.FromSeconds(30)));
         Assert.False(_link.DevMode);
         Assert.Empty(pi.Closes);
         Assert.Equal(1, _sockets.Count);
@@ -144,7 +144,7 @@ public sealed class DevSwitchTests : IAsyncDisposable
         // receive loop gets there first, the outcome is "no ack" and a renewed Pi session.
         _time.Advance(AckTimeout);
         Ack(pi, id);
-        Assert.False(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(await enter.WaitAsync(TimeSpan.FromSeconds(30)));
         await Wait.UntilAsync(() => pi.Closes.Contains((1000, "mode_reset")), "mode_reset close");
         await Wait.UntilAsync(() => _sockets.Count == 2 && Frames(_sockets[1], "agent_hello").Count == 1, "new hello");
         Assert.Equal(Pi, _sockets[1].ConnectedTo);
@@ -172,13 +172,13 @@ public sealed class DevSwitchTests : IAsyncDisposable
         var enter = _link.EnterDevAsync(Dev, CancellationToken.None);
         var id = await ModeRequestAsync(pi);
         pi.PushText($$"""{"type":"error","requestId":"{{id}}","code":"bad_request","message":"unknown mode"}""");
-        Assert.False(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(await enter.WaitAsync(TimeSpan.FromSeconds(30)));
         Assert.False(_link.DevMode);
 
         enter = _link.EnterDevAsync(Dev, CancellationToken.None);
         await Wait.UntilAsync(() => Frames(pi, "agent_mode").Count == 2, "second agent_mode");
         pi.PushClose(1006);
-        Assert.False(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(await enter.WaitAsync(TimeSpan.FromSeconds(30)));
         Assert.False(_link.DevMode);
     }
 
@@ -204,7 +204,7 @@ public sealed class DevSwitchTests : IAsyncDisposable
         var pi = await WelcomeAsync(0);
         var enter = _link.EnterDevAsync(Dev, CancellationToken.None);
         Ack(pi, await ModeRequestAsync(pi));
-        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(30)));
         await Wait.UntilAsync(() => _sockets.Count == 2 && Frames(_sockets[1], "agent_hello").Count == 1, "hello to the development Core");
         _sockets[1].PushClose(4401);
         await _time.WaitArmedAsync(TimeSpan.FromSeconds(60)); // the 5 min refusal wait, capped by the unreachable limit
@@ -226,7 +226,7 @@ public sealed class DevSwitchTests : IAsyncDisposable
         var id = await ModeRequestAsync(pi);
         _time.ShiftWallClock(TimeSpan.FromHours(hours));
         Ack(pi, id); // within the 7 s of monotonic time: accepted, whatever the wall clock says
-        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(30)));
         Assert.DoesNotContain((1000, "mode_reset"), pi.Closes);
     }
 
@@ -251,12 +251,12 @@ public sealed class DevSwitchTests : IAsyncDisposable
         var pi = await WelcomeAsync(0);
         var enter = _link.EnterDevAsync(Dev, CancellationToken.None);
         Ack(pi, await ModeRequestAsync(pi));
-        await holding.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await holding.Task.WaitAsync(TimeSpan.FromSeconds(30));
         var back = Task.Run(() => _link.ReturnToPi("test"));
         await Task.Delay(100); // real time: ReturnToPi has changed the target and waits to announce
         release.Set();
-        await back.WaitAsync(TimeSpan.FromSeconds(5));
-        await enter.WaitAsync(TimeSpan.FromSeconds(5));
+        await back.WaitAsync(TimeSpan.FromSeconds(30));
+        await enter.WaitAsync(TimeSpan.FromSeconds(30));
         await Wait.UntilAsync(() => _sockets.Count >= 2 && _sockets[^1].ConnectedTo == Pi, "back on the Pi");
         var order = seen.ToArray();
         var devAt = Array.FindIndex(order, x => x.Dev);
@@ -273,7 +273,7 @@ public sealed class DevSwitchTests : IAsyncDisposable
         var pi = await WelcomeAsync(0);
         var enter = _link.EnterDevAsync(Dev, CancellationToken.None);
         Ack(pi, await ModeRequestAsync(pi));
-        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(30)));
         await Wait.UntilAsync(() => _sockets.Count == 2 && Frames(_sockets[1], "agent_hello").Count == 1, "hello to the development Core");
         return _sockets[1];
     }
@@ -308,7 +308,7 @@ public sealed class DevSwitchTests : IAsyncDisposable
         var start = _time.GetUtcNow();
         var enter = _link.EnterDevAsync(Dev, CancellationToken.None);
         Ack(pi, await ModeRequestAsync(pi));
-        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(30)));
 
         FakeSocket? back = null;
         for (var round = 0; round < 40 && back is null; round++)
@@ -358,7 +358,7 @@ public sealed class DevSwitchTests : IAsyncDisposable
         var start = _time.GetUtcNow();
         var enter = _link.EnterDevAsync(Dev, CancellationToken.None);
         Ack(pi, await ModeRequestAsync(pi));
-        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(30)));
 
         FakeSocket? late = null;
         for (var round = 0; round < 40 && PiAgain() is null; round++)
@@ -402,7 +402,7 @@ public sealed class DevSwitchTests : IAsyncDisposable
         var pi = await WelcomeAsync(0);
         var result = c.HandleAsync(On());
         Ack(pi, await ModeRequestAsync(pi));
-        Assert.Equal(new PipeDevSwitchResult(true, true), await result.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(new PipeDevSwitchResult(true, true), await result.WaitAsync(TimeSpan.FromSeconds(30)));
         await Wait.UntilAsync(() => _sockets.Count == 2 && Frames(_sockets[1], "agent_hello").Count == 1, "hello to the development Core");
         _sockets[1].PushClose(4401);
         await _time.WaitArmedAsync(TimeSpan.FromSeconds(60));
@@ -420,7 +420,7 @@ public sealed class DevSwitchTests : IAsyncDisposable
         var pi = await WelcomeAsync(0);
         var result = c.HandleAsync(On());
         Ack(pi, await ModeRequestAsync(pi));
-        Assert.Equal(new PipeDevSwitchResult(true, true), await result.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(new PipeDevSwitchResult(true, true), await result.WaitAsync(TimeSpan.FromSeconds(30)));
         await Wait.UntilAsync(() => _sockets.Count == 2 && Frames(_sockets[1], "agent_hello").Count == 1, "hello to the development Core");
         _sockets[1].PushClose(4401);
         await _time.WaitArmedAsync(TimeSpan.FromSeconds(60));
@@ -432,7 +432,7 @@ public sealed class DevSwitchTests : IAsyncDisposable
         var pi2 = await WelcomeAsync(2);
         var again = c.HandleAsync(On());
         Ack(pi2, await ModeRequestAsync(pi2));
-        Assert.Equal(new PipeDevSwitchResult(true, true), await again.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(new PipeDevSwitchResult(true, true), await again.WaitAsync(TimeSpan.FromSeconds(30)));
         Assert.False(current());
     }
 
@@ -462,7 +462,7 @@ public sealed class DevSwitchTests : IAsyncDisposable
         var result = Controller(Dev).HandleAsync(On());
         await ModeRequestAsync(pi);
         await _time.FireAsync(AckTimeout);
-        Assert.Equal(new PipeDevSwitchResult(true, false, "no_ack"), await result.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(new PipeDevSwitchResult(true, false, "no_ack"), await result.WaitAsync(TimeSpan.FromSeconds(30)));
         Assert.False(_link.DevMode);
         Assert.Equal(1, _sockets.Count);
     }
@@ -474,7 +474,7 @@ public sealed class DevSwitchTests : IAsyncDisposable
         var c = Controller(Dev);
         var result = c.HandleAsync(On());
         Ack(pi, await ModeRequestAsync(pi));
-        Assert.Equal(new PipeDevSwitchResult(true, true), await result.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(new PipeDevSwitchResult(true, true), await result.WaitAsync(TimeSpan.FromSeconds(30)));
         Assert.True(_link.DevMode);
         await WelcomeAsync(1, "dev");
 
@@ -493,7 +493,7 @@ public sealed class DevSwitchTests : IAsyncDisposable
         using var tray = new CancellationTokenSource();
         var result = Controller(Dev).HandleAsync(On(tray.Token));
         Ack(pi, await ModeRequestAsync(pi));
-        Assert.Equal(new PipeDevSwitchResult(true, true), await result.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(new PipeDevSwitchResult(true, true), await result.WaitAsync(TimeSpan.FromSeconds(30)));
         var dev = await WelcomeAsync(1, "dev");
 
         tray.Cancel();
@@ -509,7 +509,7 @@ public sealed class DevSwitchTests : IAsyncDisposable
         var c = Controller(Dev);
         var result = c.HandleAsync(On());
         Ack(pi, await ModeRequestAsync(pi));
-        Assert.Equal(new PipeDevSwitchResult(true, true), await result.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(new PipeDevSwitchResult(true, true), await result.WaitAsync(TimeSpan.FromSeconds(30)));
 
         c.OnStateChanged(new AgentStateReport("active", true, null)); // a lock or a tray_state: no change
         Assert.True(_link.DevMode);
@@ -530,7 +530,7 @@ public sealed class DevSwitchTests : IAsyncDisposable
         var result = Controller(Dev).HandleAsync(On(tray.Token));
         var id = await ModeRequestAsync(pi);
         tray.Cancel();
-        Assert.Equal(new PipeDevSwitchResult(true, false, "no_ack"), await result.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(new PipeDevSwitchResult(true, false, "no_ack"), await result.WaitAsync(TimeSpan.FromSeconds(30)));
         Assert.False(_link.DevMode);
 
         // The Pi recorded dev anyway: its late ack renews the Pi session.

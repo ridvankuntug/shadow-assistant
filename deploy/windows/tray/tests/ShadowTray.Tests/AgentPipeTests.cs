@@ -49,7 +49,7 @@ internal sealed class ServiceStandIn : IAsyncDisposable
     }
 
     /// <summary>Starts reading at once (a tray write completes only once this end has read it).</summary>
-    public async Task<PipeMessage?> ReadAsync(int timeoutMs = 5000)
+    public async Task<PipeMessage?> ReadAsync(int timeoutMs = 30_000)
     {
         using var cts = new CancellationTokenSource(timeoutMs);
         var frame = await _reader.ReadAsync(cts.Token);
@@ -61,14 +61,14 @@ internal sealed class ServiceStandIn : IAsyncDisposable
     }
 
     /// <summary>The next frame's status (EndOfStream when the tray closed without writing).</summary>
-    public async Task<PipeFrameStatus> ReadStatusAsync(int timeoutMs = 5000)
+    public async Task<PipeFrameStatus> ReadStatusAsync(int timeoutMs = 30_000)
     {
         using var cts = new CancellationTokenSource(timeoutMs);
         return (await _reader.ReadAsync(cts.Token)).Status;
     }
 
     /// <summary>Reads whole frames until the stream ends or a frame cannot be read; returns the whole ones.</summary>
-    public async Task<List<byte[]>> ReadFramesToEndAsync(int timeoutMs = 5000)
+    public async Task<List<byte[]>> ReadFramesToEndAsync(int timeoutMs = 30_000)
     {
         using var cts = new CancellationTokenSource(timeoutMs);
         var frames = new List<byte[]>();
@@ -128,7 +128,27 @@ public sealed class AgentPipeTests : IAsyncLifetime
         return _pipe;
     }
 
-    private static async Task Until(Func<bool> condition, int timeoutMs = 5000)
+    /// <summary>The real clock, except that timers of one length wait for the test.</summary>
+    private sealed class HeldTimers(TimeSpan held) : TimeProvider
+    {
+        private readonly ConcurrentQueue<Action> _held = new();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            if (dueTime != held) return base.CreateTimer(callback, state, dueTime, period);
+            _held.Enqueue(() => callback(state));
+            return base.CreateTimer(_ => { }, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+
+        /// <summary>Like a timer, on a thread of the pool.</summary>
+        public void FireFirst()
+        {
+            Assert.True(_held.TryDequeue(out var fire));
+            _ = Task.Run(fire);
+        }
+    }
+
+    private static async Task Until(Func<bool> condition, int timeoutMs = 30_000)
     {
         var end = Environment.TickCount64 + timeoutMs;
         while (!condition())
@@ -396,7 +416,7 @@ public sealed class AgentPipeTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData(false, false)] // the write times out (SendTimeout)
+    [InlineData(false, false)] // the write's time is up (SendTimeout)
     [InlineData(true, false)]  // the caller cancels the write while under way
     [InlineData(false, true)]
     [InlineData(true, true)]
@@ -405,13 +425,15 @@ public sealed class AgentPipeTests : IAsyncLifetime
         var server = Server();
         Task<List<byte[]>>? serverRead = null;
         var hooked = 0;
+        var sendTimeout = TimeSpan.FromMinutes(5);
+        var deadlines = new HeldTimers(sendTimeout);
         _pipe = new AgentPipe(new AgentPipeOptions
         {
             PipeName = _name,
             ServerCheck = new FakeServerCheck(),
             Version = "0.2.3",
             ConnectTimeout = TimeSpan.FromMilliseconds(200),
-            SendTimeout = cancel ? TimeSpan.FromSeconds(30) : TimeSpan.FromMilliseconds(1500),
+            SendTimeout = sendTimeout,
             MinBackoff = TimeSpan.FromMilliseconds(50),
             MaxBackoff = TimeSpan.FromMilliseconds(200),
         }, line =>
@@ -425,7 +447,7 @@ public sealed class AgentPipeTests : IAsyncLifetime
                 serverRead = server.ReadFramesToEndAsync();
                 Thread.Sleep(300);
             }
-        });
+        }, deadlines);
         var pipe = _pipe;
         pipe.Start();
         await server.AcceptAsync(Welcome);
@@ -440,9 +462,7 @@ public sealed class AgentPipeTests : IAsyncLifetime
             .ToList();
         using var cut = new CancellationTokenSource();
         var first = pipe.SendAsync(new PipeMirrorScan(MirrorRoot.Daily, files), connection, cut.Token);
-        // In the timeout case the queued write's own deadline must end well after the first's
-        // one plus the hook's 300 ms, so that it is not cut by its own deadline.
-        await Task.Delay(cancel ? 100 : 700);
+        await Task.Delay(100);
         Assert.False(first.IsCompleted);
         // Queued behind the first write.
         var queuedMessage = new PipePcResponse("queued-1", true, "done");
@@ -457,6 +477,8 @@ public sealed class AgentPipeTests : IAsyncLifetime
         }
         else
         {
+            // Only the first write's time is up, not the queued one's.
+            deadlines.FireFirst();
             Assert.False(await first);
         }
         Assert.False(await queued);

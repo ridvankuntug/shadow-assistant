@@ -46,7 +46,7 @@ let dirs = 0;
 const freshDir = (): string => join(base, `d${++dirs}`);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function until(cond: () => boolean, what: string, ms = 3000): Promise<void> {
+async function until(cond: () => boolean, what: string, ms = 30_000): Promise<void> {
   const end = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > end) throw new Error(`timeout waiting for ${what}`);

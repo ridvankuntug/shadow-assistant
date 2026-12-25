@@ -231,7 +231,7 @@ class FakeTimers implements HaTimers {
   }
 }
 
-async function waitFor(cond: () => boolean, what: string, ms = 3_000): Promise<void> {
+async function waitFor(cond: () => boolean, what: string, ms = 30_000): Promise<void> {
   const until = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > until) assert.fail(`timed out waiting for ${what}`);

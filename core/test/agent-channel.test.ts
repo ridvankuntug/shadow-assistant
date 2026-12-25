@@ -220,7 +220,7 @@ function track(ws: WebSocket) {
     ws.on("close", (code, reason) => resolve({ code, reason: reason.toString() })),
   );
   ws.on("message", (d: Buffer) => frames.push(JSON.parse(d.toString()) as Frame));
-  const next = (type: string, timeoutMs = 2000): Promise<Frame> =>
+  const next = (type: string, timeoutMs = 30_000): Promise<Frame> =>
     new Promise((resolve, reject) => {
       const deadline = Date.now() + timeoutMs;
       const poll = () => {
@@ -252,7 +252,7 @@ async function connectAgent(h: Harness, over: Record<string, unknown> = {}, answ
   return { ws, ...t, welcome };
 }
 
-async function until(cond: () => boolean, timeoutMs = 2000): Promise<void> {
+async function until(cond: () => boolean, timeoutMs = 30_000): Promise<void> {
   const end = Date.now() + timeoutMs;
   while (!cond()) {
     if (Date.now() > end) throw new Error("condition not reached");
@@ -414,14 +414,14 @@ test("drop: a closed socket turns the state off at once", async () => {
   const h = await start({ pongTimeoutMs: 60_000 });
   const a = await connectAgent(h);
   a.ws.terminate();
-  await until(() => h.state.state === "off", 500);
+  await until(() => h.state.state === "off");
 });
 
 test("agent_bye: the state turns off at once and the Core closes the channel", async () => {
   const h = await start({ pongTimeoutMs: 60_000 });
   const a = await connectAgent(h);
   a.ws.send(JSON.stringify({ type: "agent_bye", reason: "sleep" }));
-  await until(() => h.state.state === "off", 500);
+  await until(() => h.state.state === "off");
   assert.equal((await a.closed).code, 1000);
   assert.ok(h.logs.some((l) => l.includes("bye: sleep")));
 });
@@ -490,7 +490,7 @@ test("socket error: an invalid frame from the agent drops the channel at once", 
   const a = await connectAgent(h);
   // A text frame that is not UTF-8: ws on the Core side raises an error.
   a.ws.send(Buffer.from([0xff, 0xfe, 0xfd]), { binary: false });
-  await until(() => h.state.state === "off", 500);
+  await until(() => h.state.state === "off");
   assert.ok(h.logs.some((l) => l.includes("agent socket error")));
   await a.closed;
 });

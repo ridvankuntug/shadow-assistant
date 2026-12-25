@@ -201,7 +201,7 @@ async function candidate(h: Awaited<ReturnType<typeof harness>>, x: Extracted = 
 const errorCode = (r: { type: string; code?: string }) => (r.type === "error" ? r.code : r.type);
 const ruleOf = (items: DevItem[], id: string) => items.find((i) => i.itemId === `r-${id}`);
 
-async function until(pred: () => boolean | Promise<boolean>, ms = 2000): Promise<void> {
+async function until(pred: () => boolean | Promise<boolean>, ms = 30_000): Promise<void> {
   const end = Date.now() + ms;
   while (!(await pred())) {
     if (Date.now() > end) throw new Error("condition not reached");

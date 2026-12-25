@@ -169,7 +169,7 @@ async function start(t: TestContext, tls = false) {
 }
 
 const until = async (cond: () => boolean) => {
-  const end = Date.now() + 5000;
+  const end = Date.now() + 30_000;
   while (!cond() && Date.now() < end) await new Promise((r) => setTimeout(r, 5));
   assert.ok(cond(), "condition not met in time");
 };

@@ -353,9 +353,10 @@ test("a hidden card is `suppressed`; an inbox that cannot be written is `failed`
 const settle = async () => {
   for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
 };
-/** Waits (without a timer) until the job's read is open. */
+/** Waits until the job's read is open; without a timer, because tests replace those. The disk may be slow. */
 const until = async (cond: () => boolean) => {
-  for (let i = 0; i < 5_000 && !cond(); i++) await new Promise((r) => setImmediate(r));
+  const end = performance.now() + 30_000;
+  while (!cond() && performance.now() < end) await new Promise((r) => setImmediate(r));
   assert.ok(cond());
 };
 const hanging = (id: JobDef["id"] = "evening-check", more: Partial<ReadJobDef> = {}): ReadJobDef => ({ ...job(id, async (read) => (await read("home"), card())), ...more });

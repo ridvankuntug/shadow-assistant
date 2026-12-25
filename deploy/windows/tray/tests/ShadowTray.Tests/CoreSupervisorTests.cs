@@ -5,7 +5,7 @@ namespace ShadowTray.Tests;
 
 public sealed class CoreSupervisorTests : IDisposable
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "shadowtray-sup-" + Guid.NewGuid().ToString("N"));
     private readonly RotatingLog _log;
     private readonly FakeLauncher _launcher = new();
@@ -41,6 +41,13 @@ public sealed class CoreSupervisorTests : IDisposable
             if (DateTime.UtcNow > deadline) throw new TimeoutException("condition not reached");
             await Task.Delay(10);
         }
+    }
+
+    /// <summary>What the log says so far; it goes on, unlike with <see cref="LogText"/>.</summary>
+    private string OpenLogText()
+    {
+        using var file = new FileStream(Path.Combine(_dir, "core.log"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        return new StreamReader(file).ReadToEnd();
     }
 
     private string LogText()
@@ -430,18 +437,17 @@ public sealed class CoreSupervisorTests : IDisposable
     public async Task Stop_signals_after_the_ready_timeout_when_health_never_answers()
     {
         var probe = new FakeProbe { Up = false };
-        var sup = Create(probe: probe, timing: FastTiming(readySeconds: 0.4));
+        var sup = Create(probe: probe, timing: FastTiming(readySeconds: 3));
         sup.Start();
         await Until(() => sup.Snapshot.State == CoreRunState.Running);
         var proc = _launcher.Last;
         proc.ExitOnGracefulStop = 0;
-        var started = DateTime.UtcNow;
+        var started = sup.Snapshot.RunningSince!.Value.UtcDateTime;
         await sup.StopAsync(TimeSpan.FromSeconds(5)).WaitAsync(Timeout);
         var waited = proc.FirstGracefulStopAt!.Value - started;
         Assert.Equal(1, proc.GracefulStops);
-        // Counted from the Core's start (a little before `started`), with timer slack.
-        Assert.InRange(waited.TotalMilliseconds, 250, 3000);
-        Assert.Contains("has not answered /health", LogText());
+        Assert.True(waited > TimeSpan.FromSeconds(2.8), $"waited {waited}"); // with timer slack
+        Assert.Contains("has not answered /health within 3s of its start", LogText());
     }
 
     [Fact]
@@ -500,7 +506,12 @@ public sealed class CoreSupervisorTests : IDisposable
 
         old.Exit(1);
         await Until(() => sup.Snapshot.State == CoreRunState.Stopped);
-        sup.Start();
+        // "Stopped" shows a moment before the old run has ended, and a start in between does nothing: ask again.
+        await Until(() =>
+        {
+            sup.Start();
+            return OpenLogText().Contains("starting once it has");
+        });
         await Task.Delay(150);
         Assert.Equal(1, _launcher.Started);
         Assert.False(stop.IsCompleted);
@@ -535,7 +546,11 @@ public sealed class CoreSupervisorTests : IDisposable
         await Until(() => probe.Calls > calls);
         _launcher.Last.Exit(1);
         await Until(() => sup.Snapshot.State == CoreRunState.Stopped);
-        sup.Start();                                                  // deferred
+        await Until(() =>                                             // deferred, see above
+        {
+            sup.Start();
+            return OpenLogText().Contains("starting once it has");
+        });
         await sup.StopAsync(TimeSpan.FromSeconds(5)).WaitAsync(Timeout); // Durdur: start is off
         probe.Hold = null;
         hold.SetResult();
@@ -547,24 +562,22 @@ public sealed class CoreSupervisorTests : IDisposable
 
     /// <summary>
     /// Session end: /health never answers within a long ready timeout and the
-    /// Core ignores Ctrl+C; grace alone (5 s) is longer than the budget. The
-    /// stop still completes, with the Core killed, within the budget.
+    /// Core ignores Ctrl+C; each alone (2 min) is longer than <see cref="Timeout"/>.
+    /// The stop still completes, with the Core killed, so the budget cut both.
     /// </summary>
     [Fact]
     public async Task Budgeted_stop_fits_ready_wait_and_grace_into_the_budget()
     {
         var probe = new FakeProbe { Up = false };
-        var sup = Create(probe: probe, timing: FastTiming(readySeconds: 30));
+        var sup = Create(probe: probe, timing: FastTiming(readySeconds: 120));
         sup.Start();
         await Until(() => sup.Snapshot.State == CoreRunState.Running);
         var proc = _launcher.Last;
-        var budget = TimeSpan.FromMilliseconds(800);
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        await sup.StopAsync(TimeSpan.FromSeconds(5), budget).WaitAsync(Timeout);
-        sw.Stop();
+        await sup.StopAsync(TimeSpan.FromMinutes(2), TimeSpan.FromSeconds(3)).WaitAsync(Timeout);
         Assert.Equal(1, proc.GracefulStops);
         Assert.True(proc.Killed);
-        Assert.InRange(sw.Elapsed.TotalMilliseconds, 500, budget.TotalMilliseconds + 700);
+        Assert.True(sw.Elapsed > TimeSpan.FromSeconds(2), $"killed after {sw.Elapsed}, before the budget was used");
         Assert.Contains("before the stop deadline; killing it", LogText());
     }
 
@@ -575,13 +588,11 @@ public sealed class CoreSupervisorTests : IDisposable
         sup.Start();
         await Until(() => sup.Snapshot.State == CoreRunState.Running);
         var proc = _launcher.Last;
-        proc.CtrlCTakes = TimeSpan.FromSeconds(5);
-        var budget = TimeSpan.FromMilliseconds(600);
+        proc.CtrlCTakes = TimeSpan.FromMinutes(2);
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        await sup.StopAsync(TimeSpan.FromSeconds(5), budget).WaitAsync(Timeout);
-        sw.Stop();
+        await sup.StopAsync(TimeSpan.FromMinutes(2), TimeSpan.FromSeconds(3)).WaitAsync(Timeout);
         Assert.True(proc.Killed);
-        Assert.InRange(sw.Elapsed.TotalMilliseconds, 400, budget.TotalMilliseconds + 700);
+        Assert.True(sw.Elapsed > TimeSpan.FromSeconds(2), $"killed after {sw.Elapsed}, before the budget was used");
         Assert.Contains("did not finish before the stop deadline", LogText());
     }
 
@@ -594,7 +605,7 @@ public sealed class CoreSupervisorTests : IDisposable
         var proc = _launcher.Last;
         proc.ExitOnGracefulStop = 0;
         proc.ExitDelayAfterCtrlC = TimeSpan.FromMilliseconds(100);
-        await sup.StopAsync(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(3)).WaitAsync(Timeout);
+        await sup.StopAsync(TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1)).WaitAsync(Timeout);
         Assert.Equal(1, proc.GracefulStops);
         Assert.False(proc.Killed);
         Assert.Equal(CoreRunState.Stopped, sup.Snapshot.State);

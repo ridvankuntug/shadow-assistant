@@ -100,7 +100,7 @@ public sealed class AgentHealthTests : IDisposable
         }
         finally
         {
-            await worker.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+            await worker.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
         }
     }
 }

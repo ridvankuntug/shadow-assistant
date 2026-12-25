@@ -185,7 +185,7 @@ test("a 401 on the SDK's background GET stream closes the gate and drops the con
   const { mcp } = client(ep.url, gate);
   try {
     await mcp.callTool("home-assistant", "ping", {}, sig()).catch(() => {});
-    const until = Date.now() + 3_000;
+    const until = Date.now() + 30_000;
     while (!gate.rejected && Date.now() < until) await new Promise((r) => setTimeout(r, 10));
     assert.equal(gate.rejected, true);
     // A call already on the wire when the GET was refused may still arrive (sent before the rejection was known).

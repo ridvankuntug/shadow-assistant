@@ -203,8 +203,13 @@ public sealed class SpeechForwarderTests
             await Task.Delay(Timeout.Infinite, gone);
             throw new InvalidOperationException();
         });
-        using var f = Forwarder(http.Base);
-        Assert.Equal("timeout", (await f.SendAsync(Post("whisper-svc", "/transcribe", timeoutMs: 100), CancellationToken.None)).Error);
+        var time = new ManualTime();
+        using var f = new SpeechForwarder(new Dictionary<string, Uri> { ["whisper-svc"] = http.Base }, time, _log);
+        // The time is up only once the request has arrived, however long that takes.
+        var late = f.SendAsync(Post("whisper-svc", "/transcribe", timeoutMs: 100), CancellationToken.None);
+        await Wait.UntilAsync(() => http.Heads.Count == 1, "first request arrived");
+        await time.FireAsync(TimeSpan.FromMilliseconds(100));
+        Assert.Equal("timeout", (await late).Error);
         await Wait.UntilAsync(() => http.Gone == 1, "connection closed after the timeout");
 
         using var cancel = new CancellationTokenSource();
@@ -307,7 +312,7 @@ public sealed class AgentLinkHttpTests : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         _stop.Cancel();
-        if (_run is not null) await _run.WaitAsync(TimeSpan.FromSeconds(5));
+        if (_run is not null) await _run.WaitAsync(TimeSpan.FromSeconds(30));
     }
 
     private static HttpForwardReply Ok(string body) => new(200, "application/json", Encoding.UTF8.GetBytes(body));

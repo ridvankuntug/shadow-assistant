@@ -68,7 +68,7 @@ internal sealed class FakeTray : IAsyncDisposable
     }
 
     /// <summary>The next message of type <typeparamref name="T"/> (others are skipped, still in <see cref="All"/>).</summary>
-    public async Task<T> NextAsync<T>(int timeoutMs = 5000) where T : PipeMessage
+    public async Task<T> NextAsync<T>(int timeoutMs = 30_000) where T : PipeMessage
     {
         using var cts = new CancellationTokenSource(timeoutMs);
         while (true)
@@ -80,14 +80,14 @@ internal sealed class FakeTray : IAsyncDisposable
     }
 
     /// <summary>Waits until the service closed the pipe.</summary>
-    public Task EndedAsync() => _reading.WaitAsync(TimeSpan.FromSeconds(5));
+    public Task EndedAsync() => _reading.WaitAsync(TimeSpan.FromSeconds(30));
 
     public Task SendAsync(PipeMessage m) => Writer.WriteAsync(m);
 
     public async ValueTask DisposeAsync()
     {
         await Pipe.DisposeAsync();
-        try { await _reading.WaitAsync(TimeSpan.FromSeconds(5)); } catch (Exception) { }
+        try { await _reading.WaitAsync(TimeSpan.FromSeconds(30)); } catch (Exception) { }
     }
 }
 
@@ -149,7 +149,7 @@ public sealed class TrayIntegrationTests : IAsyncDisposable
         var listening = new TaskCompletionSource();
         _pipe.Listening += _ => listening.TrySetResult();
         await _worker.StartAsync(CancellationToken.None);
-        await listening.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await listening.Task.WaitAsync(TimeSpan.FromSeconds(30));
         await Wait.UntilAsync(() => _sockets.Count == 1 && !_sockets[0].Sent.IsEmpty, "hello");
         var s = _sockets[0];
         s.PushText("""{"type":"agent_welcome","agentProtocol":1,"version":"0.2.61","role":"prod"}""");
@@ -401,7 +401,7 @@ public sealed class TrayIntegrationTests : IAsyncDisposable
         await WaitFrameAsync(s, "pc_response", e => e.GetRawText() == """{"type":"pc_response","requestId":"r-1","ok":true,"code":"done"}""", "done");
         Assert.Empty(_power.Calls);
         await _time.FireAsync(PowerController.StartDelay);
-        await _worker.Power!.Running.WaitAsync(TimeSpan.FromSeconds(5));
+        await _worker.Power!.Running.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal([PowerAction.Sleep], _power.Calls);
         var sent = s.Sent.ToArray();
         var response = Array.FindIndex(sent, t => t.Contains("\"pc_response\""));

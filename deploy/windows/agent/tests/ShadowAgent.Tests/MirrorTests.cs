@@ -292,7 +292,7 @@ public sealed class MirrorTests : IAsyncDisposable
         var listening = new TaskCompletionSource();
         _pipe.Listening += _ => listening.TrySetResult();
         await _worker.StartAsync(CancellationToken.None);
-        await listening.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await listening.Task.WaitAsync(TimeSpan.FromSeconds(30));
         return await WelcomeAsync(0);
     }
 
@@ -663,7 +663,7 @@ public sealed class MirrorTests : IAsyncDisposable
         var written = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _worker.Tray!.MirrorWritten = m => { if (m is PipeMirrorPut { Final: true }) written.TrySetResult(); };
         var tray = await AttachAsync();
-        await written.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await written.Task.WaitAsync(TimeSpan.FromSeconds(30));
         await _time.FireAsync(TrayTimeout);
         await RoundsFinishedAsync(1);
         await tray.EndedAsync();
@@ -695,7 +695,7 @@ public sealed class MirrorTests : IAsyncDisposable
         var written = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _worker.Tray!.MirrorWritten = m => { if (m is PipeMirrorPut { Final: true }) written.TrySetResult(); };
         var tray = await AttachAsync();
-        await written.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await written.Task.WaitAsync(TimeSpan.FromSeconds(30));
         await Wait.UntilAsync(() => Of<PipeMirrorPut>(tray).Any(p => p.Final), "final put");
         var toTray = MirrorMessages(tray);
         var toCore = _core.Requests.Count;
@@ -823,7 +823,7 @@ public sealed class MirrorUnitTests : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         _stop.Cancel();
-        if (_run is not null) await _run.WaitAsync(TimeSpan.FromSeconds(5));
+        if (_run is not null) await _run.WaitAsync(TimeSpan.FromSeconds(30));
     }
 
     private async Task<FakeSocket> WelcomeAsync(int index, string role)
@@ -893,7 +893,7 @@ public sealed class MirrorUnitTests : IAsyncDisposable
         await Wait.UntilAsync(() => pi.Sent.Any(t => t.Contains("agent_mode")), "agent_mode");
         var id = JsonDocument.Parse(pi.Sent.Single(t => t.Contains("agent_mode"))).RootElement.GetProperty("requestId").GetString();
         pi.PushText($$"""{"type":"agent_mode_ack","requestId":"{{id}}"}""");
-        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(30)));
     }
 
     [Fact]
@@ -907,7 +907,7 @@ public sealed class MirrorUnitTests : IAsyncDisposable
 
         await AckDevAsync(pi);
         // The round ends on the switch itself, without its scan answer or any timeout.
-        await round.WaitAsync(TimeSpan.FromSeconds(5));
+        await round.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal(1, mirror.Finished);
         var dev = await WelcomeAsync(1, "dev");
         tray.Release.TrySetResult();
@@ -930,7 +930,7 @@ public sealed class MirrorUnitTests : IAsyncDisposable
         s.PushClose(1006);
         await Wait.UntilAsync(() => _link.Status.Pi != LinkPi.Connected, "session ended");
         tray.Release.TrySetResult(); // the late mirror_scan
-        await round.WaitAsync(TimeSpan.FromSeconds(5));
+        await round.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal(1, tray.Calls); // no next request to the tray
         Assert.Empty(_core.Requests); // no mirror_list_request for the dead session
         Assert.Contains(_log.Lines, l => l.Contains("mirror round abandoned (agent channel ended)", StringComparison.Ordinal));
@@ -946,7 +946,7 @@ public sealed class MirrorUnitTests : IAsyncDisposable
         await Wait.UntilAsync(() => pi.Sent.Any(t => t.Contains("agent_mode")), "agent_mode");
         var id = JsonDocument.Parse(pi.Sent.Single(t => t.Contains("agent_mode"))).RootElement.GetProperty("requestId").GetString();
         pi.PushText($$"""{"type":"agent_mode_ack","requestId":"{{id}}"}""");
-        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await enter.WaitAsync(TimeSpan.FromSeconds(30)));
         Assert.Null(_link.OpenMirror()); // switching: no session
         var dev = await WelcomeAsync(1, "dev");
         Assert.Null(_link.OpenMirror());
@@ -976,7 +976,7 @@ public sealed class MirrorUnitTests : IAsyncDisposable
         var get = handle.GetAsync(MirrorRoot.Data, "a.json", 0, CancellationToken.None);
         await Wait.UntilAsync(() => _core.Gets().Count == 1, "mirror_get sent");
         s.PushClose(1006);
-        var r = await get.WaitAsync(TimeSpan.FromSeconds(5));
+        var r = await get.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.NotNull(r.Lost);
         Assert.False(handle.Alive);
         Assert.NotNull((await handle.ListAsync(MirrorRoot.Data, CancellationToken.None)).Lost);
@@ -989,7 +989,7 @@ public sealed class MirrorUnitTests : IAsyncDisposable
         _core.HoldGets = true;
         var get = _link.OpenMirror()!.GetAsync(MirrorRoot.Data, "a.json", 0, CancellationToken.None);
         await _time.FireAsync(ReplyTimeout);
-        Assert.Equal("no answer in time", (await get.WaitAsync(TimeSpan.FromSeconds(5))).Lost);
+        Assert.Equal("no answer in time", (await get.WaitAsync(TimeSpan.FromSeconds(30))).Lost);
     }
 
     [Theory]
@@ -1096,13 +1096,13 @@ public sealed class MirrorUnitTests : IAsyncDisposable
         var stream = new HeldStream();
         var writer = new PipeFrameWriter(stream);
         var first = writer.WriteAsync(new PipeMirrorDelete(MirrorRoot.Data, "a"));
-        await stream.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await stream.Entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
         var wanted = true;
         var queued = writer.TryWriteAsync(new PipeMirrorDelete(MirrorRoot.Data, "b"), () => Volatile.Read(ref wanted));
         Volatile.Write(ref wanted, false); // the round ends while the delete waits for its turn
         stream.Release.TrySetResult();
-        await first.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.False(await queued.WaitAsync(TimeSpan.FromSeconds(5)));
+        await first.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.False(await queued.WaitAsync(TimeSpan.FromSeconds(30)));
         Assert.True(await writer.TryWriteAsync(new PipeMirrorDelete(MirrorRoot.Data, "c"), () => true));
 
         var reader = new PipeFrameReader(new MemoryStream(stream.ToArray()));

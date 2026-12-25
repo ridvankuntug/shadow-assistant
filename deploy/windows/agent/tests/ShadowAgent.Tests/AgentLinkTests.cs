@@ -39,7 +39,7 @@ public sealed class AgentLinkTests : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         _stop.Cancel();
-        if (_run is not null) await _run.WaitAsync(TimeSpan.FromSeconds(5));
+        if (_run is not null) await _run.WaitAsync(TimeSpan.FromSeconds(30));
         // Whatever the scenario, the token never reached a log line or an audit entry.
         Assert.DoesNotContain(_log.Lines, l => l.Contains(TokenValue, StringComparison.Ordinal));
         Assert.DoesNotContain(_audit.Entries, e => e.Message.Contains(TokenValue, StringComparison.Ordinal));
@@ -158,7 +158,7 @@ public sealed class AgentLinkTests : IAsyncDisposable
         s.PushText(s.Flood); // completes the receive already waiting; every later one is instant
         await Wait.UntilAsync(() => _log.Lines.Count(l => l.Contains("core_status")) > 50, "flood running");
         _stop.Cancel();
-        await _run!.WaitAsync(TimeSpan.FromSeconds(5));
+        await _run!.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Contains("""{"type":"agent_bye","reason":"stopping"}""", s.Sent);
         Assert.True(s.Aborted);
         Assert.Equal(1, _sockets.Count);
@@ -336,7 +336,7 @@ public sealed class AgentLinkTests : IAsyncDisposable
     {
         var s = await ConnectAsync();
         _stop.Cancel();
-        await _run!.WaitAsync(TimeSpan.FromSeconds(5));
+        await _run!.WaitAsync(TimeSpan.FromSeconds(30));
         var sent = s.Sent.ToArray();
         Assert.Equal("""{"type":"agent_bye","reason":"stopping"}""", sent[^1]);
         Assert.Contains((1000, "bye"), s.Closes);
@@ -350,7 +350,7 @@ public sealed class AgentLinkTests : IAsyncDisposable
         Start();
         await Wait.UntilAsync(() => _sockets.Count == 1 && !_sockets[0].Sent.IsEmpty, "hello");
         _stop.Cancel();
-        await _run!.WaitAsync(TimeSpan.FromSeconds(5));
+        await _run!.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.DoesNotContain(_sockets[0].Sent, f => f.Contains("agent_bye"));
     }
 
@@ -361,7 +361,7 @@ public sealed class AgentLinkTests : IAsyncDisposable
         Start();
         await _time.WaitArmedAsync(TimeSpan.FromSeconds(0.75));
         _stop.Cancel();
-        await _run!.WaitAsync(TimeSpan.FromSeconds(5));
+        await _run!.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal(1, _sockets.Count);
     }
 

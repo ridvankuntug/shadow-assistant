@@ -27,7 +27,7 @@ const PHONE = "phone-token-0123456789abcdef";
 const TABLET = "tablet-token-0123456789abcdef";
 const PROBE_MS = 250;
 
-const until = async (cond: () => boolean, what = "condition", ms = 5_000) => {
+const until = async (cond: () => boolean, what = "condition", ms = 30_000) => {
   const end = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > end) throw new Error(`${what}: not met in time`);

@@ -405,7 +405,7 @@ test("every connected client gets the model and the head after welcome and when 
     return { ws, profiles: () => all().map((f) => f.head), models: () => all().map((f) => f.model?.version), speaking: () => all().map((f) => f.whileSpeaking) };
   };
   const until = async (ok: () => boolean) => {
-    for (let i = 0; i < 200 && !ok(); i++) await new Promise((r) => setTimeout(r, 10));
+    for (let i = 0; i < 3_000 && !ok(); i++) await new Promise((r) => setTimeout(r, 10));
     assert.ok(ok());
   };
   const a = await connect();

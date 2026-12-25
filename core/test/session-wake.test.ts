@@ -129,7 +129,7 @@ function wsClient(port: number): Promise<{ ws: WebSocket; frames: ServerFrame[];
   });
 }
 
-async function until(cond: () => boolean, ms = 2000): Promise<void> {
+async function until(cond: () => boolean, ms = 30_000): Promise<void> {
   const t0 = Date.now();
   while (!cond()) {
     if (Date.now() - t0 > ms) throw new Error("timeout");

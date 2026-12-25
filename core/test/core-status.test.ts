@@ -223,7 +223,7 @@ async function connect(port: number) {
   return { ws, frames };
 }
 
-async function until(cond: () => boolean, timeoutMs = 2000): Promise<void> {
+async function until(cond: () => boolean, timeoutMs = 30_000): Promise<void> {
   const end = Date.now() + timeoutMs;
   while (!cond()) {
     if (Date.now() > end) throw new Error("condition not reached");

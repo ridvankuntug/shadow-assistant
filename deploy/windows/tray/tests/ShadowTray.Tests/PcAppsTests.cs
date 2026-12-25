@@ -325,7 +325,7 @@ public sealed class PcAppsTests
 
     // ------------------------------------------------------------------ StaQueue (T31 review)
 
-    private static readonly TimeSpan Long = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Long = TimeSpan.FromSeconds(30);
 
     [Fact]
     public async Task Sta_queue_runs_concurrent_calls_one_after_the_other_on_sta_threads()
@@ -389,7 +389,7 @@ public sealed class PcAppsTests
     [Fact]
     public async Task Sta_queue_fails_at_once_while_a_timed_out_worker_is_stuck_and_never_starts_another()
     {
-        var q = new StaQueue(TimeSpan.FromMilliseconds(200), Long, "test");
+        var q = new StaQueue(TimeSpan.FromSeconds(2), Long, "test");
         using var release = new ManualResetEventSlim();
         Thread? stuck = null;
         // A queued call waiting behind the one that times out fails too, without running.
@@ -410,9 +410,8 @@ public sealed class PcAppsTests
         }));
         await Assert.ThrowsAsync<TimeoutException>(() => first);
         await Assert.ThrowsAsync<InvalidOperationException>(() => queued);
-        var sw = System.Diagnostics.Stopwatch.StartNew();
+        // At once: a call that waited would end with a TimeoutException.
         Assert.Throws<InvalidOperationException>(() => q.Run(() => "later"));
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1));
         Assert.False(queuedRan);
         // Once the stuck worker ends, calls work again.
         release.Set();

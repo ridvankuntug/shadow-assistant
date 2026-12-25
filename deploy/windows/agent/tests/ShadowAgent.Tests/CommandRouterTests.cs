@@ -63,7 +63,7 @@ public sealed class CommandRouterTests : IDisposable
         Assert.Empty(_power.Calls);
         Assert.Empty(_byes);
         _time.Advance(PowerController.StartDelay);
-        await _controller.Running.WaitAsync(TimeSpan.FromSeconds(5));
+        await _controller.Running.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal([ByeReason.Restart], _byes);
         Assert.Equal([PowerAction.Restart], _power.Calls);
         Assert.Contains(_audit.Entries, e => e.Kind == AuditEvent.PowerAction && e.Message.Contains("pc_restart accepted") && e.Message.Contains("r-1"));
@@ -76,7 +76,7 @@ public sealed class CommandRouterTests : IDisposable
     {
         Assert.Equal("done", (await Send("r-1", $$"""{"op":"run","action":"{{action}}"}""")).Code);
         await _time.FireAsync(PowerController.StartDelay);
-        await _controller.Running.WaitAsync(TimeSpan.FromSeconds(5));
+        await _controller.Running.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal([expected], _power.Calls);
         Assert.Equal([reason], _byes);
     }
@@ -86,7 +86,7 @@ public sealed class CommandRouterTests : IDisposable
     {
         Assert.Equal("done", (await Send("r-1", """{"op":"run","action":"pc_sleep"}""")).Code);
         await _time.FireAsync(PowerController.StartDelay);
-        await _controller.Running.WaitAsync(TimeSpan.FromSeconds(5));
+        await _controller.Running.WaitAsync(TimeSpan.FromSeconds(30));
         _time.Advance(TimeSpan.FromSeconds(57)); // 59 s after the first
         var second = await Send("r-2", """{"op":"run","action":"pc_shutdown"}""");
         Assert.Equal(PcReply.Fail("r-2", "rejected"), second);
@@ -94,7 +94,7 @@ public sealed class CommandRouterTests : IDisposable
         _time.Advance(TimeSpan.FromSeconds(1)); // 60 s: allowed again
         Assert.Equal("done", (await Send("r-3", """{"op":"run","action":"pc_shutdown"}""")).Code);
         await _time.FireAsync(PowerController.StartDelay);
-        await _controller.Running.WaitAsync(TimeSpan.FromSeconds(5));
+        await _controller.Running.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal([PowerAction.Sleep, PowerAction.Shutdown], _power.Calls);
     }
 
@@ -106,7 +106,7 @@ public sealed class CommandRouterTests : IDisposable
         Assert.Equal(PcReply.Done("r-1"), await Send("r-1", """{"op":"run","action":"pc_shutdown"}"""));
         Assert.Equal(PcReply.Done("r-1"), await Send("r-1", """{"op":"run","action":"pc_sleep","params":{"force":true}}"""));
         await _time.FireAsync(PowerController.StartDelay);
-        await _controller.Running.WaitAsync(TimeSpan.FromSeconds(5));
+        await _controller.Running.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal([PowerAction.Sleep], _power.Calls);
         Assert.Contains(_log.Lines, l => l.Contains("r-1 repeated"));
     }
@@ -192,7 +192,7 @@ public sealed class CommandRouterTests : IDisposable
         _power.Throw = new System.ComponentModel.Win32Exception(5);
         Assert.Equal("done", (await Send("r-1", """{"op":"run","action":"pc_shutdown"}""")).Code);
         await _time.FireAsync(PowerController.StartDelay);
-        await _controller.Running.WaitAsync(TimeSpan.FromSeconds(5));
+        await _controller.Running.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Contains(_audit.Entries, e => e.Kind == AuditEvent.PowerAction && e.Message.Contains("pc_shutdown failed"));
         Assert.Contains(_log.Lines, l => l.Contains("pc_shutdown") && l.Contains("failed"));
     }
@@ -203,7 +203,7 @@ public sealed class CommandRouterTests : IDisposable
         Assert.Equal("done", (await Send("r-1", """{"op":"run","action":"pc_shutdown"}""")).Code);
         await _time.WaitArmedAsync(PowerController.StartDelay);
         _stop.Cancel();
-        await _controller.Running.WaitAsync(TimeSpan.FromSeconds(5));
+        await _controller.Running.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Empty(_power.Calls);
         Assert.Empty(_byes);
         Assert.Contains(_audit.Entries, e => e.Message.Contains("not started"));
@@ -216,7 +216,7 @@ public sealed class CommandRouterTests : IDisposable
         Assert.Equal("done", (await Send("r-1", """{"op":"run","action":"pc_sleep"}""")).Code);
         await _time.FireAsync(PowerController.StartDelay);
         await _time.FireAsync(PowerController.ByeBound);
-        await _controller.Running.WaitAsync(TimeSpan.FromSeconds(5));
+        await _controller.Running.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal([PowerAction.Sleep], _power.Calls);
     }
 }

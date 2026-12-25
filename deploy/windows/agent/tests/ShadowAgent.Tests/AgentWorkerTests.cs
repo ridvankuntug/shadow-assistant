@@ -46,7 +46,7 @@ public sealed class AgentWorkerTests : IDisposable
         }
         finally
         {
-            await worker.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+            await worker.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
         }
         Assert.DoesNotContain(log.Lines, l => l.Contains(AgentLinkTests.TokenValue, StringComparison.Ordinal));
     }

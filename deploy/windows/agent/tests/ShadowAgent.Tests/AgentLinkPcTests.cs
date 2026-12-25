@@ -44,7 +44,7 @@ public sealed class AgentLinkPcTests : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         _stop.Cancel();
-        if (_run is not null) await _run.WaitAsync(TimeSpan.FromSeconds(5));
+        if (_run is not null) await _run.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.DoesNotContain(_log.Lines, l => l.Contains(AgentLinkTests.TokenValue, StringComparison.Ordinal));
     }
 
@@ -118,7 +118,7 @@ public sealed class AgentLinkPcTests : IAsyncDisposable
         Assert.True(socket.Sent.IsEmpty);
 
         release.SetResult();
-        await publish.WaitAsync(TimeSpan.FromSeconds(5));
+        await publish.WaitAsync(TimeSpan.FromSeconds(30));
 
         Assert.Equal("none", Frames(socket, "agent_hello").Single().GetProperty("state").GetProperty("session").GetString());
         var changed = Assert.Single(Frames(socket, "agent_state"));
@@ -200,7 +200,7 @@ public sealed class AgentLinkPcTests : IAsyncDisposable
     public async Task ByeAsync_sends_agent_bye_with_the_reason_closes_and_waits_before_reconnecting()
     {
         var s = await ConnectAsync();
-        await _link.ByeAsync(ByeReason.Shutdown).WaitAsync(TimeSpan.FromSeconds(5));
+        await _link.ByeAsync(ByeReason.Shutdown).WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal("""{"type":"agent_bye","reason":"shutdown"}""", Assert.Single(Frames(s, "agent_bye")).GetRawText());
         Assert.Contains(s.Closes, c => c.Code == 1000);
         await Wait.UntilAsync(() => _link.Status.Pi == LinkPi.Connecting, "connecting after the goodbye");
