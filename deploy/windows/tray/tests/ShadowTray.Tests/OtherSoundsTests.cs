@@ -77,6 +77,22 @@ public sealed class OtherSoundsTests : IDisposable
     }
 
     [Fact]
+    public void Writes_the_file_again_when_another_program_held_it()
+    {
+        Session film = new("film", 0.8f);
+        _sessions.Here = [film];
+        using var sounds = Start();
+        sounds.Low = true;
+        Until(() => Is(Down(0.8f), film));
+        using (new FileStream(File, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            sounds.Low = false;
+            Until(() => { lock (_log) return Is(0.8f, film) && _log.Count > 0; });
+        }
+        Until(() => !Saved());
+    }
+
+    [Fact]
     public void Turns_down_what_plays_and_back_again()
     {
         Session film = new("film", 0.8f), music = new("music", 0.5f), off = new("off", 0f), silent = new("silent", 1f);

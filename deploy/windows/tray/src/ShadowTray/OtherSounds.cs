@@ -55,6 +55,8 @@ public sealed class OtherSounds : IDisposable
     private volatile int _turn;
     /// <summary>The file was read, so it may be written.</summary>
     private bool _loaded;
+    /// <summary>The file still names programs that have their volume back: another program held it.</summary>
+    private bool _stale;
     private string? _logged;
 
     public OtherSounds(ISoundSessions sessions, string path, Action<string> log, TimeSpan? longest = null, TimeSpan? look = null)
@@ -101,7 +103,7 @@ public sealed class OtherSounds : IDisposable
             var turn = _turn;
             if (!_low || turn == spent || !_loaded)
             {
-                _changed.WaitOne(_lowered.Count > 0 || !_loaded ? _look : Timeout.InfiniteTimeSpan);
+                _changed.WaitOne(_lowered.Count > 0 || _stale || !_loaded ? _look : Timeout.InfiniteTimeSpan);
                 continue;
             }
             Try(Lower);
@@ -157,6 +159,7 @@ public sealed class OtherSounds : IDisposable
     /// <summary>What is not there now, or does not answer, stays in the list.</summary>
     private void Restore()
     {
+        if (_stale) _stale = !Save();
         if (_lowered.Count == 0) return;
         HashSet<Lowered> done = [];
         foreach (var s in _sessions.All())
@@ -178,7 +181,7 @@ public sealed class OtherSounds : IDisposable
                 }
             });
         }
-        if (_lowered.RemoveAll(done.Contains) > 0) Save();
+        if (_lowered.RemoveAll(done.Contains) > 0) _stale = !Save();
     }
 
     private void Load()
