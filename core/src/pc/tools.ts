@@ -648,7 +648,9 @@ export function pcTools(
         // resolves to now (e.g. a prefix match after that app was removed). Nothing runs, no row changes.
         if (ctx.expectRowId !== undefined) {
           const looked = o.permissions.lookup(res.ref);
-          if ("rowId" in looked && looked.rowId !== ctx.expectRowId) {
+          // T37: a learned rule never creates a row either, so one deleted meanwhile is "not the claimed row" too.
+          const gone = ctx.origin.learnedRule === true && looked.state === "missing";
+          if (gone || ("rowId" in looked && looked.rowId !== ctx.expectRowId)) {
             log("info", `${spec.name}: target is not the claimed row`);
             void record(ctx, "not_found", undefined, null);
             return { text: PC_USER_TEXT.targetChanged, isError: true, user: userText(PC_USER_TEXT.targetChanged, "error") };

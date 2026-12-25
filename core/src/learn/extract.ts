@@ -372,7 +372,8 @@ function homeNameWords(entities: readonly LiveEntity[], cfg: CompiledRouterConfi
 /** Shortest name word compared as a prefix ("oda" in "odamızdaki"); shorter ones only by stem. */
 const MIN_PREFIX = 3;
 
-function isHomeNameWord(word: string, home: ReadonlySet<string>): boolean {
+/** Exported for the PC phrasings (pc-extract.ts), whose "home" is the names of the permission rows. */
+export function isHomeNameWord(word: string, home: ReadonlySet<string>): boolean {
   const soft = unsoften(key(word));
   // Stems before folding: the softened-consonant table works on Turkish letters ("mutfağı" → "mutfak").
   if (stemCandidates(cleanTurkish(word)).some((c) => home.has(fold(c)))) return true;

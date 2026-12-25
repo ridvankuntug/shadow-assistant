@@ -64,6 +64,13 @@ export interface ToolCallOrigin {
   pcRefused?: (call: PcRefusedCall) => void;
   /** Told of a PC call that ran successfully (T87): it settles an earlier refusal of the same row and tool; as `pcRefused`. */
   pcRan?: (call: Pick<PcRefusedCall, "tool" | "rowId">) => void;
+  /**
+   * Told of every tool call that reached the gateway for this turn, also one that ends before the gate (T37: only a
+   * turn with one single call may teach a PC phrasing). Set only while that learning is on; synchronous, never throws.
+   */
+  toolCall?: (toolUseID: string) => void;
+  /** T37: a learned rule makes the call, so a row that is missing by now is never created: nothing runs. */
+  learnedRule?: true;
   /** The caller waits for the real outcome however long it takes (a UI button, T91), not for a quick answer. */
   awaitOutcome?: true;
 }

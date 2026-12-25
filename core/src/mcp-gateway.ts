@@ -674,6 +674,7 @@ export class McpGateway {
     if (!bound) return text(GATEWAY_MESSAGES.noTurn, true);
     const { gate } = bound;
     const toolUseID = ctx.toolUseID ?? `gw-${randomUUID()}`;
+    bound.origin?.toolCall?.(toolUseID);
     const src = this.sources.get(service);
     if (!src) return text(GATEWAY_MESSAGES.unknownService(service), true);
     const signal = ctx.signal;
