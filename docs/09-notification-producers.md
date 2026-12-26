@@ -465,8 +465,8 @@ urgency*), UI in `controller.test.ts`, `notificationsPanel.test.ts`,
 
 ### (d) Claude login down (T20)
 
-Decision K6: the warning reaches only apps that are open (inbox item, chat
-error); no push (FCM). Implemented in [`claude-login.ts`](../core/src/claude-login.ts),
+The warning is an inbox item (so also a push, [docs/02](02-core-protocol.md#push-notifications);
+decision K6 had left that out) and a chat error. Implemented in [`claude-login.ts`](../core/src/claude-login.ts),
 wired in `index.ts`; tests in `core/test/claude-login.test.ts`.
 
 - **Signals (no model call).** (1) A model turn whose SDK assistant message

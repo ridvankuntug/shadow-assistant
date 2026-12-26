@@ -60,9 +60,7 @@ function queue(t: TestContext, run: (req: LimitRetryRequest, signal: AbortSignal
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: T0 });
   const raised: RaiseInput[] = [];
   const runs: string[] = [];
-  const answered: string[][] = [];
   const q = new LimitRetryQueue({
-    answered: (...a) => void answered.push(a),
     run: (req, signal) => {
       runs.push(req.text);
       return run(req, signal);
@@ -76,7 +74,6 @@ function queue(t: TestContext, run: (req: LimitRetryRequest, signal: AbortSignal
     q,
     raised,
     runs,
-    answered,
     tick: async (ms: number) => {
       t.mock.timers.tick(ms);
       await settle();
@@ -96,7 +93,6 @@ test("runs once, only after the reset time, and the inbox item only points to th
   assert.deepEqual(h.raised, [
     { source: "turn", urgency: "normal", title: "Yanıt hazır, geçmişe bak", turnId: "r1" },
   ]);
-  assert.deepEqual(h.answered, [["phone", "r1"]]);
   assert.equal(h.q.waiting("phone"), false);
   await h.tick(24 * HOUR);
   assert.equal(h.runs.length, 1);
@@ -111,7 +107,6 @@ test("a failed run is reported and not tried again", async (t) => {
   await h.tick(24 * HOUR);
   assert.equal(h.runs.length, 1);
   assert.deepEqual(h.raised.map((r) => [r.title, r.body]), [[LIMIT_RETRY_NOTICE.failedTitle, LIMIT_RETRY_NOTICE.failed]]);
-  assert.deepEqual(h.answered, []);
 });
 
 test("no wait without a usable reset time, beyond the longest wait, or when the queue is full", (t) => {

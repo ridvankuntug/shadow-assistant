@@ -1,8 +1,7 @@
 /**
  * Push notifications to the phone while its app is in the background or closed (T60, docs/02 "Push
- * notifications"). Two things are sent: urgent inbox items, to every registered phone, and an answer
- * that was finished after the user had left the app, to the device that asked. `notify()` is the one
- * way out for both, and for whatever is added later.
+ * notifications"). Two things are sent: every new inbox item, to every registered phone, and an answer
+ * that was finished after the user had left the app, to the device that asked.
  *
  * No duplicates: the phone knows each thing by `item` and `raise`, whether it comes as a push or through
  * the app's page, and takes it once. Only the phone decides that: the Core cannot tell a dead socket.
@@ -43,11 +42,13 @@ export interface PushOptions {
   now?: () => number;
 }
 
-/** `NotificationCenter.onRaised`: an urgent item goes out as often as it is spoken (new, or raised again to be noticed). */
-export function urgentItemPush(push: Pick<PushNotifier, "notify">): NonNullable<NotificationCenterOptions["onRaised"]> {
+/** `NotificationCenter.onRaised`: an item goes out when it is new or raised again to be noticed, not for a changed text. */
+export function inboxItemPush(push: Pick<PushNotifier, "notify" | "answerItem">): NonNullable<NotificationCenterOptions["onRaised"]> {
   return (item, how) => {
-    if (item.urgency !== "urgent" || !(how.created || how.renotify)) return;
-    push.notify({ item: item.id, raise: item.raised, title: how.shown.title, body: how.shown.body, urgent: true });
+    if (!how.created && !how.renotify) return;
+    const { title, body } = how.shown;
+    if (item.turnId !== undefined) push.answerItem(item.turnId, title, body);
+    else push.notify({ item: item.id, raise: item.raised, title, body, urgent: item.urgency === "urgent" });
   };
 }
 
@@ -65,13 +66,23 @@ export class PushNotifier {
     for (const d of devices) void this.toDevice(d, notice);
   }
 
-  /** An answer the user is not there to see. Once per turn; `text` may be empty (then only that it is ready). */
+  /** The inbox item that says a turn's answer is ready, to every phone that did not get that answer itself (`answer()`). */
+  answerItem(turnId: string, title: string, body: string): void {
+    for (const d of this.o.registrations.names()) this.answerOnce(d, turnId, title, body);
+  }
+
+  /** An answer the user is not there to see. Once per turn. */
   answer(device: string, turnId: string, text: string): void {
+    this.answerOnce(device, turnId, ANSWER_PUSH_TITLE, text.trim());
+  }
+
+  /** The page knows both by the turn's id too (`notifyId` in ui controller.ts). */
+  private answerOnce(device: string, turnId: string, title: string, body: string): void {
     const key = `${device} ${turnId}`;
     if (this.answers.has(key) || !this.o.registrations.get(device)) return;
     this.answers.add(key);
     if (this.answers.size > MAX_SENT_ANSWERS) this.answers.delete(this.answers.values().next().value as string);
-    void this.toDevice(device, { item: `turn:${turnId}`, raise: 1, title: ANSWER_PUSH_TITLE, body: text.trim(), urgent: false }).then((sent) => {
+    void this.toDevice(device, { item: `turn:${turnId}`, raise: 1, title, body, urgent: false }).then((sent) => {
       if (!sent) this.answers.delete(key);
     });
   }

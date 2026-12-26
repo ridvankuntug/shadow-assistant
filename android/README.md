@@ -236,7 +236,7 @@ network errors/5xx at most 5 times and gives up on other answers (any 4xx). The
 broadcast's extras are ignored (any app could send it): the value always
 comes from the provider, whose owner is checked.
 
-**Push notifications (T60).** Urgent items and answers that end after you left the
+**Push notifications (T60).** New inbox items and answers that end after you left the
 app arrive through Firebase Cloud Messaging, encrypted by the Core for this phone
 ([docs/02](../docs/02-core-protocol.md#push-notifications)). The build has only
 `firebase-messaging`: no google-services plugin, no `google-services.json`, no

@@ -1083,12 +1083,9 @@ test("push: an answer that ends while the app is not in front goes out at once, 
     await go.promise;
     cb.onDelta("Hava güneşli.");
   });
-  const [listener] = [...h.attached] as Array<{ visible(): boolean }>;
   h.text("t1");
   await settle();
-  assert.equal(listener?.visible(), true, "a client that says nothing counts as in front");
   h.visible(false);
-  assert.equal(listener?.visible(), false);
   go.resolve();
   await settle();
   assert.deepEqual(h.pushed, [["phone", "t1", "Hava güneşli."]]);

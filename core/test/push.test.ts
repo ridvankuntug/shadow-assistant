@@ -11,7 +11,7 @@ import { after, test } from "node:test";
 import { loadDeviceTokens } from "../src/auth.js";
 import { NotificationStore } from "../src/notifications.js";
 import { FCM_RETRY_DELAYS_MS, FcmClient, OAUTH_TOKEN_URL, retryAfterMs, type SendResult } from "../src/push/fcm.js";
-import { ANSWER_PUSH_TITLE, PUSH_TTL_MS, PushNotifier, urgentItemPush, type PushOptions } from "../src/push/push.js";
+import { ANSWER_PUSH_TITLE, inboxItemPush, PUSH_TTL_MS, PushNotifier, type PushOptions } from "../src/push/push.js";
 import { PushRegistrations, REGISTRATIONS_FILE, type Registration } from "../src/push/registrations.js";
 import { MAX_PLAIN_BYTES, sealPush, type PushContent } from "../src/push/seal.js";
 import { ANDROID_PACKAGE, FCM_CLIENT_FILE_VAR, loadPushSettings, parseServiceAccount } from "../src/push/settings.js";
@@ -282,10 +282,10 @@ const settle = async () => {
   for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
 };
 
-test("urgent items go to every phone as often as they are spoken, normal ones never", async () => {
+test("inbox items go to every phone when they are new or raised again, not for a changed text", async () => {
   const h = await notifier();
   const store = new NotificationStore({ dir: freshDir(), coalesceMs: 0, retryDelaysMs: [] });
-  const center = new NotificationCenter({ store, logger: { info: () => {}, warn: () => {} }, titlePrefix: "[x] ", onRaised: urgentItemPush(h.push) });
+  const center = new NotificationCenter({ store, logger: { info: () => {}, warn: () => {} }, titlePrefix: "[x] ", onRaised: inboxItemPush(h.push) });
   const r = await center.raise({ source: "ha", key: "door", urgency: "urgent", title: "Kapı açık", body: "Ön kapı" });
   await settle();
   const id = r.ok ? r.item.id : "";
@@ -297,13 +297,19 @@ test("urgent items go to every phone as often as they are spoken, normal ones ne
     ],
   );
   await center.raise({ source: "ha", key: "door", urgency: "urgent", title: "Kapı açık", body: "Hâlâ" }); // a text update
-  await center.raise({ source: "ha", title: "Olağan" });
+  await center.raise({ source: "service", key: "gone", title: "Hiç", onlyIfExists: true });
   await settle();
   assert.equal(h.sent.length, 2);
   await center.raise({ source: "ha", key: "door", urgency: "urgent", title: "Kapı açık", renotify: true });
   await settle();
   assert.equal(h.sent.length, 4);
   assert.equal(h.sent[3]?.c.raise, 3, "the item's own count, as the page gets it");
+  await center.raise({ source: "job", key: "morning-summary", title: "Sabah özeti", body: "Açık", renotify: true });
+  await settle();
+  assert.deepEqual(h.sent.slice(4).map(({ to, c }) => [to, c.title, c.body, c.urgent]), [
+    ["fcm-token-1", "[x] Sabah özeti", "Açık", false],
+    ["fcm-token-2", "[x] Sabah özeti", "Açık", false],
+  ]);
   assert.doesNotMatch(h.lines.join("\n"), /Kapı|fcm-token/);
 });
 
@@ -320,6 +326,23 @@ test("an answer goes to the device that asked, once; after a failed attempt it m
     ["fcm-token-1", "turn:t1", ANSWER_PUSH_TITLE, "Hava güneşli.", false],
     ["fcm-token-1", "turn:t1", ANSWER_PUSH_TITLE, "Hava güneşli.", false],
   ]);
+});
+
+test("the inbox item of an answer goes only to the phones that did not get the answer itself, as the same notification", async () => {
+  const h = await notifier();
+  const store = new NotificationStore({ dir: freshDir(), coalesceMs: 0, retryDelaysMs: [] });
+  const center = new NotificationCenter({ store, logger: { info: () => {}, warn: () => {} }, onRaised: inboxItemPush(h.push) });
+  h.push.answer("phone", "t1", "Hava güneşli.");
+  await center.raise({ source: "turn", title: "Yanıt geçmişte", turnId: "t1" });
+  await center.raise({ source: "turn", title: "Yanıt alınamadı" });
+  await settle();
+  assert.deepEqual(h.sent.map(({ to, c }) => [to, c.item, c.raise, c.title, c.body]), [
+    ["fcm-token-1", "turn:t1", 1, ANSWER_PUSH_TITLE, "Hava güneşli."],
+    ["fcm-token-2", "turn:t1", 1, "Yanıt geçmişte", ""],
+    ["fcm-token-1", h.sent[2]?.c.item, 1, "Yanıt alınamadı", ""],
+    ["fcm-token-2", h.sent[2]?.c.item, 1, "Yanıt alınamadı", ""],
+  ]);
+  assert.match(h.sent[2]?.c.item ?? "", /^n-/);
 });
 
 test("a device FCM does not know any more is forgotten and gets nothing further", async () => {

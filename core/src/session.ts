@@ -869,7 +869,6 @@ export class Session {
       speaks: () => this.speechPrefs !== undefined,
       // T80.1: the Android app says an urgent item with its own TextToSpeech when tts-svc cannot.
       nativeSpeech: this.info.client === "android",
-      visible: () => this.page === "visible",
       deliver: (frame) => this.emit(frame),
     };
     this.detachNotifications = center.attach(this.notificationListener);
@@ -4572,8 +4571,6 @@ export interface NotificationListener {
    * Such a socket is also preferred as the speaker (phone first).
    */
   readonly nativeSpeech?: boolean;
-  /** T60: whether the client's page is in front, as far as it said (`visibility`); absent = yes. */
-  visible?(): boolean;
   deliver(frame: ServerFrame): void;
 }
 
@@ -4626,7 +4623,7 @@ export interface NotificationCenterOptions {
    * Called after every successful raise (not a suppressed or failed one), after the broadcast
    * (T21.1/T21.4, role dev: the item also goes to the Pi, dev-link.ts `devNotifyForwarder`).
    * Must not throw (an exception is logged and ignored); the raise's result does not wait for it.
-   * `shown`: the item as clients get it (T60: the push of an urgent item).
+   * `shown`: the item as clients get it (T60: its push).
    */
   onRaised?: (item: NotificationItem, how: { created: boolean; renotify: boolean; shown: NotificationInfo }) => void;
   /**
@@ -4811,11 +4808,6 @@ export class NotificationCenter {
       this.listeners.delete(listener);
       this.sessionTurns.delete(listener.sessionId);
     };
-  }
-
-  /** T60: whether `device` has a socket whose page is in front. */
-  pageVisible(device: string): boolean {
-    return [...this.listeners.keys()].some((l) => l.device === device && safe(() => l.visible?.() ?? true, true));
   }
 
   /** A turn started on `device` (socket `sessionId`): that device speaks the next urgent item. */

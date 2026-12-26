@@ -303,9 +303,9 @@ speech and nothing here changes them:
 - It is not spoken, but not because of the hour: only urgent items are spoken (`NotificationCenter`
   in `core/src/session.ts`), and a job's card is `normal` (`JobRunner.raise`).
 - Phone, app in front: only the inbox badge. Otherwise a system notification on the channel
-  "Bildirimler", without sound or vibration (`Notifier.kt`), at any hour. The app has no background connection (`MainActivity.onPause` pauses
-  the WebView, no push), so with the app closed or in the background it usually appears when the
-  app is next opened (`catchUp` in `ui/src/assistant/controller.ts`), not at 07:45.
+  "Bildirimler", without sound or vibration (`Notifier.kt`), at any hour. With the app closed or in the background it comes as a push while that is
+  configured ([docs/02](02-core-protocol.md#push-notifications)); without push it appears when the
+  app is next opened (`catchUp` in `ui/src/assistant/controller.ts`).
 - Browser: only the inbox badge.
 
 ## Decisions: one card per topic (T76)

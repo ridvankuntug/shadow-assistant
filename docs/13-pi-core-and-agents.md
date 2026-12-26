@@ -1818,8 +1818,9 @@ fixed there). Choices taken in the safe direction:
   without `[dev]` (any leading markers removed); every client, the phone
   included, gets it with exactly one `[dev] ` prefix and `origin:"dev"`. Never
   spoken (decision 4 / R1), so quiet hours do not apply; "Tekrar gösterme" works
-  on a keyed item as on the Pi's own. There is no push (FCM) in this project:
-  "to the phone" is the inbox broadcast the phone's app receives on `/ws`.
+  on a keyed item as on the Pi's own. A new item also reaches
+  the phone as a push ([docs/02](02-core-protocol.md#push-notifications)); one raised again
+  only through the inbox broadcast on `/ws` (`dev_notify` carries no `renotify`).
 - **Development switch.** The Pi does not look at `agent_mode`: the link works
   whether the PC is switched to development or not.
 

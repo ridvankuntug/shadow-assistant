@@ -1,7 +1,7 @@
 /**
- * Claude login watch (T20, decision K6): tells the user, while an app is open,
- * that the Core's Claude login must be renewed. No push (FCM): the warning is
- * an inbox item and, on a failed turn, a chat error.
+ * Claude login watch (T20): tells the user that the Core's Claude login must be
+ * renewed. The warning is an inbox item (so also a push, push/push.ts) and, on a
+ * failed turn, a chat error.
  *
  * Two signals, neither spends model tokens:
  *

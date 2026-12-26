@@ -1099,7 +1099,7 @@ them or the producer resolves them.
   `<SHADOW_DATA_DIR>/notifications/ha-urgency.json` (no title, body or item id).
   Added within protocol 1: new action values only.
 - A phone whose app is not connected sees the items in `notifications_list` on
-  its next connect; urgent ones also reach it as a push while that is configured
+  its next connect; each new one also reaches it as a push while that is configured
   (see *Push notifications*).
 - While the Core cannot read its notifications file (locked or otherwise
   unreadable, or invalid and not movable aside), `notifications_list` and every
@@ -1122,14 +1122,16 @@ Code: [`core/src/push/`](../core/src/push/), Android `Push*.kt`.
 
 **What is sent**
 
-- An **urgent** inbox item, when it is raised and when it is raised again with
-  `renotify`: to every registered phone, whether it seems connected or not (the Core
-  cannot tell a dead socket).
+- Every **inbox item**, normal or urgent, when it is created and when it is raised again
+  with `renotify` (not for a changed text): to every registered phone, whether it seems
+  connected or not (the Core cannot tell a dead socket). A normal one comes without sound.
 - An **answer** that ends after the user has left the app: to the device that asked,
   once per turn. Left = the page said `visible:false`, or the socket was gone for the
   whole grace time (*Turn handover*). After a reconnect of the Android app the Core waits
-  for its next `visibility`: it may have reconnected in the background. The delayed answer after a usage limit too.
-  Failures, confirmations and stopped turns are not sent.
+  for its next `visibility`: it may have reconnected in the background.
+  Confirmations and stopped turns are not sent; a failure only as its inbox item.
+- The inbox item that announces an answer (`turnId`) goes, as the same notification
+  (`turn:<turn id>`), only to the phones that were not sent the answer itself.
 - Quiet hours concern speech only; at night the phone's own "do not disturb" decides.
 
 **Once.** The app keeps on disk which raise (`raised`) of which item it has taken

@@ -85,7 +85,7 @@ import type { ProtocolFeature } from "./protocol.js";
 import { createCoreServer } from "./server.js";
 import { DevelopmentTab, NotificationCenter, Session, type Logger, type SessionGateWords, type SessionLearning } from "./session.js";
 import { FcmClient } from "./push/fcm.js";
-import { PushNotifier, urgentItemPush } from "./push/push.js";
+import { inboxItemPush, PushNotifier } from "./push/push.js";
 import { PUSH_DIR, PushRegistrations } from "./push/registrations.js";
 import { loadPushSettings } from "./push/settings.js";
 import { onShutdownSignal, runShutdown, SHUTDOWN_SIGNALS } from "./shutdown.js";
@@ -764,8 +764,8 @@ export async function main(): Promise<void> {
     titlePrefix: roleNotificationTitlePrefix(cfg.role),
     // Role dev (T21.1/T21.4): each raised item also goes to the Pi (`dev_notify`); it stays here either way.
     ...(devWrites ? { onRaised: devNotifyForwarder(devWrites) } : {}),
-    // T60: what is spoken as urgent also goes to the phones (never both: `push` is off in role dev).
-    ...(push ? { onRaised: urgentItemPush(push) } : {}),
+    // T60: each new item also goes to the phones (never both: `push` is off in role dev).
+    ...(push ? { onRaised: inboxItemPush(push) } : {}),
   });
   await notificationCenter.refresh(); // the first unread count, for /health `inbox`
   wakeNotify = (notice) => notificationCenter.raise(notice); // T78.1 (wake tool above)
@@ -927,9 +927,6 @@ export async function main(): Promise<void> {
     ? new LimitRetryQueue({
         run: (req, signal) => runDelayedRequest(delayedDeps, req, signal),
         raise: (input) => notificationCenter.raise(input),
-        answered: (device, turnId) => {
-          if (!notificationCenter.pageVisible(device)) push?.answer(device, turnId, "");
-        },
         log: (m) => logger.info(m),
       })
     : undefined;
