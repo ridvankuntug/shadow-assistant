@@ -29,7 +29,8 @@
  *
  *   - `missing_capability` key: reason + service + tool
  *   - `wandering`          key: tier + route source/rule + sorted unique tool names (max 5)
- *   - `tool_error`         key: service + tool + errorClass (`classifyToolError`)
+ *   - `tool_error`         key: service + tool + errorClass (`classifyToolError`); not for a PC answer that
+ *                          only says "nothing to do / not there" (T98.5, `PC_EXPECTED_CODES`)
  *   - `rule_suspended`     key: rule id + reason
  *   - `unknown_name`       key: the spoken name (normalized): a tier-0 rule found no
  *                          entity for it and the turn fell back to the model (T7.w.10i);

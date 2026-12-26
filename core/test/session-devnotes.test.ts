@@ -8,7 +8,8 @@
  * - `wandering`: ≥ wander_calls tool calls, or the tool-call cap;
  * - `tool_error`: an `isError` result of an allowed call (model or tier 0), an
  *   unreachable service at tier 0, classified from the error text (T7.w.10j);
- *   a user denial and a result of a cancelled turn are not errors (T7.w.10k);
+ *   a user denial and a result of a cancelled turn are not errors (T7.w.10k),
+ *   nor is a PC answer that only says "nothing to do / not there" (T98.5);
  * - `rule_suspended`: a learned rule suspended after fallbacks in a row;
  * - `unknown_name`: a tier-0 rule (static or learned) found no entity for the
  *   spoken name and fell back to the model (T7.w.10i);
@@ -29,7 +30,7 @@ import { TurnNotes, type TurnNote } from "../src/dev-notes.js";
 import { learnPolicy, learnTargetFilter, type Extracted } from "../src/learn/extract.js";
 import { LearnedRuleStore } from "../src/learn/store.js";
 import type { DirectToolClient, DirectToolResult, RemoteMcpClient, RemoteToolList } from "../src/mcp-direct.js";
-import { GATEWAY_MESSAGES, McpGateway, type GatewayGate } from "../src/mcp-gateway.js";
+import { GATEWAY_MESSAGES, McpGateway, qualifiedToolName, type GatewayGate } from "../src/mcp-gateway.js";
 import type {
   AttemptHandle,
   AttemptOutcome,
@@ -38,7 +39,10 @@ import type {
   ProviderCapabilities,
   ProviderSession,
 } from "../src/model-provider.js";
-import { pcServiceDef } from "../src/pc/tools.js";
+import type { PcResponse } from "../src/agent-channel.js";
+import { PcStateTracker } from "../src/pc-state.js";
+import { PC_SERVICE, pcToolAvailability } from "../src/pc/tool-availability.js";
+import { PC_EXPECTED_CODES, PC_TOOL_SPECS, PC_TOOLS_TEXT, PC_USER_TEXT, pcService, pcServiceDef } from "../src/pc/tools.js";
 import { wakeServiceDef } from "../src/pc/wake-tool.js";
 import { PermissionPolicy } from "../src/permissions.js";
 import type { ServerFrame } from "../src/protocol.js";
@@ -155,7 +159,14 @@ async function useTools(
   }
 }
 
-type Plan = { uses?: ToolUse[]; text?: string; status?: AttemptStatus };
+type OnResult = NonNullable<TurnCallbacks["onToolResult"]>;
+type Plan = {
+  uses?: ToolUse[];
+  /** Makes its own calls instead of `uses` (e.g. through a real gateway, T98.5). */
+  run?: (gate: TurnRequest["canUseTool"], onResult: OnResult) => Promise<void>;
+  text?: string;
+  status?: AttemptStatus;
+};
 
 class MockAgent implements AgentRunner {
   calls: TurnRequest[] = [];
@@ -164,6 +175,7 @@ class MockAgent implements AgentRunner {
     this.calls.push(req);
     const plan = this.queue.shift() ?? {};
     await useTools(req.canUseTool, cb.onToolResult?.bind(cb), req.signal, plan.uses ?? []);
+    await plan.run?.(req.canUseTool, (...r) => cb.onToolResult?.(...r));
     cb.onDelta(plan.text ?? "Tamam.");
     return { text: "", inputTokens: 1, outputTokens: 1, durationMs: 5, sessionId: `sdk-${this.calls.length}`, tools: [] };
   }
@@ -185,6 +197,7 @@ class FakeLive implements ProviderSession {
     const plan = this.queue.shift() ?? {};
     const done = (async (): Promise<AttemptOutcome> => {
       await useTools(req.canUseTool, req.callbacks.onToolResult?.bind(req.callbacks), req.signal, plan.uses ?? []);
+      await plan.run?.(req.canUseTool, (...r) => req.callbacks.onToolResult?.(...r));
       req.callbacks.onDelta(plan.text ?? "Tamam.");
       const status: AttemptStatus = plan.status ?? (req.signal?.aborted ? "cancelled" : "ok");
       return { text: "", inputTokens: 1, outputTokens: 1, durationMs: 5, status, model: req.model, warm: true, queryAgeMs: 0, doneMs: 1 };
@@ -585,6 +598,149 @@ test("a tier-0 call that throws after the user cancelled the turn is not a tool 
   const notes = await h.settledNotes();
   assert.equal(h.ha.calls.filter((c) => c.tool === "intent__HassTurnOn").length, 1, "the tier-0 write ran");
   assert.deepEqual(notes.filter((n) => n.kind === "tool_error"), []);
+});
+
+// ------------------------------------------------------------------ expected PC answers (T98.5)
+
+type PcAnswer = Pick<PcResponse, "code"> & { data?: unknown };
+/** The real gateway and PC flow over a fake PC; `reply` decides each answer (and when it comes). */
+function pcGateway(reply: (action: string, params: Record<string, unknown> | undefined) => PcAnswer | Promise<PcAnswer>) {
+  const tracker = new PcStateTracker();
+  tracker.report({ session: "active", tray: true, pc: { locked: false, fullscreen: false, gameMode: false } });
+  const pc = pcService({
+    channel: () => ({
+      request: async (req) => {
+        const a = await reply(req.action ?? "", req.params);
+        return { requestId: "r", ok: a.code === "done", ...a };
+      },
+    }),
+    permissions: { lookup: () => ({ state: "on", rowId: "p-1" }), recordRefusal: async () => ({ ok: false, reason: "unavailable" }) } as never,
+    state: () => tracker.snapshot(),
+    apps: { list: async () => ({ ok: true, apps: [{ id: "Example.App", name: "Örnek", kind: "win32", exe: "example.exe" }] }) },
+    games: { list: async () => ({ ok: true, items: [{ launcher: "steam", id: "1", name: "Deneme Oyunu" }] }) },
+  });
+  const gateway = new McpGateway({ availability: pcToolAvailability(tracker), sources: [pc.source] });
+  let seq = 0;
+  const results: Array<{ tool: string; text: string; isError: boolean }> = [];
+  /** One model call, reported back like the SDK does: id, name, isError and the text only. */
+  const call = async (gate: TurnRequest["canUseTool"], onResult: OnResult, tool: string, args: Record<string, unknown>): Promise<void> => {
+    const toolUseID = `pc-${++seq}`;
+    const r = await gateway.call(PC_SERVICE, tool, args, gate, { signal: new AbortController().signal, toolUseID });
+    const text = r.content[0]?.text ?? "";
+    results.push({ tool, text, isError: r.isError });
+    onResult(toolUseID, qualifiedToolName(PC_SERVICE, tool), r.isError, r.isError ? text : undefined);
+  };
+  return { gateway, tracker, call, results };
+}
+const toolErrors = (notes: TurnNote[]) => notes.filter((n) => n.kind === "tool_error").map((n) => [n.tool, n.count, n.lastTurnId]);
+const MEDIA = { op: "pause" };
+const APP = { app: "Örnek" };
+
+test("expected PC answers are no tool_error; the model still gets isError and the same text (legacy and persistent, T98.5)", async () => {
+  for (const live of [undefined, new FakeLive()]) {
+    const h = harness(live ? { live } : {});
+    const pc = pcGateway((action) => ({ code: action === "pc_media" ? "no_media" : "not_found" }));
+    (live ?? h.agent).queue.push({
+      run: async (gate, onResult) => {
+        await pc.call(gate, onResult, "pc_media", MEDIA);
+        await pc.call(gate, onResult, "pc_close_app", APP);
+        await pc.call(gate, onResult, "pc_focus_app", APP);
+      },
+    });
+    await h.say("bir şeyler yap");
+    assert.deepEqual(pc.results.map((r) => r.isError), [true, true, true]);
+    assert.equal(pc.results[0]?.text, PC_TOOLS_TEXT.codes.no_media);
+    assert.match(pc.results[1]?.text ?? "", /şu an açık değil; bir şey yapılmadı\./);
+    assert.deepEqual(toolErrors(await h.settledNotes()), []);
+  }
+});
+
+test("an expected answer of a call the user confirmed is no tool_error either (pc_force_close_app)", async () => {
+  const h = harness();
+  const pc = pcGateway(() => ({ code: "not_found" }));
+  h.agent.queue.push({ run: (gate, onResult) => pc.call(gate, onResult, "pc_force_close_app", APP) });
+  const turn = h.say("zorla kapat");
+  const req = (await h.waitFor((f) => f.type === "confirm_request")) as Extract<ServerFrame, { type: "confirm_request" }>;
+  await h.session.handle({ type: "confirm_response", requestId: req.requestId, approved: true });
+  await turn;
+  assert.equal(pc.results[0]?.isError, true);
+  assert.deepEqual(toolErrors(await h.settledNotes()), []);
+});
+
+test("every other PC code is still a tool_error, also not_found where the target should exist", async () => {
+  for (const code of ["failed", "timeout", "interrupted", "rejected", "unsupported", "locked", "no_session"] as const) {
+    const h = harness();
+    const pc = pcGateway(() => ({ code }));
+    h.agent.queue.push({
+      run: async (gate, onResult) => {
+        await pc.call(gate, onResult, "pc_media", MEDIA);
+        await pc.call(gate, onResult, "pc_close_app", APP);
+      },
+    });
+    await h.say("bir şeyler yap");
+    assert.deepEqual(toolErrors(await h.settledNotes()), [["pc_media", 1, "t1"], ["pc_close_app", 1, "t1"]], code);
+  }
+  const h = harness();
+  const pc = pcGateway((action) => ({ code: action === "pc_volume" ? "no_media" : "not_found" }));
+  h.agent.queue.push({
+    run: async (gate, onResult) => {
+      await pc.call(gate, onResult, "pc_open_app", APP);
+      await pc.call(gate, onResult, "pc_play_game", { game: "Deneme Oyunu" });
+      await pc.call(gate, onResult, "pc_volume", { op: "mute" });
+    },
+  });
+  await h.say("bir şeyler yap");
+  assert.deepEqual(toolErrors(await h.settledNotes()), [["pc_open_app", 1, "t1"], ["pc_play_game", 1, "t1"], ["pc_volume", 1, "t1"]]);
+});
+
+test("parallel and repeated calls of one tool are judged one by one, and nothing carries over to the next turn (T98.5)", async () => {
+  const h = harness();
+  let release = (): void => {};
+  const held = new Promise<void>((r) => (release = r));
+  const pc = pcGateway(async (_action, params) => {
+    if (params?.op === "pause") {
+      await held; // asked first, answered last
+      return { code: "no_media" };
+    }
+    release();
+    return { code: params?.op === "next" ? "failed" : "no_media" };
+  });
+  h.agent.queue.push(
+    {
+      run: async (gate, onResult) => {
+        await Promise.all(["pause", "next", "play"].map((op) => pc.call(gate, onResult, "pc_media", { op })));
+      },
+    },
+    { run: (gate, onResult) => pc.call(gate, onResult, "pc_media", { op: "next" }) },
+  );
+  await h.say("bir şeyler yap");
+  assert.equal(pc.results.length, 3);
+  await h.say("yine yap");
+  assert.deepEqual(toolErrors(await h.settledNotes()), [["pc_media", 2, "t2"]], "one failure per turn, both noted");
+});
+
+test("the PC leaving the channel wins over a late expected answer: the interruption is a tool_error (T98.5)", async () => {
+  const h = harness();
+  const pc = pcGateway(async () => {
+    pc.tracker.disconnected();
+    return { code: "no_media" };
+  });
+  h.agent.queue.push({ run: (gate, onResult) => pc.call(gate, onResult, "pc_media", MEDIA) });
+  await h.say("bir şeyler yap");
+  assert.equal(pc.results[0]?.text, PC_TOOLS_TEXT.codes.interrupted);
+  assert.deepEqual(toolErrors(await h.settledNotes()), [["pc_media", 1, "t1"]]);
+});
+
+test("PC_EXPECTED_CODES names real tools, each with its own \"not there\" text", () => {
+  for (const [name, codes] of PC_EXPECTED_CODES) {
+    const spec = PC_TOOL_SPECS.find((s) => s.name === name);
+    assert.ok(spec, name);
+    for (const code of codes) {
+      assert.ok(code !== "done" && code !== "already_locked");
+      const own = spec.named?.("Örnek").codes[code] ?? spec.userCodes?.[code];
+      assert.ok(own === PC_USER_TEXT.codes.no_media || own?.endsWith("şu an açık değil; bir şey yapılmadı."), `${name} ${code}`);
+    }
+  }
 });
 
 // ------------------------------------------------------------------ unknown_name

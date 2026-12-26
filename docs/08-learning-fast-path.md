@@ -605,7 +605,7 @@ writers on one file, a schema migration, and nothing gained.
 |---|---|---|
 | `missing_capability` | the model asked for something the Core cannot give: a built-in tool (gate `builtin`), a tool outside the tier's services (`tier_service`), a tool name the gateway does not list (`unknown_tool`, recorded in `McpGateway.call()`, before the gate) | kind + reason + service + tool |
 | `wandering` | a model turn with ≥ `wander_calls` tool calls (default 5; `DEFAULT_WANDER_CALLS` in session.ts, not a router.yaml key in v1) or stopped by the tool-call cap (`tool_cap`, persistent sessions) | kind + tier + route source/rule + sorted unique tool names (max 5) |
-| `tool_error` | a tool result with `isError`, or the service unreachable (model or tier 0); user denials and results of a cancelled turn are not errors | kind + service + tool + class (`timeout` / `not_found` / `forbidden` / `unreachable` / `invalid_value` / `error`; T7.w.10j) |
+| `tool_error` | a tool result with `isError`, or the service unreachable (model or tier 0); user denials, results of a cancelled turn and PC answers that only say "nothing to do / not there" (T98.5, below) are not errors | kind + service + tool + class (`timeout` / `not_found` / `forbidden` / `unreachable` / `invalid_value` / `error`; T7.w.10j) |
 | `rule_suspended` | a learned rule was suspended | kind + rule id + reason |
 | `unknown_name` | a tier-0 rule (static or learned) found no entity for the spoken name (`name_not_found`) and the turn fell back to the model (T7.w.10i). Written when the turn is over (T85): none when the model then called a PC tool (`shadow-pc` / `shadow-wake`, also a refused call); message "bilinmeyen ad: … HA'da bu ada takma ad eklenebilir" when it called the home service, otherwise "… komut bir ev cihazı için olmayabilir". A cancelled or failed turn is noted only when the home service was called. The development Core's link carries only the name, so its notes keep the first message | kind + spoken name (normalized) |
 
@@ -673,6 +673,13 @@ state `status?` (`ignored` / `fixed`; absent = open) with `statusAt`.
   `name_not_found`, by what the model then called (T85, table above) (a `direct.on_tool_error: reply` answer is not a fallback and
   not noted; `name_ambiguous` is not noted). `rule_suspended` when a run suspends
   a learned rule (a load-time suspension by router.yaml is only logged).
+- **Expected PC answers (T98.5).** A PC answer that only says "nothing to do / not
+  there" makes no `tool_error` note. The PC flow decides by tool and result code
+  (`PC_EXPECTED_CODES`, table in docs/11 "Failure modes"), never by text, and reports the call's
+  tool use id to the turn that made it (`ToolCallOrigin.expectedResult`) before the
+  result goes back. The model still gets `isError` and the same text. Every other
+  code is still noted. PC calls at tier 0 write no `tool_error` notes at all, so
+  nothing differs there.
 - **Error classes (T7.w.10j).** `classifyToolError` (dev-notes.ts) reads the error
   text and keeps only the class; the text is never stored or logged. Model path:
   the text of the SDK `tool_result` block (`TurnCallbacks.onToolResult` gets it for

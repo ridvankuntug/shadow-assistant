@@ -65,6 +65,11 @@ export interface ToolCallOrigin {
   /** Told of a PC call that ran successfully (T87): it settles an earlier refusal of the same row and tool; as `pcRefused`. */
   pcRan?: (call: Pick<PcRefusedCall, "tool" | "rowId">) => void;
   /**
+   * Told that this call's `isError` answer only says "nothing to do / not there" (T98.5, `PC_EXPECTED_CODES` in
+   * pc/tools.ts), so it is no `tool_error` note; called before the result is returned; synchronous, never throws.
+   */
+  expectedResult?: (toolUseID: string) => void;
+  /**
    * Told of every tool call that reached the gateway for this turn, also one that ends before the gate (T37: only a
    * turn with one single call may teach a PC phrasing). Set only while that learning is on; synchronous, never throws.
    */

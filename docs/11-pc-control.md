@@ -942,6 +942,17 @@ Kept 90 days (pruned at startup). The Core log gets one short line per action
 | Store unavailable | Every PC action refused with the store message; page shows `available: false`. |
 | Explorer not running (`ShellLauncher` throws) | Action fails; the tray does **not** fall back to starting the process itself (it would die with the job). |
 
+**Which answers are `tool_error` development notes** (T98.5; docs/08). Decided by
+tool and result code (`PC_EXPECTED_CODES` in `pc/tools.ts`), for model calls the
+gate allowed. The model gets `isError` and the same text either way.
+
+| Answer | Note |
+|---|---|
+| `no_media` of `pc_media` | no: nothing is playing |
+| `not_found` of `pc_close_app`, `pc_force_close_app`, `pc_focus_app` | no: the app is not running |
+| `not_found` of any other tool (`pc_open_app`, `pc_play_game`) | yes: the Core's list still had the target |
+| `failed`, `timeout`, `interrupted`, `rejected`, `unsupported`, `locked`, `no_session` | yes |
+
 ## Tests
 
 - **Core unit:** row id determinism and normalization (synonyms → one row;
@@ -2021,3 +2032,5 @@ ver", so the user need not leave the chat (session.ts `offerPcPermission`,
   (see "T91 Game mode from Shadow", "Without Docker"). Tray and service.
 - 2026-12-26: T95.7 built (see D6 "Playing a song"): what plays is paused before a song is
   opened. Tray only.
+- 2026-12-26: T98.5: "nothing is playing" and "the app is not running" are no longer
+  `tool_error` development notes (table in "Failure modes"). Core only.

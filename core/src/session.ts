@@ -556,6 +556,8 @@ interface ActiveTurn {
   unknownName?: { name: string; service: string };
   /** Tool use ids the gate allowed: only their `isError` results are `tool_error` notes (a denial is not an error). */
   allowedUseIds: Set<string>;
+  /** T98.5: tool use ids whose `isError` answer only says "nothing to do / not there" (`ToolCallOrigin.expectedResult`). */
+  expectedUseIds?: Set<string>;
   /**
    * The turn's raw text is a question (`isQuestionTurn`, docs/14 Decision 3),
    * set at turn start: every target-checked write or confirm call of the turn
@@ -2824,10 +2826,12 @@ export class Session {
    * Denied calls (user, gate) and calls the gateway refused before the gate
    * (unknown tool: `missing_capability`) are not errors; nor is a result of a
    * turn the user cancelled (Durdur, barge-in, socket close), or one that only
-   * says the turn was cancelled or is over (T7.w.10k).
+   * says the turn was cancelled or is over (T7.w.10k); nor is a PC answer that
+   * only says "nothing to do / not there" (T98.5, by its result code).
    */
   private noteModelResult(turn: ActiveTurn, toolUseId: string, name: string | undefined, isError: boolean, errorText?: string): void {
     if (!isError || !turn.allowedUseIds.has(toolUseId) || turn.abort.signal.aborted || !name) return;
+    if (turn.expectedUseIds?.has(toolUseId)) return;
     const { identity } = this.deps.policy.levelFor(name);
     if (identity.service === undefined) return;
     this.noteToolError(identity.service, identity.tool, errorText, "error", turn);
@@ -3580,6 +3584,7 @@ export class Session {
         seen?.ran.push({ tool: call.tool, rowId: call.rowId });
         if (learnsPc) (turn.pcTargets ??= []).push({ name: `pc:${call.rowId}` });
       },
+      expectedResult: (toolUseID) => void (turn.expectedUseIds ??= new Set()).add(toolUseID),
       ...(seen ? { toolCall: (toolUseID: string) => void seen.uses.add(toolUseID) } : {}),
     };
     const gate = async (toolName: string, input: Record<string, unknown>, opts: GateCallOptions): Promise<PermissionDecision> => {

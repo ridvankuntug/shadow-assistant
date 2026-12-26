@@ -103,7 +103,7 @@ import { appToolSpecs, NO_APP_INVENTORY, PcAppInventory, type AppInventorySource
 import { gameForAppName, gameToolSpecs, NO_GAME_INVENTORY, PcGameInventory, type GameInventorySource } from "./games.js";
 import { gameModeToolSpecs, PcGameMode, type PcGameModeOptions } from "./game-mode.js";
 import { siteToolSpecs, type SiteResolveOptions } from "./sites.js";
-import { PC_MEDIA_TOOL_SPECS } from "./media.js";
+import { PC_MEDIA_TOOL, PC_MEDIA_TOOL_SPECS } from "./media.js";
 import { NOT_IN_FRONT_NOTE, windowPlace } from "./window-place.js";
 import { PC_LOCK_TOOL, PC_NO_FALLBACK, PC_NOT_HA, PC_POWER_TOOLS, PC_SERVICE, PC_TOOL_MESSAGES } from "./tool-availability.js";
 
@@ -478,6 +478,19 @@ export function pcAnswerDecision(r: PcResponse): PcActionDecision {
   }
 }
 
+/**
+ * The PC answers that only say "nothing to do / not there" (T98.5): still `isError` for the model, but no
+ * `tool_error` development note. Per tool, because the same code can mean a failure elsewhere: `not_found` is
+ * "not running" for these app tools, but for `pc_open_app` / `pc_play_game` it is a target the Core's own list
+ * still had. A code that may hide a failure does not belong here.
+ */
+export const PC_EXPECTED_CODES: ReadonlyMap<string, readonly PcResponseCode[]> = new Map<string, readonly PcResponseCode[]>([
+  [PC_MEDIA_TOOL, ["no_media"]],
+  ["pc_focus_app", ["not_found"]],
+  ["pc_close_app", ["not_found"]],
+  ["pc_force_close_app", ["not_found"]],
+]);
+
 function isPrepared(v: unknown): v is PcPrepared {
   return typeof v === "object" && v !== null && typeof (v as PcPrepared).ref === "object";
 }
@@ -792,6 +805,8 @@ export function pcTools(
           r = await send();
         }
         log(r.ok ? "info" : "warn", `${spec.name}: ${r.requestId} -> ${r.ok ? "ok" : "not ok"} ${r.code}`);
+        // T98.5. Not once the signal is aborted: the model then gets the gateway's interruption text, not this answer.
+        if (!r.ok && PC_EXPECTED_CODES.get(spec.name)?.includes(r.code) && ctx.signal?.aborted !== true) ctx.origin.expectedResult?.(ctx.toolUseID);
         const decision = pcAnswerDecision(r);
         // A power action that went through, or whose PC dropped the channel while going down, is already logged.
         if (!power || (decision !== "done" && r.code !== "interrupted")) void record(ctx, decision, prepared.ref, prepared.confirm);
