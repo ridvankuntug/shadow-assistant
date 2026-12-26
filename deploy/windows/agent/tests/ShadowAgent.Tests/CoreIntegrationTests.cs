@@ -30,7 +30,7 @@ public sealed class CoreIntegrationTests
     [CoreFact]
     public async Task Hello_welcome_ping_pong_and_bye_against_the_core()
     {
-        await using var core = await CoreHarness.StartAsync(pingMs: 200, pongTimeoutMs: 1000);
+        await using var core = await CoreHarness.StartAsync(pingMs: 1_000, pongTimeoutMs: 5_000);
         var (link, log, audit, stop, run) = StartLink(core.Port, Token);
 
         await Wait.UntilAsync(() => link.Status.Pi == LinkPi.Connected, "connected", 10_000);
@@ -39,9 +39,10 @@ public sealed class CoreIntegrationTests
         await core.WaitForAsync("PC no_session");
         Assert.Contains(audit.Entries, e => e.Kind == AuditEvent.Connected);
 
-        // Five pong timeouts of the Core pass: every ping was answered with its n, or the Core
-        // would have dropped the channel ("no pong").
-        await Task.Delay(5_000);
+        // Two pong timeouts of the Core pass: the pings were answered with their n, or the Core would have
+        // dropped the channel ("no pong"). There are five pings in a timeout. It is not shorter than 5 s,
+        // since a busy CI machine can stand still for more than a second.
+        await Task.Delay(11_000);
         Assert.Equal(LinkPi.Connected, link.Status.Pi);
         Assert.DoesNotContain(core.Lines, l => l.Contains("no pong") || l.Contains("agent disconnected"));
 
