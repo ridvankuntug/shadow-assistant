@@ -149,8 +149,8 @@ type Utterance = { mime: string; data: string; durationMs: number };
   (not detail `error`), `loading` or `disabled` (PC off, nobody signed in, game mode) and the
   host has `deviceSpeech`, the talk button uses that instead of `mic`; otherwise nothing
   changes (without `deviceSpeech` the button is off, as before). The choice is made at the press and holds for that
-  capture. The text is sent as an ordinary `user_text`, so every permission and confirm rule
-  applies as for typed text. **It never answers a confirm card**: the Core takes a spoken yes
+  capture. The text is sent as a `user_text` with `onDevice: true`, a mark that only a "yanlış
+  anladın" note uses (T98.1), so every permission and confirm rule applies as for typed text. **It never answers a confirm card**: the Core takes a spoken yes
   only from `audio` it transcribed itself and refuses `user_text` with `busy` while a card is
   open. The app therefore does not listen while a card is open (notice: use the buttons), and drops
   the words if one was open at any moment from the press to the result, also when it is gone again

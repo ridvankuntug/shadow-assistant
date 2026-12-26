@@ -705,7 +705,8 @@ export class AssistantController {
       return;
     }
     const id = this.newId();
-    const sent = this.sendTurn({ type: "user_text", id, text });
+    // `onDevice` only names the turn as spoken in a "yanlış anladın" note (T98.1); it gives the text no right.
+    const sent = this.sendTurn({ type: "user_text", id, text, onDevice: true });
     if (!sent) return;
     if (selfEnded) this.selfSentAt = Date.now();
     this.dispatch({ type: "user_text_sent", id, text, queued: sent === "queued" });

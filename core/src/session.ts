@@ -624,7 +624,8 @@ type ConfirmFrame = Extract<ServerFrame, { type: "confirm_request" }>;
 interface CompletedTurn {
   turnId: string;
   text: string;
-  source: "text" | "voice";
+  /** For the note only: `voice` also for a text the phone recognized itself (T98.1), whose `ActiveTurn.source` is `text`. */
+  input: MisunderstoodInput;
   /** Turn start, epoch ms. */
   startedAt: number;
   tier: NoteTier;
@@ -1251,7 +1252,7 @@ export class Session {
           await this.handleMisunderstood(frame.id, frame.text, "text", this.lastCompleted);
           return;
         }
-        await this.startTurn(frame.id, frame.text, "text");
+        await this.startTurn(frame.id, frame.text, "text", { at: Date.now(), run: this.learnedRun, onDevice: frame.onDevice === true });
         return;
       case "audio":
         await this.handleAudio(frame.id, frame.mime, frame.data, frame.wake === true);
@@ -2161,7 +2162,7 @@ export class Session {
         result = await store.recordMisunderstood({
           sessionId: this.info.sessionId,
           turnId: pinned.turnId,
-          input: pinned.source,
+          input: pinned.input,
           tier: pinned.tier,
           routeSource: pinned.routeSource,
           ...(pinned.routeRule !== undefined ? { routeRule: pinned.routeRule } : {}),
@@ -2196,13 +2197,13 @@ export class Session {
 
   /**
    * `heard`: arrival of the utterance and the learned-rule run open then; for voice those of the audio, before it was
-   * transcribed (T75). `wake`: "Hey Shadow" started it (T42).
+   * transcribed (T75). `wake`: "Hey Shadow" started it (T42). `onDevice`: the phone recognized the text (T98.1).
    */
   private startTurn(
     id: string,
     text: string,
     source: "text" | "voice",
-    heard: { at: number; run: RuleRun | undefined; wake?: boolean } = { at: Date.now(), run: this.learnedRun },
+    heard: { at: number; run: RuleRun | undefined; wake?: boolean; onDevice?: boolean } = { at: Date.now(), run: this.learnedRun },
     grant?: PcGrant,
   ): Promise<void> {
     // Second guard for paths that awaited (e.g. transcription) after handle()'s check.
@@ -2244,7 +2245,7 @@ export class Session {
     id: string,
     text: string,
     source: "text" | "voice",
-    heard: { at: number; run: RuleRun | undefined; wake?: boolean },
+    heard: { at: number; run: RuleRun | undefined; wake?: boolean; onDevice?: boolean },
     grant?: PcGrant,
   ): Promise<void> {
     const utterance: UserUtterance = { text };
@@ -2354,7 +2355,7 @@ export class Session {
         this.lastCompleted = {
           turnId: id,
           text,
-          source,
+          input: heard.onDevice ? "voice" : source,
           startedAt: turn.startedAt,
           tier: turn.completed.tier,
           routeSource: turn.completed.routeSource,

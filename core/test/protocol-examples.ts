@@ -71,6 +71,7 @@ const clientToCore: Record<string, ClientFrame> = {
     PAGE_STARTS.map((pageStart) => [`hello: page ${pageStart}`, { type: "hello", protocol: 1, token: "example-token", client: "android", pageStart }]),
   ),
   user_text: { type: "user_text", id: "t1", text: "Örnek lambayı aç" },
+  "user_text: recognized on the phone": { type: "user_text", id: "t1", text: "Örnek lambayı aç", onDevice: true },
   audio: { type: "audio", id: "t2", mime: "audio/webm;codecs=opus", data: "AAAA" },
   "audio: after Hey Shadow": { type: "audio", id: "t2", mime: "audio/wav", data: "AAAA", wake: true },
   "confirm_response: yes": { type: "confirm_response", requestId: "c1", approved: true },

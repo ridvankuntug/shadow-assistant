@@ -535,7 +535,7 @@ variants of one message type (variants are counted together; today only
 | Frame | Meaning |
 |---|---|
 | `{"type":"hello","protocol":1,"token":"…","client":"web"\|"android","clientVersion":"…"}` | Authenticate (first frame only). The development Core adds `"role":"dev"` (see *Development Core link*). `"pageStart"?` (T88.2): why the Android shell loaded this page, only on the first `hello` of a page: `cold`, `recreated`, `renderer_gone`, `address_home`, `address_away`, `policy`, `permission` or `retry` (docs/03 `getPageStart`). The Core writes it to its connect log line and uses it for nothing; any other value is dropped. |
-| `{"type":"user_text","id":"t1","text":"…"}` | Start a turn with typed text. |
+| `{"type":"user_text","id":"t1","text":"…","onDevice"?:true}` | Start a turn with typed text. `onDevice` (T98.1): the text was spoken and the phone recognized it itself; it only sets the `input` of a `misunderstood` note, see *Voice input*. |
 | `{"type":"audio","id":"t2","mime":"audio/webm","data":"<base64>"}` | One complete utterance (push-to-talk). See *Voice input*. |
 | `{"type":"confirm_response","requestId":"c1","approved":true,"remember"?:true}` | Answer a confirmation with the on-screen button. `remember: true` = "Evet, hep bu" (only where the request offered `remember`; see *Confirmation flow*). |
 | `{"type":"speak","id":"t1","text":"…","voice"?:"tr_TR-dfki-medium","speed"?:1.2,"steps"?:8}` | Ask the Core to synthesize speech via tts-svc (web adapter). `voice`, `speed` and `steps` are optional; see *Voices*. The text is spoken through the *Pronunciation lexicon*. |
@@ -767,7 +767,7 @@ actions, never a push or a sound.
 | `rule.results`, `rule.hitRate`, `rule.lowHitRate` | Optional, active and suspended rules only (T75, [docs/08](08-learning-fast-path.md#outcome-tracking-t75)): `results` `{"worked","mixed","failed","unknown"}`, counts since the last activation; `hitRate` percent (0–100) of the known results that worked, absent while there are fewer than 5; `lowHitRate: true` on an active rule under 60 %: the tab suggests a review (not counted in `open`; the Core never changes the rule for it). Clients drop malformed values and keep the rule; a Core before T75 sends none. |
 | `commands` | Optional, turn notes only (T69): the last (at most 3) user commands that produced the note, newest first, each `{"text","at"}` (a clipped copy of at most 120 characters; `at` = turn start, ISO 8601). Absent on older notes and on other items; clients drop malformed entries. |
 | `changes` | Optional, `tool_changes` items only (T27): `{"added": [...], "removed": [...]}`, the tool names, each list sorted. Clients drop non-string names and an object with no name left. |
-| `input`, `cause`, `tier`, `route` | Optional, `misunderstood` items only (T28.3): `input` `voice` \| `text` (how the flagged turn came in); `cause` `stt` \| `understanding` \| `unknown` (the error source; a `text` note is always `understanding`); `tier` 0–3, the final tier that answered the flagged turn; `route` the rule id that routed it (absent when no rule did). The flagged turn's recognized text is the item's single `commands` entry. Clients drop unknown values. |
+| `input`, `cause`, `tier`, `route` | Optional, `misunderstood` items only (T28.3): `input` `voice` \| `text` (how the flagged turn came in; `voice` also for a `user_text` with `onDevice`); `cause` `stt` \| `understanding` \| `unknown` (the error source; a `text` note is always `understanding`); `tier` 0–3, the final tier that answered the flagged turn; `route` the rule id that routed it (absent when no rule did). The flagged turn's recognized text is the item's single `commands` entry. Clients drop unknown values. |
 | `open` | Badge count: rule candidates + suspended rules + open notes (a `tool_changes` item counts once). |
 | `canManage` | Whether this device may use `add_rule` and `remove_rule`. |
 
@@ -1652,9 +1652,11 @@ sends it to whisper-svc (`language=tr`) and emits `transcript`. Then:
 3. Otherwise the transcript is handled exactly like `user_text`.
 
 The Android app recognizes speech on the phone while whisper-svc is not available (T97.1,
-docs/03 §4.7) and sends the text as `user_text`; there is no frame of its own for it. So such a
-turn is a typed one here (`source: "text"` in the log), and it never answers a confirmation: only
-`audio` does.
+docs/03 §4.7) and sends the text as `user_text` with `onDevice: true` (T98.1). For the Core such a
+turn is a typed one (routing, speech, `source: "text"` in the log), and it never answers a
+confirmation: only `audio` does. `onDevice` is what the client says, so it gives no right; its one
+effect is that "yanlış anladın" notes the turn as a voice one (`input: "voice"`, cause not known
+yet). A Core from before T98.1 ignores it and notes a text turn.
 
 An empty transcript produces `error bad_request` ("no speech recognized"). A transcript that is
 nothing but a subtitle credit Whisper writes for silence ("Altyazı M.K."; the list is in

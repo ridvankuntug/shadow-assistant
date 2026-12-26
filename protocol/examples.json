@@ -88,6 +88,12 @@
       "id": "t1",
       "text": "Örnek lambayı aç"
     },
+    "user_text: recognized on the phone": {
+      "type": "user_text",
+      "id": "t1",
+      "text": "Örnek lambayı aç",
+      "onDevice": true
+    },
     "audio": {
       "type": "audio",
       "id": "t2",

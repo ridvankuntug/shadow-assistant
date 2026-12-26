@@ -333,6 +333,9 @@ test("text never answers a confirm: evet as user_text → busy, confirm stays pe
   for (const [id, text] of [["t2", "evet"], ["t3", "evet hep bu"], ["t4", "onayla"], ["t5", "hayır"]] as const) {
     await h.send({ type: "user_text", id, text });
     assert.equal(h.of("error").at(-1)?.code, "busy", text);
+    // T98.1: neither does the mark that the phone heard it.
+    await h.send({ type: "user_text", id: `${id}-heard`, text, onDevice: true });
+    assert.deepEqual([h.of("error").at(-1)?.id, h.of("error").at(-1)?.code], [`${id}-heard`, "busy"], text);
   }
   assert.equal(h.of("confirm_resolved").length, 0);
   assert.equal(h.agent.calls.length, 1);

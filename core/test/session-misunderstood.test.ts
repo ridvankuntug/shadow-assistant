@@ -141,6 +141,25 @@ test("text turn then the phrase: one note, input text / cause understanding, the
   assert.ok(at >= before && at <= after1, "the turn's own start, not the flag's");
 });
 
+test("a text the phone recognized itself (onDevice): the note is a voice one like whisper's; the turn stays a text one (T98.1)", async () => {
+  const h = harness();
+  await h.send({ type: "user_text", id: "t1", text: "ışığı kapat", onDevice: true });
+  await h.send({ type: "user_text", id: "t2", text: "yanlış anladın", onDevice: true });
+  const [note, ...rest] = await h.misunderstood();
+  assert.equal(rest.length, 0);
+  assert.equal(note?.input, "voice");
+  assert.equal(note?.cause, "unknown");
+  assert.equal(note?.message, "yanlış anlaşılan komut (sesli)");
+  // A typed turn right after it is a text one again.
+  await h.send({ type: "user_text", id: "t3", text: "ışığı aç" });
+  await h.send({ type: "user_text", id: "t4", text: "yanlış anladın", onDevice: true });
+  assert.deepEqual((await h.misunderstood()).map((n) => [n.lastTurnId, n.input]).sort(), [["t1", "voice"], ["t3", "text"]]);
+  // Everything else sees a text turn: no transcript frame, and the log says text.
+  assert.equal(h.frames.some((f) => f.type === "transcript"), false);
+  const users = (await h.lines()).filter((l) => l.kind === "user");
+  assert.deepEqual(users.map((l) => l.source), ["text", "text", "text", "text"]);
+});
+
 test("escalated turn (legacy runner, tier 1 -> 2): the note's tier is the final tier, not the routed one", async () => {
   const h = harness({
     decision: { model: "m1", tier: 1, escalateTo: { tier: 2, model: "m2" }, source: "default" },

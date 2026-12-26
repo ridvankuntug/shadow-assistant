@@ -200,6 +200,9 @@ test("dev_list / dev_action (feature dev): ids and action required; unknown fiel
 test("existing frames are unchanged by the dev frames", () => {
   assert.deepEqual(ok({ type: "memory_list", id: "m1" }), { type: "memory_list", id: "m1" });
   assert.deepEqual(ok({ type: "user_text", id: "t1", text: "merhaba" }), { type: "user_text", id: "t1", text: "merhaba" });
+  assert.deepEqual(ok({ type: "user_text", id: "t1", text: "merhaba", onDevice: true }), { type: "user_text", id: "t1", text: "merhaba", onDevice: true });
+  assert.deepEqual(ok({ type: "user_text", id: "t1", text: "merhaba", onDevice: false }), { type: "user_text", id: "t1", text: "merhaba" });
+  bad({ type: "user_text", id: "t1", text: "merhaba", onDevice: "yes" });
   assert.deepEqual(ok({ type: "cancel", id: "t1" }), { type: "cancel", id: "t1" });
   bad({ type: "dev" });
   bad({ type: "dev_count", open: 1 });

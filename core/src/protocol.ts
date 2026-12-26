@@ -63,6 +63,11 @@ export interface UserTextFrame {
   type: "user_text";
   id: string;
   text: string;
+  /**
+   * T98.1: spoken, and recognized by the phone itself (docs/03 §4.7). Only says so in a `misunderstood` note: for
+   * routing, confirmations, speech and the log the turn is a text one.
+   */
+  onDevice?: true;
 }
 
 export interface AudioFrame {
@@ -811,7 +816,7 @@ export interface DevItem {
   route?: string;
 }
 
-/** How a flagged turn came in (T28.3): `voice` (`audio`, transcribed by the Core) or `text` (`user_text`). */
+/** How a flagged turn came in (T28.3): `voice` (`audio`, transcribed by the Core, or `user_text` with `onDevice`) or `text` (typed). */
 export type DevInput = "voice" | "text";
 /** Error source of a `misunderstood` note (T28.3). */
 export type DevCause = "stt" | "understanding" | "unknown";
@@ -1333,7 +1338,8 @@ export function parseClientFrame(raw: string): ParseResult {
     case "user_text":
       if (!isId(data.id)) return bad("user_text.id must be a non-empty string");
       if (!isText(data.text)) return bad(`user_text.text must be 1..${MAX_TEXT_CHARS} chars`);
-      return { ok: true, frame: { type: "user_text", id: data.id, text: data.text } };
+      if (data.onDevice !== undefined && typeof data.onDevice !== "boolean") return bad("user_text.onDevice must be a boolean");
+      return { ok: true, frame: { type: "user_text", id: data.id, text: data.text, ...(data.onDevice ? { onDevice: true as const } : {}) } };
     case "audio":
       if (!isId(data.id)) return bad("audio.id must be a non-empty string");
       if (typeof data.mime !== "string" || !/^audio\/[\w.+-]+(;.*)?$/i.test(data.mime)) {

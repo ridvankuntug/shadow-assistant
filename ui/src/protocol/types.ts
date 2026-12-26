@@ -28,7 +28,8 @@ export type HelloMessage = {
 /** T88.2: why the Android shell loaded its page (docs/03 `getPageStart`); the Core only logs it. */
 export type PageStart = "cold" | "recreated" | "renderer_gone" | "address_home" | "address_away" | "policy" | "permission" | "retry";
 export const PAGE_STARTS: readonly PageStart[] = ["cold", "recreated", "renderer_gone", "address_home", "address_away", "policy", "permission", "retry"];
-export type UserTextMessage = { type: "user_text"; id: string; text: string };
+/** `onDevice`: spoken, and recognized by the phone itself (T98.1); a Core from before it ignores the field. */
+export type UserTextMessage = { type: "user_text"; id: string; text: string; onDevice?: true };
 /** `wake`: recorded because "Hey Shadow" was heard (T42); only to a Core with the feature `wakeword`. */
 export type AudioMessage = { type: "audio"; id: string; mime: string; data: string; wake?: true };
 export type ConfirmResponseMessage = {

@@ -3661,7 +3661,7 @@ describe("speech to text on the phone (T97.1)", () => {
     expect(t.capture()).toBe("sending");
     t.says("ışığı kapat");
     await stopping;
-    expect(t.sent).toEqual([{ type: "user_text", id: "t1", text: "ışığı kapat" }]);
+    expect(t.sent).toEqual([{ type: "user_text", id: "t1", text: "ışığı kapat", onDevice: true }]);
     expect(t.controller.getState().messages).toMatchObject([{ role: "user", text: "ışığı kapat" }]);
     expect(t.capture()).toBe("off");
     expect(t.micUsed()).toBe(false);
