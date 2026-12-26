@@ -33,9 +33,12 @@
  *      first (`vault-push-guard check <remote> <HEAD>`, the one written rule,
  *      deploy/linux/vault-push-guard.sh). Refused (exit 1): nothing is pushed,
  *      the reasons go to the journal and the inbox gets one item (source
- *      `vault-sync`, key `push-refused`; re-raised unread only for a new tip,
- *      also over a Core restart while the item exists (its `ref` is the tip);
- *      resolved by the next successful push). Any other exit (2, missing
+ *      `vault-sync`, key `push-refused`). Only the first refusal alerts; until
+ *      it is resolved a new refused tip updates that item quietly (its `ref` is
+ *      the newest tip, so also over a Core restart) and does not bring back one
+ *      the user deleted. Resolved by the next successful push, or when nothing
+ *      is left to push (the commit was removed by hand); a refusal after that
+ *      alerts again. Any other exit (2, missing
  *      guard): nothing is pushed, logged, retried next cycle. Then `git push
  *      <remote> <HEAD oid>:<branch>`, where the pre-push hook runs the same
  *      rule again (second line).
@@ -307,7 +310,7 @@ export class VaultSync {
   private timer: unknown;
   private closed = false;
   private recovered = false;
-  /** Tip of the last refused push the user was told of (re-raise unread only for a new one). */
+  /** Newest refused tip the inbox was told of; undefined while no refusal is open (the next one alerts). */
   private refusedTip: string | undefined;
   /** `refusedTip` was taken over from the item an earlier run left open (T97.2). */
   private refusedTipAdopted = false;
@@ -421,7 +424,8 @@ export class VaultSync {
         }
         head = await this.revParse("HEAD");
       }
-      if (push && head !== remote) await this.push(up, remote, head, report);
+      if (head === remote) await this.refusalOver();
+      else if (push) await this.push(up, remote, head, report);
       report.ok = report.refused === undefined;
       if (report.committed > 0 || report.pulled !== "none" || report.pushed) {
         this.o.logger.info(
@@ -695,14 +699,20 @@ export class VaultSync {
     if (g.code !== 0) throw new CycleError(`push guard: did not run (exit ${g.code}): ${oneLine(g.stderr)}; nothing was pushed`);
     await this.must("push", ["push", "--porcelain", "--no-follow-tags", up.remote, `${head}:${up.merge}`], { timeoutMs: GIT_NETWORK_TIMEOUT_MS });
     report.pushed = true;
+    await this.refusalOver();
+  }
+
+  /** No refused commit is waiting any more: the item goes away, the next refusal alerts. */
+  private async refusalOver(): Promise<void> {
     this.refusedTip = undefined;
-    if (this.refusalMayBeOpen && this.o.notifications) {
-      try {
-        await this.o.notifications.resolve(VAULT_SYNC_SOURCE, PUSH_REFUSED_KEY);
-        this.refusalMayBeOpen = false;
-      } catch {
-        // Retried after the next push.
-      }
+    // An item that could not be resolved below is not taken over: the next refusal is news.
+    this.refusedTipAdopted = true;
+    if (!this.refusalMayBeOpen || !this.o.notifications) return;
+    try {
+      await this.o.notifications.resolve(VAULT_SYNC_SOURCE, PUSH_REFUSED_KEY);
+      this.refusalMayBeOpen = false;
+    } catch {
+      // Retried in the next cycle with nothing refused.
     }
   }
 
@@ -715,7 +725,7 @@ export class VaultSync {
         this.refusedTipAdopted = true;
       }
       if (this.refusedTip === tip) return;
-      await this.o.notifications.raise({
+      const r = await this.o.notifications.raise({
         source: VAULT_SYNC_SOURCE,
         key: PUSH_REFUSED_KEY,
         title: "Vault gönderimi durduruldu",
@@ -723,9 +733,11 @@ export class VaultSync {
           `Pi'deki vault kopyası, asistanın yazma alanı (${AREA_DIR}/) dışında ya da günlük özet klasöründe bir değişiklik ` +
           "göndermek üzereydi. Hiçbir şey gönderilmedi. Ayrıntı Pi çekirdeğinin günlüğünde.",
         spoken: "Vault gönderimi durduruldu, Pi'deki vault kopyasına bakman gerekiyor.",
-        renotify: true,
+        // Told already: a quiet update, and only of an item the user has not deleted.
+        ...(this.refusedTip === undefined ? { renotify: true } : { onlyIfExists: true }),
         ref: tip,
       });
+      if (!r.ok && r.reason === "unavailable") return; // Told in the next cycle.
       this.refusedTip = tip;
     } catch {
       // Told in the next cycle.

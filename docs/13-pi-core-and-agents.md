@@ -1405,10 +1405,10 @@ tray's `UiServer`.
     instead of a second copy of the rule in TypeScript: one written rule, the
     hook and the Core cannot drift apart, and the script's tests are the rule's
     tests. Exit 1: nothing pushed, the reasons in the journal, inbox item
-    `vault-sync`/`push-refused` (raised unread again only for a new tip,
-    also after a Core restart while the item is there: its `ref`, stored in the inbox file
-    and not sent to clients, is the tip told (T97.2);
-    resolved by the next successful push; raised in rehearsal too, like the
+    `vault-sync`/`push-refused` (alerts once until it is resolved; a
+    new refused tip only updates it, also after a Core restart: its `ref`, stored in the inbox file
+    and not sent to clients, is the newest tip (T98.2, [docs/09](09-notification-producers.md#common-rules));
+    resolved by the next successful push or when nothing is left to push; raised in rehearsal too, like the
     Claude login check, because only the Pi pushes the clone). Any other exit
     (missing guard, 2): nothing pushed, logged. The push is `git push <remote>
     <HEAD oid>:<branch>`, so the pre-push hook checks the same commits again.

@@ -75,13 +75,21 @@ Not in role dev or rehearsal.
 - Producer state (timers, flap counters) is in memory. After a Core restart an
   open condition may be raised once more, also when the user had deleted it;
   accepted (decision; not `backup:warning`, see (a), nor a refused vault push whose item is
-  still there: the item keeps the refused commit in `ref`, T97.2). The user gets two explicit choices, see
+  still there, see the next rule). The user gets two explicit choices, see
   [Dismiss options](#dismiss-options-gördüm-vs-tekrar-gösterme).
+- **A refused vault push alerts once until it is resolved (T98.2):** source `vault-sync`, key
+  `push-refused` ([`vault-sync.ts`](../core/src/vault-sync.ts)). The first refusal alerts. While it is
+  open, a refusal of a newer commit updates the same item quietly (`onlyIfExists`, no `renotify`; a read
+  item stays read). The item keeps the newest refused commit in `ref`, so a Core restart does not
+  alert again either, for the same commit or a newer one. An item the user deleted does not come back
+  for a newer commit, only once after a restart. The item is resolved by the next successful push, or by
+  the next cycle that finds nothing left to push (the commit was removed by hand). A refusal after that
+  is a new alert.
 - **Startup reconcile:** existing items of the producer's `source` are adopted as
   "raised", so a condition that ended while the Core was down is resolved by the
   normal recovery rule instead of staying forever.
-- **Text updates only touch an existing item (T20.2):** the service and backup
-  producers raise a text-only update of an open item (no renotify) with
+- **Text updates only touch an existing item (T20.2):** the service, backup
+  and vault sync producers raise a text-only update of an open item (no renotify) with
   `onlyIfExists: true`. The store checks for the item and writes in the same
   step and answers `missing` when it is gone, so an item the user deleted after
   the producer last saw it is not recreated (nor spoken when urgent); the

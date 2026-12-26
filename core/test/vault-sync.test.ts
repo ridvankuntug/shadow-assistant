@@ -34,6 +34,9 @@ import {
   type SyncNotificationPort,
 } from "../src/vault-sync.js";
 import { NotificationStore, type RaiseInput } from "../src/notifications.js";
+import { SuppressionStore } from "../src/notification-suppressions.js";
+import { inboxItemPush } from "../src/push/push.js";
+import { NotificationCenter } from "../src/session.js";
 import { refreshText, vaultTools, VaultReader } from "../src/vault.js";
 import { parseVaultSync } from "../src/config.js";
 
@@ -498,54 +501,155 @@ test("push guard (injected): a refusal pushes nothing, logs the reasons, raises 
   assert.deepEqual(h.resolved, [`${VAULT_SYNC_SOURCE}:${PUSH_REFUSED_KEY}`]);
 });
 
-test("a refusal is told once per tip, also over a Core restart while its item is there (T97.2)", async () => {
-  const w = world();
-  const dir = mkdtempSync(join(tmpdir(), "shadow-vault-inbox-"));
-  const refuse: GuardRun = async () => ({ code: 1, stdout: "", stderr: "vault-push-guard: refused: x\n" });
-  /** A Core run over the same clone and inbox file. */
-  const run = () => {
-    const store = new NotificationStore({ dir, coalesceMs: 0, retryDelaysMs: [] });
-    const { sync } = harness(w, {
-      guard: refuse,
-      notifications: {
-        raise: (i) => store.raise(i),
-        resolve: (s, k) => store.resolve(s, k),
-        openRef: async (s, k) => (await store.find(s, k))?.ref,
-      },
-    });
-    return { store, sync, item: () => store.find(VAULT_SYNC_SOURCE, PUSH_REFUSED_KEY) };
+/** A Core run over `w` and the inbox files in `dir`: the real store, center and push rule, as index.ts wires them. */
+function inboxRun(w: World, dir: string, guard: GuardRun) {
+  const store = new NotificationStore({ dir, coalesceMs: 0, retryDelaysMs: [] });
+  /** `raise` of every message that would alert on a phone. */
+  const pushes: number[] = [];
+  const center = new NotificationCenter({
+    store,
+    suppressions: new SuppressionStore({ dir }),
+    logger: { info: () => {}, warn: () => {} },
+    onRaised: inboxItemPush({ notify: (n) => void pushes.push(n.raise), answerItem: () => assert.fail("not an answer") }),
+  });
+  const port: SyncNotificationPort = {
+    raise: (i) => center.raise(i),
+    resolve: (s, k) => center.resolve(s, k),
+    openRef: async (s, k) => (await store.find(s, k))?.ref,
   };
-  try {
-    const a = run();
-    await a.sync.write("a.md", "a\n");
-    await a.sync.sync();
-    const told = await a.item();
-    assert.equal(told?.raised, 1);
-    await a.store.markRead(told?.id ?? "");
+  const { sync } = harness(w, { guard, notifications: port });
+  return { store, center, sync, port, pushes, item: () => store.find(VAULT_SYNC_SOURCE, PUSH_REFUSED_KEY) };
+}
 
-    const b = run();
-    await b.sync.sync();
-    await b.sync.sync();
-    assert.deepEqual([(await b.item())?.raised, (await b.item())?.readAt !== null], [1, true], "still the same refusal: quiet, stays read");
+const refuseAll: GuardRun = async () => ({ code: 1, stdout: "", stderr: "vault-push-guard: refused: x\n" });
+const headOf = (w: World): string => git(w.pi, "rev-parse", "HEAD").trim();
+function inboxDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "shadow-vault-inbox-"));
+  dirs.push(dir);
+  return dir;
+}
 
-    // Another commit is refused after the next restart: news.
-    const c = run();
-    await c.sync.write("b.md", "b\n");
-    await c.sync.sync();
-    const again = await c.item();
-    assert.deepEqual([again?.id, again?.raised, again?.readAt], [told?.id, 2, null]);
-    assert.notEqual(again?.ref, told?.ref);
+test("refused pushes alert once until resolved: a new tip updates the item quietly, also over a Core restart (T98.2)", async () => {
+  const w = world();
+  const dir = inboxDir();
+  let refuse = true;
+  const guard: GuardRun = (...args) => (refuse ? refuseAll : allow)(...args);
 
-    // Deleted by the user: a restart tells the lasting condition once more (docs/09, common rules).
-    await c.store.delete(told?.id ?? "");
-    await c.sync.sync();
-    assert.equal(await c.item(), undefined);
-    const d = run();
-    await d.sync.sync();
-    assert.equal((await d.item())?.raised, 1);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const a = inboxRun(w, dir, guard);
+  await a.sync.write("a.md", "a\n");
+  await a.sync.sync();
+  const told = await a.item();
+  assert.deepEqual([told?.raised, told?.readAt, told?.ref], [1, null, headOf(w)]);
+  assert.deepEqual(a.pushes, [1], "the first refusal alerts at once");
+
+  // Unread, then read: another commit is refused.
+  await a.sync.write("b.md", "b\n");
+  await a.sync.sync();
+  const second = await a.item();
+  assert.notEqual(headOf(w), told?.ref);
+  assert.deepEqual([second?.id, second?.raised, second?.readAt, second?.ref], [told?.id, 1, null, headOf(w)]);
+  await a.center.act("phone", told?.id ?? "", "read");
+  await a.sync.write("c.md", "c\n");
+  await a.sync.sync();
+  const third = await a.item();
+  assert.deepEqual([third?.id, third?.raised, third?.readAt !== null, third?.ref], [told?.id, 1, true, headOf(w)]);
+  assert.deepEqual(a.pushes, [1]);
+
+  // A restart: the same tip, then a new one.
+  const b = inboxRun(w, dir, guard);
+  await b.sync.sync();
+  assert.deepEqual(await b.item(), third, "same tip: untouched");
+  const c = inboxRun(w, dir, guard);
+  await c.sync.write("d.md", "d\n");
+  await c.sync.sync();
+  const fourth = await c.item();
+  assert.deepEqual([fourth?.id, fourth?.raised, fourth?.readAt !== null, fourth?.ref], [told?.id, 1, true, headOf(w)]);
+  assert.deepEqual([...b.pushes, ...c.pushes], []);
+
+  // Resolved by a push; the next refusal is a new alert.
+  refuse = false;
+  assert.equal((await c.sync.sync()).pushed, true);
+  assert.equal(await c.item(), undefined);
+  refuse = true;
+  await c.sync.write("e.md", "e\n");
+  await c.sync.sync();
+  const next = await c.item();
+  assert.notEqual(next?.id, told?.id);
+  assert.deepEqual([next?.raised, next?.readAt, next?.ref], [1, null, headOf(w)]);
+  assert.deepEqual(c.pushes, [1]);
+});
+
+test("a refusal item the user deleted or muted does not come back for a new tip; deleted: once after a restart (T98.2)", async () => {
+  const w = world();
+  const dir = inboxDir();
+  const a = inboxRun(w, dir, refuseAll);
+  await a.sync.write("a.md", "a\n");
+  await a.sync.sync();
+  await a.center.act("phone", (await a.item())?.id ?? "", "delete");
+  await a.sync.write("b.md", "b\n");
+  await a.sync.sync();
+  assert.equal(await a.item(), undefined);
+  assert.deepEqual(a.pushes, [1]);
+
+  const b = inboxRun(w, dir, refuseAll);
+  await b.sync.sync();
+  assert.deepEqual([(await b.item())?.raised, (await b.item())?.ref], [1, headOf(w)]);
+  assert.deepEqual(b.pushes, [1]);
+  await b.center.act("phone", (await b.item())?.id ?? "", "suppress");
+  await b.sync.write("c.md", "c\n");
+  await b.sync.sync();
+  const c = inboxRun(w, dir, refuseAll);
+  await c.sync.sync();
+  assert.equal(await c.item(), undefined);
+  assert.deepEqual([...b.pushes, ...c.pushes], [1]);
+});
+
+test("a refused commit removed by hand resolves the item without a push, so the next refusal alerts (T98.2)", async () => {
+  const w = world();
+  const { sync, item, pushes } = inboxRun(w, inboxDir(), refuseAll);
+  await sync.write("a.md", "a\n");
+  await sync.sync();
+  const told = await item();
+  git(w.pi, "reset", "-q", "--keep", "origin/main");
+  assert.equal((await sync.sync()).ok, true);
+  assert.equal(await item(), undefined);
+  await sync.write("b.md", "b\n");
+  await sync.sync();
+  assert.notEqual((await item())?.id, told?.id);
+  assert.deepEqual(pushes, [1, 1]);
+});
+
+test("a refusal after a resolve the inbox could not take still alerts (T98.2)", async () => {
+  const w = world();
+  let refuse = true;
+  const run = inboxRun(w, inboxDir(), (...args) => (refuse ? refuseAll : allow)(...args));
+  const resolve = run.port.resolve;
+  await run.sync.write("a.md", "a\n");
+  await run.sync.sync();
+  refuse = false;
+  run.port.resolve = async () => {
+    throw new Error("unreadable");
+  };
+  await run.sync.sync();
+  run.port.resolve = resolve;
+  refuse = true;
+  await run.sync.write("b.md", "b\n");
+  await run.sync.sync();
+  assert.deepEqual([(await run.item())?.raised, (await run.item())?.readAt], [2, null]);
+  assert.deepEqual(run.pushes, [1, 2]);
+});
+
+test("a first refusal the inbox could not take is told in the next cycle (T98.2)", async () => {
+  const w = world();
+  const run = inboxRun(w, inboxDir(), refuseAll);
+  const raise = run.port.raise;
+  run.port.raise = async () => ({ ok: false, reason: "unavailable" });
+  await run.sync.write("a.md", "a\n");
+  await run.sync.sync();
+  run.port.raise = raise;
+  await run.sync.sync();
+  assert.equal((await run.item())?.ref, headOf(w));
+  assert.deepEqual(run.pushes, [1]);
 });
 
 test("a refusal is told in the next cycle when the inbox could not be read (T97.2)", async () => {
