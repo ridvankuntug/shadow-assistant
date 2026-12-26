@@ -1000,10 +1000,11 @@ it nothing changes and the containers serve as before.
   not start when the token's default DACL names only the account (pipe creation
   "access denied", child ends with `0xC0000142`; reproduced with such a token). The
   service adds its own service SID to that DACL before the first start.
-- **Kept connections.** On Windows the end of an answer of these services is
-  sometimes lost for a client that asks for `Connection: close` (measured
-  2026-12-26); the forwarder and the health poll keep their connections open, and
-  other clients should too.
+- **Kept connections.** On Windows loopback the end of an answer above about 64 KB is
+  sometimes lost when the server closes right after it, as it does for
+  `Connection: close` (measured 2026-12-26, also with plain sockets). tts-svc
+  therefore lets such a client close first (T98.4, its README). The forwarder and the
+  health poll keep their connections open, and other clients should too.
 
 **Cost of this choice:** the children have the service's identity, so a flaw in the
 speech services (audio decoding) reaches what 8.8 lists for the service process,

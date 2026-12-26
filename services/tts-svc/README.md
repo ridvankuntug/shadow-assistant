@@ -39,6 +39,13 @@ Omitted, `null` or empty `voice` uses the default voice. Text that produces no
 speech (e.g. only punctuation) returns a valid, zero-length WAV. Responses carry
 `X-Voice` (the voice used) and `X-Processing-Ms` headers. There is no auth: bind to loopback only.
 
+Clients should keep their connection open. For `Connection: close` the service sends the
+audio and then lets the client close first, for at most 1 s; a client that reads until the
+connection ends, instead of `Content-Length` bytes, therefore waits that second. Reason: when
+a server on Windows closes right after an answer of more than about 64 KB, loopback sometimes
+loses the last part and resets the connection ~20 s later (measured 2026-12-26, also with
+plain sockets and no Python web server).
+
 No other voice steps in when the selected one cannot speak: the request fails
 with one of the errors above. The reason is logged, never the text.
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import threading
 import time
@@ -467,3 +468,66 @@ def test_settings_voice_load_wait() -> None:
     for bad in ("abc", "-1", "nan", "601"):
         with pytest.raises(ValueError):
             Settings.from_env({"TTS_VOICE_LOAD_WAIT_S": bad})
+
+
+# --- end of the answer and the closing of the connection ---------------------
+
+
+def _post_raw(client: TestClient, connection: bytes, *, client_closes: bool) -> tuple[list[dict], list[int]]:
+    """POST /synthesize below the HTTP server: the ASGI messages, and how many were sent when the client closed."""
+    messages: list[dict] = []
+    closed_after: list[int] = []
+    body_sent = False
+
+    async def receive() -> dict:
+        nonlocal body_sent
+        if not body_sent:
+            body_sent = True
+            return {"type": "http.request", "body": b'{"text": "Merhaba."}', "more_body": False}
+        if client_closes:
+            await asyncio.sleep(0.05)
+            closed_after.append(len(messages))
+            return {"type": "http.disconnect"}
+        await asyncio.Event().wait()
+        raise AssertionError("not reached")
+
+    async def send(message: dict) -> None:
+        messages.append(message)
+
+    scope = {
+        "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}, "http_version": "1.1",
+        "method": "POST", "scheme": "http", "path": "/synthesize", "raw_path": b"/synthesize",
+        "query_string": b"", "root_path": "", "client": ("127.0.0.1", 1), "server": ("127.0.0.1", 2),
+        "headers": [(b"content-type", b"application/json"), (b"connection", connection)],
+    }
+    asyncio.run(asyncio.wait_for(client.app(scope, receive, send), 5))
+    return messages, closed_after
+
+
+def _assert_whole_wav(messages: list[dict]) -> None:
+    wav = pcm_to_wav([b"\x00\x00" * 100], SR)
+    assert messages[0]["status"] == 200
+    assert dict(messages[0]["headers"])[b"content-length"] == str(len(wav)).encode()
+    assert b"".join(m["body"] for m in messages[1:]) == wav
+    assert not messages[-1].get("more_body", False)
+
+
+def test_connection_close_lets_the_client_close_first(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("tts_svc.app.CLOSE_WAIT_S", 4.0)
+    messages, closed_after = _post_raw(client, b"Close", client_closes=True)
+    _assert_whole_wav(messages)
+    # All the audio was out, but not the end of the answer: at that the server closes.
+    assert closed_after == [len(messages) - 1]
+    assert messages[-1]["body"] == b""
+
+
+def test_connection_close_wait_is_limited(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("tts_svc.app.CLOSE_WAIT_S", 0.05)
+    messages, _ = _post_raw(client, b"close", client_closes=False)
+    _assert_whole_wav(messages)
+
+
+def test_keep_alive_answer_does_not_wait(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("tts_svc.app.CLOSE_WAIT_S", 60.0)  # waiting would run into the 5 s limit
+    messages, _ = _post_raw(client, b"keep-alive", client_closes=False)
+    _assert_whole_wav(messages)

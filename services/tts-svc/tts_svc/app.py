@@ -20,6 +20,7 @@ one cannot speak (user decision): the request fails and the client says so.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
@@ -32,6 +33,8 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
+from starlette.datastructures import Headers
+from starlette.types import Receive, Scope, Send
 
 from . import SERVICE_NAME, __version__
 from .config import (
@@ -56,6 +59,9 @@ VOICE_RETRY_AFTER_S = 60.0
 # The voice id under which the shared Supertonic model is loaded.
 _SUPERTONIC_KEY = next(iter(SUPERTONIC_VOICES))
 
+
+# How long the end of an answer waits for a "Connection: close" client to close first.
+CLOSE_WAIT_S = 1.0
 
 # A JSON number (no numeric strings, no NaN/Infinity); out-of-range values are clamped, not refused.
 _Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
@@ -138,6 +144,35 @@ class _VoiceLoader:
 
 def _error(status_code: int, code: str, detail: str, **extra: object) -> JSONResponse:
     return JSONResponse(status_code=status_code, content={"error": code, "detail": detail, **extra})
+
+
+class _AudioResponse(Response):
+    """Audio whose connection is not closed before the client has it.
+
+    When a server closes right after a large answer, Windows loopback sometimes loses the
+    last part of it and resets the connection ~20 s later (plain sockets do it too). The
+    server closes only for "Connection: close"; such a client knows the length and closes
+    itself once it has everything, so wait for that, at most ``CLOSE_WAIT_S``.
+    """
+
+    media_type = "audio/wav"
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if "close" not in Headers(scope=scope).get("connection", "").lower():
+            await super().__call__(scope, receive, send)
+            return
+
+        async def client_closed() -> None:
+            while (await receive())["type"] != "http.disconnect":
+                pass
+
+        await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
+        await send({"type": "http.response.body", "body": self.body, "more_body": True})
+        try:
+            await asyncio.wait_for(client_closed(), CLOSE_WAIT_S)
+        except asyncio.TimeoutError:
+            pass
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
 
 
 def create_app(settings: Settings, engine_loader: EngineLoader = TtsEngine.load) -> FastAPI:
@@ -261,9 +296,8 @@ def create_app(settings: Settings, engine_loader: EngineLoader = TtsEngine.load)
                           type(exc).__name__, "".join(traceback.format_tb(exc.__traceback__)))
             return _error(500, "synthesis_failed", "synthesis failed")
         elapsed_ms = round((time.perf_counter() - started) * 1000)
-        return Response(
+        return _AudioResponse(
             content=wav,
-            media_type="audio/wav",
             headers={"X-Voice": voice, "X-Processing-Ms": str(elapsed_ms)},
         )
 
