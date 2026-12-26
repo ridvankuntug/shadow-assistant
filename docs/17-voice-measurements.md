@@ -1,8 +1,11 @@
 # 17 - Voice measurements: speech services before sign-in, and the Android recognizer
 
-Status: measurement plan (T7.1 and T8.1 in the vault plan). The measurements
-themselves (T7.2-T7.4, T8.2-T8.3) have not started (the T8 test screen is built); the decisions (T7.5, T8.4)
-are taken with the user after the measurements. Builds on whisper-svc
+Status: measurement plan (T7.1 and T8.1 in the vault plan). **T7.5 is decided** (user,
+2026-12-26): the speech services run as children of the PC service, without Docker
+([docs/13 section 5.4](13-pi-core-and-agents.md)). The trials without a sign-in passed, sleep
+and wake were not tried, and the T7.4 table was not filled in. The T8 measurements
+(T8.2-T8.3) have not started (the T8 test screen is built); T8.4 is decided with the user
+after them. Builds on whisper-svc
 ([`services/whisper-svc/README.md`](../services/whisper-svc/README.md)), tts-svc
 ([`services/tts-svc/README.md`](../services/tts-svc/README.md)), the router
 ([`04-router.md`](04-router.md), [`router.yaml`](../router.yaml)), the Core without
@@ -10,8 +13,8 @@ a session ([`12-wake-and-headless-core.md`](12-wake-and-headless-core.md)) and t
 voice proxy ([`13-pi-core-and-agents.md`](13-pi-core-and-agents.md)).
 
 **All thresholds in this document are suggested, not final** (vault plan M1 and
-M2). Results are presented under these headings; the decision is taken with the
-user after the measurement (T7.5, T8.4).
+M2). Results are presented under these headings; T8.4 is decided with the
+user after the measurement.
 
 **Since T97.1** the release app uses the on-device recognizer for the talk button while whisper
 is not available ([03 §4.7](03-platform-adapter.md#47-on-device-speech-recognition-t971)). It was
@@ -26,8 +29,8 @@ the filled copy stays local.
 
 - Voice recordings are personal data. **No recording (`t7-*.wav`, `t8-*.wav`) and
   no filled-in T8 set enters this repo or the vault.** Keep them in a local folder
-  outside the repo (below: `<measure-dir>`), and delete them when T7.5 / T8.4 are
-  decided unless the user wants to keep them.
+  outside the repo (below: `<measure-dir>`), and delete them when T8.4 is decided
+  (the T7 ones now: T7.5 is decided) unless the user wants to keep them.
 - What may be committed later (T7.4, T8.3): the aggregate tables below, with
   placeholder ids instead of real names and no transcripts that contain real names.
 
@@ -135,7 +138,7 @@ Not two new Windows services: the existing `ShadowAgent` service starts whisper-
 and tts-svc as child processes from an administrator-owned copy of Python, their
 packages and the models ([docs/13 section 5.4](13-pi-core-and-agents.md); install
 and undo: [docs/05 section 8](05-deploy.md#speech-services-without-docker-t953)).
-It is off until installed. For the runs: stop the containers first (a taken port is
+It is off until installed; chosen and live since 2026-12-26 (T7.5). For the runs: stop the containers first (a taken port is
 left alone), change `WHISPER_IDLE_UNLOAD_MIN` in `.env` and run `install-speech.ps1`
 again, and read start and ready times in
 `%ProgramData%\ShadowAssistant\logs\agent.log` (`ready after N s`).

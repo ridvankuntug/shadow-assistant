@@ -1,6 +1,6 @@
 # 05 - Running Shadow Assistant at home
 
-How to run the pieces on a Windows PC: the speech services in Docker, the Core
+How to run the pieces on a Windows PC: the speech services (in the PC service or in Docker), the Core
 as a scheduled task in your own session, and an encrypted daily backup of the
 Core's data folder to Google Drive. One piece runs on the always-on Linux box: the
 Wake-on-LAN endpoint (section 5).
@@ -8,7 +8,9 @@ Wake-on-LAN endpoint (section 5).
 > **v0.2 (current setup):** the Core runs on the always-on Linux box (section 7)
 > and serves the UI; its data is backed up there to Google Drive (section 7,
 > "Backups on the Pi"). On the PC only the agent service `ShadowAgent` and the
-> tray `ShadowTray` run (section 8), updated by `update-pc.ps1`. wake-svc listens
+> tray `ShadowTray` run (section 8), updated by `update-pc.ps1`. Since 2026-12-26 the
+> service also runs the speech services, without Docker (section 8, "Speech services
+> without Docker"); the containers of section 2 are the alternative. wake-svc listens
 > on loopback only and is called by the Core (section 5, "Current setup").
 > Section 3 (Core on the PC) and the PC backup in section 4 describe the v0.1
 > setup and are kept for history; the PC backup task is disabled (T19.4).
@@ -20,7 +22,8 @@ its own.
 
 | Piece | Runs as | Files |
 | --- | --- | --- |
-| whisper-svc, tts-svc | Docker containers, ports on 127.0.0.1 only | `deploy/docker-compose.yml` |
+| whisper-svc, tts-svc (current) | Children of the PC agent service, ports on 127.0.0.1 only, no sign-in needed (section 8) | `deploy/windows/install-speech.ps1` |
+| whisper-svc, tts-svc (alternative) | Docker containers, ports on 127.0.0.1 only (section 2) | `deploy/docker-compose.yml` |
 | Core (v0.1, history; now on the Linux box) | Tray app started by a scheduled task at sign-in, your user, not elevated | `deploy/windows/` |
 | Backup (v0.1 PC backup, task disabled; now on the Linux box, section 7) | Script (optionally a daily scheduled task), your user | `deploy/backup/` |
 | wake-svc | systemd unit on the always-on Linux box, throw-away user (`DynamicUser`), loopback only, called by the Core (T65) | `deploy/linux/` |
@@ -33,7 +36,7 @@ its own.
 - Node.js 22+ (`node --version`).
 - .NET 10 SDK to build the tray app (`dotnet --list-sdks`); running it needs
   the .NET 10 Desktop Runtime and ASP.NET Core Runtime, which the SDK includes.
-- Docker Desktop with the WSL 2 backend; for whisper-svc on the GPU, an NVIDIA
+- Only for the speech services in Docker (section 2): Docker Desktop with the WSL 2 backend; for whisper-svc on the GPU, an NVIDIA
   driver with WSL CUDA support (`docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi` must work).
 - Claude Code installed and signed in as the same Windows user that will run
   the Core (`claude` works in a normal terminal).
@@ -49,6 +52,9 @@ its own.
   ```
 
 ## 2. Speech services (Docker Compose)
+
+The alternative to running them in the PC service (section 8, ["Speech services without
+Docker"](#speech-services-without-docker-t953)), which also works before a sign-in.
 
 From `deploy/`:
 
@@ -2421,8 +2427,9 @@ the launcher by hand.
 
 ### Speech services without Docker (T95.3)
 
-Optional. The service can run whisper-svc and tts-svc itself: no Docker Desktop, no
-sign-in needed (design: [docs/13 section 5.4](13-pi-core-and-agents.md)). Until this is
+The setup in use since 2026-12-26 (T7.5): the service runs whisper-svc and tts-svc
+itself, no Docker Desktop, no sign-in needed (decision and design:
+[docs/13 section 5.4](13-pi-core-and-agents.md)). It is a separate step; until it is
 installed the containers of section 2 are used and nothing changes.
 
 1. **Prepare a folder** `<source>` (downloads packages; not elevated), with Python 3.11

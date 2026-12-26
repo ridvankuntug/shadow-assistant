@@ -406,7 +406,7 @@ Locked, fullscreen and game mode are **not** states; they are `pc_state` inside
 | `pc_status` (read-only, on `shadow-wake`; T68.1) | shown: "büyük olasılıkla kapalı veya uykuda (Shadow ajanı bağlı değil)" + last seen; the tool tells the model to answer in one short sentence without explaining what cannot be checked (user, 2026-12-12); with CORE_PC_PROBE_ADDR (T68.2) a ≤ ~1.5 s LAN check first (a TCP attempt to CORE_PC_PROBE_PORT; no ICMP ping — the unit has no CAP_NET_RAW; both variables are required, an address without a port = no check): answer → "açık ama Shadow servisi bağlı değil", none → "büyük olasılıkla kapalı veya uykuda" (a firewall may also drop it; sleep and off still not told apart), check cannot run → as without it | shown | shown (+ locked / fullscreen / game mode) | shown: development mode |
 | `pc_wake` (on `shadow-wake`; T65.1) | shown: offers waking; after a `sent` waits ≤ ~2 min for the agent channel and answers "açıldı" or "henüz bağlanmadı" (T68.3) | hidden | hidden | shown, not offered; with the agent still connected (channel closing) answers "zaten açık" without sending (T68.3); otherwise as `off` (a PC that boots into development mode does not connect here: "henüz bağlanmadı") |
 | Tier-0 PC rule that still matches | "Bilgisayar kapalı." | desktop: "Bilgisayarda oturum açık değil."; power runs | runs | "Bilgisayar geliştirme kipinde." |
-| PC speech (whisper-svc / tts-svc through the agent), for every client | none | yes, if the T7 backend runs without a session | yes | none |
+| PC speech (whisper-svc / tts-svc through the agent), for every client | none | yes, when the service runs the speech services (5.4) | yes | none |
 | Phone speech | Android recognizer if T40.1 is done, else "sesli komut kullanılamıyor" (K5) | through the PC | through the PC | as `off` |
 | whisper-svc / tts-svc in `services` / `/health` | `down`, detail `pc_off`; no outage notification (T13.3) | as checked | as checked | `down`, detail `pc_dev`; no notification |
 | UI band / phone panel | "Bilgisayar kapalı" + **Bilgisayarı uyandır** offered | "Bilgisayar açık, oturum yok" | none | "Bilgisayar geliştirme kipinde"; wake **not offered**, manual wake still available (P2) |
@@ -526,8 +526,8 @@ keeps the model from offering what cannot run (T13.2).
   available") without reaching the server. No session restart is needed; the
   gateway still refuses a hidden tool at call time (`pc/tool-availability.ts`).
   A changed tool set invalidates that session's prompt cache once.
-- Whether the T7 speech backend really runs without a session (that is what T7
-  measures; `no_session` speech depends on it).
+- ~~Whether the T7 speech backend really runs without a session (`no_session`
+  speech depends on it).~~ It does since 2026-12-26 (T7.5, 5.4).
 
 ---
 
@@ -950,9 +950,12 @@ Base64 inside JSON instead of binary frames: one framing rule on every link (as
 
 ### 5.4 Speech services as children of the service (T95.3)
 
-**Decision (2026-12-26):** whisper-svc and tts-svc can run without Docker Desktop
-and before anyone signs in, started by ShadowAgent, which already runs then. No
-further Windows service, scheduled task or service wrapper. **Off by default:**
+**Decision (T7.5, user, 2026-12-26):** whisper-svc and tts-svc run as children of
+the PC service ShadowAgent, without Docker, so they work before anyone signs in.
+No further Windows service, scheduled task or service wrapper. Live since that
+day. The containers (docs/05 section 2) stay as the alternative.
+
+**Off by default** in a new installation:
 only `C:\Program Files\ShadowAssistant\speech\speech-host.json` with
 `"enabled":true` turns it on (`install-speech.ps1`, docs/05 section 8); without
 it nothing changes and the containers serve as before.
@@ -1006,13 +1009,13 @@ it nothing changes and the containers serve as before.
 speech services (audio decoding) reaches what 8.8 lists for the service process,
 the agent token included; in the containers it did not.
 
-**Not verified:** the children as the real service account in session 0 (GPU
-included), at boot before sign-in, and after sleep. Checked instead, as the
-signed-in user with an equally write-restricted token: tts-svc from an installed
-copy (start, speech, kill and restart, stop) and a small CUDA operation with
-whisper-svc's packages.
+**Checked live (2026-12-26):** speech with nobody signed in passed in three trials:
+after a sign-out, after a restart while the PC was locked, and after a boot
+without a sign-in.
 
-**Plan tasks.** T15.1 (backend from T7), T15.2 (forwarder in the service, Core
+**Not tried:** sleep and wake.
+
+**Plan tasks.** T15.1 (backend from T7: 5.4), T15.2 (forwarder in the service, Core
 adapter), T15.3 (off / dev behaviour), T15.4 and T25.1 (latency).
 
 **Not verified.**
@@ -2401,3 +2404,6 @@ that uses it.
   Same day, after the review: game mode (`SpeechPause.cs`, tray `SpeechHostSetting.cs`),
   the setting is read again, a stop does not wait for the children, an interrupted
   installation is repaired by the next run.
+- 2026-12-26: T7.5 decided by the user: the speech services run in the PC service,
+  without Docker (5.4). Installed and live since then; the trials without a
+  sign-in passed, sleep and wake were not tried.
