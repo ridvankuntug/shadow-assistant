@@ -1562,8 +1562,10 @@ phrases; a visible button turns game mode off.
 - **Tier 0:** `pc-game-mode-on` / `pc-game-mode-off` (docs/04).
 - **Without Docker (T95.3, 2026-12-26):** when the service runs the speech services
   itself (docs/13 §5.4; the tray reads `speech\speech-host.json` of its installation at
-  every change), the tray neither looks for nor runs docker: it saves the setting,
-  reports it (`tray_state.pc.gameMode`) and the service closes or starts both. `done`
+  every change), game mode does not depend on docker: the tray saves the setting,
+  reports it (`tray_state.pc.gameMode`) and the service closes or starts both. When it
+  is turned on while Docker's engine runs, the tray also stops the two containers, which
+  would keep the GPU (30 s at most); a failure is only told in the tray's balloon. `done`
   then means the setting changed; none of the docker reasons can come. The answers of
   the Core, the button and the texts are the same, and speech fails as with stopped
   containers (`unreachable`). With the speech host off everything above holds as it was.

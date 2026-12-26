@@ -19,11 +19,14 @@ public sealed class GameModeTests : IDisposable
     {
         private readonly Queue<int> _codes = new(codes);
         public bool Available { get; init; } = true;
+        public bool EngineRunning { get; init; } = true;
         public Exception? Throw { get; init; }
         public List<string> Commands { get; } = [];
+        public TimeSpan? Limit { get; private set; }
 
-        public Task<int> RunAsync(IReadOnlyList<string> command)
+        public Task<int> RunAsync(IReadOnlyList<string> command, TimeSpan? limit = null)
         {
+            Limit = limit;
             Commands.Add(string.Join(' ', command));
             if (Throw is not null) throw Throw;
             return Task.FromResult(_codes.Count > 0 ? _codes.Dequeue() : 0);
@@ -164,7 +167,8 @@ public sealed class GameModeTests : IDisposable
     private sealed class HangingRunner : IComposeRunner
     {
         public bool Available => true;
-        public Task<int> RunAsync(IReadOnlyList<string> command) => new TaskCompletionSource<int>().Task;
+        public bool EngineRunning => true;
+        public Task<int> RunAsync(IReadOnlyList<string> command, TimeSpan? limit = null) => new TaskCompletionSource<int>().Task;
     }
 
     [Theory]
@@ -277,11 +281,12 @@ public sealed class GameModeTests : IDisposable
     // --- speech services run by the service ---
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task With_the_speech_host_only_the_setting_changes(bool dockerInstalled)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task With_the_speech_host_and_no_docker_running_only_the_setting_changes(bool dockerInstalled, bool engineRunning)
     {
-        var runner = new FakeRunner { Available = dockerInstalled, Throw = new InvalidOperationException("docker was run") };
+        var runner = new FakeRunner { Available = dockerInstalled, EngineRunning = engineRunning, Throw = new InvalidOperationException("docker was run") };
         var gm = new GameModeController(runner, Store(), _log.Add, () => true);
 
         var on = await gm.SetAsync(true);
@@ -298,10 +303,50 @@ public sealed class GameModeTests : IDisposable
     }
 
     [Fact]
+    public async Task With_the_speech_host_on_stops_leftover_containers_and_off_starts_none()
+    {
+        var runner = new FakeRunner(0);
+        var gm = new GameModeController(runner, Store(), _log.Add, () => true);
+
+        Assert.Equal(new GameModeResult(true, "Oyun modu açık: konuşma servisleri kapatılıyor, GPU boşalıyor."), await gm.SetAsync(true));
+        Assert.Equal(GameModeController.LeftoverLimit, runner.Limit);
+        Assert.True((await gm.SetAsync(false)).Ok);
+        Assert.Equal(["stop whisper-svc tts-svc"], runner.Commands);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(typeof(TimeoutException))]
+    [InlineData(typeof(InvalidOperationException))]
+    public async Task With_the_speech_host_containers_that_do_not_stop_leave_game_mode_on_and_are_told(Type? exception)
+    {
+        var runner = new FakeRunner(1) { Throw = exception is null ? null : (Exception)Activator.CreateInstance(exception, "boom")! };
+        var gm = new GameModeController(runner, Store(), _log.Add, () => true);
+
+        var r = await gm.SetAsync(true);
+
+        Assert.True(r.Ok);
+        Assert.True(gm.On);
+        Assert.Equal(new TrayState(true), Store().Load(_log.Add));
+        Assert.Contains("durdurulamadı", r.Message);
+        Assert.DoesNotContain("boşalıyor", r.Message);
+        Assert.Contains(_log, l => l.StartsWith("warning: game mode is on, but"));
+    }
+
+    [Fact]
+    public void With_the_speech_host_game_mode_is_on_and_saved_before_docker_answers()
+    {
+        var gm = new GameModeController(new HangingRunner(), Store(), _log.Add, () => true);
+        _ = gm.SetAsync(true);
+        Assert.True(gm.On);
+        Assert.True(Store().Load(_log.Add).GameMode);
+    }
+
+    [Fact]
     public async Task The_speech_host_counts_from_the_moment_it_is_on_and_docker_again_after_it()
     {
         var hosted = false;
-        var runner = new FakeRunner(1, 0);
+        var runner = new FakeRunner(1, 0, 0);
         var gm = new GameModeController(runner, Store(), _log.Add, () => hosted);
         Assert.False((await gm.SetAsync(true)).Ok); // docker failed: unsure
 
@@ -310,7 +355,7 @@ public sealed class GameModeTests : IDisposable
         Assert.True((await gm.SetAsync(true)).Already); // the doubt was about the containers
         hosted = false;
         Assert.True((await gm.SetAsync(false)).Ok);
-        Assert.Equal(["stop whisper-svc tts-svc", "up -d whisper-svc tts-svc"], runner.Commands);
+        Assert.Equal(["stop whisper-svc tts-svc", "stop whisper-svc tts-svc", "up -d whisper-svc tts-svc"], runner.Commands);
     }
 
     [Theory]

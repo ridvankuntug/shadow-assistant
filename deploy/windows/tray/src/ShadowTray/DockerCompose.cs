@@ -40,6 +40,27 @@ public sealed class DockerCompose(string? dockerExe, string? deployDir, string? 
     public bool Available => dockerExe is not null && deployDir is not null
                              && File.Exists(Path.Combine(deployDir, "docker-compose.yml"));
 
+    /// <inheritdoc/>
+    public bool EngineRunning
+    {
+        get
+        {
+            try
+            {
+                return IsEngineUp(Directory.EnumerateFiles(@"\\.\pipe\"));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                log.Info("warning: could not look for Docker's engine: " + ex.Message);
+                return true; // unknown: docker itself will say
+            }
+        }
+    }
+
+    /// <summary>Docker Desktop's engine pipes (its two contexts) exist only while it runs. Asking docker instead could wait long for it.</summary>
+    public static bool IsEngineUp(IEnumerable<string> pipes) => pipes.Any(p =>
+        p.EndsWith(@"\docker_engine", StringComparison.OrdinalIgnoreCase) || p.EndsWith(@"\dockerDesktopLinuxEngine", StringComparison.OrdinalIgnoreCase));
+
     /// <summary>The compose command for <paramref name="verb"/> ("up" means <c>up -d</c>, "down").</summary>
     public static IReadOnlyList<string> Command(string verb) => verb == "up" ? ["up", "-d"] : [verb];
 
@@ -60,10 +81,9 @@ public sealed class DockerCompose(string? dockerExe, string? deployDir, string? 
     public Task<int> RunAsync(string verb) => RunAsync(Command(verb), verb == "up" ? UpLimit : CommandLimit);
 
     /// <inheritdoc/>
-    public Task<int> RunAsync(IReadOnlyList<string> command) => RunAsync(command, CommandLimit);
-
-    private async Task<int> RunAsync(IReadOnlyList<string> command, TimeSpan limit)
+    public async Task<int> RunAsync(IReadOnlyList<string> command, TimeSpan? limit = null)
     {
+        var allowed = limit ?? CommandLimit;
         if (!Available) return -1;
         var verb = string.Join(' ', command);
         var psi = new ProcessStartInfo(dockerExe!)
@@ -93,7 +113,7 @@ public sealed class DockerCompose(string? dockerExe, string? deployDir, string? 
         }
         p.BeginOutputReadLine();
         p.BeginErrorReadLine();
-        using var expired = new CancellationTokenSource(limit, time ?? TimeProvider.System);
+        using var expired = new CancellationTokenSource(allowed, time ?? TimeProvider.System);
         try
         {
             await p.WaitForExitAsync(expired.Token).ConfigureAwait(false);
@@ -104,9 +124,9 @@ public sealed class DockerCompose(string? dockerExe, string? deployDir, string? 
         }
         catch (OperationCanceledException)
         {
-            log.Info($"warning: docker compose {verb}: not finished after {limit.TotalSeconds:0} s, ending it");
+            log.Info($"warning: docker compose {verb}: not finished after {allowed.TotalSeconds:0} s, ending it");
             await EndAsync(p, verb).ConfigureAwait(false);
-            throw new TimeoutException($"docker compose {verb} did not finish within {limit.TotalSeconds:0} s");
+            throw new TimeoutException($"docker compose {verb} did not finish within {allowed.TotalSeconds:0} s");
         }
         log.Info($"docker compose {verb}: exit code {p.ExitCode}");
         return p.ExitCode;

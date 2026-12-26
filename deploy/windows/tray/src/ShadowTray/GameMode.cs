@@ -9,10 +9,14 @@ public interface IComposeRunner
     /// <summary>docker.exe and deploy\docker-compose.yml were found.</summary>
     bool Available { get; }
 
+    /// <summary>Docker's engine is up; without it no container runs.</summary>
+    bool EngineRunning { get; }
+
     /// <param name="command">What follows <c>docker compose [--env-file ...]</c>, e.g. <c>["stop", "whisper-svc"]</c>.</param>
+    /// <param name="limit">How long docker may take; null = <see cref="DockerCompose.CommandLimit"/>.</param>
     /// <returns>docker's exit code (-1 when it could not be started).</returns>
     /// <exception cref="TimeoutException">docker did not finish in time and was ended; whether it did its work is unknown.</exception>
-    Task<int> RunAsync(IReadOnlyList<string> command);
+    Task<int> RunAsync(IReadOnlyList<string> command, TimeSpan? limit = null);
 }
 
 /// <summary>What the tray remembers between runs.</summary>
@@ -132,14 +136,18 @@ public static class GameModeReasons
 /// <c>compose down</c> meanwhile); <c>up -d</c> creates it if needed and is a
 /// no-op for running ones.
 ///
-/// When the ShadowAgent service runs the speech services itself (<see cref="SpeechHostSetting"/>), docker is neither
-/// looked for nor run: the setting changes, the tray reports it (<c>tray_state</c>) and the service closes or starts them.
+/// When the ShadowAgent service runs the speech services itself (<see cref="SpeechHostSetting"/>), game mode does not
+/// depend on docker: the setting changes, the tray reports it (<c>tray_state</c>) and the service closes or starts them.
+/// Turning it on then also stops containers left from before, if Docker is running; none is ever started.
 /// </summary>
 public sealed class GameModeController
 {
     public static readonly IReadOnlyList<string> Services = ["whisper-svc", "tts-svc"];
     public static readonly IReadOnlyList<string> StopCommand = ["stop", .. Services];
     public static readonly IReadOnlyList<string> StartCommand = ["up", "-d", .. Services];
+
+    /// <summary>For containers that are only leftovers: docker gives one 10 s to stop, and game mode is on already.</summary>
+    public static readonly TimeSpan LeftoverLimit = TimeSpan.FromSeconds(30);
 
     private readonly IComposeRunner _runner;
     private readonly TrayStateStore _store;
@@ -181,7 +189,11 @@ public sealed class GameModeController
         {
             _servicesUnsure = false; // about containers that are not used any more
             _log("game mode " + (on ? "on" : "off") + ": the service " + (on ? "closes" : "starts") + " the speech services");
-            return Commit(on, on ? "Oyun modu açık: konuşma servisleri kapatılıyor, GPU boşalıyor." : "Oyun modu kapalı: konuşma servisleri başlatılıyor.");
+            if (!on) return Commit(false, "Oyun modu kapalı: konuşma servisleri başlatılıyor.");
+            // First the setting: the service need not wait for docker.
+            var result = Commit(true, "Oyun modu açık: konuşma servisleri kapatılıyor, GPU boşalıyor.");
+            return await StopLeftoverContainersAsync().ConfigureAwait(false) ? result
+                : Commit(true, "Oyun modu açık: konuşma servisleri kapatılıyor. Docker'daki eski konuşma servisleri durdurulamadı; çalışıyorlarsa GPU'yu tutarlar (core.log'a bakın).");
         }
 
         if (!_runner.Available)
@@ -223,6 +235,24 @@ public sealed class GameModeController
         _servicesUnsure = false;
         _log("game mode " + (on ? "on: speech services stopped" : "off: speech services started"));
         return Commit(on, on ? "Oyun modu açık: konuşma servisleri durduruldu, GPU boş." : "Oyun modu kapalı: konuşma servisleri başlatıldı.");
+    }
+
+    /// <summary>The speech containers from before the service ran the services: they would keep the GPU.</summary>
+    /// <returns>false when they may still run.</returns>
+    private async Task<bool> StopLeftoverContainersAsync()
+    {
+        if (!_runner.Available || !_runner.EngineRunning) return true;
+        try
+        {
+            var code = await _runner.RunAsync(StopCommand, LeftoverLimit).ConfigureAwait(false);
+            if (code == 0) return true;
+            _log($"warning: game mode is on, but the speech containers could not be stopped (docker exit code {code})");
+        }
+        catch (Exception ex)
+        {
+            _log("warning: game mode is on, but the speech containers could not be stopped: " + ex.Message);
+        }
+        return false;
     }
 
     /// <summary>

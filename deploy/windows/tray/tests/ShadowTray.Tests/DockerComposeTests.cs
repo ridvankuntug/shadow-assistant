@@ -161,6 +161,31 @@ public class DockerComposeTests
     }
 
     [Fact]
+    public async Task A_shorter_limit_is_used_when_given()
+    {
+        var (dir, docker) = FakeDocker("exit /b 0");
+        var time = new FiringTime();
+        try
+        {
+            using var log = new RotatingLog(Path.Combine(dir, "logs"));
+            Assert.Equal(0, await new DockerCompose(docker, dir, null, log, time).RunAsync(GameModeController.StopCommand, GameModeController.LeftoverLimit));
+            Assert.Equal([GameModeController.LeftoverLimit], time.Limits);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, "docker_engine")]
+    [InlineData(true, "dockerDesktopLinuxEngine")]
+    [InlineData(false, "docker_engine_other", "dockerBackendApiServer")]
+    [InlineData(false)]
+    public void The_engine_is_up_while_one_of_its_pipes_is_there(bool up, params string[] pipes) =>
+        Assert.Equal(up, DockerCompose.IsEngineUp(pipes.Select(p => @"\\.\pipe\" + p)));
+
+    [Fact]
     public void The_limit_leaves_time_to_answer_the_core()
     {
         Assert.True(DockerCompose.CommandLimit + DockerCompose.KillWait < PcGameModeControl.DockerWait);

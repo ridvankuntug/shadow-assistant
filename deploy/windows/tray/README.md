@@ -154,7 +154,9 @@ Menu (right click):
   Desktop's default folder). When the service runs the speech services itself
   (`speech\speech-host.json` beside the tray's `current\`, docs/13 §5.4) the item reads
   "Konuşma servisleri (Shadow servisi çalıştırıyor)" and is disabled, and game mode
-  below runs no docker: it only changes the setting, and the service closes or starts them.
+  below only changes the setting; the service closes or starts them. Turning it on also
+  stops containers left from before (30 s at most, only while Docker is running); a
+  failure is told and game mode is on all the same. No container is started.
 - **Oyun modunu aç / Oyun modunu kapat** (the label names the action a click
   performs): frees the GPU, CPU and memory for a game. On runs
   `docker compose --env-file ..\.env stop whisper-svc tts-svc`, off runs
