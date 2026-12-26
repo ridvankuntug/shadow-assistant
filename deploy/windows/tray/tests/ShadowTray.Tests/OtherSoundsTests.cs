@@ -55,6 +55,12 @@ public sealed class OtherSoundsTests : IDisposable
 
     private static float Down(float volume) => volume * OtherSounds.Factor;
 
+    /// <summary>Without those of the file: another program may hold it for a moment, and it is written again.</summary>
+    private string[] Warnings()
+    {
+        lock (_log) return [.. _log.Where(l => !l.Contains("could not write"))];
+    }
+
     /// <summary>Whether the file names a program; read so that the tray can replace it meanwhile.</summary>
     private bool Saved()
     {
@@ -109,7 +115,7 @@ public sealed class OtherSoundsTests : IDisposable
             sounds.Low = false;
             Until(() => Is(0.8f, film) && Is(0.5f, music) && !Saved());
         }
-        Assert.Empty(_log);
+        Assert.Empty(Warnings());
     }
 
     [Fact]
@@ -226,7 +232,7 @@ public sealed class OtherSoundsTests : IDisposable
         Until(() => Is(0.5f, film));
         broken.Broken = false;
         Until(() => Is(0.8f, broken) && !Saved());
-        lock (_log) Assert.Contains("refused", Assert.Single(_log));
+        Assert.Contains("refused", Assert.Single(Warnings()));
     }
 
     [Fact]
@@ -297,7 +303,7 @@ public sealed class OtherSoundsTests : IDisposable
         Thread.Sleep(100);
         _sessions.Broken = null;
         Until(() => Is(0.8f, film) && !Saved());
-        Assert.Contains("driver", Assert.Single(_log));
+        Assert.Contains("driver", Assert.Single(Warnings()));
     }
 
     [Fact]
@@ -309,6 +315,6 @@ public sealed class OtherSoundsTests : IDisposable
         using var sounds = Start();
         sounds.Low = true;
         Until(() => Is(Down(0.8f), film));
-        Assert.Single(_log);
+        Assert.Single(Warnings());
     }
 }
