@@ -23,6 +23,8 @@ type Props = {
   onSendText: (text: string) => boolean;
   onTalkStart: () => void;
   onTalkStop: () => void;
+  /** T97.1: the utterance has just been sent without the user's tap (`justSentItself` in assistant/controller.ts). */
+  justSentItself?: () => boolean;
   onStop: () => void;
   /** "Yeni sohbet" (T88.6); absent = not offered (see canStartConversation in assistant/state.ts). */
   onNewConversation?: () => void;
@@ -33,7 +35,7 @@ type Props = {
  * to start and tap again to send. Starting to talk while Shadow is speaking or
  * thinking interrupts it (barge-in, handled by the controller).
  */
-export function Composer({ phase, capture, connected, canStop, stt, onDevice = false, confirming = false, canTalk, onSendText, onTalkStart, onTalkStop, onStop, onNewConversation }: Props) {
+export function Composer({ phase, capture, connected, canStop, stt, onDevice = false, confirming = false, canTalk, onSendText, onTalkStart, onTalkStop, justSentItself, onStop, onNewConversation }: Props) {
   const [text, setText] = useState("");
   const [latched, setLatched] = useState(false);
   const pressedAt = useRef(0);
@@ -51,6 +53,13 @@ export function Composer({ phase, capture, connected, canStop, stt, onDevice = f
     if (onSendText(text)) setText("");
   };
 
+  /** The second tap of tap-to-talk came just after the utterance was sent by itself: nothing to do. Only that one tap. */
+  const isLateTap = () => {
+    if (recording || !latched || !justSentItself?.()) return false;
+    setLatched(false);
+    return true;
+  };
+
   const onPointerDown = (e: PointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0 || busy) return;
     e.currentTarget.setPointerCapture?.(e.pointerId);
@@ -62,6 +71,10 @@ export function Composer({ phase, capture, connected, canStop, stt, onDevice = f
       return;
     }
     if (recording || sttOff) return;
+    if (isLateTap()) {
+      ignoreNextUp.current = true;
+      return;
+    }
     ignoreNextUp.current = false;
     pressedAt.current = performance.now();
     setLatched(false);
@@ -87,7 +100,7 @@ export function Composer({ phase, capture, connected, canStop, stt, onDevice = f
     if (recording) {
       setLatched(false);
       onTalkStop();
-    } else if (!busy && !sttOff) {
+    } else if (!busy && !sttOff && !isLateTap()) {
       setLatched(true);
       onTalkStart();
     }

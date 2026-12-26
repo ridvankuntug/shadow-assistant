@@ -485,7 +485,9 @@ preference, so it is never used; a test keeps it out of the release code.
   app's recognizer nor its own refusing `ShadowRecognitionService`.
 - A missing Turkish pack is the error `language_unavailable`. The app does not start a download.
 - The recognizer decides when the utterance is over (a pause), also while the button is still
-  held; the text is then sent at once. It gets 8 s to start and 8 s to answer after the stop.
+  held; the text is then sent at once. In tap-to-talk one press within 1.5 s after that is taken as the
+  user's "send" and does nothing (also a long one: they look the same at that moment), so it does not
+  interrupt the turn. It gets 8 s to start and 8 s to answer after the stop.
 - Leaving the app cuts it (`capture_aborted`), also while it is still starting. After `stopCapture`
   it no longer listens and may finish its answer.
 - "Hey Shadow" (T42) does not use it: it needs whisper and does not listen while whisper is off.

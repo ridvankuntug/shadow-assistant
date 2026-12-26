@@ -828,6 +828,7 @@ export default function App({ adapter, controller }: Props) {
           onSendText={(t) => controller.sendText(t)}
           onTalkStart={() => void controller.startTalk()}
           onTalkStop={() => void controller.stopTalk()}
+          justSentItself={() => controller.justSentItself()}
           onStop={() => controller.stop()}
           onNewConversation={canStartConversation(state) ? () => controller.newConversation() : undefined}
         />

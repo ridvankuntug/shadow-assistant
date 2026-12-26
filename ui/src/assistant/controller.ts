@@ -251,6 +251,9 @@ const DEVICE_SPEECH_NOTICES: ReadonlySet<PlatformErrorCode> = new Set<PlatformEr
 /** T97.1: the notice for a failed on-device recognition; everything without its own text is "did not answer". */
 const deviceSpeechNotice = (code: PlatformErrorCode): string => `speech_${DEVICE_SPEECH_NOTICES.has(code) ? code : "failed"}`;
 
+/** T97.1: this long after the recognizer ended and sent an utterance itself, a tap still means "I have finished". */
+const LATE_TAP_MS = 1500;
+
 let idSeq = 0;
 const defaultNewId = () => `t${Date.now().toString(36)}${(++idSeq).toString(36)}`;
 
@@ -300,8 +303,11 @@ export class AssistantController {
   /**
    * T97.1: the running capture is the on-device recognizer's; `off` ends the subscription to its own end.
    * `cardSeen`: a card was open at some moment of it (set in `dispatch`), also if it is gone again.
+   * `selfEnded`: the recognizer ended it, not the user.
    */
-  private deviceTalk: { speech: DeviceSpeechCapability; off: () => void; cardSeen: boolean } | null = null;
+  private deviceTalk: { speech: DeviceSpeechCapability; off: () => void; cardSeen: boolean; selfEnded: boolean } | null = null;
+  /** T97.1: when an utterance that the recognizer ended was sent. */
+  private selfSentAt = Number.NEGATIVE_INFINITY;
   private wakeAnswerTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly wakewordRequests = new Map<string, { resolve(m: WakewordAnswer): void; reject(e: WakewordRequestError): void; timer: ReturnType<typeof setTimeout> }>();
   /** Speak assistant replies aloud (user setting). */
@@ -599,12 +605,13 @@ export class AssistantController {
     this.adapter.playback.unlock();
     this.bargeIn();
     this.releaseRequested = false;
+    this.selfSentAt = Number.NEGATIVE_INFINITY;
     const gen = ++this.captureGen;
     this.dispatch({ type: "capture", state: "starting" });
     this.micStartInFlight = true;
     const source = speech ?? this.adapter.mic;
     // For the whole capture, also if the PC comes back meanwhile.
-    if (speech) this.deviceTalk = { speech, off: speech.onEnded(() => void this.stopTalk()), cardSeen: false };
+    if (speech) this.deviceTalk = { speech, off: speech.onEnded(() => this.deviceTalkEnded()), cardSeen: false, selfEnded: false };
     try {
       await source.start();
     } catch (err) {
@@ -690,6 +697,7 @@ export class AssistantController {
     }
     if (gen !== this.captureGen) return;
     const cardSeen = this.deviceTalk?.cardSeen;
+    const selfEnded = this.deviceTalk?.selfEnded;
     this.endDeviceTalk();
     this.dispatch({ type: "capture", state: "off" });
     if (cardSeen) {
@@ -698,7 +706,22 @@ export class AssistantController {
     }
     const id = this.newId();
     const sent = this.sendTurn({ type: "user_text", id, text });
-    if (sent) this.dispatch({ type: "user_text_sent", id, text, queued: sent === "queued" });
+    if (!sent) return;
+    if (selfEnded) this.selfSentAt = Date.now();
+    this.dispatch({ type: "user_text_sent", id, text, queued: sent === "queued" });
+  }
+
+  private deviceTalkEnded(): void {
+    if (this.deviceTalk) this.deviceTalk.selfEnded = true;
+    void this.stopTalk();
+  }
+
+  /**
+   * T97.1: the recognizer has just ended and sent an utterance itself. In tap-to-talk the user's own "send" tap may
+   * come right after that; taken as a new start it would interrupt the turn it was meant to send.
+   */
+  justSentItself(): boolean {
+    return Date.now() - this.selfSentAt < LATE_TAP_MS;
   }
 
   /** Says that only its buttons answer a card now. */

@@ -3702,6 +3702,42 @@ describe("speech to text on the phone (T97.1)", () => {
     expect(u.sentTypes()).toEqual(["user_text"]);
   });
 
+  it("tells for a moment that an utterance was sent without the user, and only then", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    try {
+      const t = phone();
+      expect(t.controller.justSentItself()).toBe(false);
+      t.says("müziği aç");
+      await t.controller.startTalk();
+      for (const l of [...t.ended]) l();
+      expect(t.controller.justSentItself()).toBe(false); // not sent yet
+      await flush();
+      expect(t.controller.justSentItself()).toBe(true);
+      clock.mockReturnValue(1_001_500);
+      expect(t.controller.justSentItself()).toBe(false);
+      clock.mockReturnValue(1_000_100);
+      expect(t.controller.justSentItself()).toBe(true);
+      await t.controller.startTalk();
+      expect(t.controller.justSentItself()).toBe(false); // a new utterance: its own failure may be retried at once
+
+      const byUser = phone();
+      byUser.says("müziği aç");
+      await byUser.controller.startTalk();
+      await byUser.controller.stopTalk();
+      expect(byUser.sentTypes()).toEqual(["user_text"]);
+      expect(byUser.controller.justSentItself()).toBe(false);
+
+      const nothing = phone();
+      nothing.fails("no_speech");
+      await nothing.controller.startTalk();
+      for (const l of [...nothing.ended]) l();
+      await flush();
+      expect(nothing.controller.justSentItself()).toBe(false); // the user may try again at once
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("with a card open it does not listen: only the buttons answer", async () => {
     const t = phone();
     t.controller.sendText("kilidi aç");
