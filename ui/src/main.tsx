@@ -17,12 +17,14 @@ if (!rootElement) {
   throw new Error("Root element #root not found");
 }
 
-const { adapter } = selectAdapter(window as unknown as AndroidWindow, { web: createWebAdapter });
+// The PC tray's mini window (T41.2): the same assistant with a small view.
+const host = trayHost(window as unknown as MiniWindow);
+const { adapter } = selectAdapter(window as unknown as AndroidWindow, {
+  web: () => createWebAdapter(host ? (state) => host.post({ type: "microphone", state }) : undefined),
+});
 // hello.clientVersion (T12.3): inside the Android shell the installed app's versionName (X.Y.<n>,
 // the bundled UI ships with it), else this build's version.
 const controller = new AssistantController({ adapter, clientVersion: adapter.app?.versionName ?? __APP_VERSION__, pageStart: adapter.app?.pageStart });
-// The PC tray's mini window (T41.2): the same assistant with a small view.
-const host = trayHost(window as unknown as MiniWindow);
 
 createRoot(rootElement).render(
   <StrictMode>

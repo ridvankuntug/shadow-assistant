@@ -8,10 +8,11 @@ import { AssistantController, MAX_UTTERANCE_MS, type CoreClientLike } from "../a
 import type { CoreClientOptions } from "../protocol/client.ts";
 import type { ClientMessage } from "../protocol/types.ts";
 import { PlatformError } from "./types.ts";
-import { createWebAdapter } from "./web.ts";
+import { createWebAdapter, type MicrophoneState } from "./web.ts";
 
 class FakeTrack {
   stopped = false;
+  onended: (() => void) | null = null;
   stop() {
     this.stopped = true;
   }
@@ -34,8 +35,13 @@ class FakeRecorder {
   constructor(readonly stream: FakeStream) {
     FakeRecorder.instances.push(this);
   }
-  start() {
+  timeslice: number | undefined;
+  start(timeslice?: number) {
     this.state = "recording";
+    this.timeslice = timeslice;
+  }
+  chunk(sound = "some-sound") {
+    this.ondataavailable?.({ data: new Blob([sound]) });
   }
   stop() {
     this.state = "inactive";
@@ -173,6 +179,69 @@ describe("web adapter microphone", () => {
     expect(FakeRecorder.instances[0].state).toBe("inactive");
     expect(env.streams[0].tracks[0].stopped).toBe(true);
     expect(await codeOf(a.mic.stop())).toBe("not_recording");
+  });
+});
+
+describe("following the microphone (T97.4)", () => {
+  function followed() {
+    const states: MicrophoneState[] = [];
+    return { mic: createWebAdapter((s) => states.push(s)).mic, states };
+  }
+
+  it("records in one piece when nobody follows it", async () => {
+    await createWebAdapter().mic.start();
+    expect(FakeRecorder.instances[0].timeslice).toBeUndefined();
+  });
+
+  it("waits until there is audio, and again when it stops coming", async () => {
+    vi.useFakeTimers();
+    const { mic, states } = followed();
+    const starting = mic.start();
+    expect(states).toEqual(["waiting"]); // also while the browser opens it
+    await starting;
+    const rec = FakeRecorder.instances[0];
+    expect(rec.timeslice).toBe(1_000);
+    rec.chunk("");
+    vi.advanceTimersByTime(20_000);
+    expect(states).toEqual(["waiting"]);
+    for (let i = 0; i < 10; i++) {
+      rec.chunk();
+      vi.advanceTimersByTime(1_000);
+    }
+    expect(states).toEqual(["waiting", "audio"]);
+    vi.advanceTimersByTime(3_000);
+    expect(states).toEqual(["waiting", "audio", "waiting"]);
+    const u = await mic.stop();
+    expect(atob(u.data)).toBe("some-sound".repeat(11)); // every piece, and the last one
+    vi.advanceTimersByTime(20_000);
+    expect(states).toEqual(["waiting", "audio", "waiting", "off"]);
+  });
+
+  it("does not wait after a refusal, a cancel or the loss of the microphone", async () => {
+    vi.useFakeTimers();
+    const refused = followed();
+    env.getUserMedia.mockRejectedValueOnce(new DOMException("no", "NotAllowedError"));
+    expect(await codeOf(refused.mic.start())).toBe("permission_denied");
+    expect(refused.states).toEqual(["waiting", "off"]);
+
+    // Cancelled while the browser still opens it; what it gives later changes nothing.
+    const cancelled = followed();
+    const starting = cancelled.mic.start();
+    cancelled.mic.cancel();
+    expect(cancelled.states).toEqual(["waiting", "off"]);
+    await starting;
+    FakeRecorder.instances.at(-1)?.chunk();
+    cancelled.mic.cancel();
+    expect(cancelled.states).toEqual(["waiting", "off"]);
+
+    const lost = followed();
+    await lost.mic.start();
+    const rec = FakeRecorder.instances.at(-1);
+    rec?.chunk();
+    rec?.stream.tracks[0].onended?.();
+    rec?.chunk();
+    vi.advanceTimersByTime(20_000);
+    expect(lost.states).toEqual(["waiting", "audio", "off"]);
   });
 });
 

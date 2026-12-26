@@ -144,6 +144,8 @@ public sealed class MiniTalk : IDisposable
     private int _profileTries;
     /// <summary>The Core may have another model than the page last said (<see cref="LookAgain"/>).</summary>
     private bool _lookDue;
+    /// <summary>The page says that its recording gets neither audio nor an error.</summary>
+    private bool _microphoneWaiting;
     private (bool Busy, bool Speaking) _was;
     private bool _wasListening;
     /// <summary>What woke it last, until the window hides, the user talks by other means or it is reported (<see cref="KeepFalseWake"/>).</summary>
@@ -178,6 +180,12 @@ public sealed class MiniTalk : IDisposable
 
     /// <summary>The user is being recorded, by the tray or by the page.</summary>
     public bool Listening => _waking || _listening;
+
+    /// <summary>The page's own recording wants audio, and no error says why it gets none. Never with an older page.</summary>
+    public bool WaitingForAudio => _microphoneWaiting && _listening;
+
+    /// <summary>How often the page has said that its recording gets audio; only that it changes matters.</summary>
+    public long Heard { get; private set; }
 
     /// <summary>The page did not answer the wake word: the Pi's UI is older than it. Until a page shows that it knows it.</summary>
     public bool WakeUnknown { get; private set; }
@@ -401,6 +409,10 @@ public sealed class MiniTalk : IDisposable
             case MiniMessage.FalseWake:
                 OnFalseWake();
                 break;
+            case MiniMessage.Microphone m:
+                _microphoneWaiting = m.State == PageMicrophone.Waiting;
+                if (m.State == PageMicrophone.Audio) Heard++;
+                break;
             case MiniMessage.View m when _preload:
                 // Nothing the user asked for: a connection form or a card waits for the next talk.
                 _ready = true;
@@ -620,13 +632,23 @@ public sealed class MiniTalk : IDisposable
         _wakeAudio = null;
         _sound = null;
         _held = null;
-        _answerDue = _listening = _cancelled = _pointerOver = _busy = _speaking = _preload = _wakeDue = _knowsWake = _modelDue = false;
+        _answerDue = _listening = _cancelled = _pointerOver = _busy = _speaking = _preload = _wakeDue = _knowsWake = _modelDue = _microphoneWaiting = false;
         _wakeTurn = keepWake && _waking;
         if (!keepWake) DropWake();
         _view = MiniView.Hidden;
         window?.Dispose();
         Notify();
     }
+}
+
+/// <summary>The page's own recording (ui/src/platform/web.ts <c>MicrophoneState</c>).</summary>
+public enum PageMicrophone
+{
+    /// <summary>None, or it failed.</summary>
+    Off,
+    /// <summary>Neither audio nor an error.</summary>
+    Waiting,
+    Audio,
 }
 
 /// <summary>A message of the page (ui/src/mini/trayHost.ts <c>HostMessage</c>).</summary>
@@ -654,6 +676,9 @@ public abstract record MiniMessage
     /// <summary>"Yanlış uyandı": the last wake was none.</summary>
     public sealed record FalseWake : MiniMessage;
 
+    /// <summary>An older page never says it.</summary>
+    public sealed record Microphone(PageMicrophone State) : MiniMessage;
+
     /// <summary>Null for anything else.</summary>
     public static MiniMessage? Parse(string json)
     {
@@ -667,6 +692,13 @@ public abstract record MiniMessage
             {
                 "open" => new Open(),
                 "falseWake" => new FalseWake(),
+                "microphone" => Text(root, "state") switch
+                {
+                    "waiting" => new Microphone(PageMicrophone.Waiting),
+                    "audio" => new Microphone(PageMicrophone.Audio),
+                    "off" => new Microphone(PageMicrophone.Off),
+                    _ => null,
+                },
                 "wakeBusy" when root.TryGetProperty("busy", out var b) && b.ValueKind is JsonValueKind.True or JsonValueKind.False 
                     => new WakeBusy(b.GetBoolean(), root.TryGetProperty("speaking", out var s) && s.ValueKind == JsonValueKind.True),
                 "wakeModel" when root.TryGetProperty("model", out var model) =>

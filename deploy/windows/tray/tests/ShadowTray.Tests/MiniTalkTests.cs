@@ -94,6 +94,37 @@ public sealed class MiniTalkTests
     }
 
     [Fact]
+    public void Follows_the_microphone_of_the_pages_recording()
+    {
+        void Microphone(string state) => Window.Send(JsonSerializer.Serialize(new { type = "microphone", state }));
+        Open();
+        Press();
+        Page("bubble", listening: true);
+        Assert.False(_talk.WaitingForAudio); // an older page says no more than this
+        Microphone("waiting");
+        Assert.Equal((true, 0L), (_talk.WaitingForAudio, _talk.Heard));
+        Microphone("audio");
+        Assert.Equal((false, 1L), (_talk.WaitingForAudio, _talk.Heard));
+        Microphone("waiting");
+        Microphone("off");
+        Assert.Equal((false, 1L), (_talk.WaitingForAudio, _talk.Heard));
+
+        // Not after the end of the recording, nor with the next window.
+        Microphone("waiting");
+        Page("bubble");
+        Assert.False(_talk.WaitingForAudio);
+        Page("bubble", listening: true);
+        Assert.True(_talk.WaitingForAudio);
+        _talk.Dispose();
+        Assert.False(_talk.WaitingForAudio);
+        Press();
+        Page("bubble", listening: true);
+        Assert.False(_talk.WaitingForAudio);
+        Assert.Null(MiniMessage.Parse("""{"type":"microphone","state":"later"}"""));
+        Assert.Null(MiniMessage.Parse("""{"type":"microphone"}"""));
+    }
+
+    [Fact]
     public void First_press_opens_the_window_and_talks_once_the_page_is_up()
     {
         Press();

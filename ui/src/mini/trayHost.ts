@@ -4,6 +4,7 @@
  * only the tray's messages do, so no link can open the microphone.
  */
 
+import type { MicrophoneState } from "../platform/web.ts";
 import type { WakewordHead, WakewordModel } from "../protocol/types.ts";
 
 /**
@@ -35,7 +36,12 @@ export type HostMessage =
    * T42 "Yanlış uyandı": the tray stores the sound that woke it. Sent before the window hides, which makes the tray
    * forget that sound, and only when the tray offered it (`wake` with `report`).
    */
-  | { type: "falseWake" };
+  | { type: "falseWake" }
+  /**
+   * T97.4: this page's own recording, at every change; the tray tells the user when it waits for audio too long. An
+   * older tray logs the message as unknown and does nothing.
+   */
+  | { type: "microphone"; state: MicrophoneState };
 
 /**
  * `talk` with `end: "press"`: start listening; the next one sends. `cancel`: Esc. `pointer`: the pointer came over the

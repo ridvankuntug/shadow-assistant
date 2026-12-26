@@ -622,7 +622,10 @@ a small window of its own. After the move it shows:
     recording is sent.
   - *Page and tray* talk over WebView2 messages (`ui/src/mini/trayHost.ts`): `talk`,
     `cancel` and `pointer` (over the window or not) to the page, `view` (what to show, its height, listening or not)
-    and `open` back. Nothing in an address starts the microphone.
+    `open` and `microphone` back. `microphone` follows the page's own recording: `waiting`
+    (neither audio nor an error), `audio` or `off`; after 12 s of `waiting` the tray shows the balloon
+    "Mikrofon açılamıyor" (tray README). Without the message (older page) there is no balloon
+    for that recording; an older tray ignores it. Nothing in an address starts the microphone.
   - *Limits:* only the configured origin is loaded, and only it gets the microphone,
     no other permission. A clicked web link opens in the browser; everything else is
     refused. The device token is typed once into the page and stays in the window's

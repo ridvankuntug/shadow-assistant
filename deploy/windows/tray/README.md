@@ -104,6 +104,9 @@ Menu (right click):
     program to it: until its window is answered, the audio of the whole PC may wait. Over a
     fullscreen program the window is not seen, and Windows may keep the balloon back there too.
     It is shown again only after there was audio in between. Norton is named when its service runs.
+    The same balloon comes when the mini window's own recording (after the hotkey) gets nothing for
+    as long, also with this item off; one balloon when both wait. A quiet microphone gives audio
+    too, so silence in the room does not bring it. It needs a UI on the Pi that reports its microphone (T97.4).
   - **The microphone is open all the time it listens**, so Windows shows its microphone
     sign, and an open microphone can keep the PC from going to sleep by itself. A
     Bluetooth headset that is the default microphone stays in its call mode (poorer

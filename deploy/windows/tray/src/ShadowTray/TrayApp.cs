@@ -326,9 +326,9 @@ public sealed class TrayApp : ApplicationContext
             _log.Info("warning: no dev_switch_result within " + DevSwitch.ResultTimeout.TotalSeconds + " s; turning the switch off");
             _ = ApplyAsync(step);
         }
-        if (_microphoneNotice.Tick(_wake.WaitingForAudio, _wake.Heard))
+        if (_microphoneNotice.Tick((_wake.WaitingForAudio, _wake.Heard), (_talk.WaitingForAudio, _talk.Heard)))
         {
-            _log.Info($"warning: wake word: no audio and no error from the microphone for {MicrophoneNotice.Ticks} s; an antivirus may be asking about it");
+            _log.Info($"warning: no audio and no error from the microphone for {MicrophoneNotice.Ticks} s; an antivirus may be asking about it");
             _notify.ShowBalloonTip(10000, "Shadow Assistant", MicrophoneNotice.Text(MicrophoneNotice.NortonRuns()), ToolTipIcon.Warning);
         }
         _talk.Tick();

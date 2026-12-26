@@ -5,7 +5,8 @@ namespace ShadowTray;
 /// <summary>
 /// Tells the user once when the microphone gives nothing: neither audio nor an error (T95.2). An antivirus that asks about
 /// every new program does that: until its window is answered, Windows' audio waits, for all programs, and over a fullscreen
-/// program the window is not seen. Counted in ticks of the UI timer, so the time the PC sleeps does not count. UI thread.
+/// program the window is not seen. The tray's own listening and the recording of the mini window's page are counted each
+/// for itself (one may get audio while the other gets none) but share the balloon. Counted in ticks of the UI timer, so the time the PC sleeps does not count. UI thread.
 /// </summary>
 public sealed class MicrophoneNotice
 {
@@ -15,26 +16,51 @@ public sealed class MicrophoneNotice
     /// </summary>
     public const int Ticks = 12;
 
-    private long _heard;
-    private int _waited;
-    private bool _told;
+    private sealed class Use
+    {
+        public long Heard;
+        public int Waited;
+        /// <summary>A balloon was shown since this use last had audio: the use that was silent then.</summary>
+        public Use? Told;
+    }
+
+    private readonly Use _wake = new(), _page = new();
 
     /// <summary>Called every second.</summary>
-    /// <param name="waiting"><see cref="WakeService.WaitingForAudio"/>.</param>
-    /// <param name="heard"><see cref="WakeService.Heard"/>.</param>
+    /// <param name="wake"><see cref="WakeService.WaitingForAudio"/> and <see cref="WakeService.Heard"/>.</param>
+    /// <param name="page"><see cref="MiniTalk.WaitingForAudio"/> and <see cref="MiniTalk.Heard"/>.</param>
     /// <returns>Whether to tell the user now. Not again before there was audio.</returns>
-    public bool Tick(bool waiting, long heard)
+    public bool Tick((bool Waiting, long Heard) wake, (bool Waiting, long Heard) page)
     {
-        if (heard != _heard)
+        Count(_wake, wake.Waiting, wake.Heard);
+        Count(_page, page.Waiting, page.Heard);
+        var silent = Due(_wake) ? _wake : Due(_page) ? _page : null;
+        if (silent is null) return false;
+        // For both: the other one may wait for the same window.
+        _wake.Told ??= silent;
+        _page.Told ??= silent;
+        return true;
+    }
+
+    private static bool Due(Use use) => use.Told is null && use.Waited >= Ticks;
+
+    private void Count(Use use, bool waiting, long heard)
+    {
+        if (heard == use.Heard)
         {
-            _heard = heard;
-            _told = false;
-            _waited = 0;
-            return false;
+            use.Waited = waiting ? use.Waited + 1 : 0;
+            return;
         }
-        _waited = waiting ? _waited + 1 : 0;
-        if (_told || _waited < Ticks) return false;
-        return _told = true;
+        use.Heard = heard;
+        use.Waited = 0;
+        // What this use's balloon was about is over, so for the other one too; that one may need a moment more.
+        var other = use == _wake ? _page : _wake;
+        if (other.Told == use)
+        {
+            other.Told = null;
+            other.Waited = 0;
+        }
+        use.Told = null;
     }
 
     public static string Text(bool norton) =>

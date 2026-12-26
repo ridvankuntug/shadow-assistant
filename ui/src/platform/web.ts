@@ -98,11 +98,42 @@ function canCapture(): boolean {
   return typeof navigator.mediaDevices?.getUserMedia === "function" && typeof MediaRecorder !== "undefined";
 }
 
+/** `waiting`: a recording wants audio and gets neither that nor an error. `audio`: it gets some, however quiet. `off`: it ended or failed. */
+export type MicrophoneState = "waiting" | "audio" | "off";
+
+/** How often the recorder hands over what it has, when somebody follows the microphone; without audio it hands over nothing. */
+const CHUNK_MS = 1_000;
+/** Without a chunk for this long the recording waits again. */
+const GAP_MS = 3_000;
+
+/** Tells `listener` every change of the state. */
+function microphoneWatch(listener: (state: MicrophoneState) => void) {
+  let state: MicrophoneState = "off";
+  let gap: ReturnType<typeof setTimeout> | undefined;
+  const set = (next: MicrophoneState) => {
+    clearTimeout(gap);
+    if (next === state) return;
+    state = next;
+    listener(next);
+  };
+  return {
+    waiting: () => set("waiting"),
+    /** The last chunk comes after the end of a recording: it starts nothing. */
+    chunk() {
+      if (state === "off") return;
+      set("audio");
+      gap = setTimeout(() => set("waiting"), GAP_MS);
+    },
+    off: () => set("off"),
+  };
+}
+
 /**
  * A recording keeps running while the tab is hidden; only stop()/cancel() end
  * it (docs/03-platform-adapter.md §4.5).
  */
-function createMicrophone(): MicrophoneCapability {
+function createMicrophone(onState?: (state: MicrophoneState) => void): MicrophoneCapability {
+  const watch = onState && microphoneWatch(onState);
   let capture: Capture | null = null;
   let starting = false;
 
@@ -133,6 +164,7 @@ function createMicrophone(): MicrophoneCapability {
         throw new PlatformError("not_supported", "Microphone capture needs https or localhost");
       }
       starting = true;
+      watch?.waiting();
       try {
         let stream: MediaStream;
         try {
@@ -152,8 +184,15 @@ function createMicrophone(): MicrophoneCapability {
         }
         const c: Capture = { stream, recorder, chunks: [], startedAt: performance.now(), analyser: null, source: null, buf: null };
         recorder.ondataavailable = (ev) => {
-          if (ev.data.size > 0) c.chunks.push(ev.data);
+          if (ev.data.size === 0) return;
+          c.chunks.push(ev.data);
+          watch?.chunk();
         };
+        if (watch) {
+          // Unplugged, or the recorder broke: an error, not a silent microphone.
+          recorder.onerror = watch.off;
+          for (const track of stream.getTracks()) track.onended = watch.off;
+        }
         try {
           const ctx = audioContext();
           c.source = ctx.createMediaStreamSource(stream);
@@ -163,11 +202,12 @@ function createMicrophone(): MicrophoneCapability {
         } catch {
           // Metering is cosmetic; recording still works without it.
         }
-        recorder.start();
+        recorder.start(watch && CHUNK_MS);
         c.startedAt = performance.now();
         capture = c;
       } finally {
         starting = false;
+        if (!capture) watch?.off();
       }
     },
 
@@ -175,6 +215,7 @@ function createMicrophone(): MicrophoneCapability {
       const c = capture;
       if (!c) return Promise.reject(new PlatformError("not_recording"));
       capture = null;
+      watch?.off();
       return new Promise<Utterance>((resolve, reject) => {
         c.recorder.onstop = async () => {
           release(c);
@@ -199,6 +240,8 @@ function createMicrophone(): MicrophoneCapability {
     cancel() {
       const c = capture;
       capture = null;
+      // Also while the browser still opens the microphone.
+      watch?.off();
       if (c) discard(c);
     },
 
@@ -335,12 +378,13 @@ export function classifyDevice(input: { coarsePointer: boolean; shortSidePx: num
 const matches = (query: string): boolean =>
   typeof window.matchMedia === "function" && window.matchMedia(query).matches;
 
-export function createWebAdapter(): PlatformAdapter {
+/** `onMicrophone`: follows the recordings (the PC tray's mini window). */
+export function createWebAdapter(onMicrophone?: (state: MicrophoneState) => void): PlatformAdapter {
   const hidden = () => document.visibilityState === "hidden";
   return {
     kind: "web",
     clientKind: "web",
-    mic: createMicrophone(),
+    mic: createMicrophone(onMicrophone),
     playback: createPlayback(),
     tts: { mode: "core" },
     storage: createStorage(),
