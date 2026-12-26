@@ -59,7 +59,7 @@ public sealed class SpeechProcessTests : IDisposable
             Start-Sleep 600
             """), lines.Enqueue);
         int Grandchild() => lines.FirstOrDefault(l => l.StartsWith("grandchild=")) is { } l ? int.Parse(l["grandchild=".Length..]) : 0;
-        await Wait.UntilAsync(() => Grandchild() != 0, "grandchild started");
+        await Wait.UntilAsync(() => Grandchild() != 0, "grandchild started", 120_000); // PowerShell's first start on a CI runner can take over 30 s
         Assert.True(Alive(child.Id));
         Assert.True(Alive(Grandchild()));
 

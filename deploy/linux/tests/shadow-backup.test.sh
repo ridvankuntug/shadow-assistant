@@ -166,17 +166,23 @@ check '[[ $RC -eq 0 ]] && has "RESTORE TEST: PASS ($NAME)"' "--instance restore-
 check '[[ -z "$(ls -A "$RUNTIME")" ]]' "no temporary folder left behind"
 
 # --- 8. the drill fails on a damaged remote copy, and on a local copy that differs
+# One byte of a file changes. It never keeps its value: writing a fixed character would, once in 256 runs.
+damage() { # <file> <offset>
+    local c=X
+    [[ "$(dd if="$1" bs=1 skip="$2" count=1 status=none | od -An -tx1 | tr -d ' ')" == 58 ]] && c=Y
+    printf '%s' "$c" | dd of="$1" bs=1 seek="$2" conv=notrunc status=none
+}
 scenario "restore test detects damage"
 runb run
 NAME="$(newest_local)"
 cp "$STATE/archives/$NAME" "$W/keep.tgz"
-printf 'X' | dd of="$STATE/archives/$NAME" bs=1 seek=100 conv=notrunc status=none
+damage "$STATE/archives/$NAME" 100
 runb restore-test
 check '[[ $RC -ne 0 ]] && has "download differs from the local copy"' "local copy differs -> FAIL"
 check 'has "RESTORE TEST: FAIL"' "FAIL line"
 cp "$W/keep.tgz" "$STATE/archives/$NAME"
 F="$(find "$REMOTE" -type f | head -n1)"
-printf 'X' | dd of="$F" bs=1 seek=200 conv=notrunc status=none
+damage "$F" 200
 runb restore-test
 check '[[ $RC -ne 0 ]]' "damaged remote ciphertext -> non-zero"
 check '! has "RESTORE TEST: PASS"' "no PASS"
