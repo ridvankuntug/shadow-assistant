@@ -118,11 +118,16 @@ function microphoneWatch(listener: (state: MicrophoneState) => void) {
   };
   return {
     waiting: () => set("waiting"),
-    /** The last chunk comes after the end of a recording: it starts nothing. */
+    /** One that comes after `off` (cancelled, microphone lost) starts nothing. */
     chunk() {
       if (state === "off") return;
       set("audio");
       gap = setTimeout(() => set("waiting"), GAP_MS);
+    },
+    /** The only chunk of a recording that is over already. */
+    lateChunk() {
+      set("audio");
+      set("off");
     },
     off: () => set("off"),
   };
@@ -186,7 +191,7 @@ function createMicrophone(onState?: (state: MicrophoneState) => void): Microphon
         recorder.ondataavailable = (ev) => {
           if (ev.data.size === 0) return;
           c.chunks.push(ev.data);
-          watch?.chunk();
+          if (capture === c) watch?.chunk();
         };
         if (watch) {
           // Unplugged, or the recorder broke: an error, not a silent microphone.
@@ -216,9 +221,12 @@ function createMicrophone(onState?: (state: MicrophoneState) => void): Microphon
       if (!c) return Promise.reject(new PlatformError("not_recording"));
       capture = null;
       watch?.off();
+      const unheard = c.chunks.length === 0;
       return new Promise<Utterance>((resolve, reject) => {
         c.recorder.onstop = async () => {
           release(c);
+          // Shorter than a chunk. Not while the next recording runs: the sound is not of that one.
+          if (unheard && c.chunks.length > 0 && !capture && !starting) watch?.lateChunk();
           try {
             const mime = baseMime(c.recorder.mimeType || c.chunks[0]?.type || "audio/webm");
             const blob = new Blob(c.chunks, { type: mime });

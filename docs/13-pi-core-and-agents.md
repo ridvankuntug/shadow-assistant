@@ -621,7 +621,7 @@ a small window of its own. After the move it shows:
   - *Esc* cancels; the tray holds that global key only from the press until the
     recording is sent.
   - *Page and tray* talk over WebView2 messages (`ui/src/mini/trayHost.ts`): `talk`,
-    `cancel` and `pointer` (over the window or not) to the page, `view` (what to show, its height, listening or not)
+    `cancel` and `pointer` (over the window or not) to the page, `view` (what to show, its height, listening or not),
     `open` and `microphone` back. `microphone` follows the page's own recording: `waiting`
     (neither audio nor an error), `audio` or `off`; after 12 s of `waiting` the tray shows the balloon
     "Mikrofon açılamıyor" (tray README). Without the message (older page) there is no balloon

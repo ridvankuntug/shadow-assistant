@@ -217,6 +217,19 @@ describe("following the microphone (T97.4)", () => {
     expect(states).toEqual(["waiting", "audio", "waiting", "off"]);
   });
 
+  it("a recording shorter than a chunk had audio too, but says nothing about the next one", async () => {
+    const { mic, states } = followed();
+    await mic.start();
+    await mic.stop();
+    expect(states).toEqual(["waiting", "off", "audio", "off"]);
+    states.length = 0;
+    await mic.start();
+    const stopping = mic.stop();
+    const next = mic.start();
+    await Promise.all([stopping, next]);
+    expect(states).toEqual(["waiting", "off", "waiting"]);
+  });
+
   it("does not wait after a refusal, a cancel or the loss of the microphone", async () => {
     vi.useFakeTimers();
     const refused = followed();
