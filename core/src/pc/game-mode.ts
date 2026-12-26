@@ -1,6 +1,8 @@
 /**
  * Game mode from Shadow (vault plan T91): `pc_game_mode_on` / `pc_game_mode_off`, run by the tray's own
- * game mode, which stops or starts the speech containers (whisper-svc, tts-svc) with docker.
+ * game mode, which stops or starts the speech services (whisper-svc, tts-svc): containers with docker, or, when
+ * the PC service runs them itself (docs/13 §5.4), by its setting, which that service follows. The docker reasons
+ * and waits below are about containers; with the PC service `done` means that the setting changed.
  *
  * Both are ordinary `shadow-pc` tools (tools.ts: PC state, permission row, gate, action log). What differs
  * is **when** the PC is asked and what is known by the time the user gets the answer:
