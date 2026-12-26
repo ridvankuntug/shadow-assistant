@@ -503,6 +503,22 @@ wired in `index.ts`; tests in `core/test/claude-login.test.ts`.
 - **Rehearsal.** Runs with CORE_REHEARSAL on too: it watches this Core's own
   login, which the live PC Core does not report.
 
+### (e) The PC's old speech containers did not stop (T97.3)
+
+- **Condition:** game mode is on, the PC service runs the speech services itself (docs/13 §5.4), and
+  the tray could not stop the containers left from before after all its tries (docs/11 T91, *Without
+  Docker*). They may hold the graphics card. The tray says so in a balloon and in
+  `pc.speechContainersLeft: true` (docs/13 §1.6); this producer makes it an inbox item, so the
+  user hears it on the phone too.
+- **Item:** source `pc`, key `speech-containers`, normal, "Oyun modu: ekran kartı boşalmamış
+  olabilir". One raise per failure: a lost connection, a restart of the tray and the user's delete do not
+  repeat it. A new failure (game mode off and on again, or the containers stopped in between) alerts again.
+- **End:** `speechContainersLeft: false` or game mode off resolves it. The PC away, or the field
+  absent with game mode on (still trying, older tray or service), leaves the item as it is.
+- Startup: an item that is there is adopted without a new alert; one the user deleted may come
+  once more (*Common rules*). Not in role dev (the live Core tells it) or rehearsal.
+- Implemented in [`speech-containers-producer.ts`](../core/src/pc/speech-containers-producer.ts).
+
 ### Urgent items while no client is connected (protocol change, implemented)
 
 Implemented (T7.w.11.4): `NotificationCenter.speechOn()`, called by the session

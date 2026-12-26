@@ -142,6 +142,30 @@ public class DockerComposeTests
     }
 
     [Fact]
+    public async Task A_docker_that_is_no_longer_wanted_is_ended_with_its_children()
+    {
+        var (dir, docker) = FakeDocker("ping -n 300 127.0.0.1 > \"%~dp0held.txt\"");
+        var held = Path.Combine(dir, "held.txt");
+        using var log = new RotatingLog(Path.Combine(dir, "logs"));
+        using var cancel = new CancellationTokenSource();
+        try
+        {
+            var run = new DockerCompose(docker, dir, null, log).RunAsync(GameModeController.StopCommand, GameModeController.LeftoverLimit, cancel.Token);
+            await Until(() => Held(held), "the child runs");
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(TimeSpan.FromSeconds(30)));
+            await Until(() => !Held(held), "the child is gone");
+        }
+        finally
+        {
+            cancel.Cancel();
+            await Until(() => !Held(held), "cleanup");
+            log.Dispose();
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task The_menu_commands_have_a_limit_too_and_an_exit_code_in_time_is_returned()
     {
         var (dir, docker) = FakeDocker("exit /b 17");

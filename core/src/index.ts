@@ -24,6 +24,7 @@ import { DEVICE_SERVICE_NAME, DeviceStateStore, deviceStateService, isUsableDevi
 import { continuityPort, DeviceRegistry } from "./device-registry.js";
 import { BACKUP_WARNINGS_FILE, BackupProducer, backupStatusPath } from "./backup-producer.js";
 import { DecisionProducer } from "./decision-producer.js";
+import { SpeechContainersProducer } from "./pc/speech-containers-producer.js";
 import { ClaudeLoginMonitor, credentialsFile, fileCheckOff } from "./claude-login.js";
 import { ServiceProducer } from "./service-producer.js";
 import { AuthGate } from "./auth-gate.js";
@@ -823,6 +824,19 @@ export async function main(): Promise<void> {
     },
     logger,
   });
+  // Game mode on the PC could not stop the old speech containers (docs/09 (e), T97.3).
+  // Not in role dev: the live Core tells it, and both would reach the same inbox.
+  const speechContainers = agentConfig.config && cfg.role !== "dev"
+    ? new SpeechContainersProducer({
+        state: pcState,
+        notifications: {
+          raise: (input) => notificationCenter.raise(input),
+          resolve: (source, key) => notificationCenter.resolve(source, key),
+          list: () => notificationStore.list(),
+        },
+        logger,
+      })
+    : undefined;
   // HA alerts producer (docs/09 (c)): HA's persistent notifications over a read-only WebSocket client;
   // off (one info line) without HA_URL / HA_CORE_TOKEN. Adoption reads the store directly.
   // CORE_REHEARSAL (T11.5): not even built, so no "ha alerts: on" line and no HA WebSocket client.
@@ -1202,7 +1216,7 @@ export async function main(): Promise<void> {
   logger.info(`[shadow-core] assistant content: ${assistantContent ? `on, every ${assistantContent.intervalMs / 60_000} min` : "off (vault sync off)"}`);
   // CORE_REHEARSAL (T11.5): none started; one warn line says what is off. The Claude login check
   // (T20) starts in both modes: the Pi's own login is not something the live PC Core reports.
-  startNotificationProducers(cfg.rehearsal, [backupProducer, serviceProducer, haAlerts, decisions], logger, [claudeLogin]);
+  startNotificationProducers(cfg.rehearsal, [backupProducer, serviceProducer, haAlerts, decisions, speechContainers], logger, [claudeLogin]);
   logger.info(
     `[shadow-core] claude login check: on, every ${claudeLogin.intervalMs / 60_000} min (${loginFileOff ? `file check off: ${loginFileOff}; turn errors only` : "credentials file + turn errors"})`,
   );
@@ -1235,6 +1249,7 @@ export async function main(): Promise<void> {
           { name: "health monitor", run: () => monitor.close() },
           { name: "backup producer", run: () => backupProducer.close() },
           { name: "service producer", run: () => serviceProducer.close() },
+          { name: "speech containers producer", run: () => speechContainers?.close() },
           { name: "claude login check", run: () => claudeLogin.close() },
           { name: "ha alerts", run: () => haAlerts?.close() },
           // Before the sync: a run in progress may still queue a write.

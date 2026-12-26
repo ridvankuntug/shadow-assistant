@@ -121,6 +121,7 @@ public static class PipeSerializer
                 w.WriteBoolean("fullscreen", m.Pc.Fullscreen);
                 w.WriteBoolean("gameMode", m.Pc.GameMode);
                 if (m.Pc.GameModeControl) w.WriteBoolean("gameModeControl", true);
+                if (m.Pc.SpeechContainersLeft is { } left) w.WriteBoolean("speechContainersLeft", left);
                 w.WriteEndObject();
                 break;
             case PipePcRequest m:
@@ -440,7 +441,9 @@ public static class PipeSerializer
     private static PcDesktopState Desktop(JsonElement pc) =>
         new(Bool(pc, "locked"), Bool(pc, "fullscreen"), Bool(pc, "gameMode"),
             // Optional (T91): an older tray never sends it; anything but true counts as absent.
-            pc.TryGetProperty("gameModeControl", out var control) && control.ValueKind == JsonValueKind.True);
+            pc.TryGetProperty("gameModeControl", out var control) && control.ValueKind == JsonValueKind.True,
+            // Optional (T97.3): anything but true and false counts as absent.
+            pc.TryGetProperty("speechContainersLeft", out var left) && left.ValueKind is JsonValueKind.True or JsonValueKind.False ? left.GetBoolean() : null);
 
     private static string Sha(JsonElement o, string name)
     {

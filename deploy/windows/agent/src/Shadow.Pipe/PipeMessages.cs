@@ -21,7 +21,11 @@ public abstract record PipeMessage
 /// This tray runs <c>pc_game_mode_on</c> / <c>pc_game_mode_off</c> (T91). Written only when true, so an
 /// older service drops it and the Core sees it only when the tray and the service both know the actions.
 /// </param>
-public sealed record PcDesktopState(bool Locked, bool Fullscreen, bool GameMode, bool GameModeControl = false);
+/// <param name="SpeechContainersLeft">
+/// T97.3, only while game mode is on: true = the speech containers could not be stopped, false = they do not run.
+/// Null (not written) = not known (yet), or an older tray; an older service drops it.
+/// </param>
+public sealed record PcDesktopState(bool Locked, bool Fullscreen, bool GameMode, bool GameModeControl = false, bool? SpeechContainersLeft = null);
 
 /// <summary>tray -&gt; service, first message (docs/13 §3.1).</summary>
 public sealed record PipeHello(int PipeProtocol, string Version) : PipeMessage

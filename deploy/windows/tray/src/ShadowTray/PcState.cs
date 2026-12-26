@@ -132,6 +132,7 @@ public sealed class PcStateMonitor : IDisposable
 
     private readonly IDesktopProbe _probe;
     private readonly Func<bool> _gameMode;
+    private readonly Func<bool?> _speechContainersLeft;
     private readonly Action<string> _log;
     private readonly TimeProvider _time;
     private readonly TimeSpan _poll;
@@ -146,9 +147,11 @@ public sealed class PcStateMonitor : IDisposable
 
     /// <param name="gameMode">Game mode now (<see cref="GameModeController.On"/>).</param>
     /// <param name="gameModeControl">Reported as <see cref="PcDesktopState.GameModeControl"/>: this tray runs the game-mode actions (T91).</param>
+    /// <param name="speechContainersLeft">Reported while game mode is on (<see cref="GameModeController.SpeechContainersLeft"/>); null = never.</param>
     public PcStateMonitor(IDesktopProbe probe, Func<bool> gameMode, Action<string> log, TimeProvider? time = null, TimeSpan? poll = null,
-        bool gameModeControl = false)
+        bool gameModeControl = false, Func<bool?>? speechContainersLeft = null)
     {
+        _speechContainersLeft = speechContainersLeft ?? (() => null);
         _gameModeControl = gameModeControl;
         _current = new PcDesktopState(false, false, false, gameModeControl);
         _probe = probe ?? throw new ArgumentNullException(nameof(probe));
@@ -206,10 +209,12 @@ public sealed class PcStateMonitor : IDisposable
     public void Refresh()
     {
         bool fullscreen, gameMode;
+        bool? containersLeft;
         try
         {
             fullscreen = _probe.QueryFullscreen();
             gameMode = _gameMode();
+            containersLeft = gameMode ? _speechContainersLeft() : null;
         }
         catch (Exception e)
         {
@@ -220,7 +225,7 @@ public sealed class PcStateMonitor : IDisposable
         lock (_gate)
         {
             if (_disposed) return;
-            next = new PcDesktopState(_locked, fullscreen, gameMode, _gameModeControl);
+            next = new PcDesktopState(_locked, fullscreen, gameMode, _gameModeControl, containersLeft);
             if (next == _current) return;
             _current = next;
         }

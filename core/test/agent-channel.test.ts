@@ -791,3 +791,20 @@ test("agent_state.pc.gameModeControl (T91) is optional: only `true` is kept, and
   assert.equal(changes, 2);
   assert.equal(s.snapshot().pc?.gameModeControl, true);
 });
+
+test("agent_state.pc.speechContainersLeft (T97.3) is optional: only true and false are kept, and a change of it is announced", () => {
+  const pcOf = (extra: string) => {
+    const r = parseAgentFrame(`{"type":"agent_state","session":"active","tray":true,"pc":{"locked":false,"fullscreen":false,"gameMode":true${extra}}}`);
+    assert.ok(r.ok && r.frame.type === "agent_state");
+    return r.frame.report.pc;
+  };
+  const old = { locked: false, fullscreen: false, gameMode: true };
+  assert.deepEqual(pcOf(""), old);
+  assert.deepEqual(pcOf(',"speechContainersLeft":"yes"'), old);
+  assert.deepEqual(pcOf(',"speechContainersLeft":null'), old);
+  const s = new PcStateTracker();
+  const seen: unknown[] = [];
+  s.subscribe((snap) => seen.push(snap.pc?.speechContainersLeft));
+  for (const extra of ["", ',"speechContainersLeft":true', ',"speechContainersLeft":true', ',"speechContainersLeft":false']) s.report({ ...FULL, pc: pcOf(extra) });
+  assert.deepEqual(seen, [undefined, true, false]);
+});

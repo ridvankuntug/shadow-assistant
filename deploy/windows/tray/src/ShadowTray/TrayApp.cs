@@ -107,6 +107,7 @@ public sealed class TrayApp : ApplicationContext
             settings.StartProblems, _probe);
         _docker = new DockerCompose(DockerCompose.Find(Environment.GetEnvironmentVariable), settings.DeployDir, settings.EnvFile, _log);
         _gameMode = new GameModeController(_docker, new TrayStateStore(TrayStateStore.DefaultPath()), _log.Info, () => _speechHost.On);
+        _gameMode.RetriesEnded += stopped => Post(() => OnLeftoverRetriesEnded(stopped));
         _icons = new TrayIcons(SystemInformation.SmallIconSize.Width);
 
         _menu = new ContextMenuStrip { ShowImageMargin = false };
@@ -166,7 +167,7 @@ public sealed class TrayApp : ApplicationContext
         _log.Info(mirrorTarget.Describe());
         _pipe = new AgentPipe(new AgentPipeOptions(), _log.Info);
         _desktop = new WindowsDesktopProbe();
-        _pcState = new PcStateMonitor(_desktop, () => _gameMode.On, _log.Info, gameModeControl: true);
+        _pcState = new PcStateMonitor(_desktop, () => _gameMode.On, _log.Info, gameModeControl: true, speechContainersLeft: () => _gameMode.SpeechContainersLeft);
         // Sites and searches (T32), apps (T31) and games (T33) open on the UI thread through the shell (ShellLauncher
         // needs STA); an app or game is never started from the tray itself (it would die with the tray's job). All of
         // them are tried on a locked session too (docs/11 D8, T31.1; games since T33 2026-12-12; PcLockPolicy).
@@ -729,7 +730,11 @@ public sealed class TrayApp : ApplicationContext
             int code;
             try
             {
-                code = await Task.Run(() => _docker.RunAsync(verb));
+                code = await Task.Run(async () =>
+                {
+                    await _gameMode.StopRetriesAsync();
+                    return await _docker.RunAsync(verb);
+                });
             }
             catch (TimeoutException)
             {
@@ -759,6 +764,16 @@ public sealed class TrayApp : ApplicationContext
         _pcState.Refresh();
         _notify.ShowBalloonTip(5000, "Shadow Assistant", result.Message, result.Ok ? ToolTipIcon.Info : ToolTipIcon.Warning);
         return result;
+    }
+
+    /// <summary>Game mode's background tries to stop the old containers ended (T97.3). The Core raises its own notice from <c>tray_state</c>.</summary>
+    private void OnLeftoverRetriesEnded(bool stopped)
+    {
+        _pcState.Refresh();
+        _notify.ShowBalloonTip(5000, "Shadow Assistant", stopped
+            ? "Docker'daki eski konuşma servisleri durduruldu, GPU boşalıyor."
+            : "Docker'daki eski konuşma servisleri durdurulamadı; çalışıyorlarsa GPU'yu tutarlar. Docker Desktop'ı kapatın ya da oyun modunu kapatıp yeniden açın (ayrıntı core.log'da).",
+            stopped ? ToolTipIcon.Info : ToolTipIcon.Warning);
     }
 
     /// <summary>
@@ -824,6 +839,7 @@ public sealed class TrayApp : ApplicationContext
         _exiting = true;
         Refresh(force: true);
         _log.Info("exit requested from the tray menu");
+        _ = _gameMode.DisposeAsync().AsTask(); // Dispose waits for it
         // Development switch: off to the service (bounded), then the development Core and UI stop.
         using (var cts = new CancellationTokenSource(ExitSendWait))
             await ApplyAsync(_dev.Exit(), cts.Token);
@@ -851,6 +867,7 @@ public sealed class TrayApp : ApplicationContext
         // Best effort: let the development Core flush its logs before Windows ends the session.
         _log.Info("session ending; stopping the development Core (if running)");
         _exiting = true;
+        _ = _gameMode.DisposeAsync().AsTask();
         try
         {
             _supervisor.StopAsync(SessionEndGrace, SessionEndBudget).Wait(SessionEndWait);
@@ -885,6 +902,7 @@ public sealed class TrayApp : ApplicationContext
             _notify.Dispose();
             _menu.Dispose();
             _icons.Dispose();
+            WaitQuietly(_gameMode.DisposeAsync().AsTask(), "game mode retry");
             // The pipe first (no more events or requests), then what hangs on it.
             WaitQuietly(_pipe.DisposeAsync().AsTask(), "agent pipe");
             WaitQuietly(_mirror.DisposeAsync().AsTask(), "mirror");

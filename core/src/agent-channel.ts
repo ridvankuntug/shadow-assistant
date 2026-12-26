@@ -255,8 +255,14 @@ function parseDesktop(v: unknown): PcDesktopState | null {
   if (!isObject(v)) return null;
   const { locked, fullscreen, gameMode } = v;
   if (typeof locked !== "boolean" || typeof fullscreen !== "boolean" || typeof gameMode !== "boolean") return null;
-  // Optional (T91): only a tray and a service that both know the game-mode actions deliver it.
-  return { locked, fullscreen, gameMode, ...(v.gameModeControl === true ? { gameModeControl: true as const } : {}) };
+  // Optional (T91, T97.3): only a tray and a service that both know them deliver them.
+  return {
+    locked,
+    fullscreen,
+    gameMode,
+    ...(v.gameModeControl === true ? { gameModeControl: true as const } : {}),
+    ...(typeof v.speechContainersLeft === "boolean" ? { speechContainersLeft: v.speechContainersLeft } : {}),
+  };
 }
 
 /** A state report (docs/13 §1.6); null when `session` or `tray` is invalid. An invalid `pc` is read as null. */

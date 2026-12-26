@@ -28,6 +28,16 @@ public sealed class AgentFramesTests
         Assert.Equal("""{"type":"agent_state","session":"active","tray":false,"pc":null}""", s);
     }
 
+    [Theory]
+    [InlineData(null, "")]
+    [InlineData(true, ""","speechContainersLeft":true""")]
+    [InlineData(false, ""","speechContainersLeft":false""")]
+    public void Left_speech_containers_go_to_the_Core_only_when_known(bool? left, string field)
+    {
+        var s = AgentFrames.State(new AgentStateReport("active", true, new PcDesktopState(false, false, true, SpeechContainersLeft: left)));
+        Assert.Equal($$$"""{"type":"agent_state","session":"active","tray":true,"pc":{"locked":false,"fullscreen":false,"gameMode":true{{{field}}}}}""", s);
+    }
+
     [Fact]
     public void Pong_and_bye()
     {

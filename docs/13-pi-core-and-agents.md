@@ -285,6 +285,9 @@ All at the moment the Core declares the channel gone:
 - `pc`: the tray's `pc_state` (docs/11 D1) passed through; `null` while
   `tray` is `false`. Optional `gameModeControl: true` (T91): this tray and this
   service can run `pc_game_mode_on` / `pc_game_mode_off`; absent from older ones.
+  Optional `speechContainersLeft: true | false` (T97.3), only while game mode is on: the old speech
+  containers could not be stopped / do not run. Absent = not known (yet), or an older tray or
+  service (which drops it); an older Core ignores it. `agentProtocol` and `pipeProtocol` stay 1.
 
 ### 1.7 Commands and replies
 
@@ -567,7 +570,7 @@ keeps the model from offering what cannot run (T13.2).
 | service -> tray | `pipe_welcome` | 3.1. |
 | service -> tray | `link` `{pi:"connected"\|"connecting"\|"rejected", target:"pi"\|"dev", warnings?:[…]}` | Agent channel state. Sent at attach and on change. |
 | service -> tray | `core_status` | The Core's last 1.8 frame, plus `stale:true` while the channel is down (counts are shown as not current, not reset to 0). |
-| tray -> service | `tray_state` `{pc:{locked, fullscreen, gameMode, gameModeControl?}}` | `pc_state` source; the service puts it in `agent_state`. |
+| tray -> service | `tray_state` `{pc:{locked, fullscreen, gameMode, gameModeControl?, speechContainersLeft?}}` | `pc_state` source; the service puts it in `agent_state`. |
 | service -> tray | `pc_request` | Desktop command (1.7), unchanged. |
 | tray -> service | `pc_response` | Reply, unchanged. |
 | tray -> service | `dev_switch` `{on}` | Development switch (2.3). |

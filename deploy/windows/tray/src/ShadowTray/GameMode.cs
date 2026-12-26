@@ -14,9 +14,11 @@ public interface IComposeRunner
 
     /// <param name="command">What follows <c>docker compose [--env-file ...]</c>, e.g. <c>["stop", "whisper-svc"]</c>.</param>
     /// <param name="limit">How long docker may take; null = <see cref="DockerCompose.CommandLimit"/>.</param>
+    /// <param name="cancel">Ends docker early, like the limit.</param>
     /// <returns>docker's exit code (-1 when it could not be started).</returns>
     /// <exception cref="TimeoutException">docker did not finish in time and was ended; whether it did its work is unknown.</exception>
-    Task<int> RunAsync(IReadOnlyList<string> command, TimeSpan? limit = null);
+    /// <exception cref="OperationCanceledException"><paramref name="cancel"/> ended docker; whether it did its work is unknown.</exception>
+    Task<int> RunAsync(IReadOnlyList<string> command, TimeSpan? limit = null, CancellationToken cancel = default);
 }
 
 /// <summary>What the tray remembers between runs.</summary>
@@ -138,9 +140,11 @@ public static class GameModeReasons
 ///
 /// When the ShadowAgent service runs the speech services itself (<see cref="SpeechHostSetting"/>), game mode does not
 /// depend on docker: the setting changes, the tray reports it (<c>tray_state</c>) and the service closes or starts them.
-/// Turning it on then also stops containers left from before, if Docker is running; none is ever started.
+/// Turning it on then also stops containers left from before, if Docker is running; none is ever started. When they do
+/// not stop, that is tried again in the background (<see cref="RetryWaits"/>) until game mode changes or the tray ends,
+/// and <see cref="SpeechContainersLeft"/> tells the Core how it ended (T97.3).
 /// </summary>
-public sealed class GameModeController
+public sealed class GameModeController : IAsyncDisposable
 {
     public static readonly IReadOnlyList<string> Services = ["whisper-svc", "tts-svc"];
     public static readonly IReadOnlyList<string> StopCommand = ["stop", .. Services];
@@ -148,6 +152,12 @@ public sealed class GameModeController
 
     /// <summary>For containers that are only leftovers: docker gives one 10 s to stop, and game mode is on already.</summary>
     public static readonly TimeSpan LeftoverLimit = TimeSpan.FromSeconds(30);
+
+    /// <summary>The waits before the second and later tries to stop leftover containers; then it counts as failed.</summary>
+    public static readonly IReadOnlyList<TimeSpan> RetryWaits = [TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60)];
+
+    /// <summary>After the last try: how often to look whether Docker's engine ended, and the containers with it. Runs no docker.</summary>
+    public static readonly TimeSpan EngineLook = TimeSpan.FromSeconds(30);
 
     private readonly IComposeRunner _runner;
     private readonly TrayStateStore _store;
@@ -159,10 +169,21 @@ public sealed class GameModeController
     /// command starts): the services may not be as game mode says (T91).
     /// </summary>
     private volatile bool _servicesUnsure;
+    /// <summary>Every try to stop the leftover containers failed.</summary>
+    private volatile bool _leftoversStay;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
+    private readonly object _gate = new();
+    /// <summary>Ends the docker command for leftovers and the retries of the current "on".</summary>
+    private CancellationTokenSource _leftoverStop = new();
+    private Task _retries = Task.CompletedTask;
+    private bool _closed;
 
     /// <param name="serviceRunsThem">The ShadowAgent service runs the speech services now (<see cref="SpeechHostSetting.On"/>); null = never.</param>
-    public GameModeController(IComposeRunner runner, TrayStateStore store, Action<string> log, Func<bool>? serviceRunsThem = null)
+    /// <param name="delay">The waits between retries; tests replace it.</param>
+    public GameModeController(IComposeRunner runner, TrayStateStore store, Action<string> log, Func<bool>? serviceRunsThem = null,
+        Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
+        _delay = delay ?? Task.Delay;
         _serviceRunsThem = serviceRunsThem ?? (() => false);
         _runner = runner;
         _store = store;
@@ -176,6 +197,15 @@ public sealed class GameModeController
     public bool On => _on;
 
     /// <summary>
+    /// While game mode is on: true = the speech containers could not be stopped and may still hold the GPU, false =
+    /// they do not run. Null = game mode is off, or not known yet (still trying).
+    /// </summary>
+    public bool? SpeechContainersLeft => !_on ? null : _leftoversStay ? true : _servicesUnsure ? null : false;
+
+    /// <summary>The background retries ended by themselves; true = the containers stopped. Raised on any thread.</summary>
+    public event Action<bool>? RetriesEnded;
+
+    /// <summary>
     /// Turns game mode on (stop the services) or off (start them). Callers
     /// serialise calls (the tray runs one docker command at a time).
     /// </summary>
@@ -185,6 +215,10 @@ public sealed class GameModeController
         if (on == _on && !_servicesUnsure)
             return new GameModeResult(true, on ? "Oyun modu zaten açık." : "Oyun modu zaten kapalı.", Already: true);
 
+        // Before anything else: no second docker command beside a retry's.
+        await StopRetriesAsync().ConfigureAwait(false);
+        _leftoversStay = false;
+
         if (_serviceRunsThem())
         {
             _servicesUnsure = false; // about containers that are not used any more
@@ -192,8 +226,17 @@ public sealed class GameModeController
             if (!on) return Commit(false, "Oyun modu kapalı: konuşma servisleri başlatılıyor.");
             // First the setting: the service need not wait for docker.
             var result = Commit(true, "Oyun modu açık: konuşma servisleri kapatılıyor, GPU boşalıyor.");
-            return await StopLeftoverContainersAsync().ConfigureAwait(false) ? result
-                : Commit(true, "Oyun modu açık: konuşma servisleri kapatılıyor. Docker'daki eski konuşma servisleri durdurulamadı; çalışıyorlarsa GPU'yu tutarlar (core.log'a bakın).");
+            var cancel = NewLeftoverStop();
+            try
+            {
+                if (await StopLeftoverContainersAsync(cancel).ConfigureAwait(false)) return result;
+            }
+            catch (OperationCanceledException)
+            {
+                return result; // the tray is ending
+            }
+            StartRetries(firstWaits: true, cancel);
+            return Commit(true, "Oyun modu açık: konuşma servisleri kapatılıyor. Docker'daki eski konuşma servisleri henüz durdurulamadı; birkaç kez daha denenecek.");
         }
 
         if (!_runner.Available)
@@ -239,20 +282,107 @@ public sealed class GameModeController
 
     /// <summary>The speech containers from before the service ran the services: they would keep the GPU.</summary>
     /// <returns>false when they may still run.</returns>
-    private async Task<bool> StopLeftoverContainersAsync()
+    /// <exception cref="OperationCanceledException"/>
+    private async Task<bool> StopLeftoverContainersAsync(CancellationToken cancel)
     {
-        if (!_runner.Available || !_runner.EngineRunning) return true;
+        cancel.ThrowIfCancellationRequested();
+        if (!_runner.Available || !_runner.EngineRunning)
+        {
+            ContainersStopped();
+            return true;
+        }
+        MarkUnsure(); // also saved, so a tray that ends now goes on at its next start (ReapplyAsync)
         try
         {
-            var code = await _runner.RunAsync(StopCommand, LeftoverLimit).ConfigureAwait(false);
-            if (code == 0) return true;
+            var code = await _runner.RunAsync(StopCommand, LeftoverLimit, cancel).ConfigureAwait(false);
+            if (code == 0)
+            {
+                ContainersStopped();
+                return true;
+            }
             _log($"warning: game mode is on, but the speech containers could not be stopped (docker exit code {code})");
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancel.IsCancellationRequested)
         {
             _log("warning: game mode is on, but the speech containers could not be stopped: " + ex.Message);
         }
         return false;
+    }
+
+    private CancellationToken NewLeftoverStop()
+    {
+        lock (_gate)
+        {
+            // Once closed the cancelled one stays, so nothing runs any more.
+            if (!_closed) _leftoverStop = new CancellationTokenSource();
+            return _leftoverStop.Token;
+        }
+    }
+
+    private void StartRetries(bool firstWaits, CancellationToken cancel)
+    {
+        lock (_gate) _retries = Task.Run(() => RetryAsync(firstWaits, cancel), CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Ends the retries, and a docker command one of them runs, and waits until they are gone. For callers about to run
+    /// docker themselves; <see cref="SetAsync"/> does it on its own.
+    /// </summary>
+    public async Task StopRetriesAsync()
+    {
+        CancellationTokenSource stop;
+        Task retries;
+        lock (_gate) (stop, retries) = (_leftoverStop, _retries);
+        await stop.CancelAsync().ConfigureAwait(false);
+        await retries.ConfigureAwait(false);
+    }
+
+    /// <summary>The tray ends: no docker command for leftovers runs on or starts any more.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        lock (_gate) _closed = true;
+        await StopRetriesAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>Never faults. One docker command at a time: it runs them one after another, and all others stop it first.</summary>
+    private async Task RetryAsync(bool firstWaits, CancellationToken cancel)
+    {
+        try
+        {
+            var stopped = false;
+            foreach (var wait in firstWaits ? RetryWaits : [TimeSpan.Zero, .. RetryWaits])
+            {
+                if (wait > TimeSpan.Zero) await _delay(wait, cancel).ConfigureAwait(false);
+                if (!_serviceRunsThem()) return; // the containers are in use again: not leftovers
+                stopped = await StopLeftoverContainersAsync(cancel).ConfigureAwait(false);
+                if (stopped) break;
+            }
+            _leftoversStay = !stopped;
+            _log(stopped ? "game mode: the leftover speech containers are stopped" : "warning: game mode: the leftover speech containers did not stop; not tried again");
+            RetriesEnded?.Invoke(stopped);
+            while (_leftoversStay)
+            {
+                await _delay(EngineLook, cancel).ConfigureAwait(false);
+                if (_runner.EngineRunning) continue;
+                _log("game mode: Docker ended, and the leftover speech containers with it");
+                ContainersStopped();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            _log("error: stopping the leftover speech containers: " + ex.Message);
+        }
+    }
+
+    private void ContainersStopped()
+    {
+        _leftoversStay = false;
+        if (!_servicesUnsure) return;
+        _servicesUnsure = false;
+        _store.TrySave(new TrayState(_on), _log);
     }
 
     /// <summary>
@@ -260,12 +390,18 @@ public sealed class GameModeController
     /// one was started meanwhile (by hand, or by Docker's restart policy).
     /// Stopped containers make this a no-op. A failure (typically Docker
     /// Desktop not running yet at sign-in) leaves game mode on and is only
-    /// logged: the services cannot run without Docker either. Nothing to do when
-    /// the service runs them: it goes by the state the tray reports.
+    /// logged: the services cannot run without Docker either. When the service runs
+    /// them it goes by the state the tray reports; only leftover containers that were not
+    /// stopped when the tray ended are tried again, in the background.
     /// </summary>
     /// <returns>true when nothing had to be done or the stop succeeded.</returns>
     public async Task<bool> ReapplyAsync()
     {
+        if (_on && _servicesUnsure && _serviceRunsThem())
+        {
+            StartRetries(firstWaits: false, NewLeftoverStop());
+            return true;
+        }
         if (!_on || _serviceRunsThem() || !_runner.Available) return true;
         int code;
         try
@@ -311,7 +447,7 @@ public sealed class GameModeController
             return null;
         }
         if (!was && !_servicesUnsure) return null;
-        _servicesUnsure = false;
+        _servicesUnsure = _leftoversStay = false;
         if (was) _log("game mode off: speech services were started from the menu");
         var result = Commit(false, "Oyun modu kapandı.");
         return was ? result : null;

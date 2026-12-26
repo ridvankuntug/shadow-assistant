@@ -31,6 +31,11 @@ export interface PcDesktopState {
    * older service even with a new tray (it drops the field), so it stands for both.
    */
   gameModeControl?: true;
+  /**
+   * Game mode is on and the old speech containers could not be stopped (true) or do not run (false), T97.3.
+   * Absent: not known (yet), game mode off, or an older tray or service.
+   */
+  speechContainersLeft?: boolean;
 }
 
 /** One `agent_state` report (docs/13 §1.6), already validated. */
@@ -108,7 +113,8 @@ export class PcStateTracker {
         prev.pc.locked === pc.locked &&
         prev.pc.fullscreen === pc.fullscreen &&
         prev.pc.gameMode === pc.gameMode &&
-        prev.pc.gameModeControl === pc.gameModeControl);
+        prev.pc.gameModeControl === pc.gameModeControl &&
+        prev.pc.speechContainersLeft === pc.speechContainersLeft);
     if (prev.state === state && samePc) return;
     this.current = { state, since: prev.state === state ? prev.since : this.now(), pc: pc ? { ...pc } : null };
     const snap = this.snapshot();

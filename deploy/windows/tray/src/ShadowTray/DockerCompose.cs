@@ -81,8 +81,9 @@ public sealed class DockerCompose(string? dockerExe, string? deployDir, string? 
     public Task<int> RunAsync(string verb) => RunAsync(Command(verb), verb == "up" ? UpLimit : CommandLimit);
 
     /// <inheritdoc/>
-    public async Task<int> RunAsync(IReadOnlyList<string> command, TimeSpan? limit = null)
+    public async Task<int> RunAsync(IReadOnlyList<string> command, TimeSpan? limit = null, CancellationToken cancel = default)
     {
+        cancel.ThrowIfCancellationRequested();
         var allowed = limit ?? CommandLimit;
         if (!Available) return -1;
         var verb = string.Join(' ', command);
@@ -114,13 +115,20 @@ public sealed class DockerCompose(string? dockerExe, string? deployDir, string? 
         p.BeginOutputReadLine();
         p.BeginErrorReadLine();
         using var expired = new CancellationTokenSource(allowed, time ?? TimeProvider.System);
+        using var ended = CancellationTokenSource.CreateLinkedTokenSource(expired.Token, cancel);
         try
         {
-            await p.WaitForExitAsync(expired.Token).ConfigureAwait(false);
+            await p.WaitForExitAsync(ended.Token).ConfigureAwait(false);
         }
         // Ended at the last moment (or a child kept its output open): its exit code is the outcome.
         catch (OperationCanceledException) when (p.HasExited)
         {
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            log.Info($"docker compose {verb}: no longer wanted, ending it");
+            await EndAsync(p, verb).ConfigureAwait(false);
+            throw new OperationCanceledException(cancel);
         }
         catch (OperationCanceledException)
         {

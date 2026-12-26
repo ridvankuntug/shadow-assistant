@@ -126,7 +126,8 @@ yellow. The setting survives restarts
 (`%LOCALAPPDATA%\ShadowAssistant\tray-state.json`); a tray started with game
 mode on says so (balloon) and stops them again. When the PC service runs the speech
 services itself (section 8, "Speech services without Docker"), the service closes and
-starts them; turning game mode on then only stops containers that still run. If a docker command
+starts them; turning game mode on then only stops containers that still run (tried again for a
+few minutes; if they stay, a balloon and a notification say so). If a docker command
 fails, the check does not move (see `core.log`), and the next *aç* or *kapat* runs
 docker again, also after the tray restarted in the middle of the command. *Konuşma
 servisleri → Başlat* starts the services and so ends game mode. Shadow can switch it too (T91,

@@ -155,8 +155,11 @@ Menu (right click):
   (`speech\speech-host.json` beside the tray's `current\`, docs/13 §5.4) the item reads
   "Konuşma servisleri (Shadow servisi çalıştırıyor)" and is disabled, and game mode
   below only changes the setting; the service closes or starts them. Turning it on also
-  stops containers left from before (30 s at most, only while Docker is running); a
-  failure is told and game mode is on all the same. No container is started.
+  stops containers left from before (30 s at most, only while Docker is running). A
+  failure is told, game mode is on all the same, and three more tries follow in the background
+  (after 15, 30 and 60 s) unless game mode is turned off or the tray ends. A balloon says how
+  they ended; when they failed, the Core also raises a notification
+  (`tray_state.pc.speechContainersLeft`, docs/09 (e)). No container is started.
 - **Oyun modunu aç / Oyun modunu kapat** (the label names the action a click
   performs): frees the GPU, CPU and memory for a game. On runs
   `docker compose --env-file ..\.env stop whisper-svc tts-svc`, off runs

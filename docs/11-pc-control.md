@@ -1565,7 +1565,14 @@ phrases; a visible button turns game mode off.
   every change), game mode does not depend on docker: the tray saves the setting,
   reports it (`tray_state.pc.gameMode`) and the service closes or starts both. When it
   is turned on while Docker's engine runs, the tray also stops the two containers, which
-  would keep the GPU (30 s at most); a failure is only told in the tray's balloon. `done`
+  would keep the GPU (30 s at most). If that fails, the tray tries again in the background
+  15, 30 and 60 s after the try before (T97.3), one docker command at a time; game mode off, a
+  new "on" and the end of the tray cancel it, a running docker command included. A tray that starts with game mode on and
+  the containers not known to be stopped (`servicesUnsure` in `tray-state.json`) goes on. When the last try fails
+  too, a balloon says so and `tray_state.pc.speechContainersLeft: true` makes the Core raise a
+  notification (docs/09 (e)). It becomes `false` when the containers stopped or Docker's engine
+  ended (looked at every 30 s, without docker); containers stopped by hand are not seen, the
+  notification then goes with game mode. No container is started. `done`
   then means the setting changed; none of the docker reasons can come. The answers of
   the Core, the button and the texts are the same, and speech fails as with stopped
   containers (`unreachable`). With the speech host off everything above holds as it was.

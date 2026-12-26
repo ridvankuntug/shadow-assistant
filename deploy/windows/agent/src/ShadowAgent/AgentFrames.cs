@@ -215,6 +215,7 @@ public static class AgentFrames
             w.WriteBoolean("fullscreen", pc.Fullscreen);
             w.WriteBoolean("gameMode", pc.GameMode);
             if (pc.GameModeControl) w.WriteBoolean("gameModeControl", true);
+            if (pc.SpeechContainersLeft is { } left) w.WriteBoolean("speechContainersLeft", left);
             w.WriteEndObject();
         }
         else

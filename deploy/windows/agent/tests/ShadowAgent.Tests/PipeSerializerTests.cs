@@ -85,6 +85,19 @@ public sealed class PipeSerializerTests
         Assert.Equal(new PipeTrayState(new PcDesktopState(false, false, true, expected)), r.Message);
     }
 
+    [Theory]
+    [InlineData("", null)]
+    [InlineData(""","speechContainersLeft":true""", true)]
+    [InlineData(""","speechContainersLeft":false""", false)]
+    [InlineData(""","speechContainersLeft":"yes" """, null)]
+    public void Left_speech_containers_are_optional_and_only_true_and_false_count(string field, bool? expected)
+    {
+        var state = new PipeTrayState(new PcDesktopState(false, false, true, SpeechContainersLeft: expected));
+        Assert.Equal(state, PipeSerializer.Parse($$$"""{"type":"tray_state","pc":{"locked":false,"fullscreen":false,"gameMode":true{{{field}}}}}""", PipeSender.Tray).Message);
+        var written = expected is { } left ? $",\"speechContainersLeft\":{(left ? "true" : "false")}" : "";
+        Assert.Equal($$$"""{"type":"tray_state","pc":{"locked":false,"fullscreen":false,"gameMode":true{{{written}}}}}""", PipeSerializer.SerializeToString(state));
+    }
+
     [Fact]
     public void Unknown_type_is_a_distinct_result_not_an_exception()
     {

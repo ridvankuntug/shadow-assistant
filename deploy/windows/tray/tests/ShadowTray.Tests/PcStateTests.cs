@@ -65,6 +65,24 @@ public sealed class PcStateMonitorTests
     }
 
     [Fact]
+    public void Left_speech_containers_are_reported_only_in_game_mode()
+    {
+        bool? left = true;
+        using var m = new PcStateMonitor(_probe, () => _gameMode, _log.Enqueue, poll: TimeSpan.FromHours(1), speechContainersLeft: () => left);
+        m.Start();
+        Assert.Null(m.Current.SpeechContainersLeft);
+        _gameMode = true;
+        m.Refresh();
+        Assert.Equal(new PcDesktopState(false, false, true, SpeechContainersLeft: true), m.Current);
+        left = false;
+        m.Refresh();
+        Assert.False(m.Current.SpeechContainersLeft);
+        _gameMode = false;
+        m.Refresh();
+        Assert.Null(m.Current.SpeechContainersLeft);
+    }
+
+    [Fact]
     public void Unknown_lock_state_counts_as_unlocked_and_nothing_changes_raises_nothing()
     {
         using var m = Monitor();

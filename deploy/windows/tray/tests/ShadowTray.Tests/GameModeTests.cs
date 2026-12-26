@@ -19,12 +19,12 @@ public sealed class GameModeTests : IDisposable
     {
         private readonly Queue<int> _codes = new(codes);
         public bool Available { get; init; } = true;
-        public bool EngineRunning { get; init; } = true;
+        public bool EngineRunning { get; set; } = true;
         public Exception? Throw { get; init; }
         public List<string> Commands { get; } = [];
         public TimeSpan? Limit { get; private set; }
 
-        public Task<int> RunAsync(IReadOnlyList<string> command, TimeSpan? limit = null)
+        public Task<int> RunAsync(IReadOnlyList<string> command, TimeSpan? limit = null, CancellationToken cancel = default)
         {
             Limit = limit;
             Commands.Add(string.Join(' ', command));
@@ -168,7 +168,7 @@ public sealed class GameModeTests : IDisposable
     {
         public bool Available => true;
         public bool EngineRunning => true;
-        public Task<int> RunAsync(IReadOnlyList<string> command, TimeSpan? limit = null) => new TaskCompletionSource<int>().Task;
+        public Task<int> RunAsync(IReadOnlyList<string> command, TimeSpan? limit = null, CancellationToken cancel = default) => new TaskCompletionSource<int>().Task;
     }
 
     [Theory]
@@ -321,16 +321,209 @@ public sealed class GameModeTests : IDisposable
     public async Task With_the_speech_host_containers_that_do_not_stop_leave_game_mode_on_and_are_told(Type? exception)
     {
         var runner = new FakeRunner(1) { Throw = exception is null ? null : (Exception)Activator.CreateInstance(exception, "boom")! };
-        var gm = new GameModeController(runner, Store(), _log.Add, () => true);
+        await using var gm = new GameModeController(runner, Store(), _log.Add, () => true, new Waits().Delay);
 
         var r = await gm.SetAsync(true);
 
         Assert.True(r.Ok);
         Assert.True(gm.On);
-        Assert.Equal(new TrayState(true), Store().Load(_log.Add));
+        Assert.Null(gm.SpeechContainersLeft); // still tried
+        Assert.Equal(new TrayState(true, true), Store().Load(_log.Add));
         Assert.Contains("durdurulamadı", r.Message);
         Assert.DoesNotContain("boşalıyor", r.Message);
         Assert.Contains(_log, l => l.StartsWith("warning: game mode is on, but"));
+    }
+
+    /// <summary>The waits of the retries: each lasts until <see cref="PassAsync"/>, or its cancellation.</summary>
+    private sealed class Waits
+    {
+        private readonly System.Threading.Channels.Channel<(TimeSpan Length, TaskCompletionSource Done)> _waits =
+            System.Threading.Channels.Channel.CreateUnbounded<(TimeSpan, TaskCompletionSource)>();
+
+        public async Task Delay(TimeSpan length, CancellationToken cancel)
+        {
+            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _waits.Writer.TryWrite((length, done));
+            await done.Task.WaitAsync(cancel);
+        }
+
+        /// <summary>The next wait has begun; ends it.</summary>
+        public async Task<TimeSpan> PassAsync()
+        {
+            var (length, done) = await _waits.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(30));
+            done.SetResult();
+            return length;
+        }
+
+        /// <summary>The next wait has begun; it goes on.</summary>
+        public async Task<TimeSpan> BegunAsync() =>
+            (await _waits.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(30))).Length;
+    }
+
+    private static Task<bool> RetriesEnded(GameModeController gm)
+    {
+        var ended = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        gm.RetriesEnded += stopped => ended.TrySetResult(stopped);
+        return ended.Task.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    [Fact]
+    public async Task Leftover_containers_are_tried_again_with_waits_until_they_stop()
+    {
+        var runner = new FakeRunner(1, 1, 0);
+        var waits = new Waits();
+        await using var gm = new GameModeController(runner, Store(), _log.Add, () => true, waits.Delay);
+        var ended = RetriesEnded(gm);
+
+        Assert.Contains("daha denenecek", (await gm.SetAsync(true)).Message);
+        Assert.Equal(GameModeController.RetryWaits[0], await waits.PassAsync());
+        Assert.Equal(GameModeController.RetryWaits[1], await waits.PassAsync());
+
+        Assert.True(await ended);
+        Assert.False(gm.SpeechContainersLeft);
+        Assert.Equal(3, runner.Commands.Count);
+        Assert.All(runner.Commands, c => Assert.Equal("stop whisper-svc tts-svc", c));
+        Assert.Equal(new TrayState(true), Store().Load(_log.Add));
+    }
+
+    [Fact]
+    public async Task After_the_last_try_the_containers_count_as_left_until_Dockers_engine_ends()
+    {
+        var runner = new FakeRunner(1, 1, 1, 1, 0);
+        var waits = new Waits();
+        await using var gm = new GameModeController(runner, Store(), _log.Add, () => true, waits.Delay);
+        var ended = RetriesEnded(gm);
+
+        await gm.SetAsync(true);
+        foreach (var wait in GameModeController.RetryWaits) Assert.Equal(wait, await waits.PassAsync());
+        Assert.False(await ended);
+        Assert.True(gm.SpeechContainersLeft);
+
+        Assert.Equal(GameModeController.EngineLook, await waits.PassAsync()); // still up
+        Assert.Equal(GameModeController.EngineLook, await waits.BegunAsync());
+        Assert.True(gm.SpeechContainersLeft);
+        Assert.Equal(4, runner.Commands.Count); // looking runs no docker
+
+        await gm.StopRetriesAsync();
+        Assert.True(gm.SpeechContainersLeft); // no news about them
+    }
+
+    [Fact]
+    public async Task Containers_end_with_Dockers_engine()
+    {
+        var runner = new FakeRunner(1, 1, 1, 1);
+        var waits = new Waits();
+        await using var gm = new GameModeController(runner, Store(), _log.Add, () => true, waits.Delay);
+        var ended = RetriesEnded(gm);
+        await gm.SetAsync(true);
+        foreach (var _ in GameModeController.RetryWaits) await waits.PassAsync();
+        Assert.False(await ended);
+
+        runner.EngineRunning = false;
+        await waits.PassAsync();
+        for (var i = 0; i < 1500 && gm.SpeechContainersLeft != false; i++) await Task.Delay(20);
+        Assert.False(gm.SpeechContainersLeft);
+        Assert.Equal(new TrayState(true), Store().Load(_log.Add));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Turning_game_mode_off_or_ending_the_tray_ends_the_retries(bool turnOff)
+    {
+        var runner = new FakeRunner(1);
+        var waits = new Waits();
+        var gm = new GameModeController(runner, Store(), _log.Add, () => true, waits.Delay);
+        await gm.SetAsync(true);
+        await waits.BegunAsync();
+
+        if (turnOff) Assert.True((await gm.SetAsync(false)).Ok);
+        else await gm.DisposeAsync(); // returns only when the retries are gone
+
+        Assert.Single(runner.Commands);
+        Assert.Null(gm.SpeechContainersLeft);
+        // The tray ended in between: its next start goes on. Off: nothing is left to do.
+        Assert.Equal(turnOff ? new TrayState(false) : new TrayState(true, true), Store().Load(_log.Add));
+        if (!turnOff) return;
+        await gm.SetAsync(true); // a new "on" tries at once
+        Assert.Equal(2, runner.Commands.Count);
+        await gm.DisposeAsync();
+    }
+
+    /// <summary>The first command fails, the later ones run until cancelled.</summary>
+    private sealed class BusyRunner : IComposeRunner
+    {
+        private int _running;
+        public int Calls;
+        public int Most;
+        public TaskCompletionSource Second { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool Available => true;
+        public bool EngineRunning => true;
+
+        public async Task<int> RunAsync(IReadOnlyList<string> command, TimeSpan? limit = null, CancellationToken cancel = default)
+        {
+            Most = Math.Max(Most, Interlocked.Increment(ref _running));
+            try
+            {
+                if (Interlocked.Increment(ref Calls) == 1) return 1;
+                Second.TrySetResult();
+                await Task.Delay(Timeout.Infinite, cancel);
+                return 0;
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _running);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task A_running_retry_is_ended_before_game_mode_changes()
+    {
+        var runner = new BusyRunner();
+        var waits = new Waits();
+        await using var gm = new GameModeController(runner, Store(), _log.Add, () => true, waits.Delay);
+        await gm.SetAsync(true);
+        await waits.PassAsync();
+        await runner.Second.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.True((await gm.SetAsync(false).WaitAsync(TimeSpan.FromSeconds(30))).Ok);
+        Assert.False(gm.On);
+        var on = gm.SetAsync(true); // runs docker again
+        Assert.Equal((3, 1), (runner.Calls, runner.Most));
+        await gm.DisposeAsync();
+        await on.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(3, runner.Calls); // nothing starts after the end
+    }
+
+    [Fact]
+    public async Task A_retry_stops_when_the_service_no_longer_runs_the_speech_services()
+    {
+        var hosted = true;
+        var runner = new FakeRunner(1);
+        var waits = new Waits();
+        await using var gm = new GameModeController(runner, Store(), _log.Add, () => hosted, waits.Delay);
+        await gm.SetAsync(true);
+        hosted = false;
+        await waits.PassAsync();
+        await gm.StopRetriesAsync();
+        Assert.Single(runner.Commands);
+    }
+
+    [Fact]
+    public async Task A_tray_that_starts_with_containers_not_stopped_goes_on_trying()
+    {
+        Store().TrySave(new TrayState(true, true), _log.Add);
+        var runner = new FakeRunner(0);
+        await using var gm = new GameModeController(runner, Store(), _log.Add, () => true, new Waits().Delay);
+        Assert.Null(gm.SpeechContainersLeft); // not known: the Core keeps what it has
+        var ended = RetriesEnded(gm);
+
+        Assert.True(await gm.ReapplyAsync());
+
+        Assert.True(await ended);
+        Assert.Equal(["stop whisper-svc tts-svc"], runner.Commands);
+        Assert.False(gm.SpeechContainersLeft);
     }
 
     [Fact]
