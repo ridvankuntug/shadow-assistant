@@ -347,6 +347,8 @@ export class AssistantController {
   private catchUpPending = false;
   /** T97.2: the items with a system notification when that list was asked for. */
   private notifiedBefore: string[] = [];
+  /** T98.3: the items the summary notification on this device stands for; null = none there, or not known yet. */
+  private summarized: Set<string> | null = null;
   /**
    * Texts of urgent items the Core asked this device to speak
    * (`notification.speak`), waiting until no turn, recording, confirm or
@@ -1685,14 +1687,17 @@ export class AssistantController {
           this.catchUpPending = false;
           this.catchUp(msg.items);
         }
+        this.settleSummary();
         break;
       case "notification":
         this.takeAnswers([msg.item]);
         this.onNotification(msg);
+        this.settleSummary();
         break;
       case "notification_removed":
         this.adapter.dismissItem?.(msg.notificationId);
         if (removed?.turnId) this.adapter.dismissItem?.(notifyId(removed));
+        this.settleSummary();
         break;
       case "state":
         if (msg.state === "idle" && this.cancelling) this.flushQueuedTurn();
@@ -1813,6 +1818,9 @@ export class AssistantController {
   private catchUp(items: NotificationInfo[]): void {
     const listed = new Set(items.map((i) => i.id));
     for (const id of this.notifiedBefore) if (id.startsWith("n-") && !listed.has(id)) this.adapter.dismissItem?.(id);
+    // T98.3: a summary from before a page restart: what it counted is not known, so it stands for all that is unread.
+    if (!this.notifiedBefore.includes(CATCH_UP_SUMMARY_ID)) this.summarized = null;
+    else this.summarized ??= new Set(items.filter((i) => i.readAt === null).map((i) => i.id));
     this.notifiedBefore = [];
     const shown = this.loadShown();
     const next: Record<string, number> = {};
@@ -1825,11 +1833,26 @@ export class AssistantController {
     if (normal.length > MAX_SEPARATE_CATCH_UP) {
       const { title, body } = catchUpSummaryText(normal.length);
       this.adapter.notify(title, body, { id: CATCH_UP_SUMMARY_ID, urgent: false });
+      // It replaces one that is still there, so it stands for that one's items too.
+      this.summarized = new Set([...(this.summarized ?? []), ...normal.map((i) => i.id)]);
       for (const item of fresh) if (item.urgency === "urgent") this.showItem(item);
     } else {
       for (const item of fresh) this.showItem(item);
     }
     this.saveShown(next);
+  }
+
+  /**
+   * T98.3: takes the summary notification away once none of the items it stands for is unread any more (read, deleted
+   * or resolved, here or elsewhere). Not before the first list of a connection: the items may be out of date.
+   */
+  private settleSummary(): void {
+    const items = this.state.notifications.items;
+    const counted = this.summarized;
+    if (counted === null || items === null || this.catchUpPending) return;
+    if (items.some((i) => i.readAt === null && counted.has(i.id))) return;
+    this.summarized = null;
+    this.adapter.dismissItem?.(CATCH_UP_SUMMARY_ID);
   }
 
   private showItem(item: NotificationInfo): void {

@@ -2726,7 +2726,7 @@ describe("notification inbox (T7.w.5c)", () => {
     expect(dismissItem.mock.calls.map((c) => c[0])).toEqual(["n-1", "n-2", "turn:t9", "n-9"]);
   });
 
-  it("on connect the notifications of items removed meanwhile go; a push newer than the list, answers and the summary stay (T97.2)", () => {
+  it("on connect the notifications of items removed meanwhile go; a push newer than the list and answers stay, and the summary while an item is unread (T97.2)", () => {
     const t = inbox([]);
     const dismissItem = vi.fn();
     let there = ["n-1", "n-2", "turn:t1", CATCH_UP_SUMMARY_ID];
@@ -2740,7 +2740,95 @@ describe("notification inbox (T7.w.5c)", () => {
     expect(dismissItem.mock.calls.map((c) => c[0])).toEqual(["n-1"]);
     t.controller.requestNotifications(); // the panel's own request is no catch-up
     t.receive(list(t.listId(), []));
-    expect(dismissItem).toHaveBeenCalledTimes(1);
+    expect(dismissItem.mock.calls.slice(1)).toEqual([[CATCH_UP_SUMMARY_ID]]); // T98.3: nothing is unread any more
+  });
+
+  describe("the catch-up summary goes with the items it counted (T98.3)", () => {
+    const four = [item("n-4"), item("n-3"), item("n-2"), item("n-1")];
+    const read = (i: NotificationInfo) => ({ ...i, readAt: READ });
+
+    /** A phone: `notify` puts an id on the screen, `dismissItem` takes it away. */
+    function phone(items: NotificationInfo[], onScreen: string[] = [], store?: Map<string, string>) {
+      const t = inbox([], [], store);
+      const screen = new Set(onScreen);
+      t.adapter.notify = vi.fn((_title: string, _body?: string, i?: { id: string }) => void (i && screen.add(i.id)));
+      t.adapter.shownItems = () => [...screen];
+      const dismissItem = vi.fn((id: string) => void screen.delete(id));
+      t.adapter.dismissItem = dismissItem;
+      t.reconnect(items);
+      return { ...t, screen, dismissItem, there: () => screen.has(CATCH_UP_SUMMARY_ID) };
+    }
+
+    it("when the last of them is read or removed, not before; another item does not matter", () => {
+      const t = phone(four);
+      expect(t.there()).toBe(true);
+      t.receive({ type: "notification", item: item("n-9") }); // not counted, stays unread
+      t.receive({ type: "notification", item: read(four[0]!) }); // read on another device
+      t.receive({ type: "notification_removed", notificationId: "n-3" }); // resolved or deleted
+      t.controller.requestNotifications(); // the panel opens: that reads nothing
+      t.receive(list(t.listId(), [item("n-9"), read(four[0]!), four[2]!, four[3]!]));
+      t.receive({ type: "notification", item: read(four[2]!) });
+      expect(t.there()).toBe(true);
+      // The last one is read in the panel: the Core answers with the fresh inbox.
+      t.controller.notificationAction("n-1", "read");
+      expect(t.there()).toBe(true);
+      const action = t.sent.at(-1) as Extract<ClientMessage, { type: "notification_action" }>;
+      expect(action.type).toBe("notification_action");
+      t.receive(list(action.id, [item("n-9"), read(four[0]!), read(four[2]!), read(four[3]!)]));
+      expect(t.there()).toBe(false);
+      t.receive({ type: "notification_removed", notificationId: "n-1" });
+      expect(t.dismissItem.mock.calls.filter((c) => c[0] === CATCH_UP_SUMMARY_ID)).toHaveLength(1);
+    });
+
+    it("read while the app was away: it goes with the next list, not with a change that comes before that list", () => {
+      const t = phone(four);
+      t.drop();
+      t.connect(["notifications"]);
+      for (const i of four) t.receive({ type: "notification", item: read(i) });
+      expect(t.there()).toBe(true);
+      t.receive(list(t.listId(), four.map(read)));
+      expect(t.there()).toBe(false);
+    });
+
+    it("a second summary stands for what is still unread of the first one too", () => {
+      const t = phone(four);
+      const more = [item("n-8"), item("n-7"), item("n-6"), item("n-5")];
+      t.reconnect([...more, ...four]);
+      for (const i of more) t.receive({ type: "notification", item: read(i) });
+      expect(t.there()).toBe(true);
+      for (const i of four) t.receive({ type: "notification", item: read(i) });
+      expect(t.there()).toBe(false);
+    });
+
+    it("the first one was swiped away: a second one stands only for its own items", () => {
+      const t = phone(four);
+      t.screen.delete(CATCH_UP_SUMMARY_ID);
+      const more = [item("n-8"), item("n-7"), item("n-6"), item("n-5")];
+      t.reconnect([...more, ...four]);
+      expect(t.there()).toBe(true);
+      for (const i of more) t.receive({ type: "notification", item: read(i) });
+      expect(t.there()).toBe(false);
+    });
+
+    it("after a page restart it stands for all that is unread then", () => {
+      const shown = new Map([["shadow.notificationsShown", JSON.stringify({ "n-1": 1, "n-2": 1, "n-3": 1 })]]);
+      const t = phone([item("n-3"), item("n-2"), read(item("n-1"))], [CATCH_UP_SUMMARY_ID], shown);
+      expect(t.there()).toBe(true);
+      t.receive({ type: "notification", item: item("n-9") }); // came later
+      t.receive({ type: "notification", item: read(item("n-3")) });
+      expect(t.there()).toBe(true);
+      t.receive({ type: "notification", item: read(item("n-2")) });
+      expect(t.there()).toBe(false);
+      // Nothing unread at the restart: at once.
+      expect(phone([read(item("n-1"))], [CATCH_UP_SUMMARY_ID]).there()).toBe(false);
+    });
+
+    it("an adapter that cannot remove notifications: nothing happens", () => {
+      const t = inbox(four);
+      expect(() => t.receive({ type: "notification_removed", notificationId: "n-4" })).not.toThrow();
+      expect(() => t.reconnect(four.map(read))).not.toThrow();
+      expect(t.notified()).toHaveLength(1);
+    });
   });
 
   it("an answer is claimed when the page is in front with it, not while it is hidden (T60)", () => {

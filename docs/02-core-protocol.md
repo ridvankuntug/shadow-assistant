@@ -1160,6 +1160,12 @@ changes nothing (order, replay). An item with `turnId` is cleared under `turn:<t
   notifications of items that are no longer listed removed (`shownItems`, `dismissItem`,
   [docs/03 §4.1](03-platform-adapter.md#41-methods)). While it is connected it does so at each
   `notification_removed`. An answer's notification without an inbox item stays until it is tapped or swiped.
+- The page's own "N yeni bildirim" summary (id `summary`, T98.3) goes when none of the items it
+  counted is unread any more: read, deleted or resolved, here or on another device. Opening the
+  panel reads nothing, so it removes nothing. A second summary replaces the first and stands for the
+  unread items of both. After a page restart the page no longer knows what was counted; the summary
+  then stands for everything unread at that moment, so it may stay longer but never goes too early.
+  Only the page does this: with the app closed the summary stays until the app next gets its inbox.
 - An app from before T97.2 ignores the message by its `v`; with a Core from before T97.2 the
   page still clears what it learns of itself.
 
