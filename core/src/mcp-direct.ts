@@ -8,6 +8,12 @@
  * drops it so the next call reconnects. Tokens are only placed in request
  * headers, never logged.
  *
+ * When HA restarts, the SDK's EventSource reopens the SSE stream by itself, but
+ * the new session never gets `initialize`, and HA refuses every request on it
+ * (`sessionLost`) while its health check is fine. Such a connection is dropped
+ * and the request sent once more on a new one: it was refused before any tool
+ * ran, so nothing can run twice.
+ *
  * With `authGates` (T20.1, keyed by `token_env`) a rejected token is held off
  * here too: HA counts every rejected credential as a failed login (`ip_ban`),
  * so while the gate holds the token no connection is opened; a 401/403 tells
@@ -22,6 +28,15 @@ import type { ServiceDef } from "./services.js";
 
 export const DEFAULT_DIRECT_TIMEOUT_MS = 15_000;
 const MAX_LIST_PAGES = 20;
+
+/**
+ * The MCP Python SDK's answer (HA) to a request on a session without `initialize`. It sends the same for a
+ * request that does not fit the protocol, which this SDK does not build; a tool's own complaint about its
+ * arguments has another text.
+ */
+function sessionLost(err: unknown): boolean {
+  return err instanceof McpError && err.code === ErrorCode.InvalidParams && /\bInvalid request parameters$/.test(err.message);
+}
 
 export interface DirectToolResult {
   /** Text content of the tool result (text parts joined by newlines). */
@@ -172,7 +187,11 @@ export class McpDirectClient implements RemoteMcpClient {
     void p.then((c) => c.close()).catch(() => {});
   }
 
-  async callTool(service: string, tool: string, args: Record<string, unknown>, signal: AbortSignal): Promise<DirectToolResult> {
+  callTool(service: string, tool: string, args: Record<string, unknown>, signal: AbortSignal): Promise<DirectToolResult> {
+    return this.callOn(service, tool, args, signal, true);
+  }
+
+  private async callOn(service: string, tool: string, args: Record<string, unknown>, signal: AbortSignal, retry: boolean): Promise<DirectToolResult> {
     const ep = this.endpoints.get(service);
     if (!ep) throw new DirectUnavailableError(service, `service '${service}' is not an enabled MCP service`);
     const p = this.connect(service, ep);
@@ -195,6 +214,10 @@ export class McpDirectClient implements RemoteMcpClient {
     } catch (err) {
       // A cancelled call is not a connection problem: the SDK already told the server; keep the connection.
       if (signal.aborted) throw err;
+      if (sessionLost(err) && retry) {
+        this.drop(service, p);
+        return this.callOn(service, tool, args, signal, false);
+      }
       // A JSON-RPC error from a reachable server (unknown tool, bad arguments) is a tool error.
       if (err instanceof McpError && err.code !== ErrorCode.RequestTimeout && err.code !== ErrorCode.ConnectionClosed) {
         return { text: err.message, isError: true, protocolError: true };
@@ -211,7 +234,11 @@ export class McpDirectClient implements RemoteMcpClient {
    * uses, so the gateway opens no second SSE stream. Every failure is reported
    * as DirectUnavailableError; a transport failure also drops the connection.
    */
-  async listTools(service: string, signal: AbortSignal): Promise<RemoteToolList> {
+  listTools(service: string, signal: AbortSignal): Promise<RemoteToolList> {
+    return this.listOn(service, signal, true);
+  }
+
+  private async listOn(service: string, signal: AbortSignal, retry: boolean): Promise<RemoteToolList> {
     const ep = this.endpoints.get(service);
     if (!ep) throw new DirectUnavailableError(service, `service '${service}' is not an enabled MCP service`);
     const p = this.connect(service, ep);
@@ -243,6 +270,10 @@ export class McpDirectClient implements RemoteMcpClient {
       return { tools, ...(instructions ? { instructions } : {}) };
     } catch (err) {
       if (signal.aborted) throw err;
+      if (sessionLost(err) && retry) {
+        this.drop(service, p);
+        return this.listOn(service, signal, false);
+      }
       const serverError = err instanceof McpError && err.code !== ErrorCode.RequestTimeout && err.code !== ErrorCode.ConnectionClosed;
       if (!serverError) {
         if (authRejected(err)) ep.gate?.rejectedNow();

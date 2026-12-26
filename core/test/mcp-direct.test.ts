@@ -242,3 +242,110 @@ test("authRejected: 401/403 from either transport or a refused SSE POST; nothing
   assert.equal(authRejected(new Error("ECONNREFUSED")), false);
   assert.equal(authRejected("401"), false);
 });
+
+/**
+ * A local MCP server over SSE that behaves like HA's: every stream is a session of its own, and a request on
+ * a session that never got `initialize` is refused with -32602. `restart()` cuts the streams (HA restarting).
+ */
+async function sseServer(o: { refuseAll?: boolean } = {}) {
+  const sessions = new Map<string, { res: ServerResponse; ready: boolean }>();
+  const ran: string[] = [];
+  let next = 0;
+  let initialized = 0;
+  const server: Server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const url = new URL(req.url ?? "/", "http://x");
+    if (req.method === "GET") {
+      const id = String(++next);
+      sessions.set(id, { res, ready: false });
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(`retry: 5\nevent: endpoint\ndata: /messages?s=${id}\n\n`);
+      return;
+    }
+    let body = "";
+    req.setEncoding("utf8");
+    req.on("data", (c: string) => (body += c));
+    req.on("end", () => {
+      res.writeHead(202).end();
+      const s = sessions.get(url.searchParams.get("s") ?? "");
+      const msg = JSON.parse(body) as { id?: number; method: string; params?: { protocolVersion?: string; name?: string } };
+      if (!s || msg.id === undefined) return;
+      let answer: Record<string, unknown>;
+      if (msg.method === "initialize") {
+        s.ready = true;
+        initialized++;
+        answer = { result: { protocolVersion: msg.params?.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fake", version: "1" } } };
+      } else if (!s.ready || o.refuseAll) answer = { error: { code: -32602, message: "Invalid request parameters", data: "" } };
+      else if (msg.method === "tools/list") answer = { result: { tools: [{ name: "ping", inputSchema: { type: "object" } }] } };
+      else if (msg.params?.name === "bad") answer = { error: { code: -32602, message: "Unknown tool: bad" } };
+      else {
+        ran.push(String(msg.params?.name));
+        answer = { result: { content: [{ type: "text", text: "pong" }] } };
+      }
+      s.res.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: msg.id, ...answer })}\n\n`);
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/sse`,
+    ran,
+    streams: () => next,
+    initialized: () => initialized,
+    /** Cuts every stream and waits until the client's SDK opened one again by itself. */
+    async restart() {
+      const before = next;
+      for (const s of sessions.values()) s.res.end();
+      sessions.clear();
+      for (let i = 0; next === before && i < 300; i++) await new Promise((r) => setTimeout(r, 10));
+      assert.equal(next, before + 1, "the SDK reopened the stream");
+      await new Promise((r) => setTimeout(r, 30)); // the endpoint event reaches the client
+    },
+    close: () =>
+      new Promise<void>((r) => {
+        server.close(() => r());
+        server.closeAllConnections();
+      }),
+  };
+}
+
+test("after a restart of the service the stream comes back without `initialize`: call and list reconnect, the tool runs once", async () => {
+  const srv = await sseServer();
+  const { mcp } = client(srv.url, undefined, TOKEN, "sse");
+  try {
+    assert.equal((await mcp.callTool("home-assistant", "ping", {}, sig())).text, "pong");
+    await srv.restart();
+    assert.deepEqual(await mcp.callTool("home-assistant", "ping", {}, sig()), { text: "pong", isError: false });
+    assert.deepEqual(srv.ran, ["ping", "ping"], "refused before it ran, then run once");
+    assert.equal(srv.initialized(), 2);
+    await srv.restart();
+    assert.deepEqual((await mcp.listTools("home-assistant", sig())).tools.map((t) => t.name), ["ping"]);
+    assert.equal(srv.initialized(), 3);
+  } finally {
+    await mcp.close();
+    await srv.close();
+  }
+});
+
+test("a service that keeps refusing is asked once more only; another -32602 stays a tool error on the same connection", async () => {
+  const srv = await sseServer({ refuseAll: true });
+  const { mcp } = client(srv.url, undefined, TOKEN, "sse");
+  try {
+    const r = await mcp.callTool("home-assistant", "ping", {}, sig());
+    assert.equal(r.protocolError, true);
+    assert.equal(srv.streams(), 2, "one new connection, no loop");
+    await assert.rejects(mcp.listTools("home-assistant", sig()), DirectUnavailableError);
+    assert.equal(srv.streams(), 3);
+  } finally {
+    await mcp.close();
+    await srv.close();
+  }
+  const ok = await sseServer();
+  const c = client(ok.url, undefined, TOKEN, "sse").mcp;
+  try {
+    const r = await c.callTool("home-assistant", "bad", {}, sig());
+    assert.equal(r.protocolError, true);
+    assert.equal(ok.streams(), 1);
+  } finally {
+    await c.close();
+    await ok.close();
+  }
+});
