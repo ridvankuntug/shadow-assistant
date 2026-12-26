@@ -1544,6 +1544,7 @@ never a URL, host or token; a value outside this table is sent as `error`:
 | `off` | `disabled`: `enabled: false` in `services.yaml`. |
 | `pc_off` | `down`: the service runs on the PC and the PC is `off` (*PC state*); not checked, no outage notification (T13.3). Only with the agent channel on. |
 | `pc_dev` | `down`: as `pc_off`, the PC is in development mode (`dev`). |
+| `pc_game_mode` | `disabled`: game mode on the PC stopped the service (whisper-svc / tts-svc); no problem is shown and no outage notification is raised. The tray's `core_status` still gets `down`. |
 
 Clients must treat unknown `status` or `detail` values as "not ok" / free text.
 Features keep their own errors: e.g. an `audio` frame while whisper-svc is down

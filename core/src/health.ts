@@ -50,6 +50,13 @@
  * `down` to the shown status at once (`applyExpected`) and runs a round
  * (`followPcState`); a result of a check that started before the PC went off
  * cannot undo it (the round re-reads the state when it ends).
+ *
+ * Game mode (T91) stops the same two services on purpose. They are still
+ * checked (`ok` stays `ok`), but while it is on a failed check shows `disabled`
+ * with detail `pc_game_mode` at once: clients show no problem and the
+ * notification producer raises nothing and resolves an open item. After game
+ * mode a failure counts from zero again (`downAfter`), so the services have
+ * time to start. A service that answers with `error` is still a real `down`.
  */
 import { access, constants, mkdir, stat } from "node:fs/promises";
 import { AuthGate } from "./auth-gate.js";
@@ -83,9 +90,14 @@ export interface HealthTarget {
    * before the check (no request then) and again when the round ends.
    */
   expectedDown?: () => string | undefined;
+  /** True while a failed check is on purpose (game mode on the PC): shown as `disabled` / `pc_game_mode`. */
+  heldByGameMode?: () => boolean;
 }
 
 export type FetchFn = typeof fetch;
+
+/** Detail of a PC-hosted service that game mode stopped (status `disabled`). */
+export const GAME_MODE_DETAIL = "pc_game_mode";
 
 /**
  * The fixed `detail` vocabulary. Checks only ever produce these, but `detail`
@@ -94,7 +106,7 @@ export type FetchFn = typeof fetch;
  * future check that copies an error message, which may contain a URL) becomes
  * `error` instead of leaking free text.
  */
-const DETAIL_CODES = new Set([
+const DETAIL_CODES: ReadonlySet<string> = new Set([
   "timeout",
   "unreachable",
   "unauthorized",
@@ -106,6 +118,7 @@ const DETAIL_CODES = new Set([
   "off",
   "pc_off",
   "pc_dev",
+  GAME_MODE_DETAIL,
 ]);
 const HTTP_DETAIL = /^http_[1-5][0-9]{2}$/;
 
@@ -132,21 +145,25 @@ export function isExpectedDown(h: { status: ServiceHealthStatus | "unknown"; det
 /** The part of PcStateTracker the health side reads. */
 export interface PcStateView {
   readonly state: PcStateName;
-  subscribe(listener: (snapshot: { state: PcStateName }) => void): () => void;
+  /** The desktop flags; absent in a view that does not know them. */
+  snapshot?(): { pc: { gameMode: boolean } | null };
+  subscribe(listener: (snapshot: { state: PcStateName; pc?: { gameMode: boolean } | null }) => void): () => void;
 }
 
 /**
- * On a PC state change (not on a change of the desktop flags only): the
+ * On a change of the PC state or of game mode (not of the other desktop flags): the
  * expected `down` is shown at once (`applyExpected`, synchronous, so the
  * notification producer never acts on a stale `down` after the PC went off),
  * then a round runs so the return to checking shows without waiting for the
  * interval. Returns the unsubscribe function.
  */
 export function followPcState(monitor: Pick<HealthMonitor, "checkNow" | "applyExpected">, pc: PcStateView): () => void {
-  let last = pc.state;
-  return pc.subscribe(({ state }) => {
-    if (state === last) return;
-    last = state;
+  const keyOf = (state: PcStateName, gameMode: boolean | undefined) => `${state}|${gameMode === true}`;
+  let last = keyOf(pc.state, pc.snapshot?.().pc?.gameMode);
+  return pc.subscribe(({ state, pc: flags }) => {
+    const key = keyOf(state, flags?.gameMode);
+    if (key === last) return;
+    last = key;
     monitor.applyExpected();
     void monitor.checkNow();
   });
@@ -314,7 +331,7 @@ export function buildHealthTargets(
     memoryReadOnly?: boolean;
     fetchFn?: FetchFn;
     authGates?: ReadonlyMap<string, AuthGate>;
-    pcState?: Pick<PcStateView, "state">;
+    pcState?: Pick<PcStateView, "state" | "snapshot">;
   } = {},
 ): HealthTarget[] {
   const fetchFn = opts.fetchFn ?? fetch;
@@ -326,7 +343,12 @@ export function buildHealthTargets(
       const check = httpHealthCheck(`${s.url}${s.health}`, fetchFn);
       const pc = opts.pcState;
       if (!pc || !PC_HOSTED_SERVICES.has(s.name)) return { name: s.name, check };
-      return { name: s.name, check, expectedDown: () => pcExpectedDownDetail(pc.state) };
+      return {
+        name: s.name,
+        check,
+        expectedDown: () => pcExpectedDownDetail(pc.state),
+        heldByGameMode: () => pc.snapshot?.().pc?.gameMode === true,
+      };
     }
     if (s.kind === "mcp" && s.url) {
       // Trimmed like the other users of the token (ha-producer, mcp-direct).
@@ -493,11 +515,16 @@ export class HealthMonitor {
    * row, unless `down` is already shown or nothing was shown yet. An expected
    * `down` (PC off / dev) is shown at once and is not a failure; a real
    * failure right after it is shown at once too (`down` is already shown).
+   * A failure during game mode is shown as `disabled` at once and does not count.
    */
   private shown(idx: number, raw: ServiceHealth, prev: ServiceHealth | undefined): ServiceHealth {
     if (raw.status !== "down" || isExpectedDown(raw)) {
       this.failures[idx] = 0;
       return raw;
+    }
+    if (raw.detail !== "error" && this.targets[idx]?.heldByGameMode?.()) {
+      this.failures[idx] = 0;
+      return { ...raw, status: "disabled", detail: GAME_MODE_DETAIL };
     }
     const n = (this.failures[idx] ?? 0) + 1;
     this.failures[idx] = n;

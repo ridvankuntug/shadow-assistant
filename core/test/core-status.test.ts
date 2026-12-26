@@ -286,3 +286,13 @@ test("/agent: without a status source no core_status is sent", async () => {
   assert.equal(statuses(a.frames).length, 0);
   a.ws.close();
 });
+
+test("a service that game mode stopped goes to the tray as down (its own \"oyun modu\" text needs that)", () => {
+  assert.deepEqual(coreStatusServices([{ name: "whisper-svc" }, { name: "old" }], [
+    { name: "whisper-svc", status: "disabled", checkedAt: 5, detail: "pc_game_mode" },
+    { name: "old", status: "disabled", checkedAt: 5, detail: "off" },
+  ]), [
+    { name: "whisper-svc", status: "down", checkedAt: 5, detail: "pc_game_mode" },
+    { name: "old", status: "disabled", checkedAt: 5, detail: "off" },
+  ]);
+});

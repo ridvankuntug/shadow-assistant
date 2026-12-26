@@ -14,7 +14,8 @@
  *   ≥ 2 times in the last 60 min (counted at the start of the `ok` period),
  *   the back window is 15 min. While the item is open (back window included),
  *   a new outage only updates the item: no new item, no renotify, no speech.
- * - `disabled`, or the service missing from the snapshot → resolve at once.
+ * - `disabled` (also a speech service that game mode stopped, detail
+ *   `pc_game_mode`), or the service missing from the snapshot → resolve at once.
  * - Expected `down` (detail `pc_off` / `pc_dev`: a PC-hosted service while the
  *   PC is off or in development mode, T13.3) → nothing is raised and nothing
  *   is resolved: an item opened before (an outage while the PC was up) stays

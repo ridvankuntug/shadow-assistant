@@ -19,7 +19,7 @@
  * every value has a change trigger, and a reconnect gets the current frame
  * after its welcome.
  */
-import { safeDetail } from "./health.js";
+import { GAME_MODE_DETAIL, safeDetail } from "./health.js";
 import type { ServiceHealth, ServiceHealthStatus } from "./protocol.js";
 
 export interface CoreStatusService {
@@ -70,7 +70,9 @@ export function coreStatusServices(
   return fit.map((s) => {
     const h = byName.get(s.name);
     const detail = safeDetail(h?.detail);
-    return { name: s.name, status: h?.status ?? "unknown", checkedAt: h?.checkedAt ?? 0, ...(detail ? { detail } : {}) };
+    // The tray has its own "oyun modu" text for a service that is not ok in game mode, but not for a disabled one.
+    const status = h?.status === "disabled" && detail === GAME_MODE_DETAIL ? "down" : h?.status;
+    return { name: s.name, status: status ?? "unknown", checkedAt: h?.checkedAt ?? 0, ...(detail ? { detail } : {}) };
   });
 }
 

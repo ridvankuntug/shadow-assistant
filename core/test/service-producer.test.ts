@@ -722,3 +722,15 @@ test("T13.3: PC back and the service starts within 90 s: nothing raised", async 
   assert.equal(h.center.raises.length, 0);
   await h.producer.close();
 });
+
+test("game mode: stopped speech services raise nothing and an open outage is resolved at once", async () => {
+  const h = await setup();
+  await h.shown(0, { "whisper-svc": ["down", "unreachable"] });
+  await h.to(90 * S);
+  assert.equal(h.center.raises.length, 1);
+  await h.shown(2 * M, { "whisper-svc": ["disabled", "pc_game_mode"], "tts-svc": ["disabled", "pc_game_mode"] });
+  await h.to(3 * 60 * M);
+  assert.deepEqual(h.center.resolves, ["service:whisper-svc"]);
+  assert.equal(h.center.raises.length, 1);
+  await h.producer.close();
+});

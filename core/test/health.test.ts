@@ -19,7 +19,7 @@ import {
   type CheckResult,
   type HealthTarget,
 } from "../src/health.js";
-import type { PcStateName } from "../src/pc-state.js";
+import { PcStateTracker, type PcStateName } from "../src/pc-state.js";
 import type { ServerFrame, ServiceHealth } from "../src/protocol.js";
 import { createCoreServer, isLoopbackAddress } from "../src/server.js";
 import { parseServices } from "../src/services.js";
@@ -313,7 +313,7 @@ test("monitor: timeout and unreachable become down without leaking the error tex
 });
 
 test("safeDetail: vocabulary and http_<status> pass, anything else becomes error", () => {
-  for (const d of ["timeout", "unreachable", "unauthorized", "error", "bad_response", "not_found", "not_configured", "off", "pc_off", "pc_dev", "http_404", "http_503"]) {
+  for (const d of ["timeout", "unreachable", "unauthorized", "error", "bad_response", "not_found", "not_configured", "off", "pc_off", "pc_dev", "pc_game_mode", "http_404", "http_503"]) {
     assert.equal(safeDetail(d), d);
   }
   assert.equal(safeDetail(undefined), undefined);
@@ -956,5 +956,48 @@ test("T13.3 monitor: applyExpected before the first round and for targets withou
   m.applyExpected();
   assert.equal(broadcasts, 1);
   assert.equal(m.snapshot()?.[0]?.status, "ok");
+  await m.close();
+});
+
+test("game mode: a stopped speech service shows disabled (pc_game_mode) at once, a running one stays ok; afterwards failures count from zero", async () => {
+  const pc = new PcStateTracker(() => 0);
+  const report = (gameMode: boolean) => pc.report({ session: "active", tray: true, pc: { locked: false, fullscreen: false, gameMode } });
+  let up = true;
+  let body = "ok";
+  const fetchFn: FetchFn = async () => {
+    if (!up) throw new Error("connect refused");
+    return new Response(JSON.stringify({ status: body }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  const cfg = parseServices(PC_YAML("http://pc.test"), {});
+  const targets = buildHealthTargets(cfg.services, {}, { fetchFn, pcState: pc });
+  const warns: string[] = [];
+  const m = new HealthMonitor(targets, { logger: { info: () => {}, warn: (l) => warns.push(l) } });
+  const row = () => m.snapshot()?.slice(0, 2).map((i) => `${i.status}${i.detail ? `:${i.detail}` : ""}`);
+  report(false);
+  await m.checkNow();
+  const stop = followPcState(m, pc);
+  report(true); // the services still answer
+  await m.checkNow(); // joins the round of the change
+  assert.deepEqual(row(), ["ok", "ok"]);
+  up = false;
+  await m.checkNow();
+  assert.deepEqual(row(), ["disabled:pc_game_mode", "disabled:pc_game_mode"], "at once, no hysteresis");
+  assert.equal(m.snapshot()?.[2]?.status, "ok", "not PC-hosted: the usual two failures in a row");
+  assert.deepEqual(warns.filter((l) => /whisper|tts/.test(l)), []);
+
+  report(false); // off again, the services are still starting
+  await m.checkNow();
+  assert.deepEqual(row(), ["disabled:pc_game_mode", "disabled:pc_game_mode"], "the first failure is held back");
+  await m.checkNow();
+  assert.deepEqual(row(), ["down:unreachable", "down:unreachable"], "a real outage shows");
+  report(true);
+  await m.checkNow();
+  assert.deepEqual(row(), ["disabled:pc_game_mode", "disabled:pc_game_mode"], "a shown down is replaced");
+  up = true;
+  body = "error";
+  await m.checkNow();
+  await m.checkNow();
+  assert.deepEqual(row(), ["down:error", "down:error"], "an answering, broken service is a real down");
+  stop();
   await m.close();
 });
