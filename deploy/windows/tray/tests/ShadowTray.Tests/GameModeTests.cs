@@ -19,7 +19,13 @@ public sealed class GameModeTests : IDisposable
     {
         private readonly Queue<int> _codes = new(codes);
         public bool Available { get; init; } = true;
-        public bool EngineRunning { get; set; } = true;
+        private bool _engine = true;
+        public Action? OnLook { get; set; }
+        public bool EngineRunning
+        {
+            get { OnLook?.Invoke(); return _engine; }
+            set => _engine = value;
+        }
         public Exception? Throw { get; init; }
         public List<string> Commands { get; } = [];
         public TimeSpan? Limit { get; private set; }
@@ -347,10 +353,11 @@ public sealed class GameModeTests : IDisposable
             await done.Task.WaitAsync(cancel);
         }
 
-        /// <summary>The next wait has begun; ends it.</summary>
-        public async Task<TimeSpan> PassAsync()
+        /// <summary>The next wait has begun; ends it, after <paramref name="during"/>.</summary>
+        public async Task<TimeSpan> PassAsync(Action? during = null)
         {
             var (length, done) = await _waits.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(30));
+            during?.Invoke();
             done.SetResult();
             return length;
         }
@@ -508,6 +515,62 @@ public sealed class GameModeTests : IDisposable
         await waits.PassAsync();
         await gm.StopRetriesAsync();
         Assert.Single(runner.Commands);
+    }
+
+    [Fact]
+    public async Task The_containers_are_never_called_stopped_before_docker_was_looked_for()
+    {
+        var runner = new FakeRunner(0);
+        await using var gm = new GameModeController(runner, Store(), _log.Add, () => true, new Waits().Delay);
+        var looks = 0;
+        runner.OnLook = () =>
+        {
+            looks++;
+            Assert.Null(gm.SpeechContainersLeft);
+            Assert.Equal(new TrayState(true, true), Store().Load(_log.Add));
+        };
+        await gm.SetAsync(true);
+        Assert.Equal(1, looks);
+        Assert.False(gm.SpeechContainersLeft);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task At_sign_in_the_tray_waits_a_while_for_Docker_before_the_containers_count_as_stopped(bool dockerStarts)
+    {
+        Store().TrySave(new TrayState(true, true), _log.Add);
+        var runner = new FakeRunner(0) { EngineRunning = false };
+        var waits = new Waits();
+        await using var gm = new GameModeController(runner, Store(), _log.Add, () => true, waits.Delay);
+        var told = 0;
+        gm.RetriesEnded += _ => told++;
+        await gm.ReapplyAsync();
+
+        for (var i = 1; i < GameModeController.EngineStartLooks; i++) Assert.Equal(GameModeController.EngineLook, await waits.PassAsync());
+        Assert.Null(gm.SpeechContainersLeft);
+        await waits.PassAsync(() => runner.EngineRunning = dockerStarts);
+
+        for (var i = 0; i < 1500 && gm.SpeechContainersLeft is null; i++) await Task.Delay(20);
+        Assert.False(gm.SpeechContainersLeft);
+        await gm.StopRetriesAsync();
+        Assert.Equal(dockerStarts ? 1 : 0, runner.Commands.Count);
+        Assert.Equal(dockerStarts ? 1 : 0, told); // nothing was stopped: no balloon
+    }
+
+    [Fact]
+    public async Task The_menus_stop_ends_the_report_of_left_containers()
+    {
+        var waits = new Waits();
+        await using var gm = new GameModeController(new FakeRunner(1, 1, 1, 1), Store(), _log.Add, () => true, waits.Delay);
+        var ended = RetriesEnded(gm);
+        await gm.SetAsync(true);
+        foreach (var _ in GameModeController.RetryWaits) await waits.PassAsync();
+        await ended;
+        await gm.StopRetriesAsync(); // as the menu does before its command
+        Assert.True(gm.SpeechContainersLeft);
+        gm.ServicesStoppedFromMenu();
+        Assert.False(gm.SpeechContainersLeft);
     }
 
     [Fact]
