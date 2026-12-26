@@ -97,6 +97,11 @@ class AudioRecordRecorder(
         }
     }
 
+    override fun whenClosed(task: () -> Unit) = runOnIo {
+        live?.shutDown() // cancelled while it was opening: its discard is still to come
+        main.post(task)
+    }
+
     /** Runs [task] on [io]; after [shutdown] on a one-off thread so a microphone is always released. */
     private fun runOnIo(task: () -> Unit) {
         try {
@@ -153,7 +158,7 @@ class AudioRecordRecorder(
             return recorded
         }
 
-        override fun stop(done: (EncodedAudio?) -> Unit) {
+        override fun stop(done: (Captured?) -> Unit) {
             if (!end()) return
             runOnIo {
                 val raw = shutDown()

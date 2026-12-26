@@ -132,6 +132,16 @@ const NOTICE_TEXT: Record<string, string> = {
   mic_timeout: "Mikrofon yanıt vermedi.",
   mic_capture_aborted: "Uygulama arka plana geçtiği için kayıt durduruldu; ses gönderilmedi.",
   mic_unknown: "Mikrofon kaydı başarısız oldu.",
+  // T97.1: speech to text on the phone. Nothing else is tried after any of these.
+  confirm_buttons: "Bilgisayardaki ses tanıma kapalıyken onay sesle verilemez. Karttaki düğmeleri kullan.",
+  speech_permission_denied: "Sesli komut kullanılamıyor: mikrofon izni yok. Telefonun uygulama ayarlarından izin ver.",
+  speech_not_supported: "Sesli komut kullanılamıyor: bu telefonda cihaz üstü ses tanıma yok. Yazarak devam edebilirsin.",
+  speech_language_unavailable:
+    "Sesli komut kullanılamıyor: telefonda cihaz üstü ses tanımanın Türkçe dil paketi yok. Yazarak devam edebilirsin.",
+  speech_busy: "Sesli komut şu an kullanılamıyor: mikrofon ya da telefonun ses tanıması meşgul. Biraz sonra yeniden dene.",
+  speech_no_speech: "Ne dediğini anlayamadım. Yeniden dene ya da yaz.",
+  speech_capture_aborted: "Uygulama arka plana geçtiği için dinleme durduruldu; bir şey gönderilmedi.",
+  speech_failed: "Sesli komut kullanılamıyor: telefonun ses tanıması yanıt vermedi. Yazarak devam edebilirsin.",
   playback_failed: "Ses çalınamadı.",
   tts_failed: "Cevap seslendirilemedi.",
   gemini_failed: "Gemini açılamadı: cihazda Gemini uygulaması ya da bir tarayıcı bulunamadı.",
@@ -161,6 +171,13 @@ export function sttNote(status: SttStatus): { text: string; soft: boolean } | nu
     default:
       return null;
   }
+}
+
+/** The note while the phone recognizes speech itself (T97.1); `confirm`: a card is open, which this voice cannot answer. */
+export function deviceSpeechNote(confirm: boolean): { text: string; soft: boolean } {
+  return confirm
+    ? { text: "Bilgisayardaki ses tanıma kapalı — onayı karttaki düğmelerle ver.", soft: false }
+    : { text: "Bilgisayardaki ses tanıma kapalı — konuşman telefonda yazıya çevrilir, ses telefondan çıkmaz.", soft: true };
 }
 
 /**

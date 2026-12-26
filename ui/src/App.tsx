@@ -14,6 +14,7 @@ import {
   canPreviewVoice,
   canStartConversation,
   canStop,
+  confirmPending,
   currentConfirm,
   derivePhase,
   devAvailable,
@@ -40,7 +41,7 @@ import {
   devLinkDownBand,
   versionBaseBand,
 } from "./assistant/state.ts";
-import type { AssistantController } from "./assistant/controller.ts";
+import { talksOnDevice, type AssistantController } from "./assistant/controller.ts";
 import type { CoreFeature, SpeechTuning } from "./protocol/types.ts";
 import { STORAGE_KEYS, type PlatformAdapter } from "./platform/types.ts";
 import { PHASE_COLOR } from "./scene/phaseStyle.ts";
@@ -136,6 +137,7 @@ export default function App({ adapter, controller }: Props) {
   const state = useSyncExternalStore(controller.subscribe, controller.getState);
   const phase = derivePhase(state);
   const confirm = currentConfirm(state);
+  const onDevice = talksOnDevice(state, adapter);
 
   const visible = useSyncExternalStore(
     useCallback((cb: () => void) => adapter.onVisibilityChange(cb), [adapter]),
@@ -812,7 +814,7 @@ export default function App({ adapter, controller }: Props) {
             {resolvedText(state.lastResolved.approved, state.lastResolved.by)}
           </p>
         )}
-        {confirm && <ConfirmCard key={confirm.requestId} confirm={confirm} onAnswer={(a, r) => controller.respondConfirm(a, r)} />}
+        {confirm && <ConfirmCard key={confirm.requestId} confirm={confirm} byVoice={!onDevice} onAnswer={(a, r) => controller.respondConfirm(a, r)} />}
 
         <Composer
           phase={phase}
@@ -820,6 +822,8 @@ export default function App({ adapter, controller }: Props) {
           connected={connected}
           canStop={canStop(state)}
           stt={sttStatus(state.services)}
+          onDevice={onDevice}
+          confirming={confirmPending(state)}
           canTalk={adapter.mic.available !== false}
           onSendText={(t) => controller.sendText(t)}
           onTalkStart={() => void controller.startTalk()}

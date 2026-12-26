@@ -19,6 +19,9 @@ export type PlatformErrorCode =
   | "playback_failed" // audio could not be decoded or played
   | "timeout" // the host did not answer in time (Android bridge)
   | "cancelled" // the host abandoned a pending request (cancelCapture); not shown to the user
+  | "language_unavailable" // deviceSpeech: no Turkish language pack for the on-device recognizer
+  | "no_speech" // deviceSpeech: nothing was understood
+  | "recognizer_failed" // deviceSpeech: any other failure of the recognizer
   | "unknown";
 
 export class PlatformError extends Error {
@@ -61,6 +64,21 @@ export interface MicrophoneCapability {
   cancel(): void;
   /** 0..1 input loudness for the visuals; 0 when not capturing. Cheap, called every frame. */
   level(): number;
+}
+
+/**
+ * Speech to text on the device itself (T97.1, Android): the audio never leaves it. Used only while the Core's own
+ * speech to text is not available. Shares the microphone, and `mic.level()`, with `mic`: one of them at a time.
+ */
+export interface DeviceSpeechCapability {
+  /** Resolves once the recognizer listens. Rejects with PlatformError; nothing else is tried then. */
+  start(): Promise<void>;
+  /** The user has finished: the recognized text (never empty). Rejects with PlatformError. */
+  stop(): Promise<string>;
+  /** Stops and discards, also a result that is still awaited. Never throws. */
+  cancel(): void;
+  /** The recognizer decided that the running utterance is over: call `stop()` now. Returns unsubscribe. */
+  onEnded(listener: () => void): () => void;
 }
 
 export interface PlaybackCapability {
@@ -108,6 +126,8 @@ export interface PlatformAdapter {
   /** Value for the Core `hello.client` field. */
   readonly clientKind: ClientKind;
   readonly mic: MicrophoneCapability;
+  /** Absent: this host cannot recognize speech without sending the audio somewhere. */
+  readonly deviceSpeech?: DeviceSpeechCapability;
   readonly playback: PlaybackCapability;
   readonly tts: TtsCapability;
   readonly storage: KeyValueStorage;

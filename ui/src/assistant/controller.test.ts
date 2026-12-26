@@ -3578,3 +3578,236 @@ describe("permission buttons on a refused PC command (T93)", () => {
     expect(t.controller.getState().messages).toEqual(before);
   });
 });
+
+describe("speech to text on the phone (T97.1)", () => {
+  const card = { type: "confirm_request", requestId: "c1", id: "t1", tool: "lock", summary: "Açılsın mı?", expiresAt: 1 } as const;
+  const whisper = (status: "ok" | "down" | "loading" | "disabled", detail?: string): ServerMessage =>
+    ({ type: "services", items: [{ name: "whisper-svc", status, ...(detail ? { detail } : {}) }] }) as ServerMessage;
+
+  function phone(status: Parameters<typeof whisper>[0] = "down", detail = "pc_off") {
+    const t = setup();
+    let result = deferred<string>();
+    let started: Deferred<void> | null = null;
+    const ended = new Set<() => void>();
+    const speech = {
+      start: vi.fn(() => started?.promise ?? Promise.resolve()),
+      stop: vi.fn(() => result.promise),
+      cancel: vi.fn(),
+      onEnded: (l: () => void) => {
+        ended.add(l);
+        return () => ended.delete(l);
+      },
+    };
+    (t.adapter as { deviceSpeech?: unknown }).deviceSpeech = speech;
+    t.receive(whisper(status, detail));
+    return {
+      ...t,
+      speech,
+      ended,
+      notice: () => t.controller.getState().notice?.code,
+      capture: () => t.controller.getState().capture,
+      says: (text: string) => result.resolve(text),
+      fails: (code: ConstructorParameters<typeof PlatformError>[0]) => result.reject(new PlatformError(code)),
+      again: () => (result = deferred<string>()),
+      holdStart: () => (started = deferred<void>()),
+      micUsed: () => t.calls.some((c) => c.startsWith("mic.")),
+    };
+  }
+
+  it("the recognized text is shown and sent as a normal turn; no audio is recorded", async () => {
+    const t = phone();
+    await t.controller.startTalk();
+    expect(t.capture()).toBe("recording");
+    const stopping = t.controller.stopTalk();
+    expect(t.capture()).toBe("sending");
+    t.says("ışığı kapat");
+    await stopping;
+    expect(t.sent).toEqual([{ type: "user_text", id: "t1", text: "ışığı kapat" }]);
+    expect(t.controller.getState().messages).toMatchObject([{ role: "user", text: "ışığı kapat" }]);
+    expect(t.capture()).toBe("off");
+    expect(t.micUsed()).toBe(false);
+    expect(t.ended.size).toBe(0);
+  });
+
+  it("is used only while whisper is not available", async () => {
+    for (const [status, detail, onDevice] of [
+      ["ok", undefined, false],
+      ["ok", "idle", false],
+      ["down", "error", false], // pressing retries the model load, as before
+      ["disabled", undefined, true], // game mode
+      ["loading", undefined, true],
+      ["down", "pc_off", true],
+    ] as const) {
+      const t = phone(status, detail);
+      await t.controller.startTalk();
+      expect(t.speech.start.mock.calls.length, `${status} ${detail}`).toBe(onDevice ? 1 : 0);
+      expect(t.micUsed(), `${status} ${detail}`).toBe(!onDevice);
+    }
+  });
+
+  it("the end the recognizer decided on sends the text, also when it comes before the start has settled", async () => {
+    const t = phone();
+    t.says("müziği aç");
+    await t.controller.startTalk();
+    for (const l of [...t.ended]) l();
+    await flush();
+    expect(t.sentTypes()).toEqual(["user_text"]);
+
+    const u = phone();
+    const start = u.holdStart();
+    u.says("müziği aç");
+    const talking = u.controller.startTalk();
+    for (const l of [...u.ended]) l();
+    start.resolve();
+    await talking;
+    expect(u.sentTypes()).toEqual(["user_text"]);
+  });
+
+  it("with a card open it does not listen: only the buttons answer", async () => {
+    const t = phone();
+    t.controller.sendText("kilidi aç");
+    t.receive(card);
+    await t.controller.startTalk();
+    expect(t.speech.start).not.toHaveBeenCalled();
+    expect(t.notice()).toBe("confirm_buttons");
+    expect(t.sentTypes()).toEqual(["user_text"]);
+    expect(t.controller.getState().confirms).toHaveLength(1);
+  });
+
+  it("an 'evet' said while a card opened is dropped, before and after the release, and not sent once it is gone", async () => {
+    const before = phone();
+    await before.controller.startTalk();
+    before.receive(card);
+    await before.controller.stopTalk();
+    expect(before.speech.stop).not.toHaveBeenCalled();
+    expect(before.speech.cancel).toHaveBeenCalled();
+    expect(before.notice()).toBe("confirm_buttons");
+    before.receive({ type: "confirm_resolved", requestId: "c1", approved: false, by: "timeout" });
+    before.says("evet");
+    await flush();
+    expect(before.sent).toEqual([]);
+
+    const starting = phone();
+    const start = starting.holdStart();
+    const talking = starting.controller.startTalk();
+    starting.receive(card);
+    await starting.controller.stopTalk(); // released while it still starts
+    starting.receive({ type: "confirm_resolved", requestId: "c1", approved: false, by: "timeout" });
+    start.resolve();
+    starting.says("evet");
+    await talking;
+    expect(starting.sent).toEqual([]);
+    expect(starting.notice()).toBe("confirm_buttons");
+
+    const after = phone();
+    await after.controller.startTalk();
+    const stopping = after.controller.stopTalk();
+    after.receive(card);
+    after.says("evet");
+    await stopping;
+    expect(after.sent).toEqual([]);
+    expect(after.notice()).toBe("confirm_buttons");
+  });
+
+  it("a card that opened and closed again during the capture drops the words too; the next capture is sent", async () => {
+    const closed = { type: "confirm_resolved", requestId: "c1", approved: false, by: "timeout" } as const;
+    const t = phone();
+    await t.controller.startTalk();
+    t.receive(card);
+    t.receive(closed);
+    t.says("evet");
+    await t.controller.stopTalk();
+    await flush();
+    expect(t.sent).toEqual([]);
+    expect(t.notice()).toBe("confirm_buttons");
+    expect(t.capture()).toBe("off");
+    expect(t.ended.size).toBe(0);
+
+    t.again();
+    await t.controller.startTalk();
+    t.says("ışığı kapat");
+    await t.controller.stopTalk();
+    expect(t.sent).toMatchObject([{ type: "user_text", text: "ışığı kapat" }]);
+  });
+
+  it("a card that opened and closed again during the wait for the result drops the words too", async () => {
+    const t = phone();
+    await t.controller.startTalk();
+    const stopping = t.controller.stopTalk();
+    expect(t.capture()).toBe("sending");
+    t.receive(card);
+    t.receive({ type: "confirm_resolved", requestId: "c1", approved: false, by: "timeout" });
+    t.says("evet");
+    await stopping;
+    expect(t.sent).toEqual([]);
+    expect(t.notice()).toBe("confirm_buttons");
+    expect(t.capture()).toBe("off");
+    expect(t.ended.size).toBe(0);
+  });
+
+  it("whisper coming back meanwhile does not change the running capture; the next one uses it", async () => {
+    const t = phone();
+    await t.controller.startTalk();
+    t.receive(whisper("ok"));
+    const stopping = t.controller.stopTalk();
+    t.says("ışığı kapat");
+    await stopping;
+    expect(t.sentTypes()).toEqual(["user_text"]);
+    expect(t.micUsed()).toBe(false);
+    await t.controller.startTalk();
+    expect(t.calls).toContain("mic.start");
+    expect(t.speech.start).toHaveBeenCalledTimes(1);
+  });
+
+  it("a cancelled capture sends nothing, whatever comes later", async () => {
+    const t = phone();
+    await t.controller.startTalk();
+    const stopping = t.controller.stopTalk();
+    t.controller.cancelTalk();
+    t.says("ışığı kapat");
+    await stopping;
+    expect(t.speech.cancel).toHaveBeenCalledTimes(1);
+    expect(t.sent).toEqual([]);
+    expect(t.capture()).toBe("off");
+
+    const u = phone();
+    const start = u.holdStart();
+    const talking = u.controller.startTalk();
+    u.controller.cancelTalk();
+    start.resolve();
+    await talking;
+    expect(u.speech.cancel).toHaveBeenCalled();
+    expect(u.micUsed()).toBe(false);
+    expect(u.ended.size).toBe(0);
+  });
+
+  it("every failure is a clear message, and nothing else is tried", async () => {
+    for (const [code, notice] of [
+      ["permission_denied", "speech_permission_denied"],
+      ["not_supported", "speech_not_supported"],
+      ["language_unavailable", "speech_language_unavailable"],
+      ["busy", "speech_busy"],
+      ["no_speech", "speech_no_speech"],
+      ["capture_aborted", "speech_capture_aborted"],
+      ["recognizer_failed", "speech_failed"],
+      ["timeout", "speech_failed"],
+      ["unknown", "speech_failed"],
+    ] as const) {
+      const start = phone();
+      start.speech.start.mockRejectedValueOnce(new PlatformError(code));
+      await start.controller.startTalk();
+      const stop = phone();
+      await stop.controller.startTalk();
+      stop.fails(code);
+      await stop.controller.stopTalk();
+      for (const t of [start, stop]) {
+        expect(t.notice()).toBe(notice);
+        expect(noticeMessage({ code: notice })).not.toContain("Beklenmeyen");
+        expect(t.capture()).toBe("off");
+        expect(t.sent).toEqual([]);
+        expect(t.micUsed()).toBe(false);
+        expect(t.ended.size).toBe(0);
+      }
+    }
+  });
+});

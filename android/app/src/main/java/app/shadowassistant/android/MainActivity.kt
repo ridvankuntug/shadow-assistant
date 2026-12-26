@@ -159,12 +159,19 @@ class MainActivity : Activity() {
         recorder = AudioRecordRecorder(main, focus)
         capture = CaptureController(
             recorder = recorder,
+            speech = OnDeviceRecorder(
+                engine = { AndroidOnDeviceEngine.create(this) },
+                focus = AndroidOnDeviceEngine.focusHold(focus),
+                after = AndroidOnDeviceEngine.delayed(main),
+                onEnded = { capture.onSpeechEnded() },
+            ),
             permission = object : MicPermission {
                 override fun granted() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 override fun request() = requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
             },
             hasMicrophone = { packageManager.hasSystemFeature(PackageManager.FEATURE_MICROPHONE) },
             reply = ::reply,
+            speechEnded = { sendEvent(BridgeJs.SPEECH_ENDED, BridgeJs.speechEnded(it)) },
         )
         player = AudioPlayer(this, main, focus, ::reply)
         speaker = Speaker(this, main, focus, ::reply)
@@ -559,6 +566,7 @@ class MainActivity : Activity() {
             openedItem = { openedItem },
             onOpenedItemShown = { id -> if (openedItem == id) openedItem = "" },
             takeItem = { id, raise -> AppStorage.shownItems(this).take(id, raise, System.currentTimeMillis()) },
+            hasOnDeviceSpeech = { AndroidOnDeviceEngine.available(this) },
         )
         // Injected before the first load so selectAdapter() finds it (docs/03 §2).
         webView.addJavascriptInterface(bridge, "ShadowAndroid")

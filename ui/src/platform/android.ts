@@ -12,6 +12,7 @@ import {
   type AppInfo,
   type CoreCheck,
   type DeviceClass,
+  type DeviceSpeechCapability,
   type GeminiHandoff,
   type HomeAddress,
   type HomeAddressProblem,
@@ -35,6 +36,12 @@ export interface ShadowAndroidBridge {
   startCapture(requestId: string): void;
   stopCapture(requestId: string): void;
   cancelCapture(): void;
+  /**
+   * Optional (T97.1, the two together): whether the phone can recognize speech itself, without the audio leaving it, and
+   * a capture that does so. Its `stopCapture` answers with `text`, its `cancelCapture` is the same one.
+   */
+  canListenOnDevice?(): boolean;
+  startListening?(requestId: string): void;
   getInputLevel(): number;
   playAudio(requestId: string, mime: string, base64: string): void;
   stopAudio(): void;
@@ -142,6 +149,9 @@ const KNOWN_CODES: PlatformErrorCode[] = [
   "playback_failed",
   "timeout",
   "cancelled",
+  "language_unavailable",
+  "no_speech",
+  "recognizer_failed",
   "unknown",
 ];
 
@@ -324,6 +334,9 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
   const backListeners = new Set<() => void>();
   // A tapped inbox notification (T88.4): the shell keeps which one.
   const openedListeners = new Set<() => void>();
+  // The on-device recognizer (T97.1): the request id of the last startListening, so the end of an older one is ignored.
+  let listeningId: string | null = null;
+  const speechEndedListeners = new Set<() => void>();
 
   win.__shadowAndroidEvent = (name, payload) => {
     let data: Record<string, unknown>;
@@ -340,6 +353,7 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
     if (name === "geminiFailed") for (const l of geminiFailedListeners) l();
     if (name === "back") for (const l of backListeners) l();
     if (name === "notificationOpened") for (const l of openedListeners) l();
+    if (name === "speechEnded" && listeningId !== null && data.id === listeningId) for (const l of speechEndedListeners) l();
     if (name === "coreStatus") {
       const status = parseCoreStatus(data);
       if (status) {
@@ -363,6 +377,41 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
       // ignore
     }
   };
+
+  /** A capture's start or stop. */
+  const captureCall = async (invoke: (requestId: string) => void) => {
+    const res = await request(invoke, BRIDGE_CALL_TIMEOUT_MS);
+    // A timed-out start may still succeed later on the native side (e.g. a
+    // slow permission dialog); make sure the mic does not stay open.
+    if (!res.ok && res.error?.code === "timeout") cancelCapture();
+    if (!res.ok) throw toError(res);
+    return res;
+  };
+
+  const deviceSpeech: DeviceSpeechCapability | undefined = listensOnDevice(bridge)
+    ? {
+        async start() {
+          await captureCall((id) => {
+            listeningId = id;
+            bridge.startListening?.(id);
+          });
+        },
+        async stop() {
+          const res = await captureCall((id) => bridge.stopCapture(id));
+          const text = typeof res.text === "string" ? res.text.trim() : "";
+          if (text === "") throw new PlatformError("no_speech");
+          return text;
+        },
+        cancel() {
+          listeningId = null;
+          cancelCapture();
+        },
+        onEnded(listener) {
+          speechEndedListeners.add(listener);
+          return () => speechEndedListeners.delete(listener);
+        },
+      }
+    : undefined;
 
   // Gemini (T15): only with a shell that has both methods. Availability is asked
   // again by the UI on each return to the foreground (T16.3).
@@ -514,16 +563,10 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
     clientKind: "android",
     mic: {
       async start() {
-        const res = await request((id) => bridge.startCapture(id), BRIDGE_CALL_TIMEOUT_MS);
-        // A timed-out start may still succeed later on the native side (e.g. a
-        // slow permission dialog); make sure the mic does not stay open.
-        if (!res.ok && res.error?.code === "timeout") cancelCapture();
-        if (!res.ok) throw toError(res);
+        await captureCall((id) => bridge.startCapture(id));
       },
       async stop(): Promise<Utterance> {
-        const res = await request((id) => bridge.stopCapture(id), BRIDGE_CALL_TIMEOUT_MS);
-        if (!res.ok && res.error?.code === "timeout") cancelCapture();
-        if (!res.ok) throw toError(res);
+        const res = await captureCall((id) => bridge.stopCapture(id));
         if (typeof res.mime !== "string" || typeof res.data !== "string") {
           throw new PlatformError("unknown", "stopCapture returned no audio");
         }
@@ -532,6 +575,7 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
       cancel: cancelCapture,
       level: () => (typeof bridge.getInputLevel === "function" ? safeNumber(() => bridge.getInputLevel()) : 0),
     },
+    ...(deviceSpeech ? { deviceSpeech } : {}),
     playback: {
       async play(clip) {
         // No timeout: a clip may legitimately play for a long time.
@@ -631,6 +675,15 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
     ...(gemini ? { gemini } : {}),
     app,
   };
+}
+
+/** T97.1: asked once; an older shell has neither method. */
+function listensOnDevice(bridge: ShadowAndroidBridge): boolean {
+  try {
+    return typeof bridge.startListening === "function" && bridge.canListenOnDevice?.() === true;
+  } catch {
+    return false;
+  }
 }
 
 /** T88.2: only a reason this side knows: it goes to the Core. */

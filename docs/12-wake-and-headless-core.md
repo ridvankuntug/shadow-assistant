@@ -449,7 +449,8 @@ an `error`/answer text). Decide after the test (Q4).
 - UI: while `pc-svc` is `down`/`not_connected` **and** whisper-svc is `down`, a
   banner: "Bilgisayarda oturum açık değil (ya da tepsi uygulaması
   çalışmıyor): ses ve bilgisayar kontrolü yok, yazılı komutlar çalışır." The
-  mic is already disabled while whisper-svc is down; the phone falls back to
+  mic is already disabled while whisper-svc is down (since T97.1 the Android app then
+  recognizes speech on the phone, docs/03 §4.7); the phone falls back to
   Android TTS while tts-svc is down (existing behaviour). Only `pc-svc` down
   (whisper ok) shows docs/11's PC-only hint instead.
 - Before T17.3 exists the Core reports no `pc-svc` and the banner never shows;

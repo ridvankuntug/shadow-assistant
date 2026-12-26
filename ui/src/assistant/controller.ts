@@ -27,7 +27,8 @@ import type {
   WakewordRecordingMessage,
   WakewordRequest,
 } from "../protocol/types.ts";
-import { STORAGE_KEYS, toPlatformError, type AudioClip, type PlatformAdapter } from "../platform/types.ts";
+import { STORAGE_KEYS, toPlatformError, type AudioClip, type DeviceSpeechCapability, type PlatformAdapter, type PlatformErrorCode } from "../platform/types.ts";
+import { sttBlocked, sttStatus } from "../ui/serviceHealth.ts";
 import { announcementsOverflowText } from "../ui/strings.ts";
 import { isAnswered, turnsToAsk } from "./restore.ts";
 import {
@@ -238,6 +239,18 @@ export type ControllerDeps = {
   newId?: () => string;
 };
 
+const DEVICE_SPEECH_NOTICES: ReadonlySet<PlatformErrorCode> = new Set<PlatformErrorCode>([
+  "permission_denied",
+  "not_supported",
+  "language_unavailable",
+  "busy",
+  "no_speech",
+  "capture_aborted",
+]);
+
+/** T97.1: the notice for a failed on-device recognition; everything without its own text is "did not answer". */
+const deviceSpeechNotice = (code: PlatformErrorCode): string => `speech_${DEVICE_SPEECH_NOTICES.has(code) ? code : "failed"}`;
+
 let idSeq = 0;
 const defaultNewId = () => `t${Date.now().toString(36)}${(++idSeq).toString(36)}`;
 
@@ -250,6 +263,14 @@ export function clipForSpeech(text: string, max = MAX_SPEAK_CHARS): string {
   if (cut > max * 0.5) return head.slice(0, cut + 1);
   const space = head.lastIndexOf(" ");
   return space > 0 ? head.slice(0, space) : head;
+}
+
+/**
+ * T97.1: the talk button uses the phone's own on-device recognizer: only while the Core's speech to text is not
+ * available. With it, or on a host without one, nothing changes.
+ */
+export function talksOnDevice(s: AssistantState, adapter: Pick<PlatformAdapter, "deviceSpeech">): boolean {
+  return adapter.deviceSpeech !== undefined && sttBlocked(sttStatus(s.services));
 }
 
 export class AssistantController {
@@ -276,6 +297,11 @@ export class AssistantController {
   private maxTimer: ReturnType<typeof setTimeout> | null = null;
   /** T42: the running recording is this listener's. */
   private wake: WakeSource | null = null;
+  /**
+   * T97.1: the running capture is the on-device recognizer's; `off` ends the subscription to its own end.
+   * `cardSeen`: a card was open at some moment of it (set in `dispatch`), also if it is gone again.
+   */
+  private deviceTalk: { speech: DeviceSpeechCapability; off: () => void; cardSeen: boolean } | null = null;
   private wakeAnswerTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly wakewordRequests = new Map<string, { resolve(m: WakewordAnswer): void; reject(e: WakewordRequestError): void; timer: ReturnType<typeof setTimeout> }>();
   /** Speak assistant replies aloud (user setting). */
@@ -382,6 +408,7 @@ export class AssistantController {
     if (next === this.state) return;
     const held = this.state.wakeTurn !== null;
     this.state = next;
+    if (this.deviceTalk && confirmPending(next)) this.deviceTalk.cardSeen = true;
     for (const l of this.listeners) l();
     // T42: it was not meant for Shadow (or the connection is gone): what was held back is spoken now. Later, so a
     // turn that is being replaced is closed first.
@@ -561,14 +588,23 @@ export class AssistantController {
   /** Push-to-talk pressed. Barges in on anything in flight first. */
   async startTalk(): Promise<void> {
     if (this.state.capture !== "off" || this.micStartInFlight) return;
+    const speech = talksOnDevice(this.state, this.adapter) ? this.adapter.deviceSpeech : undefined;
+    // T97.1: the Core takes a spoken answer to a card only as `audio`; this path has text, which never answers one.
+    if (speech && confirmPending(this.state)) {
+      this.noticeCardButtons();
+      return;
+    }
     this.adapter.playback.unlock();
     this.bargeIn();
     this.releaseRequested = false;
     const gen = ++this.captureGen;
     this.dispatch({ type: "capture", state: "starting" });
     this.micStartInFlight = true;
+    const source = speech ?? this.adapter.mic;
+    // For the whole capture, also if the PC comes back meanwhile.
+    if (speech) this.deviceTalk = { speech, off: speech.onEnded(() => void this.stopTalk()), cardSeen: false };
     try {
-      await this.adapter.mic.start();
+      await source.start();
     } catch (err) {
       if (gen !== this.captureGen) return;
       this.micFailed(err);
@@ -578,7 +614,7 @@ export class AssistantController {
     }
     if (gen !== this.captureGen) {
       // Cancelled while the mic was starting.
-      this.adapter.mic.cancel();
+      source.cancel();
       return;
     }
     this.dispatch({ type: "capture", state: "recording" });
@@ -589,6 +625,12 @@ export class AssistantController {
 
   /** Push-to-talk released: encode and send the utterance. */
   async stopTalk(): Promise<void> {
+    // T97.1: a card was open meanwhile, so the words are not sent (`sendDeviceTalk`): no need to wait for them.
+    if (this.deviceTalk?.cardSeen) {
+      this.cancelTalk();
+      this.noticeCardButtons();
+      return;
+    }
     if (this.state.capture === "starting") {
       this.releaseRequested = true;
       return;
@@ -599,6 +641,10 @@ export class AssistantController {
       return;
     }
     this.clearMaxTimer();
+    if (this.deviceTalk) {
+      await this.sendDeviceTalk(this.deviceTalk.speech);
+      return;
+    }
     const gen = this.captureGen;
     this.dispatch({ type: "capture", state: "sending" });
     let utterance;
@@ -626,6 +672,44 @@ export class AssistantController {
   }
 
   /**
+   * T97.1: the recognized text is a turn like a typed one. If a card was open at any moment from the press to the
+   * result, the words are dropped, also when it is gone again: they may be its answer, which the Core does not take as
+   * text, and after the card they would be a turn of their own.
+   */
+  private async sendDeviceTalk(speech: DeviceSpeechCapability): Promise<void> {
+    const gen = this.captureGen;
+    this.dispatch({ type: "capture", state: "sending" });
+    let text;
+    try {
+      text = await speech.stop();
+    } catch (err) {
+      if (gen === this.captureGen) this.micFailed(err);
+      return;
+    }
+    if (gen !== this.captureGen) return;
+    const cardSeen = this.deviceTalk?.cardSeen;
+    this.endDeviceTalk();
+    this.dispatch({ type: "capture", state: "off" });
+    if (cardSeen) {
+      this.noticeCardButtons();
+      return;
+    }
+    const id = this.newId();
+    const sent = this.sendTurn({ type: "user_text", id, text });
+    if (sent) this.dispatch({ type: "user_text_sent", id, text, queued: sent === "queued" });
+  }
+
+  /** Says that only its buttons answer a card now. */
+  private noticeCardButtons(): void {
+    this.dispatch({ type: "notice", notice: { code: "confirm_buttons" } });
+  }
+
+  private endDeviceTalk(): void {
+    this.deviceTalk?.off();
+    this.deviceTalk = null;
+  }
+
+  /**
    * Abandons the current recording without sending it. An answer cut off by "Hey Shadow" goes on; not with
    * `speakOn: false`, for a caller that ends the speech itself right after this (else a bit of it would be heard).
    */
@@ -637,7 +721,8 @@ export class AssistantController {
     const wake = this.wake;
     this.wake = null;
     if (wake) wake.cancel();
-    else this.adapter.mic.cancel();
+    else (this.deviceTalk?.speech ?? this.adapter.mic).cancel();
+    this.endDeviceTalk();
     this.dispatch({ type: "capture", state: "off" });
     if (wake && speakOn) this.pumpSpeech();
   }
@@ -1411,9 +1496,15 @@ export class AssistantController {
    * request after cancelCapture) is not an error for the user, so no notice.
    */
   private micFailed(err: unknown): void {
+    const onDevice = this.deviceTalk !== null;
+    this.endDeviceTalk();
     this.dispatch({ type: "capture", state: "off" });
     const e = toPlatformError(err);
     if (e.code === "cancelled") return;
+    if (onDevice) {
+      this.dispatch({ type: "notice", notice: { code: deviceSpeechNotice(e.code) } });
+      return;
+    }
     this.dispatch({ type: "notice", notice: { code: `mic_${e.code}`, message: e.message } });
   }
 

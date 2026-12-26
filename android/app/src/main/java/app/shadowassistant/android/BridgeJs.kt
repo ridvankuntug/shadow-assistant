@@ -12,6 +12,11 @@ object ErrorCode {
     const val PLAYBACK_FAILED = "playback_failed"
     const val CANCELLED = "cancelled"
     const val UNKNOWN = "unknown"
+
+    // Only answers to a capture begun with startListening (T97.1).
+    const val LANGUAGE_UNAVAILABLE = "language_unavailable"
+    const val NO_SPEECH = "no_speech"
+    const val RECOGNIZER_FAILED = "recognizer_failed"
 }
 
 /**
@@ -42,8 +47,18 @@ object BridgeJs {
         return JSONObject().put("ok", false).put("error", err)
     }
 
-    fun utterance(audio: EncodedAudio): JSONObject =
-        ok().put("mime", audio.mime).put("data", audio.base64).put("durationMs", audio.durationMs)
+    /** The answer to `stopCapture`; null: nothing was recorded. */
+    fun captured(result: Captured?): JSONObject = when (result) {
+        null -> error(ErrorCode.NOT_RECORDING, "no audio was recorded")
+        is EncodedAudio -> ok().put("mime", result.mime).put("data", result.base64).put("durationMs", result.durationMs)
+        is RecognizedText -> ok().put("text", result.text)
+        is CaptureFailed -> error(result.code)
+    }
+
+    /** Event `speechEnded` (T97.1): the recognizer of the capture `id` has finished by itself; `stopCapture` answers at once. */
+    const val SPEECH_ENDED = "speechEnded"
+
+    fun speechEnded(id: String): JSONObject = JSONObject().put("id", id)
 
     fun visibility(visible: Boolean): JSONObject = JSONObject().put("visible", visible)
 
@@ -131,5 +146,14 @@ object BridgeJs {
     fun deviceClass(smallestScreenWidthDp: Int): String = if (smallestScreenWidthDp >= 600) "tablet" else "phone"
 }
 
-/** One encoded utterance as returned by `stopCapture`. */
-data class EncodedAudio(val mime: String, val base64: String, val durationMs: Long)
+/** What a capture ended with (`stopCapture`). */
+sealed interface Captured
+
+/** One encoded utterance. */
+data class EncodedAudio(val mime: String, val base64: String, val durationMs: Long) : Captured
+
+/** What the on-device recognizer understood (T97.1). */
+data class RecognizedText(val text: String) : Captured
+
+/** An [ErrorCode] instead of a result. */
+data class CaptureFailed(val code: String) : Captured

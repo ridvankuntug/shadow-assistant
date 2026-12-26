@@ -29,6 +29,12 @@ interface PlatformAdapter {
     cancel(): void;                          // stop and discard, never throws
     level(): number;                         // 0..1 input loudness, called every frame
   };
+  readonly deviceSpeech?: {                  // Android (T97.1, §4.7): speech to text on the phone; absent = not possible here
+    start(): Promise<void>;                  // rejects PlatformError; level() is mic.level()
+    stop(): Promise<string>;                 // the recognized text, never empty
+    cancel(): void;                          // stop and discard, also an awaited result
+    onEnded(listener: () => void): () => void; // the recognizer ended by itself (`speechEnded`): call stop()
+  };
   readonly playback: {
     play(clip: { mime: string; data: string }): Promise<void>; // resolves when finished OR stopped
     stop(): void;
@@ -103,7 +109,8 @@ type Utterance = { mime: string; data: string; durationMs: number };
   and disables that check.
 - `PlatformError.code` is one of `permission_denied`, `not_supported`, `busy`,
   `not_recording`, `capture_aborted`, `playback_failed`, `timeout`,
-  `cancelled`, `unknown`. The UI shows a Turkish message for each, except
+  `cancelled`, `unknown`, and for `deviceSpeech` also `language_unavailable`,
+  `no_speech` and `recognizer_failed`. The UI shows a Turkish message for each, except
   `cancelled` (the host abandoned a pending request, see §4.2): that one only
   ends the capture, silently.
 - `capture_aborted`: the host cut a running recording because the app went to
@@ -136,6 +143,16 @@ type Utterance = { mime: string; data: string; durationMs: number };
   turn the controller holds the next `user_text`/`audio` until the Core's
   `state: idle`, at most 2 s, because the Core answers `busy` until the
   cancelled turn has wound down.)
+- **Push-to-talk without whisper (T97.1).** While whisper-svc is `down`
+  (not detail `error`), `loading` or `disabled` (PC off, nobody signed in, game mode) and the
+  host has `deviceSpeech`, the talk button uses that instead of `mic`; otherwise nothing
+  changes (without `deviceSpeech` the button is off, as before). The choice is made at the press and holds for that
+  capture. The text is sent as an ordinary `user_text`, so every permission and confirm rule
+  applies as for typed text. **It never answers a confirm card**: the Core takes a spoken yes
+  only from `audio` it transcribed itself and refuses `user_text` with `busy` while a card is
+  open. The app therefore does not listen while a card is open (notice: use the buttons), and drops
+  the words if one was open at any moment from the press to the result, also when it is gone again
+  (same notice). Any failure is shown and ends there: no other recognizer, no recording.
 - **Replies, streamed (Core with `speech_stream`).** After `welcome` lists the
   feature, the app sends `speech_prefs` ([02 §Streamed speech](02-core-protocol.md#streamed-speech)):
   `enabled` = the voice-replies switch, always mode `audio` (with the voice
@@ -234,6 +251,8 @@ never block the bridge thread for long.
 |---|---|---|---|
 | `getInfo(): String` | JSON | sync | `{"bridgeVersion":1,"appVersion":"0.1.57","appVersionCode":57,"deviceClass":"phone","reducedMotion":false}`. `bridgeVersion` is required and must be `1`; `appVersion` (versionName), `appVersionCode` (versionCode, T16.2), `deviceClass` (`phone`/`tablet`/`desktop`) and `reducedMotion` are optional (defaults: unknown, unknown, `phone`, the WebView's `prefers-reduced-motion`). |
 | `startCapture(requestId: String)` | void | async | Start recording one utterance. Callback `{"ok":true}` once the mic is actually recording, or an error (`permission_denied`, `busy`, `not_supported`; `capture_aborted` if the activity went to the background before recording began, see §4.5). |
+| `canListenOnDevice(): Boolean` | bool | sync | Whether the phone can recognize speech without the audio leaving it (T97.1, §4.7). Asked once when the page starts. `false` or missing = the talk button needs whisper. Optional, only together with `startListening`. |
+| `startListening(requestId: String)` | void | async | As `startCapture`, with Android's on-device recognizer (tr-TR) instead of the recorder: same permission, `busy`, pause and cancel rules, and never both at once. Callback `{"ok":true}` once it listens, or an error (also `language_unavailable`, `no_speech`, `recognizer_failed`). Then `stopCapture` answers `{"ok":true,"text":"…"}` or an error, and `cancelCapture` also ends a result that is still awaited (its `stopCapture` answers `cancelled`). Optional. |
 | `stopCapture(requestId: String)` | void | async | Stop and encode. Callback `{"ok":true,"mime":"audio/mp4","data":"<base64>","durationMs":1840}`. `data` = whole file (e.g. AAC in MP4 from `MediaRecorder`, or WAV), base64 `NO_WRAP`. Error `capture_aborted` if the shell cut the recording on `onPause` since the last `startCapture` (§4.5); `not_recording` if nothing was recording. |
 | `cancelCapture()` | void | sync | Stop and discard; no callback. Must be safe when idle. |
 | `getInputLevel(): Float` | 0..1 | sync | Current input loudness (e.g. RMS of the last buffer). Called up to 60×/s — keep it a field read. Optional; missing = 0. |
@@ -326,6 +345,7 @@ window.__shadowAndroidEvent(name, payload)   // payload: JSON string or object
 | `updateState` | `{"state":"idle"}` (no screen), `checking`, `{"state":"upToDate","installed":"0.1.57"}`, `{"state":"available","version":"0.1.58","installed":"0.1.57"}`, `needInstallAccess`, `needInstallAccessManual`, `{"state":"downloading","percent":42}`, `installing`, `waiting`, `done`, `aborted`, `busy`, `{"state":"failed","error":"<kind>","retry":"check"\|"install","status":-1}` | each change of the shell's update flow (T64.6), and again after a new page load while the screen is open (also a request that came before the page loaded: the launcher shortcut on a cold start, an install result after process death). `error`: `network`, `noRelease`, `badRelease`, `blocked`, `tooLarge`, `hash`, `package`, `notNewer`, `signer`, `generic`, `conflict`, `storage`, `install` (with the installer's `status`); `retry` only where "Tekrar dene" applies. The page draws the texts of the former native UpdateActivity. Only what the screen shows: never a URL, digest, file path or token. |
 
 | `notificationOpened` | `{}` | an inbox notification was tapped while the page runs (T88.4), and after a page load while one is not cleared yet. The page reads it with `getOpenedNotification()`. |
+| `speechEnded` | `{"id":"<requestId>"}` | the recognizer of the running capture (by its `startListening` id) ended by itself, with a result or an error (T97.1). The page calls `stopCapture`, which answers at once. Another id is ignored. |
 | `back` | `{}` | Android's Back key/gesture while the page last reported `setBackLayers(true)` (T64.7, §4.6). The page closes its top layer. Carries nothing. |
 
 **Notification entry (T88.4).** The `PendingIntent` of an inbox item's notification targets the
@@ -443,6 +463,29 @@ screen (the conversation, nothing open).
   androidx.activity.
 - **Web:** the browser's Back is unchanged; Escape closes the top layer (also with a keyboard on
   Android).
+
+### 4.7 On-device speech recognition (T97.1)
+
+The rule: **the audio does not leave the phone.** The only Android API that promises this is
+`SpeechRecognizer.createOnDeviceSpeechRecognizer` (with `isOnDeviceRecognitionAvailable`).
+`createSpeechRecognizer` may send the audio to a server, and `EXTRA_PREFER_OFFLINE` is only a
+preference, so it is never used; a test keeps it out of the release code.
+
+| Android API | What happens |
+|---|---|
+| 29-30 | not available: the on-device API does not exist |
+| 31-37 | the on-device API. 37 is the installed SDK, where it is not deprecated |
+| 38 and up | **not available until checked.** Google's reference marks both methods as deprecated for a coming level, in favour of `EXTRA_PREFER_OFFLINE`. What they do on that level has to be read before `OnDevicePolicy.LAST_CHECKED_API` is raised |
+
+- The system picks its own on-device service. The app names none, so it can reach neither another
+  app's recognizer nor its own refusing `ShadowRecognitionService`.
+- A missing Turkish pack is the error `language_unavailable`. The app does not start a download.
+- The recognizer decides when the utterance is over (a pause), also while the button is still
+  held; the text is then sent at once. It gets 8 s to start and 8 s to answer after the stop.
+- Leaving the app cuts it (`capture_aborted`), also while it is still starting. After `stopCapture`
+  it no longer listens and may finish its answer.
+- "Hey Shadow" (T42) does not use it: it needs whisper and does not listen while whisper is off.
+- Code: `OnDeviceSpeech.kt`, `CaptureController.kt`; page: `talksOnDevice` in `assistant/controller.ts`.
 
 ## 5. Changing the contract
 

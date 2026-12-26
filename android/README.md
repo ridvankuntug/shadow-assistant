@@ -40,6 +40,7 @@ role (opens from the assist gesture / power key).
 | `MainActivity.kt` | WebView host, hardening, lifecycle (`visibility` events), native error screen |
 | `ShadowBridge.kt` | The `@JavascriptInterface` methods of `ShadowAndroid` |
 | `CaptureController.kt` | Microphone state machine of the contract (permission, background cut, cancel) |
+| `OnDeviceSpeech.kt` | On-device speech recognition while whisper is not available; which API levels ([docs/03 §4.7](../docs/03-platform-adapter.md#47-on-device-speech-recognition-t971)) |
 | `AudioRecordRecorder.kt` | 16 kHz mono PCM capture → `audio/wav` |
 | `AudioPlayer.kt` / `Speaker.kt` | `playAudio` (Core voice) / `speak` (TextToSpeech fallback) |
 | `TokenCipher.kt`, `BridgeStorage.kt` | Keystore-encrypted device token, plain other keys |
@@ -315,7 +316,7 @@ contract v1; it would need a new host event in docs/03.)
 
 Known side effect: while Shadow is the default assistant, Android also makes
 its recognition service the system default speech recognizer. Shadow's is a
-stub that refuses requests (speech-to-text runs on the Core), so apps that use
+stub that refuses requests (Shadow's own on-device recognition does not use it), so apps that use
 the *system* `SpeechRecognizer` (not Gboard's own voice typing) get an error.
 
 ## CI and signing

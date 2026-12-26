@@ -324,6 +324,23 @@ test("non-answer speech while awaiting confirm → busy, confirm stays pending",
   await turn;
 });
 
+// T97.1: the phone sends what its own recognizer understood as `user_text`; that must never be a voice answer.
+test("text never answers a confirm: evet as user_text → busy, confirm stays pending", async () => {
+  const c = confirmTurn();
+  const h = harness(c.script);
+  const turn = h.send({ type: "user_text", id: "t1", text: "kapıyı aç" });
+  const req = (await h.waitFor((f) => f.type === "confirm_request")) as Extract<ServerFrame, { type: "confirm_request" }>;
+  for (const [id, text] of [["t2", "evet"], ["t3", "evet hep bu"], ["t4", "onayla"], ["t5", "hayır"]] as const) {
+    await h.send({ type: "user_text", id, text });
+    assert.equal(h.of("error").at(-1)?.code, "busy", text);
+  }
+  assert.equal(h.of("confirm_resolved").length, 0);
+  assert.equal(h.agent.calls.length, 1);
+  await h.send({ type: "confirm_response", requestId: req.requestId, approved: false });
+  await turn;
+  assert.equal((await c.result()).behavior, "deny");
+});
+
 test("confirm times out → denied by timeout", async () => {
   const c = confirmTurn();
   const h = harness(c.script, { confirmTimeoutMs: 30 });

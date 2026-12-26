@@ -4,6 +4,8 @@ import { CONFIRM_REMEMBER_HINT, CONFIRM_REMEMBER_LABEL, CONFIRM_REMEMBER_VOICE_H
 
 type Props = {
   confirm: PendingConfirm;
+  /** Whether a spoken "evet" / "hayır" can answer it: not while the phone recognizes speech itself (T97.1). */
+  byVoice?: boolean;
   /** `remember`: "Evet, hep bu" (only offered when `confirm.remember` is set). */
   onAnswer: (approved: boolean, remember?: boolean) => void;
 };
@@ -18,7 +20,7 @@ type Props = {
  * three answers: Hayır / Evet (this time only) / Evet, hep bu (store the name).
  * Without it, the two answers as before.
  */
-export function ConfirmCard({ confirm, onAnswer }: Props) {
+export function ConfirmCard({ confirm, byVoice = true, onAnswer }: Props) {
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -52,10 +54,10 @@ export function ConfirmCard({ confirm, onAnswer }: Props) {
       {remember ? (
         <>
           <p className="hint">{CONFIRM_REMEMBER_HINT}</p>
-          <p className="hint">{CONFIRM_REMEMBER_VOICE_HINT}</p>
+          {byVoice && <p className="hint">{CONFIRM_REMEMBER_VOICE_HINT}</p>}
         </>
       ) : (
-        <p className="hint">Sesle de cevap verebilirsin: “evet” ya da “hayır”.</p>
+        byVoice && <p className="hint">Sesle de cevap verebilirsin: “evet” ya da “hayır”.</p>
       )}
       {remember ? (
         // Hayır | Evet on the first row, "Evet, hep bu" across the second (index.css).

@@ -34,6 +34,10 @@
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <!-- SpeechRecognizer asks for it (T97.1). Only the system's on-device recognizer is used, never a listed one. -->
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
         <!-- Buds Case Widget: its permission and provider must be visible to check their owner. -->
         <package android:name="io.github.budscasewidget" />
         <!-- Gemini button (T15): the Gemini app's launcher, else gemini.google.com in a browser. -->

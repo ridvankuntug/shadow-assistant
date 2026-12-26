@@ -58,6 +58,8 @@ class ShadowBridgeTest {
         // T88: the page's start reason and the tapped notification.
         assertTrue("getPageStart" in jsMethods && "getOpenedNotification" in jsMethods && "clearOpenedNotification" in jsMethods)
         assertTrue("pageStart" in callbacks && "openedItem" in callbacks && "onOpenedItemShown" in callbacks)
+        // T97.1: the on-device recognizer.
+        assertTrue("canListenOnDevice" in jsMethods && "startListening" in jsMethods && "hasOnDeviceSpeech" in callbacks)
         val names = methods.map { it.name }.toSet()
         assertEquals(emptySet<String>(), callbacks.filter { it in names && it !in allowed }.toSet())
     }

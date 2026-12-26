@@ -72,7 +72,7 @@ class HelpersTest {
 
     @Test
     fun utterancePayload() {
-        val p = BridgeJs.utterance(EncodedAudio("audio/wav", "AAEC", 1234))
+        val p = BridgeJs.captured(EncodedAudio("audio/wav", "AAEC", 1234))
         assertTrue(p.getBoolean("ok"))
         assertEquals("audio/wav", p.getString("mime"))
         assertEquals("AAEC", p.getString("data"))

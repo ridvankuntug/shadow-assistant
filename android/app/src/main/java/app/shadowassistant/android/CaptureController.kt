@@ -12,14 +12,23 @@ interface Recorder {
 
     /** Current input loudness 0..1 (a field read; called from the JS bridge thread). */
     fun level(): Float
+
+    /**
+     * The start still under way is not wanted any more. A recorder that can stops it at once and answers `done` with an
+     * error; one that cannot does nothing, and its session is discarded when it comes.
+     */
+    fun abandonStart() = Unit
+
+    /** Runs [task] on the main thread once no microphone of this recorder is open any more (an ended one closes later). */
+    fun whenClosed(task: () -> Unit) = task()
 }
 
-/** One open microphone recording. Exactly one of [stop] / [discard] ends it. */
+/** One open microphone recording. [stop] or [discard] ends it. */
 interface RecordingSession {
-    /** Stops and encodes; [done] (main thread) gets null if there was nothing to encode. */
-    fun stop(done: (EncodedAudio?) -> Unit)
+    /** Stops; [done] (main thread) gets the result, or null if nothing was recorded. */
+    fun stop(done: (Captured?) -> Unit)
 
-    /** Stops and throws the audio away. */
+    /** Stops and throws the audio away. After [stop]: only a session that still works on its result ends early (`done` runs). */
     fun discard()
 }
 
@@ -42,15 +51,20 @@ interface MicPermission {
  * - `onPause` cuts a running recording; the next `stopCapture` answers
  *   `capture_aborted` once, then `not_recording`;
  * - a microphone that finishes opening while the activity is paused is
- *   released and the start is answered `capture_aborted`.
+ *   released and the start is answered `capture_aborted`;
+ * - `startListening` (T97.1) is a capture by [speech], the on-device recognizer, under the same rules; its
+ *   `stopCapture` answers with text. The two never have the microphone together.
  *
  * Every request id gets exactly one [reply].
  */
 class CaptureController(
     private val recorder: Recorder,
+    private val speech: Recorder,
     private val permission: MicPermission,
     private val hasMicrophone: () -> Boolean,
     private val reply: (requestId: String, payload: JSONObject) -> Unit,
+    /** The recognizer ended the running capture (by its `startListening` id) by itself. */
+    private val speechEnded: (requestId: String) -> Unit,
 ) {
     private sealed interface State {
         data object Idle : State
@@ -58,16 +72,22 @@ class CaptureController(
         data class AwaitingResume(val id: String) : State
         data class Starting(val id: String) : State
         data class Recording(val id: String, val session: RecordingSession) : State
-        data class Stopping(val id: String) : State
+        data class Stopping(val id: String, val session: RecordingSession) : State
     }
 
     private var state: State = State.Idle
+    /** Who records in the current capture. */
+    private var source = recorder
     private var resumed = false
     private var abortedSinceStart = false
 
     val isIdle: Boolean get() = state == State.Idle
 
-    fun startCapture(id: String) {
+    fun startCapture(id: String) = start(id, recorder)
+
+    fun startListening(id: String) = start(id, speech)
+
+    private fun start(id: String, by: Recorder) {
         if (state != State.Idle) {
             reply(id, BridgeJs.error(ErrorCode.BUSY, "a capture is already running"))
             return
@@ -76,6 +96,7 @@ class CaptureController(
             reply(id, BridgeJs.error(ErrorCode.NOT_SUPPORTED, "no microphone"))
             return
         }
+        source = by
         abortedSinceStart = false
         if (permission.granted()) {
             beginWhenResumed(id)
@@ -99,14 +120,10 @@ class CaptureController(
     fun stopCapture(id: String) {
         when (val s = state) {
             is State.Recording -> {
-                state = State.Stopping(s.id)
-                s.session.stop { audio ->
+                state = State.Stopping(s.id, s.session)
+                s.session.stop { result ->
                     state = State.Idle
-                    if (audio == null) {
-                        reply(id, BridgeJs.error(ErrorCode.NOT_RECORDING, "no audio was recorded"))
-                    } else {
-                        reply(id, BridgeJs.utterance(audio))
-                    }
+                    reply(id, BridgeJs.captured(result))
                 }
             }
             State.Idle -> if (abortedSinceStart) {
@@ -124,14 +141,18 @@ class CaptureController(
         when (val s = state) {
             is State.AwaitingPermission -> cancelPending(s.id)
             is State.AwaitingResume -> cancelPending(s.id)
-            // The recorder finishes opening later; onStarted sees the state change and releases it.
-            is State.Starting -> cancelPending(s.id)
+            // The recorder may finish opening later; onStarted sees the state change and releases it.
+            is State.Starting -> {
+                cancelPending(s.id)
+                source.abandonStart()
+            }
             is State.Recording -> {
                 state = State.Idle
                 s.session.discard()
             }
-            // The recording has already ended; its stopCapture is answered normally.
-            is State.Stopping, State.Idle -> Unit
+            // A recording has already ended and its stopCapture is answered normally; the recognizer stops working.
+            is State.Stopping -> s.session.discard()
+            State.Idle -> Unit
         }
     }
 
@@ -149,6 +170,7 @@ class CaptureController(
             s.session.discard()
             abortedSinceStart = true
         }
+        if (s is State.Starting) source.abandonStart() // answers capture_aborted now or, once it is open, in onStarted
         // A pending start (permission dialog) is kept: the dialog itself pauses the activity.
     }
 
@@ -156,10 +178,21 @@ class CaptureController(
     fun release() {
         val s = state
         state = State.Idle
-        if (s is State.Recording) s.session.discard()
+        when (s) {
+            is State.Recording -> s.session.discard()
+            is State.Starting -> source.abandonStart()
+            is State.Stopping -> s.session.discard()
+            else -> Unit
+        }
     }
 
-    fun level(): Float = recorder.level()
+    /** [speech] has its result, or failed, before the page asked for it. */
+    fun onSpeechEnded() {
+        val s = state
+        if (s is State.Recording && source === speech) speechEnded(s.id)
+    }
+
+    fun level(): Float = maxOf(recorder.level(), speech.level())
 
     private fun cancelPending(id: String) {
         state = State.Idle
@@ -172,7 +205,15 @@ class CaptureController(
 
     private fun begin(id: String) {
         state = State.Starting(id)
-        recorder.start { session, error -> onStarted(id, session, error) }
+        val done = { session: RecordingSession?, error: String? -> onStarted(id, session, error) }
+        if (source === recorder) {
+            recorder.start(done) // waits for its own previous recording itself
+            return
+        }
+        recorder.whenClosed {
+            if (state != State.Starting(id)) return@whenClosed // cancelled meanwhile (already answered)
+            if (resumed) speech.start(done) else onStarted(id, null, ErrorCode.CAPTURE_ABORTED)
+        }
     }
 
     private fun onStarted(id: String, session: RecordingSession?, error: String?) {

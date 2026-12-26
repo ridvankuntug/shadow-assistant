@@ -389,3 +389,64 @@ describe("base64 helpers", () => {
     expect(baseMime("audio/webm;codecs=opus")).toBe("audio/webm");
   });
 });
+
+describe("on-device speech (T97.1)", () => {
+  const shell = (overrides: Partial<ShadowAndroidBridge> = {}) => {
+    const bridge = fakeBridge({ canListenOnDevice: () => true, startListening: vi.fn(), ...overrides });
+    const win: AndroidWindow = { ShadowAndroid: bridge };
+    return { win, bridge, speech: createAndroidAdapter(win).deviceSpeech };
+  };
+  const id = (fn: unknown, call = 0) => vi.mocked(fn as (id: string) => void).mock.calls[call][0];
+
+  it("is offered only by a shell that has it and a phone that can", () => {
+    expect(shell().speech).toBeDefined();
+    expect(createAndroidAdapter({ ShadowAndroid: fakeBridge() }).deviceSpeech).toBeUndefined(); // an older app
+    expect(shell({ canListenOnDevice: () => false }).speech).toBeUndefined();
+    expect(shell({ canListenOnDevice: undefined }).speech).toBeUndefined();
+    expect(shell({ startListening: undefined }).speech).toBeUndefined();
+    const broken = () => {
+      throw new Error("x");
+    };
+    expect(shell({ canListenOnDevice: broken }).speech).toBeUndefined();
+  });
+
+  it("starts, stops with the text, and never opens the recorder", async () => {
+    const { win, bridge, speech } = shell();
+    const started = speech!.start();
+    win.__shadowAndroidCallback!(id(bridge.startListening), '{"ok":true}');
+    await started;
+    const stopped = speech!.stop();
+    win.__shadowAndroidCallback!(id(bridge.stopCapture), '{"ok":true,"text":" ışığı kapat "}');
+    await expect(stopped).resolves.toBe("ışığı kapat");
+    expect(bridge.startCapture).not.toHaveBeenCalled();
+  });
+
+  it("passes its errors on, and takes an empty text for none", async () => {
+    const { win, bridge, speech } = shell();
+    const started = speech!.start();
+    win.__shadowAndroidCallback!(id(bridge.startListening), '{"ok":false,"error":{"code":"language_unavailable"}}');
+    await expect(started).rejects.toMatchObject({ code: "language_unavailable" });
+    const stopped = speech!.stop();
+    win.__shadowAndroidCallback!(id(bridge.stopCapture), '{"ok":true,"text":" "}');
+    await expect(stopped).rejects.toMatchObject({ code: "no_speech" });
+  });
+
+  it("tells the end of the running capture only", () => {
+    const { win, bridge, speech } = shell();
+    const ended = vi.fn();
+    const off = speech!.onEnded(ended);
+    void speech!.start();
+    const first = id(bridge.startListening);
+    speech!.cancel();
+    win.__shadowAndroidEvent!("speechEnded", JSON.stringify({ id: first }));
+    void speech!.start();
+    win.__shadowAndroidEvent!("speechEnded", JSON.stringify({ id: first }));
+    win.__shadowAndroidEvent!("speechEnded", "{}");
+    expect(ended).not.toHaveBeenCalled();
+    win.__shadowAndroidEvent!("speechEnded", JSON.stringify({ id: id(bridge.startListening, 1) }));
+    expect(ended).toHaveBeenCalledTimes(1);
+    off();
+    win.__shadowAndroidEvent!("speechEnded", JSON.stringify({ id: id(bridge.startListening, 1) }));
+    expect(ended).toHaveBeenCalledTimes(1);
+  });
+});

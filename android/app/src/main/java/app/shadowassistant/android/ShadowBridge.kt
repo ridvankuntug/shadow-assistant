@@ -54,12 +54,25 @@ class ShadowBridge(
     private val onOpenedItemShown: (String) -> Unit,
     // T60, called on the JavaBridge thread; named unlike the bridge method.
     private val takeItem: (String, Int) -> Boolean,
+    // T97.1, called on the JavaBridge thread; named unlike the bridge method.
+    private val hasOnDeviceSpeech: () -> Boolean,
 ) {
     @JavascriptInterface
     fun getInfo(): String = if (trusted()) info else "{}"
 
     @JavascriptInterface
     fun startCapture(requestId: String?) = onMain(requestId) { capture.startCapture(it) }
+
+    /**
+     * Whether this phone can recognize Turkish speech without the audio leaving it (T97.1; optional for the page, with
+     * [startListening]). Says nothing about the language pack: without one [startListening] fails.
+     */
+    @JavascriptInterface
+    fun canListenOnDevice(): Boolean = trusted() && hasOnDeviceSpeech()
+
+    /** As [startCapture], with the on-device recognizer; [stopCapture] then answers with the text, [cancelCapture] cancels. */
+    @JavascriptInterface
+    fun startListening(requestId: String?) = onMain(requestId) { capture.startListening(it) }
 
     @JavascriptInterface
     fun stopCapture(requestId: String?) = onMain(requestId) { capture.stopCapture(it) }

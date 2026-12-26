@@ -13,6 +13,10 @@ voice proxy ([`13-pi-core-and-agents.md`](13-pi-core-and-agents.md)).
 M2). Results are presented under these headings; the decision is taken with the
 user after the measurement (T7.5, T8.4).
 
+**Since T97.1** the release app uses the on-device recognizer for the talk button while whisper
+is not available ([03 §4.7](03-platform-adapter.md#47-on-device-speech-recognition-t971)). It was
+tried on the user's phone with this test screen, in airplane mode; the tables below are still not filled in.
+
 Nothing here may hold hosts, addresses, MACs, tokens, account names or the
 user's real room or device names. The T8 set uses placeholders (`{ROOM_1}`,
 `{PLUG_1}`, ...); they are filled in with the user at the measurement site and
@@ -392,8 +396,8 @@ the local table when filling it in (e.g. a known alias).
 ### Recognizer harness: a debug-only test screen (option A)
 
 **Decided 2026-12-12: A; built as described in "Using the test screen" below.** The
-background of the decision: the Android app had no `SpeechRecognizer` client; speech-to-text runs on
-the Core (whisper), and the app's `ShadowRecognitionService`
+background of the decision: the Android app had no `SpeechRecognizer` client (it has one since T97.1);
+speech-to-text ran only on the Core (whisper), and the app's `ShadowRecognitionService`
 (`android/app/src/main/java/app/shadowassistant/android/assist/AssistServices.kt`)
 refuses every recognition request. T8.2 therefore needed a way to run the
 Android recognizer:
@@ -533,7 +537,7 @@ are filled in by hand.
 | Harness used | - | A / B | - | B = approximate |
 
 If the decision is negative (M2): with the PC off, the phone keeps typed
-commands only (today's behaviour); T40.1 is cancelled and T40.2 reconsidered
+commands only (the behaviour before T97.1); T40.1 is cancelled and T40.2 reconsidered
 (T8.4).
 
 ## Decisions for the user (kullanıcı kararı gerekebilir)

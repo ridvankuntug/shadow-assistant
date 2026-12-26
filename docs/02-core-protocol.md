@@ -1626,6 +1626,11 @@ sends it to whisper-svc (`language=tr`) and emits `transcript`. Then:
 2. Otherwise, if a turn is running, `error busy`.
 3. Otherwise the transcript is handled exactly like `user_text`.
 
+The Android app recognizes speech on the phone while whisper-svc is not available (T97.1,
+docs/03 §4.7) and sends the text as `user_text`; there is no frame of its own for it. So such a
+turn is a typed one here (`source: "text"` in the log), and it never answers a confirmation: only
+`audio` does.
+
 An empty transcript produces `error bad_request` ("no speech recognized"). A transcript that is
 nothing but a subtitle credit Whisper writes for silence ("Altyazı M.K."; the list is in
 `core/src/phantom-text.ts`) counts as empty, also with `wake`.
@@ -1643,7 +1648,8 @@ first:
   allowed). Matching is case- and diacritic-insensitive (`HAYIR` = `hayir`);
   a voice answer applies to the oldest pending request. A yes with `hep` or
   `hatırla` ("evet hep bu", "evet hatırla") is "Evet, hep bu"; a plain "evet"
-  approves once;
+  approves once. Only the transcript of an `audio` frame counts: `user_text` ("evet" too) is
+  refused with `busy` while a card is open;
 - timeout: `expiresAt` (default 60 s, `CORE_CONFIRM_TIMEOUT_MS`) → denied;
 - `cancel` of the turn → denied, reported as `by: "button"` (a client action).
 

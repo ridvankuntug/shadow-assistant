@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent, type KeyboardEvent, type PointerEvent } from "react";
 import type { CaptureState, Phase } from "../assistant/state.ts";
 import { sttBlocked, type SttStatus } from "./serviceHealth.ts";
-import { NEW_CONVERSATION_LABEL, sttNote } from "./strings.ts";
+import { NEW_CONVERSATION_LABEL, deviceSpeechNote, sttNote } from "./strings.ts";
 
 /** A press shorter than this latches recording on (tap to start, tap to send). */
 const TAP_MS = 300;
@@ -14,6 +14,10 @@ type Props = {
   canStop: boolean;
   /** Speech-to-text health (whisper-svc via the Core). */
   stt: SttStatus;
+  /** The phone recognizes speech itself while `stt` is blocked (T97.1, `talksOnDevice` in assistant/controller.ts). */
+  onDevice?: boolean;
+  /** A confirm card is open. */
+  confirming?: boolean;
   /** This host can record (`mic.available`); false = writing only, no talk button. */
   canTalk: boolean;
   onSendText: (text: string) => boolean;
@@ -29,7 +33,7 @@ type Props = {
  * to start and tap again to send. Starting to talk while Shadow is speaking or
  * thinking interrupts it (barge-in, handled by the controller).
  */
-export function Composer({ phase, capture, connected, canStop, stt, canTalk, onSendText, onTalkStart, onTalkStop, onStop, onNewConversation }: Props) {
+export function Composer({ phase, capture, connected, canStop, stt, onDevice = false, confirming = false, canTalk, onSendText, onTalkStart, onTalkStop, onStop, onNewConversation }: Props) {
   const [text, setText] = useState("");
   const [latched, setLatched] = useState(false);
   const pressedAt = useRef(0);
@@ -39,8 +43,8 @@ export function Composer({ phase, capture, connected, canStop, stt, canTalk, onS
   const busy = capture === "sending";
   // Speech-to-text is down: no new recording (a running one can still be
   // sent or released; the Core answers stt_unavailable for it). Typing works.
-  const sttOff = sttBlocked(stt);
-  const note = canTalk && connected && !recording ? sttNote(stt) : null;
+  const sttOff = sttBlocked(stt) && !onDevice;
+  const note = canTalk && connected && !recording ? (onDevice ? deviceSpeechNote(confirming) : sttNote(stt)) : null;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
