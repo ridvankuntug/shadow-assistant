@@ -52,6 +52,8 @@ interface PlatformAdapter {
   vibrate(pattern: number[]): void;          // ms on/off pattern; ignored where unsupported
   notify(title: string, body: string, item?: { id: string; urgent: boolean }): void; // optional; ignored where unsupported
   claimItem?(id: string, raise: number): boolean; // Android (T60): false = the phone had this raise of the item already (push)
+  shownItems?(): string[];           // Android (T97.2): the item ids whose system notification is there now
+  dismissItem?(id: string): void;    // Android (T97.2): the item is gone; its system notification goes too
   deviceClass(): "phone" | "tablet" | "desktop";
   prefersReducedMotion(): boolean;
   isVisible(): boolean;
@@ -265,6 +267,8 @@ never block the bridge thread for long.
 | `notify(title: String, body: String)` | void | sync | System notification, used for a confirmation request while the app is in the background. On the lock screen as `notifyItem`. Optional. |
 | `notifyItem(id: String, title: String, body: String, urgent: Boolean)` | void | sync | System notification for one inbox item (docs/08 T7.w.5d): own channel (silent, or the urgent channel), one notification per item id; dismissing it does not delete the item. `id` is the item's id, or `turn:<turn id>` for an answer. On the lock screen "Yeni bildirim" stands in for the text if the phone's setting hides sensitive content. Optional; the UI falls back to `notify`. |
 | `claimItem(id: String, raise: Int): Boolean` | bool | sync | The page has raise `raise` (`raised`, 1 for an answer) of the item `id` (as in `notifyItem`), in front or not (T60). `false` = the phone took it already, e.g. as a push (docs/02 *Push notifications*): no `notifyItem` for it. A push of a claimed item is not shown. Optional; missing = as `true`. |
+| `shownItems(): String` | JSON array | sync | The ids (as in `notifyItem`) whose system notification is there now (T97.2). The page asks right before it asks the Core for the inbox after a connect; an `n-…` id that is then not listed is gone. Optional (with `dismissItem`). |
+| `dismissItem(id: String)` | void | sync | The item is gone from the inbox: its system notification is removed, silently; nothing happens without one (T97.2). Optional. |
 | `canOpenGemini(): Boolean` | bool | sync | Whether the shell can open Gemini on this device (T15): the Gemini app (`com.google.android.apps.bard`) or else `https://gemini.google.com/app` in a browser. Asked when the UI starts and again each time the app returns to the foreground (T16.3); `false` or missing = no Gemini button. Optional (with `openGemini`). |
 | `openGemini()` | void | sync | Opens that fixed target (never `ACTION_ASSIST`, which would reopen Shadow as the default assistant). Takes no argument, so the page cannot start an arbitrary intent. Before calling it the UI cancels a recording and stops speech; leaving the app then pauses it (§4.5). When no target starts, the shell sends the event `geminiFailed` (§4.3). Optional. |
 | `openUpdates()` | void | sync | Opens the update screen (T16.2; the same one as the launcher shortcut "Güncellemeleri denetle"), from the UI's "Güncelleme ve sürüm" page. T64.6: the page draws it from the `updateState` event; the shell starts a new check unless a step runs (then it only sends that step again). Takes no argument. Before calling it the UI cancels a recording and stops speech. Optional; missing = the page shows no button. |

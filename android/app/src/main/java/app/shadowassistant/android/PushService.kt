@@ -66,9 +66,14 @@ object AppFront {
 /** Receives the Core's push messages, also while the app is closed (FCM starts the process). */
 class ShadowMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
-        val store = AppStorage.push(this) { Log.w(TAG, it) }
-        val push = store.registration()?.let { PushMessage.open(message.data, it) }
+        val registration = AppStorage.push(this) { Log.w(TAG, it) }.registration()
         val now = System.currentTimeMillis()
+        val clear = registration?.let { PushClear.open(message.data, it) }
+        if (clear != null) {
+            AppStorage.shownItems(this).clear(clear.items, now, Notifier(this)::cancelItem)
+            return
+        }
+        val push = registration?.let { PushMessage.open(message.data, it) }
         if (push == null || !push.fresh(now)) {
             Log.w(TAG, "push: message ignored (${if (push == null) "not readable" else "too old"})")
             return
@@ -77,7 +82,7 @@ class ShadowMessagingService : FirebaseMessagingService() {
         // On a background thread of FCM's, so waiting is fine.
         if (pageTakes({ AppFront.resumed }, { shown.has(push.item, push.raise) }, Thread::sleep)) return
         if (!shown.take(push.item, push.raise, now)) return
-        Notifier(this).notifyItem(push.item, push.title, push.body, push.urgent)
+        shown.show(push.item) { Notifier(this).notifyItem(push.item, push.title, push.body, push.urgent) }
     }
 
     override fun onNewToken(token: String) = PushWorker.enqueue(this)

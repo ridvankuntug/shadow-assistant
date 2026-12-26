@@ -11,9 +11,9 @@ import { after, test } from "node:test";
 import { loadDeviceTokens } from "../src/auth.js";
 import { NotificationStore } from "../src/notifications.js";
 import { FCM_RETRY_DELAYS_MS, FcmClient, OAUTH_TOKEN_URL, retryAfterMs, type SendResult } from "../src/push/fcm.js";
-import { ANSWER_PUSH_TITLE, inboxItemPush, PUSH_TTL_MS, PushNotifier, type PushOptions } from "../src/push/push.js";
+import { ANSWER_PUSH_TITLE, CLEAR_DELAY_MS, CLEAR_RETRY_MS, inboxItemClear, inboxItemPush, PUSH_TTL_MS, PushNotifier, type PushOptions } from "../src/push/push.js";
 import { PushRegistrations, REGISTRATIONS_FILE, type Registration } from "../src/push/registrations.js";
-import { MAX_PLAIN_BYTES, sealPush, type PushContent } from "../src/push/seal.js";
+import { MAX_CLEAR_ITEMS, MAX_PLAIN_BYTES, sealClear, sealPush, type PushContent } from "../src/push/seal.js";
 import { ANDROID_PACKAGE, FCM_CLIENT_FILE_VAR, loadPushSettings, parseServiceAccount } from "../src/push/settings.js";
 import { createCoreServer, DEVICE_PUSH_PATH } from "../src/server.js";
 import { NotificationCenter } from "../src/session.js";
@@ -47,7 +47,7 @@ const registration = (o: Partial<Registration> = {}): Registration => ({ token: 
 function open(data: Record<string, string>, key = KEY, keyId = "key-id-0123456789"): PushContent {
   const raw = Buffer.from(data.d as string, "base64url");
   const d = createDecipheriv("aes-256-gcm", key, raw.subarray(0, 12));
-  d.setAAD(Buffer.from(`shadow-push:v1:${keyId}`));
+  d.setAAD(Buffer.from(`shadow-push:v${data.v ?? 1}:${keyId}`));
   d.setAuthTag(raw.subarray(-16));
   return JSON.parse(Buffer.concat([d.update(raw.subarray(12, -16)), d.final()]).toString("utf8")) as PushContent;
 }
@@ -129,6 +129,18 @@ test("sealing: the length does not follow the text, and the longest text fits in
   assert.ok(MAX_PLAIN_BYTES < 3000);
 });
 
+test("sealing a clearing message: another version, not to be passed off as the other kind; the longest ids fit", () => {
+  const items = Array.from({ length: MAX_CLEAR_ITEMS }, (_, i) => ({ item: `turn:${String(i).padStart(128, "x")}`, raise: 1 }));
+  const data = sealClear(KEY, "key-id-0123456789", items);
+  assert.deepEqual([Object.keys(data), data.v], [["v", "d"], "2"]);
+  assert.deepEqual(open(data) as unknown, { clear: items.map((i) => [i.item, 1]) });
+  assert.throws(() => open({ ...data, v: "1" }));
+  assert.throws(() => open({ ...sealPush(KEY, "key-id-0123456789", content()), v: "2" }));
+  assert.ok((data.d as string).length < 4000);
+  const short = sealClear(KEY, "key-id-0123456789", [{ item: "n-1", raise: 1 }]);
+  assert.equal(short.d?.length, sealPush(KEY, "k", content()).d?.length, "as long as a short notification");
+});
+
 // ---------------------------------------------------------------- FCM requests
 
 type Reply = { status: number; body?: unknown; headers?: Record<string, string> } | Error;
@@ -155,6 +167,7 @@ function fcm(replies: Reply[], tokenReplies: Reply[] = []) {
   });
   const live = new AbortController();
   return {
+    client,
     calls,
     waits,
     log,
@@ -180,6 +193,12 @@ test("FCM: a signed assertion for Google's own address, one access token for an 
   assert.equal((call?.init.headers as Record<string, string>).authorization, "Bearer access-1");
   assert.deepEqual(JSON.parse(call?.init.body as string), {
     message: { token: "fcm-token-1", data: { v: "1", d: "sealed" }, android: { priority: "HIGH", ttl: "43200s" } },
+  });
+
+  const quiet = fcm([]);
+  await quiet.client.send("fcm-token-1", { data: { v: "2", d: "sealed" }, ttlMs: 1000, priority: "NORMAL" }, new AbortController().signal, new AbortController().signal);
+  assert.deepEqual(JSON.parse(quiet.sends()[0]?.init.body as string), {
+    message: { token: "fcm-token-1", data: { v: "2", d: "sealed" }, android: { priority: "NORMAL", ttl: "1s" } },
   });
 
   f.clock.now += 56 * 60_000;
@@ -262,21 +281,38 @@ async function notifier(o: { result?: SendResult } = {}) {
   await registrations.set("tablet", registration({ token: "fcm-token-2" }));
   const sent: Array<{ to: string; c: PushContent }> = [];
   const lines: string[] = [];
-  const state = { result: o.result ?? ("sent" as SendResult) };
+  const state = { result: o.result ?? ("sent" as SendResult), now: 42 };
+  const cleared: Array<{ to: string; items: unknown[]; priority: unknown }> = [];
   const client: PushOptions["client"] = {
     send: async (to, msg) => {
-      sent.push({ to, c: open(msg.data) });
+      const c = open(msg.data);
+      if (msg.data.v === "2") cleared.push({ to, items: (c as unknown as { clear: unknown[] }).clear, priority: msg.priority });
+      else sent.push({ to, c });
       return state.result;
     },
   };
+  const timers: Array<{ ms: number; fire: () => void }> = [];
   const push = new PushNotifier({
     registrations,
     client,
     firebase: FIREBASE,
     logger: { info: (m) => lines.push(m), warn: (m) => lines.push(m) },
-    now: () => 42,
+    now: () => state.now,
+    setTimer: (fire, ms) => {
+      const t = { ms, fire };
+      timers.push(t);
+      return () => void (timers.includes(t) && timers.splice(timers.indexOf(t), 1));
+    },
   });
-  return { push, sent, lines, registrations, state };
+  /** The clock reaches the one waiting timer. */
+  const fire = async () => {
+    assert.equal(timers.length, 1);
+    const [t] = timers.splice(0);
+    state.now += t!.ms;
+    t!.fire();
+    await settle();
+  };
+  return { push, sent, cleared, timers, fire, lines, registrations, state };
 }
 const settle = async () => {
   for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
@@ -311,6 +347,98 @@ test("inbox items go to every phone when they are new or raised again, not for a
     ["fcm-token-2", "[x] Sabah özeti", "Açık", false],
   ]);
   assert.doesNotMatch(h.lines.join("\n"), /Kapı|fcm-token/);
+});
+
+test("resolved, deleted and suppressed items leave every phone: silent, collected, under the answer's id too (T97.2)", async () => {
+  const h = await notifier();
+  const store = new NotificationStore({ dir: freshDir(), coalesceMs: 0, retryDelaysMs: [] });
+  const center = new NotificationCenter({
+    store,
+    logger: { info: () => {}, warn: () => {} },
+    onRaised: inboxItemPush(h.push),
+    onRemoved: inboxItemClear(h.push),
+  });
+  const raise = async (o: object) => {
+    const r = await center.raise({ source: "ha", title: "Kapı açık", ...o });
+    return r.ok ? r.item.id : "";
+  };
+  const door = await raise({ key: "door" });
+  await raise({ key: "door", renotify: true });
+  const window = await raise({ key: "window" });
+  const answer = await raise({ source: "turn", turnId: "t1" });
+  await center.resolve("ha", "door");
+  await center.resolve("ha", "door"); // nothing left
+  await center.act("phone", window, "suppress");
+  await center.act("phone", answer, "delete");
+  await center.act("phone", answer, "delete"); // unknown by now
+  assert.deepEqual(h.cleared, []);
+  assert.deepEqual(h.timers.map((t) => t.ms), [CLEAR_DELAY_MS]);
+  await h.fire();
+  const items = [[door, 2], [window, 1], [answer, 1], ["turn:t1", 1]];
+  assert.deepEqual(h.cleared, [
+    { to: "fcm-token-1", items, priority: "NORMAL" },
+    { to: "fcm-token-2", items, priority: "NORMAL" },
+  ]);
+  assert.equal(h.timers.length, 0);
+  // The condition comes back: another item, shown as any new one.
+  h.sent.length = 0;
+  const again = await raise({ key: "door" });
+  await settle();
+  assert.notEqual(again, door);
+  assert.deepEqual(h.sent.map(({ c }) => [c.item, c.raise]), [[again, 1], [again, 1]]);
+});
+
+test("many cleared items are a few messages; what could not be sent is tried again, with the newer ones, until it is too old (T97.2)", async () => {
+  const h = await notifier();
+  await h.registrations.remove("tablet", h.registrations.get("tablet")!);
+  h.push.clear(Array.from({ length: MAX_CLEAR_ITEMS + 4 }, (_, i) => ({ item: `n-${i}`, raise: 1 })));
+  await h.fire();
+  assert.deepEqual(h.cleared.map((c) => c.items.length), [MAX_CLEAR_ITEMS, 4]);
+
+  h.cleared.length = 0;
+  h.state.result = "failed";
+  h.push.clear([{ item: "n-a", raise: 1 }]);
+  await h.fire();
+  assert.deepEqual(h.timers.map((t) => t.ms), [CLEAR_RETRY_MS]);
+  h.push.clear([{ item: "n-b", raise: 1 }]);
+  assert.deepEqual(h.timers.map((t) => t.ms), [CLEAR_DELAY_MS], "a new one does not wait for the retry");
+  h.state.result = "sent";
+  await h.fire();
+  assert.deepEqual(h.cleared.at(-1)?.items, [["n-a", 1], ["n-b", 1]]);
+  assert.equal(h.timers.length, 0);
+
+  h.state.result = "failed";
+  h.push.clear([{ item: "n-c", raise: 1 }]);
+  let tries = 0;
+  while (h.timers.length > 0 && tries < 100) {
+    await h.fire();
+    tries++;
+  }
+  assert.ok(tries > 10 && tries < 30, `gives up after PUSH_TTL_MS (${tries})`);
+
+  // A phone FCM does not know any more: nothing is kept for it.
+  h.state.result = "gone";
+  h.push.clear([{ item: "n-d", raise: 1 }]);
+  await h.fire();
+  assert.equal(h.timers.length, 0);
+});
+
+test("shutdown sends what waits to be cleared, and nothing later (T97.2)", async () => {
+  const h = await notifier();
+  h.push.clear([{ item: "n-1", raise: 1 }]);
+  await h.push.close();
+  assert.deepEqual(h.cleared.map((c) => c.to), ["fcm-token-1", "fcm-token-2"]);
+  h.push.clear([{ item: "n-2", raise: 1 }]);
+  assert.equal(h.timers.length, 0);
+});
+
+test("shutdown waits for a clearing of several messages that is already running (T97.2)", async () => {
+  const h = await notifier();
+  h.push.clear(Array.from({ length: MAX_CLEAR_ITEMS * 3 }, (_, i) => ({ item: `n-${i}`, raise: 1 })));
+  h.timers.splice(0)[0]!.fire();
+  assert.equal(h.cleared.length, 2, "the first message of each phone is on its way");
+  await h.push.close();
+  assert.equal(h.cleared.length, 6);
 });
 
 test("an answer goes to the device that asked, once; after a failed attempt it may go again", async () => {

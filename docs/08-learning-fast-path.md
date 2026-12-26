@@ -912,7 +912,8 @@ resolves it. No field beyond the above is needed.
   "Bildirimler" channel (default importance, no sound) and an urgent channel next
   to the confirmation channel, and a per-item notification id derived from the
   item id (today every call replaces id 1). Dismissing the system notification
-  does not delete the item. This is **not** push: a phone whose app is closed sees
+  does not delete the item; the other way round, an item that is deleted or resolved takes its
+  notification with it (T97.2, [docs/02](02-core-protocol.md#push-notifications) *Clearing*). This is **not** push: a phone whose app is closed sees
   the items when it next connects. On connect, more than three normal items not
   yet shown here become one summary notification ("N yeni bildirim", replaced by
   the next summary); urgent items are always shown on their own, never

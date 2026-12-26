@@ -29,7 +29,8 @@ import android.os.Build
  * Every inbox item is its own notification (tag from the item id), so two
  * items show as two and raising one again replaces only that one. Tapping
  * brings the app back, an item's also with its id ([NotificationIntents]); dismissing only removes the system notification and
- * never touches the item (there is no delete intent). Without the
+ * never touches the item (there is no delete intent). The other way round, an item that was resolved or
+ * deleted takes its notification with it ([cancelItem], T97.2). Without the
  * notification permission (Android 13+) every call is ignored.
  */
 class Notifier(private val context: Context) {
@@ -67,6 +68,13 @@ class Notifier(private val context: Context) {
         if (urgent) builder.setCategory(Notification.CATEGORY_REMINDER)
         manager.notify(itemTag(itemId), ITEM_NOTIFICATION_ID, hideOnLockScreen(builder, itemChannel(urgent)).build())
     }
+
+    /** Takes an inbox item's notification away, if it is there; silent. */
+    fun cancelItem(itemId: String) = manager.cancel(itemTag(itemId), ITEM_NOTIFICATION_ID)
+
+    /** The ids of the inbox items whose notification is there now. */
+    fun shownItemIds(): List<String> =
+        manager.activeNotifications.filter { it.id == ITEM_NOTIFICATION_ID }.mapNotNull { taggedItem(it.tag) }
 
     /** What a lock screen that hides sensitive content shows instead: no text, no buttons. */
     private fun hideOnLockScreen(builder: Notification.Builder, channel: String): Notification.Builder =
@@ -116,7 +124,12 @@ class Notifier(private val context: Context) {
 
         fun itemChannel(urgent: Boolean): String = if (urgent) URGENT_CHANNEL else ITEMS_CHANNEL
 
-        fun itemTag(itemId: String): String = "item:$itemId"
+        private const val TAG_PREFIX = "item:"
+
+        fun itemTag(itemId: String): String = "$TAG_PREFIX$itemId"
+
+        /** The other way round; null for a tag that is not an item's. */
+        fun taggedItem(tag: String?): String? = tag?.takeIf { it.startsWith(TAG_PREFIX) }?.removePrefix(TAG_PREFIX)
 
         /** The item id as the bridge accepts it, or null (blank, too long or with control characters). */
         fun validItemId(raw: String?): String? {

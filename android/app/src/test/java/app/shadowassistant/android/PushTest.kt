@@ -61,6 +61,21 @@ class PushTest {
         }
     }
 
+    /** Written by the Core's sealClear as [sealed]; it clears two items, up to raise 3 and raise 1. */
+    private val sealedClear = "6bKtPjPutkPCgyEDtm2VQuPQ-97lBr5Gjv1TmVyaN1JwL04nZQD14F_yjPFWIXUsVRcsq79bgLhx8o53mWYG0XMCaXmdkD_t_SngyiT7l2_3JtFJ6bfH3XziyWbmoo1CYwXvJ0pCPT32uk7kQCTY9OTGYfqzZyKy-jNIWb170qocmUkuVCOIGlL5T6q4wMC3SbL4hr5Dk93tUIZ3E3_XuPy1eZ0p2oZrVXMf3agnxtIv2FXR1vy_XD-yLR-rMxvbsYGLDyb6lcO9zRf1P9XuwEYgTg4457slB2qUu_918Hj1SGb6GTAsgf1IVDqgGlfDP2Bk-raWkPCa3GpP-u6wglrPndp5BRIRw_5o0OH6aH-7aiMtYnvS46vX5Sob8W_DMim4gjek6Uy37uPdK1ylVRUQvD7YmGWFfI20wzTE1ZPxuYzt5dTeCaSzGoePkCsUSKhnhSHnpC1jvmotkJcnw9ihnS3VC14PuYllgV9vLYT1fkHMbbdIGconirapsbf6BC3VYOmmr_ga2ygh6Lv644nrr1zWtzHe7F2ujdTfUmh2MK157OvOl_y-kZCk9t7OQfab-eftP_weHrnUzpy0p6G1A6taMWg2gzZb4BIJerhUivdfAQzXL5rRmGlCLiDpcfb6Y-EuvqAI8Wo_VbqdpWvDBdFTCDb2Sw6Pquprnbnlz1d7m7t5_98RpXU7l-UnTlGVUzETqw5e8NAy"
+
+    @Test
+    fun opensAClearingMessageAndTellsTheTwoKindsApart() {
+        val clear = mapOf("v" to "2", "d" to sealedClear)
+        assertEquals(PushClear(listOf(ClearedItem("n-0123456789abcdef", 3), ClearedItem("turn:t1", 1))), PushClear.open(clear, registration))
+        assertNull("what an app before T97.2 does with it", PushMessage.open(clear, registration))
+        assertNull("passed off as a notification", PushMessage.open(clear + ("v" to "1"), registration))
+        assertNull(PushClear.open(mapOf("v" to "1", "d" to sealed), registration))
+        assertNull(PushClear.open(mapOf("v" to "2", "d" to sealed), registration))
+        assertNull(PushClear.open(clear, registration.copy(keyId = "another-key-id-00")))
+        assertNull(PushClear.open(mapOf("v" to "2"), registration))
+    }
+
     @Test
     fun anOldMessageOrOneFromTheFutureIsRefused() {
         val m = PushMessage(sentAt, "n-1", 1, "a", "b", urgent = false)
@@ -83,6 +98,59 @@ class PushTest {
         assertTrue(ShownItems(raw).take("turn:t1", 1, sentAt))
         raw.map.replaceAll { _, _ -> "{broken" }
         assertTrue(ShownItems(raw).take("n-1", 1, sentAt))
+    }
+
+    /** The notifications on the screen, as [Notifier] keeps them. */
+    private val screen = LinkedHashSet<String>()
+
+    private fun push(item: String, raise: Int, nowMs: Long = sentAt) {
+        if (ShownItems(raw).take(item, raise, nowMs)) ShownItems(raw).show(item) { screen += item }
+    }
+
+    private fun clear(vararg items: ClearedItem, nowMs: Long = sentAt) = ShownItems(raw).clear(items.toList(), nowMs) { screen -= it }
+
+    @Test
+    fun aClearedItemLeavesTheScreenAndItsLatePushIsNotShown() {
+        push("n-1", 1)
+        push("n-2", 1)
+        clear(ClearedItem("n-1", 1), ClearedItem("n-3", 2))
+        assertEquals(setOf("n-2"), screen)
+        push("n-3", 2, sentAt + 12 * 3_600_000L) // overtaken by its own clearing message
+        push("n-3", 1)
+        push("n-1", 1)
+        assertEquals(setOf("n-2"), screen)
+        assertTrue("nor waits for the page", ShownItems(raw).has("n-3", 2))
+    }
+
+    @Test
+    fun anItemRaisedAgainAfterItWasClearedIsShownAndAnOldClearDoesNotTakeItAway() {
+        push("n-1", 1)
+        clear(ClearedItem("n-1", 1))
+        push("n-1", 2)
+        assertEquals(setOf("n-1"), screen)
+        clear(ClearedItem("n-1", 1)) // replayed, or late
+        assertEquals(setOf("n-1"), screen)
+        clear(ClearedItem("n-1", 2))
+        assertEquals(emptySet<String>(), screen)
+    }
+
+    @Test
+    fun aClearBetweenTakingAnItemAndShowingItWins() {
+        val shown = ShownItems(raw)
+        assertTrue(shown.take("n-1", 1, sentAt))
+        clear(ClearedItem("n-1", 1))
+        shown.show("n-1") { screen += "n-1" }
+        assertEquals(emptySet<String>(), screen)
+        shown.show("summary") { screen += "summary" } // never taken: the page's own
+        assertEquals(setOf("summary"), screen)
+    }
+
+    @Test
+    fun clearingTheWholeInboxKeepsTheRecordBoundedLater() {
+        clear(*Array(ShownItems.MAX + 100) { ClearedItem("n-$it", 1) })
+        assertFalse("still on its way maybe", ShownItems(raw).take("n-0", 1, sentAt + PushMessage.MAX_AGE_MS))
+        assertTrue(ShownItems(raw).take("n-new", 1, sentAt + 24 * 3_600_000L))
+        assertEquals(ShownItems.MAX, JSONObject(raw.map.values.single()).length())
     }
 
     @Test

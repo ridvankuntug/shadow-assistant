@@ -147,6 +147,10 @@ export interface PlatformAdapter {
    * not. False = this device had it already, as a push notification: it is not notified again.
    */
   claimItem?(id: string, raise: number): boolean;
+  /** Optional (T97.2, Android): the ids (`NotifyItem.id`) whose system notification is there now. */
+  shownItems?(): string[];
+  /** Optional (T97.2, Android): the item is gone from the inbox; its system notification goes too, if there is one. */
+  dismissItem?(id: string): void;
   deviceClass(): DeviceClass;
   prefersReducedMotion(): boolean;
   isVisible(): boolean;

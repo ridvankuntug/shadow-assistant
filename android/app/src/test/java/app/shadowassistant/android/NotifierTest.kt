@@ -23,6 +23,13 @@ class NotifierTest {
     }
 
     @Test
+    fun theItemIsReadBackFromItsTag() {
+        assertEquals("turn:t1", Notifier.taggedItem(Notifier.itemTag("turn:t1")))
+        assertNull(Notifier.taggedItem("n-1"))
+        assertNull(Notifier.taggedItem(null))
+    }
+
+    @Test
     fun bridgeAcceptsOnlyPlainItemIds() {
         assertEquals("n-0123456789abcdef", Notifier.validItemId("n-0123456789abcdef"))
         assertNull(Notifier.validItemId(null))

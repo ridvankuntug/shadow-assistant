@@ -60,6 +60,8 @@ class ShadowBridgeTest {
         assertTrue("pageStart" in callbacks && "openedItem" in callbacks && "onOpenedItemShown" in callbacks)
         // T97.1: the on-device recognizer.
         assertTrue("canListenOnDevice" in jsMethods && "startListening" in jsMethods && "hasOnDeviceSpeech" in callbacks)
+        // T97.2: the notifications of items that are gone.
+        assertTrue("shownItems" in jsMethods && "dismissItem" in jsMethods && "notifiedItems" in callbacks && "cancelItem" in callbacks)
         val names = methods.map { it.name }.toSet()
         assertEquals(emptySet<String>(), callbacks.filter { it in names && it !in allowed }.toSet())
     }

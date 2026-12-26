@@ -339,6 +339,8 @@ export class AssistantController {
    * (unread items not yet shown on this device go to the system once).
    */
   private catchUpPending = false;
+  /** T97.2: the items with a system notification when that list was asked for. */
+  private notifiedBefore: string[] = [];
   /**
    * Texts of urgent items the Core asked this device to speak
    * (`notification.speak`), waiting until no turn, recording, confirm or
@@ -1256,7 +1258,11 @@ export class AssistantController {
    * flight. Also sent after `welcome`, for the badge and the catch-up.
    */
   requestNotifications(): boolean {
-    return this.sendNotifications((id) => ({ type: "notifications_list", id }));
+    // Before the list is made: one that comes as a push meanwhile may be newer than the list.
+    const notified = this.catchUpPending ? (this.adapter.shownItems?.() ?? []) : [];
+    const sent = this.sendNotifications((id) => ({ type: "notifications_list", id }));
+    if (sent) this.notifiedBefore = notified; // else the list on its way is older than these
+    return sent;
   }
 
   /**
@@ -1578,6 +1584,7 @@ export class AssistantController {
     // Read before the reducer clears `acting`: only a list (not a switch or a seen) leads to `pc_permissions_seen`.
     const pcListAnswer =
       msg.type === "pc_permissions" && msg.id === this.state.pcPermissions.requestId && this.state.pcPermissions.acting === null;
+    const removed = msg.type === "notification_removed" ? this.state.notifications.items?.find((i) => i.id === msg.notificationId) : undefined;
     this.dispatch({ type: "server", msg });
     switch (msg.type) {
       case "welcome":
@@ -1658,6 +1665,10 @@ export class AssistantController {
       case "notification":
         this.takeAnswers([msg.item]);
         this.onNotification(msg);
+        break;
+      case "notification_removed":
+        this.adapter.dismissItem?.(msg.notificationId);
+        if (removed?.turnId) this.adapter.dismissItem?.(notifyId(removed));
         break;
       case "state":
         if (msg.state === "idle" && this.cancelling) this.flushQueuedTurn();
@@ -1771,9 +1782,14 @@ export class AssistantController {
    * on their own, after it (on top). The catch-up never speaks: an urgent
    * item is spoken once, when the Core raises it (`notification.speak`).
    * Summarized items count as shown. The record is then cut to the listed
-   * items.
+   * items. T97.2: a system notification whose item is not listed any more goes
+   * (removed while the phone could not be told); an answer's (`turn:`) stays,
+   * since it need not have an item.
    */
   private catchUp(items: NotificationInfo[]): void {
+    const listed = new Set(items.map((i) => i.id));
+    for (const id of this.notifiedBefore) if (id.startsWith("n-") && !listed.has(id)) this.adapter.dismissItem?.(id);
+    this.notifiedBefore = [];
     const shown = this.loadShown();
     const next: Record<string, number> = {};
     const fresh: NotificationInfo[] = [];

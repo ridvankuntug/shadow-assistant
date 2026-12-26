@@ -93,6 +93,10 @@ Not in role dev or rehearsal.
 - **A changed text is quiet (T97.2):** no raise of an existing item without `renotify`
   bumps `raised`, with or without `onlyIfExists`. The inbox shows the new text; the phone does
   not alert again, neither by push nor when the app opens. A raise with `renotify` does alert.
+- **A resolved item leaves the phone too (T97.2):** `resolve` (and the user's delete) also takes its
+  system notification away, with the app closed as well ([docs/02](02-core-protocol.md#push-notifications),
+  *Clearing*). So a producer resolves as soon as the condition is over and needs nothing more for it;
+  after a restart the startup reconcile does the same for what ended meanwhile.
 
 ### (a) Backup failure
 

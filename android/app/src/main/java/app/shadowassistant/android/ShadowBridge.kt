@@ -2,6 +2,7 @@ package app.shadowassistant.android
 
 import android.os.Handler
 import android.webkit.JavascriptInterface
+import org.json.JSONArray
 
 /**
  * `window.ShadowAndroid` (docs/03-platform-adapter.md §4, bridgeVersion 1).
@@ -54,6 +55,9 @@ class ShadowBridge(
     private val onOpenedItemShown: (String) -> Unit,
     // T60, called on the JavaBridge thread; named unlike the bridge method.
     private val takeItem: (String, Int) -> Boolean,
+    // T97.2, the first called on the JavaBridge thread; named unlike the bridge methods.
+    private val notifiedItems: () -> List<String>,
+    private val cancelItem: (String) -> Unit,
     // T97.1, called on the JavaBridge thread; named unlike the bridge method.
     private val hasOnDeviceSpeech: () -> Boolean,
 ) {
@@ -142,6 +146,18 @@ class ShadowBridge(
     fun claimItem(id: String?, raise: Int): Boolean {
         if (!trusted()) return true
         return takeItem(Notifier.validItemId(id) ?: return true, raise)
+    }
+
+    /** The ids ([notifyItem]) whose system notification is there now, as a JSON array (T97.2; optional for the page). */
+    @JavascriptInterface
+    fun shownItems(): String = if (trusted()) JSONArray(notifiedItems()).toString() else "[]"
+
+    /** Item [id] is no longer in the inbox: its system notification goes (T97.2; optional for the page). */
+    @JavascriptInterface
+    fun dismissItem(id: String?) {
+        if (!trusted()) return
+        val itemId = Notifier.validItemId(id) ?: return
+        main.post { cancelItem(itemId) }
     }
 
     /**

@@ -245,6 +245,8 @@ analytics. The app gets Firebase's client values from the Core (`GET /device/pus
 it comes to the foreground and stores them; before that, or with a Core without push,
 Firebase does not start. If the values change while the app runs, they count from its
 next start. Setup: [docs/05 §7](../docs/05-deploy.md#push-notifications-t60).
+When an item is resolved or deleted, the Core also sends a silent message and its notification
+disappears, also with the app closed (T97.2); on a phone that lies still, when Android next wakes it.
 A debug build has another package name, so a Firebase API key restricted to the released
 app refuses it.
 

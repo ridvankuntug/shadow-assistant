@@ -4626,6 +4626,8 @@ export interface NotificationCenterOptions {
    * `shown`: the item as clients get it (T60: its push).
    */
   onRaised?: (item: NotificationItem, how: { created: boolean; renotify: boolean; shown: NotificationInfo }) => void;
+  /** Called for every item that was resolved, deleted or suppressed, after the broadcast, as `onRaised` (T97.2: it leaves the phones). */
+  onRemoved?: (item: NotificationItem) => void;
   /**
    * "Tekrar gösterme" records (T7.w.11.7, docs/09). Absent: no suppression (the
    * `suppress` action then deletes like `delete` and records nothing).
@@ -4836,13 +4838,7 @@ export class NotificationCenter {
       if (speak && !speaker) this.pendingSpeech.set(r.item.id, this.nowMs());
       else if (speaker) this.pendingSpeech.delete(r.item.id); // spoken now; an older pending entry is used up
       this.broadcast({ type: "notification", item: this.info(r.item) }, speaker);
-      if (this.o.onRaised) {
-        try {
-          this.o.onRaised(r.item, { created: r.created, renotify: input.renotify === true, shown: this.info(r.item) });
-        } catch (err) {
-          this.o.logger.warn(`[shadow-core] notification forward failed: ${(err as Error)?.name ?? "error"}`);
-        }
-      }
+      this.forward(() => this.o.onRaised?.(r.item, { created: r.created, renotify: input.renotify === true, shown: this.info(r.item) }));
       await this.recount();
       return r;
     });
@@ -4863,11 +4859,26 @@ export class NotificationCenter {
         await this.settle();
         return false;
       }
-      this.pendingSpeech.delete(item.id);
-      this.broadcast({ type: "notification_removed", notificationId: item.id });
-      await this.recount();
+      await this.removed(item);
       return true;
     });
+  }
+
+  /** After the store removed `item`: nothing says or shows it any more. */
+  private async removed(item: NotificationItem): Promise<void> {
+    this.pendingSpeech.delete(item.id);
+    this.broadcast({ type: "notification_removed", notificationId: item.id });
+    this.forward(() => this.o.onRemoved?.(item));
+    await this.recount();
+  }
+
+  /** Runs `onRaised` / `onRemoved`; a throw is logged only. */
+  private forward(call: () => void): void {
+    try {
+      call();
+    } catch (err) {
+      this.o.logger.warn(`[shadow-core] notification forward failed: ${(err as Error)?.name ?? "error"}`);
+    }
   }
 
   /**
@@ -4972,22 +4983,19 @@ export class NotificationCenter {
       const item = await this.o.store.get(notificationId);
       if (!item) return unknownNotification();
       if (!(await this.o.store.delete(notificationId))) return unknownNotification();
-      this.pendingSpeech.delete(notificationId);
       // After the delete: an unreadable inbox rejects above and records nothing.
       const recorded = item.key !== undefined && this.o.suppressions ? await this.o.suppressions.add(item.source, item.key) : false;
       this.o.logger.info(
         `[shadow-core] notification ${notificationId} deleted by device ${device} (${recorded ? "not shown again until resolved" : "suppress: nothing recorded"})`,
       );
-      this.broadcast({ type: "notification_removed", notificationId });
-      await this.recount();
+      await this.removed(item);
       return { ok: true };
     }
     if (action === "delete") {
-      if (!(await this.o.store.delete(notificationId))) return unknownNotification();
-      this.pendingSpeech.delete(notificationId);
+      const item = await this.o.store.get(notificationId);
+      if (!item || !(await this.o.store.delete(notificationId))) return unknownNotification();
       this.o.logger.info(`[shadow-core] notification ${notificationId} deleted by device ${device}`);
-      this.broadcast({ type: "notification_removed", notificationId });
-      await this.recount();
+      await this.removed(item);
       return { ok: true };
     }
     const before = await this.o.store.get(notificationId);

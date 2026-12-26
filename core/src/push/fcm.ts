@@ -25,6 +25,8 @@ export type SendResult = "sent" | "gone" | "failed";
 export interface FcmMessage {
   data: Record<string, string>;
   ttlMs: number;
+  /** Default HIGH: wakes a sleeping phone. Only for what the user is shown: Google slows down an app that uses it for silent messages. */
+  priority?: "HIGH" | "NORMAL";
 }
 
 export interface FcmClientOptions {
@@ -119,8 +121,8 @@ export class FcmClient {
         {
           headers: { authorization: `Bearer ${access}`, "content-type": "application/json" },
           body: JSON.stringify({
-            // HIGH wakes a sleeping phone; a data message only, so Google's servers and the system show nothing themselves.
-            message: { token: deviceToken, data: msg.data, android: { priority: "HIGH", ttl: `${Math.floor(msg.ttlMs / 1000)}s` } },
+            // A data message only, so Google's servers and the system show nothing themselves.
+            message: { token: deviceToken, data: msg.data, android: { priority: msg.priority ?? "HIGH", ttl: `${Math.floor(msg.ttlMs / 1000)}s` } },
           }),
         },
         signal,

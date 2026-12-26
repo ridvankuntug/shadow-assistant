@@ -57,6 +57,9 @@ export interface ShadowAndroidBridge {
   notifyItem?(id: string, title: string, body: string, urgent: boolean): void;
   /** Optional (shells from T60 on): the page has raise `raise` of item `id`; false = the phone had it already. */
   claimItem?(id: string, raise: number): boolean;
+  /** Optional (T97.2, the two together): the ids with a system notification now, as a JSON array; and taking one away. */
+  shownItems?(): string;
+  dismissItem?(id: string): void;
   /** Optional (shells from T15 on): whether a Gemini target exists on this device. */
   canOpenGemini?(): boolean;
   /** Optional (shells from T15 on): opens Gemini (a fixed target picked by the shell). */
@@ -657,6 +660,21 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
         return bridge.claimItem?.(id, raise) !== false;
       } catch {
         return true; // rather shown twice than not at all
+      }
+    },
+    shownItems() {
+      try {
+        const ids: unknown = JSON.parse(bridge.shownItems?.() ?? "[]");
+        return Array.isArray(ids) ? ids.filter((id) => typeof id === "string") : [];
+      } catch {
+        return [];
+      }
+    },
+    dismissItem(id) {
+      try {
+        bridge.dismissItem?.(id);
+      } catch {
+        // ignore
       }
     },
     deviceClass: () => info.deviceClass ?? "phone",

@@ -526,7 +526,9 @@ class MainActivity : Activity() {
             storage = storage,
             vibrate = ::vibrate,
             postNotify = notifier::notify,
-            postNotifyItem = notifier::notifyItem,
+            postNotifyItem = { id, title, body, urgent ->
+                AppStorage.shownItems(this).show(id) { notifier.notifyItem(id, title, body, urgent) }
+            },
             onStorageChanged = { key ->
                 if (key == BridgeStorage.CORE_URL_KEY) {
                     val url = storage.get(BridgeStorage.CORE_URL_KEY)
@@ -566,6 +568,8 @@ class MainActivity : Activity() {
             openedItem = { openedItem },
             onOpenedItemShown = { id -> if (openedItem == id) openedItem = "" },
             takeItem = { id, raise -> AppStorage.shownItems(this).take(id, raise, System.currentTimeMillis()) },
+            notifiedItems = notifier::shownItemIds,
+            cancelItem = notifier::cancelItem,
             hasOnDeviceSpeech = { AndroidOnDeviceEngine.available(this) },
         )
         // Injected before the first load so selectAdapter() finds it (docs/03 §2).

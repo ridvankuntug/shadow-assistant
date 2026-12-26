@@ -2704,6 +2704,45 @@ describe("notification inbox (T7.w.5c)", () => {
     expect(t.notified().slice(1).map((c) => c[2]?.id)).toEqual(["n-5"]);
   });
 
+  it("a text changed while the app was closed does not alert when it opens; a new raise does (T97.2)", () => {
+    const t = inbox([]);
+    t.setVisible(false);
+    // The phone had raise 1 as a push.
+    t.adapter.claimItem = (id, raise) => !(id === "n-1" && raise <= 1);
+    t.reconnect([item("n-1", { body: "Yeni metin" })]);
+    expect(t.notified()).toHaveLength(0);
+    expect(t.controller.getState().notifications.items?.[0]?.body).toBe("Yeni metin");
+    t.reconnect([item("n-1", { body: "Yeni metin", raised: 2 })]);
+    expect(t.notified()).toHaveLength(1);
+  });
+
+  it("a removed item takes its system notification with it, also its answer's (T97.2)", () => {
+    const t = inbox([item("n-1"), item("n-2", { source: "turn", turnId: "t9" })]);
+    const dismissItem = vi.fn();
+    t.adapter.dismissItem = dismissItem;
+    t.receive({ type: "notification_removed", notificationId: "n-1" });
+    t.receive({ type: "notification_removed", notificationId: "n-2" });
+    t.receive({ type: "notification_removed", notificationId: "n-9" }); // not known here, maybe a push
+    expect(dismissItem.mock.calls.map((c) => c[0])).toEqual(["n-1", "n-2", "turn:t9", "n-9"]);
+  });
+
+  it("on connect the notifications of items removed meanwhile go; a push newer than the list, answers and the summary stay (T97.2)", () => {
+    const t = inbox([]);
+    const dismissItem = vi.fn();
+    let there = ["n-1", "n-2", "turn:t1", CATCH_UP_SUMMARY_ID];
+    t.adapter.shownItems = () => there;
+    t.adapter.dismissItem = dismissItem;
+    t.drop();
+    t.connect(["notifications"]);
+    there = [...there, "n-3"]; // came as a push after the list was asked for
+    expect(t.controller.requestNotifications()).toBe(false); // the panel opens while the list is on its way
+    t.receive(list(t.listId(), [item("n-2")]));
+    expect(dismissItem.mock.calls.map((c) => c[0])).toEqual(["n-1"]);
+    t.controller.requestNotifications(); // the panel's own request is no catch-up
+    t.receive(list(t.listId(), []));
+    expect(dismissItem).toHaveBeenCalledTimes(1);
+  });
+
   it("an answer is claimed when the page is in front with it, not while it is hidden (T60)", () => {
     const t = inbox([]);
     const claimItem = vi.fn(() => true);

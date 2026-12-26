@@ -1028,7 +1028,8 @@ them or the producer resolves them.
   a malformed frame (missing `notificationId`, unknown `action`) → `bad_request`.
 - Every change goes to **every authenticated socket**: `notification` with the
   whole item for a new or changed item (raised again, read, unread), and
-  `notification_removed` for a deleted or resolved one. The socket that asked
+  `notification_removed` for a deleted or resolved one (its system notification goes too, also on
+  phones that are not connected: *Push notifications*). The socket that asked
   gets the broadcast too. Clients that do not know these frames ignore them.
 - **Urgent items are spoken once, on one device.** When an urgent item is
   raised (new, or raised again as a new reminder), the `notification` frame to
@@ -1132,6 +1133,9 @@ Code: [`core/src/push/`](../core/src/push/), Android `Push*.kt`.
   Confirmations and stopped turns are not sent; a failure only as its inbox item.
 - The inbox item that announces an answer (`turnId`) goes, as the same notification
   (`turn:<turn id>`), only to the phones that were not sent the answer itself.
+- An item that is **gone** (resolved, deleted or "Tekrar gösterme", T97.2): a silent message
+  names it, and every registered phone takes its notification away, also with the app closed;
+  see *Clearing*.
 - Quiet hours concern speech only; at night the phone's own "do not disturb" decides.
 
 **Once.** The app keeps on disk which raise (`raised`) of which item it has taken
@@ -1140,13 +1144,34 @@ Code: [`core/src/push/`](../core/src/push/), Android `Push*.kt`.
 shown again, however late or often it arrives. In front, a push waits up to 3 s for the page to claim
 the item, and is shown if it does not.
 
+**Clearing** (T97.2). The Core collects the items that went for 2 s and sends them together,
+at most 16 per message, so clearing the inbox is a few messages. The phone removes their
+notifications without a sound and keeps the raise on record: a push of the item that arrives after
+that is not shown. The condition coming back is a new item with a new id, so it is shown; so
+would be a newer raise of the same id, and a clearing message older than the raise on the phone
+changes nothing (order, replay). An item with `turnId` is cleared under `turn:<turn id>` too.
+
+- Normal priority: a sleeping phone gets it when it next wakes, since Google slows down an app
+  that wakes the phone for messages nobody sees. A notification may therefore stay for a
+  while on a phone that lies still.
+- FCM keeps it 12 h as well. When it could not be sent, the Core tries again every 30 min for
+  12 h, in memory only (a restart forgets it; a normal stop first sends what waits, for at most 2 s).
+- What was missed anyway is put right when the app gets its inbox: the page has the
+  notifications of items that are no longer listed removed (`shownItems`, `dismissItem`,
+  [docs/03 §4.1](03-platform-adapter.md#41-methods)). While it is connected it does so at each
+  `notification_removed`. An answer's notification without an inbox item stays until it is tapped or swiped.
+- An app from before T97.2 ignores the message by its `v`; with a Core from before T97.2 the
+  page still clears what it learns of itself.
+
 **What Google sees:** that the Core sent the app on this phone a data message, when,
-with high priority, and its size in steps of 512 bytes. No text, title or id. The data
+with which priority, and its size in steps of 512 bytes; from `v` and the priority also whether it is a
+notification or a clearing message. No text, title or id. The data of a notification
 is `{"v":"1","d":"<base64url: iv(12) + ciphertext + tag(16)>"}`, AES-256-GCM with the
 phone's own key and `shadow-push:v1:<keyId>` as additional data. Inside:
 `{"sentAt","item","raise","title","body","urgent"}` (title at most 120
-characters, body 1000), padded with spaces. The phone refuses a message it cannot open,
-a raise it has and a message older than 13 h (FCM keeps it for at most 12 h).
+characters, body 1000), padded with spaces. A clearing message has `"v":"2"`, `shadow-push:v2:<keyId>`
+and inside `{"clear":[["<item>",<raise>],…]}`. The phone refuses a message it cannot open,
+a raise it has and a notification older than 13 h (FCM keeps it for at most 12 h).
 
 **Registration** (`/device/push`, plain listeners only, the same device token and
 error answers as *Device state*, `405` with `Allow: GET, POST`):
@@ -1162,7 +1187,7 @@ one with each new FCM token. The Core stores registrations in
 `<SHADOW_DATA_DIR>/push/registrations.json`, drops one when FCM says the app is gone
 or the device's `DEVICE_TOKEN_<NAME>` no longer exists. Neither tokens, keys nor texts
 are logged. A failed send is repeated at most three times (after 2, 15 and 60 s, or as FCM
-asks), then given up: the item is in the inbox either way.
+asks), then given up: the item is in the inbox either way (a clearing message: see *Clearing*).
 
 ## PC permissions
 

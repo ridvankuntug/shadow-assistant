@@ -181,6 +181,20 @@ describe("Android adapter", () => {
     expect(claim({ ...fakeBridge(), claimItem: broken })).toBe(true);
   });
 
+  it("shownItems / dismissItem: the shell's; an older shell or an unusable answer has none (T97.2)", () => {
+    const dismissItem = vi.fn();
+    const adapter = createAndroidAdapter({ ShadowAndroid: { ...fakeBridge(), shownItems: () => '["n-1","turn:t1",7]', dismissItem } });
+    expect(adapter.shownItems?.()).toEqual(["n-1", "turn:t1"]);
+    adapter.dismissItem?.("n-1");
+    expect(dismissItem).toHaveBeenCalledWith("n-1");
+    const old = createAndroidAdapter({ ShadowAndroid: fakeBridge() });
+    expect(old.shownItems?.()).toEqual([]);
+    expect(() => old.dismissItem?.("n-1")).not.toThrow();
+    for (const bad of ["{", '{"a":1}']) {
+      expect(createAndroidAdapter({ ShadowAndroid: { ...fakeBridge(), shownItems: () => bad } }).shownItems?.()).toEqual([]);
+    }
+  });
+
   it("gemini: only with a shell that has both methods; availability is asked each time", () => {
     // Older shell without the methods (or half a pair): no Gemini hand-off at all.
     expect(createAndroidAdapter({ ShadowAndroid: fakeBridge() }).gemini).toBeUndefined();
