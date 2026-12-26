@@ -1089,7 +1089,7 @@ Alternatives considered:
 |---|---|
 | `kind` | `misunderstood` |
 | key | kind + `ref`: an opaque Core-made reference, the first 16 hex characters of SHA-256 over `sessionId + ":" + turnId` (client turn ids like `t1` repeat across sessions; the key must not) |
-| `input` | `voice` (the turn came as `audio` and was transcribed by the Core) or `text` (`user_text`) |
+| `input` | `voice` (the turn came as `audio` and was transcribed by the Core, or as `user_text` with `onDevice`: the phone recognized it, T98.1) or `text` (any other `user_text`) |
 | `cause` | `stt` \| `understanding` \| `unknown` (who sets it: below) |
 | `causeAt` | ISO time the user last set `cause`; absent while automatic |
 | `tier`, `routeSource`, `routeRule` | the snapshot's final tier and route source / rule id, in the same fields as `wandering` (enum values and ids only); the `DevItem` carries them as `tier` and `route` |

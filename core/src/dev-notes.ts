@@ -646,7 +646,7 @@ function isCountedNote(n: unknown): n is CountedNote {
 // turns.json (T7.w.3)
 
 export type TurnNoteKind = "missing_capability" | "wandering" | "tool_error" | "rule_suspended" | "unknown_name" | "misunderstood";
-/** How a flagged turn came in (T28.3): `audio` transcribed by the Core, or `user_text`. */
+/** How a flagged turn came in (T28.3): `audio` transcribed by the Core or `user_text` the phone recognized (`onDevice`, T98.1) = voice; other `user_text` = text. */
 export type MisunderstoodInput = "voice" | "text";
 /** Error source of a `misunderstood` note (T28.3); `unknown` until the user sets it on a voice note. */
 export type MisunderstoodCause = "stt" | "understanding" | "unknown";

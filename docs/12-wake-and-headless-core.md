@@ -46,7 +46,9 @@ addresses, MACs, tokens or account names.
    credential (password) themselves.
 4. Until someone signs in, only **typed** home commands and the model-less
    fast path are promised. Speech (Docker Desktop: whisper-svc, tts-svc) and
-   PC control (`pc-svc` in the tray) arrive with the sign-in.
+   PC control (`pc-svc` in the tray) arrive with the sign-in. (*Speech:
+   superseded 2026-12-26, it runs in the PC service and needs no sign-in,
+   [docs/13](13-pi-core-and-agents.md) 5.4.*)
 
 ## Current state (what the design relies on)
 

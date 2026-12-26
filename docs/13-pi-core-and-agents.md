@@ -1022,8 +1022,8 @@ adapter), T15.3 (off / dev behaviour), T15.4 and T25.1 (latency).
 **Not verified.**
 
 - Round-trip time of a typical utterance through the double hop (T15.4, T25.1).
-- The whole way with the real speech services, the Pi and the phone: the tests
-  use stand-ins on loopback.
+- By the automated tests: the whole way with the real speech services, the Pi and
+  the phone. They use stand-ins on loopback.
 - Bodies above about 1 MB between the service and the speech services on the PC:
   on a development PC plain loopback HTTP transfers of 1 MB and more stalled now
   and then, also without any Shadow code (2026-12-23, cause not known). The
