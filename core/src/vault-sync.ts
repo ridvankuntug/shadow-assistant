@@ -34,6 +34,7 @@
  *      deploy/linux/vault-push-guard.sh). Refused (exit 1): nothing is pushed,
  *      the reasons go to the journal and the inbox gets one item (source
  *      `vault-sync`, key `push-refused`; re-raised unread only for a new tip,
+ *      also over a Core restart while the item exists (its `ref` is the tip);
  *      resolved by the next successful push). Any other exit (2, missing
  *      guard): nothing is pushed, logged, retried next cycle. Then `git push
  *      <remote> <HEAD oid>:<branch>`, where the pre-push hook runs the same
@@ -197,6 +198,8 @@ export async function checkClone(vaultDir: string, companion: string, git: GitRu
 export interface SyncNotificationPort {
   raise(input: RaiseInput): Promise<RaiseResult>;
   resolve(source: string, key: string): Promise<unknown>;
+  /** `ref` of the open item of a key; undefined without one. Rejects while the inbox cannot be read. */
+  openRef?(source: string, key: string): Promise<string | undefined>;
 }
 
 export interface VaultSyncOptions {
@@ -304,8 +307,10 @@ export class VaultSync {
   private timer: unknown;
   private closed = false;
   private recovered = false;
-  /** Tip of the last refused push (re-raise unread only for a new one). */
+  /** Tip of the last refused push the user was told of (re-raise unread only for a new one). */
   private refusedTip: string | undefined;
+  /** `refusedTip` was taken over from the item an earlier run left open (T97.2). */
+  private refusedTipAdopted = false;
   /** Whether a refusal item may be open (unknown at start: resolved by the first good push). */
   private refusalMayBeOpen = true;
   private readonly timers: ProducerTimers;
@@ -702,11 +707,14 @@ export class VaultSync {
   }
 
   private async raiseRefused(tip: string): Promise<void> {
-    const fresh = this.refusedTip !== tip;
-    this.refusedTip = tip;
     this.refusalMayBeOpen = true;
-    if (!this.o.notifications || !fresh) return;
+    if (!this.o.notifications) return;
     try {
+      if (!this.refusedTipAdopted) {
+        this.refusedTip = await this.o.notifications.openRef?.(VAULT_SYNC_SOURCE, PUSH_REFUSED_KEY);
+        this.refusedTipAdopted = true;
+      }
+      if (this.refusedTip === tip) return;
       await this.o.notifications.raise({
         source: VAULT_SYNC_SOURCE,
         key: PUSH_REFUSED_KEY,
@@ -716,9 +724,11 @@ export class VaultSync {
           "göndermek üzereydi. Hiçbir şey gönderilmedi. Ayrıntı Pi çekirdeğinin günlüğünde.",
         spoken: "Vault gönderimi durduruldu, Pi'deki vault kopyasına bakman gerekiyor.",
         renotify: true,
+        ref: tip,
       });
+      this.refusedTip = tip;
     } catch {
-      this.refusedTip = undefined; // raise again next cycle
+      // Told in the next cycle.
     }
   }
 }

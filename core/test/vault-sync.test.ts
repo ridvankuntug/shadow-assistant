@@ -33,7 +33,7 @@ import {
   type GuardRun,
   type SyncNotificationPort,
 } from "../src/vault-sync.js";
-import type { RaiseInput } from "../src/notifications.js";
+import { NotificationStore, type RaiseInput } from "../src/notifications.js";
 import { refreshText, vaultTools, VaultReader } from "../src/vault.js";
 import { parseVaultSync } from "../src/config.js";
 
@@ -496,6 +496,83 @@ test("push guard (injected): a refusal pushes nothing, logs the reasons, raises 
   const ok = await h.sync.sync();
   assert.equal(ok.pushed, true);
   assert.deepEqual(h.resolved, [`${VAULT_SYNC_SOURCE}:${PUSH_REFUSED_KEY}`]);
+});
+
+test("a refusal is told once per tip, also over a Core restart while its item is there (T97.2)", async () => {
+  const w = world();
+  const dir = mkdtempSync(join(tmpdir(), "shadow-vault-inbox-"));
+  const refuse: GuardRun = async () => ({ code: 1, stdout: "", stderr: "vault-push-guard: refused: x\n" });
+  /** A Core run over the same clone and inbox file. */
+  const run = () => {
+    const store = new NotificationStore({ dir, coalesceMs: 0, retryDelaysMs: [] });
+    const { sync } = harness(w, {
+      guard: refuse,
+      notifications: {
+        raise: (i) => store.raise(i),
+        resolve: (s, k) => store.resolve(s, k),
+        openRef: async (s, k) => (await store.find(s, k))?.ref,
+      },
+    });
+    return { store, sync, item: () => store.find(VAULT_SYNC_SOURCE, PUSH_REFUSED_KEY) };
+  };
+  try {
+    const a = run();
+    await a.sync.write("a.md", "a\n");
+    await a.sync.sync();
+    const told = await a.item();
+    assert.equal(told?.raised, 1);
+    await a.store.markRead(told?.id ?? "");
+
+    const b = run();
+    await b.sync.sync();
+    await b.sync.sync();
+    assert.deepEqual([(await b.item())?.raised, (await b.item())?.readAt !== null], [1, true], "still the same refusal: quiet, stays read");
+
+    // Another commit is refused after the next restart: news.
+    const c = run();
+    await c.sync.write("b.md", "b\n");
+    await c.sync.sync();
+    const again = await c.item();
+    assert.deepEqual([again?.id, again?.raised, again?.readAt], [told?.id, 2, null]);
+    assert.notEqual(again?.ref, told?.ref);
+
+    // Deleted by the user: a restart tells the lasting condition once more (docs/09, common rules).
+    await c.store.delete(told?.id ?? "");
+    await c.sync.sync();
+    assert.equal(await c.item(), undefined);
+    const d = run();
+    await d.sync.sync();
+    assert.equal((await d.item())?.raised, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a refusal is told in the next cycle when the inbox could not be read (T97.2)", async () => {
+  const w = world();
+  const raised: RaiseInput[] = [];
+  let broken = true;
+  const h = harness(w, {
+    guard: async () => ({ code: 1, stdout: "", stderr: "refused\n" }),
+    notifications: {
+      raise: async (i) => {
+        raised.push(i);
+        return { ok: true, created: true, item: {} as never };
+      },
+      resolve: async () => undefined,
+      openRef: async () => {
+        if (broken) throw new Error("unreadable");
+        return undefined;
+      },
+    },
+  });
+  await h.sync.write("a.md", "a\n");
+  await h.sync.sync();
+  assert.equal(raised.length, 0);
+  broken = false;
+  await h.sync.sync();
+  await h.sync.sync();
+  assert.equal(raised.length, 1);
 });
 
 test("push guard (injected): a guard that does not run (exit 2, missing) pushes nothing", async () => {

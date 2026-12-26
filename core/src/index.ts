@@ -240,6 +240,7 @@ export async function main(): Promise<void> {
     notifications: {
       raise: (input) => notificationCenter.raise(input),
       resolve: (source, key) => notificationCenter.resolve(source, key),
+      openRef: async (source, key) => (await notificationStore.find(source, key))?.ref,
     },
     logger,
   });

@@ -295,6 +295,21 @@ test("hard limit: only new keyless raises are refused (logged); keyed raises and
   assert.equal((await new NotificationStore({ coalesceMs: 0, dir, maxItems: 3 }).list()).length, 3);
 });
 
+test("ref (T97.2): kept with the item over a restart, goes with each raise; an unusable one is dropped, not the item", async () => {
+  const dir = freshDir();
+  const store = new NotificationStore({ coalesceMs: 0, dir });
+  const K = { source: "vault-sync", key: "push-refused", title: "x" };
+  await store.raise({ ...K, ref: "abc123" });
+  assert.equal((await new NotificationStore({ coalesceMs: 0, dir }).find("vault-sync", "push-refused"))?.ref, "abc123");
+  assert.equal(await store.find("vault-sync", "other"), undefined);
+  await store.raise({ ...K, ref: "not a plain id" });
+  assert.equal("ref" in (await store.find("vault-sync", "push-refused"))!, false);
+  const file = disk(dir);
+  writeFileSync(join(dir, NOTIFICATIONS_FILE), JSON.stringify({ ...file, items: file.items.map((i: object) => ({ ...i, ref: 7 })) }));
+  const read = await new NotificationStore({ coalesceMs: 0, dir }).list();
+  assert.deepEqual(read.map((i) => [i.title, "ref" in i]), [["x", false]]);
+});
+
 test("corrupt file: not JSON, wrong version or one bad item → whole file quarantined, one warning, empty store", async () => {
   const valid = {
     id: "n-0123456789abcdef",

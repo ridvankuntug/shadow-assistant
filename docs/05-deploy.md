@@ -2068,7 +2068,8 @@ Journal lines (`journalctl -u shadow-core | grep vault-sync`):
   commit touches a path outside `<companion>/Assistant/` or in `daily/`.
   Find it with `sudo bash setup-vault.sh git log --stat <remote>/<branch>..HEAD`,
   remove it by hand (e.g. `git reset --keep <remote>/<branch>` after saving
-  what should stay); the next successful push resolves the item.
+  what should stay); the next successful push resolves the item. While the same commit
+  stays refused it alerts once, also over a Core restart, unless you delete the item.
 - `conflict on <path>: the user's version is kept, the assistant's is in
   <path>.assistant-<date>.md`: the user edited the same note on the PC.
 

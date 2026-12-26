@@ -74,7 +74,8 @@ Not in role dev or rehearsal.
   new text would keep a stale item).
 - Producer state (timers, flap counters) is in memory. After a Core restart an
   open condition may be raised once more, also when the user had deleted it;
-  accepted (decision; not `backup:warning`, see (a)). The user gets two explicit choices, see
+  accepted (decision; not `backup:warning`, see (a), nor a refused vault push whose item is
+  still there: the item keeps the refused commit in `ref`, T97.2). The user gets two explicit choices, see
   [Dismiss options](#dismiss-options-gördüm-vs-tekrar-gösterme).
 - **Startup reconcile:** existing items of the producer's `source` are adopted as
   "raised", so a condition that ended while the Core was down is resolved by the

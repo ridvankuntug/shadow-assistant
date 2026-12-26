@@ -73,6 +73,11 @@ export interface NotificationItem {
   spoken?: string;
   /** T88.4: the turn whose answer the item announces (an id, never text). Added like `spoken`. */
   turnId?: string;
+  /**
+   * T97.2: which occurrence of its condition the item tells (`push-refused`: the refused commit), for its
+   * producer after a restart. A plain id, never text; not sent to clients. Added like `spoken`.
+   */
+  ref?: string;
 }
 
 export interface NotificationsFile {
@@ -106,6 +111,8 @@ export interface RaiseInput {
   spoken?: string;
   /** T88.4: the turn whose answer the item announces; goes with this raise like `spoken`. A value that is no plain id is dropped. */
   turnId?: string;
+  /** T97.2: `NotificationItem.ref`; goes with this raise and is checked like `turnId`. */
+  ref?: string;
 }
 
 export type RaiseResult =
@@ -278,6 +285,8 @@ export class NotificationStore {
             else delete existing.spoken;
             if (clean.turnId !== undefined) existing.turnId = clean.turnId;
             else delete existing.turnId;
+            if (clean.ref !== undefined) existing.ref = clean.ref;
+            else delete existing.ref;
             existing.updatedAt = stamp;
             if (clean.renotify) {
               // Only this: clients show an unread item again when `raised` changes.
@@ -310,6 +319,7 @@ export class NotificationStore {
           ...(clean.origin !== undefined ? { origin: clean.origin } : {}),
           ...(clean.spoken !== undefined ? { spoken: clean.spoken } : {}),
           ...(clean.turnId !== undefined ? { turnId: clean.turnId } : {}),
+          ...(clean.ref !== undefined ? { ref: clean.ref } : {}),
         };
         add(inbox, item);
         return { result: { ok: true, item: copy(item), created: true }, changed: true };
@@ -339,6 +349,14 @@ export class NotificationStore {
   get(id: string): Promise<NotificationItem | undefined> {
     return this.change((inbox) => {
       const item = inbox.items.get(id);
+      return { result: item && copy(item), changed: false };
+    });
+  }
+
+  /** The open item of a producer's key (a copy), or undefined. Rejects as `get()`. */
+  find(source: string, key: string): Promise<NotificationItem | undefined> {
+    return this.change((inbox) => {
+      const item = inbox.items.get(inbox.byKey.get(keyOf(source, key)) ?? "");
       return { result: item && copy(item), changed: false };
     });
   }
@@ -558,14 +576,14 @@ function spokenLine(s: string): string | undefined {
 }
 
 /** Client message ids are free text for the protocol; only plain ones are stored, so no text gets in as an "id". */
-const TURN_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
-const isTurnId = (v: unknown): v is string => typeof v === "string" && TURN_ID_RE.test(v);
+const PLAIN_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const isPlainId = (v: unknown): v is string => typeof v === "string" && PLAIN_ID_RE.test(v);
 
 function normalizeInput(
   input: RaiseInput,
-): (Required<Omit<RaiseInput, "key" | "origin" | "spoken" | "turnId">> & Pick<RaiseInput, "key" | "origin" | "spoken" | "turnId">) | undefined {
+): (Required<Omit<RaiseInput, "key" | "origin" | "spoken" | "turnId" | "ref">> & Pick<RaiseInput, "key" | "origin" | "spoken" | "turnId" | "ref">) | undefined {
   if (typeof input !== "object" || input === null) return undefined;
-  const { source, key, urgency = "normal", title, body = "", renotify = false, onlyIfExists = false, origin, spoken: rawSpoken, turnId } = input;
+  const { source, key, urgency = "normal", title, body = "", renotify = false, onlyIfExists = false, origin, spoken: rawSpoken, turnId, ref } = input;
   if (origin !== undefined && origin !== "dev") return undefined;
   if (rawSpoken !== undefined && typeof rawSpoken !== "string") return undefined;
   const spoken = rawSpoken === undefined ? undefined : spokenLine(rawSpoken);
@@ -587,7 +605,8 @@ function normalizeInput(
     ...(origin !== undefined ? { origin } : {}),
     ...(spoken !== undefined ? { spoken } : {}),
     // The link is an extra: an unusual client id must not cost the user the item.
-    ...(isTurnId(turnId) ? { turnId } : {}),
+    ...(isPlainId(turnId) ? { turnId } : {}),
+    ...(isPlainId(ref) ? { ref } : {}),
   };
 }
 
@@ -618,7 +637,8 @@ function validateItem(v: unknown): NotificationItem | undefined {
     // Only the one known value is kept; anything else (a newer Core's value) is dropped, the item stays.
     ...(o.origin === "dev" ? { origin: "dev" as const } : {}),
     ...(typeof o.spoken === "string" && spokenLine(o.spoken) === o.spoken ? { spoken: o.spoken } : {}),
-    ...(isTurnId(o.turnId) ? { turnId: o.turnId } : {}),
+    ...(isPlainId(o.turnId) ? { turnId: o.turnId } : {}),
+    ...(isPlainId(o.ref) ? { ref: o.ref } : {}),
   };
 }
 
