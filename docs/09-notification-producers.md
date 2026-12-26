@@ -16,7 +16,7 @@ service the Core depends on going down, and Home Assistant's own alerts.
 ## Current state (what the design relies on)
 
 - **Store.** `raise({source, key, urgency, title, body, renotify})` replaces a keyed
-  item in place (an optional `turnId`, T88.4, names the turn an answer notice announces); `renotify: true` makes it unread again; `resolve(source, key)`
+  item in place (an optional `turnId`, T88.4, names the turn an answer notice announces); `renotify: true` makes it unread again and is the only thing that bumps `raised`; `resolve(source, key)`
   removes it. `NotificationCenter.raise` speaks an urgent item once, on the most
   recent speech-enabled socket, only when it is new or re-raised with `renotify`;
   with no such socket it is pending speech (T7.w.11.4, implemented; see
@@ -71,7 +71,7 @@ Not in role dev or rehearsal.
   and its input; started in `index.ts`, closed in the shutdown chain.
 - Every recurring condition is **keyed**; recovery **resolves** the item silently
   (no "düzeldi" item: a recovered outage is not actionable, and a re-raise with
-  new text would bump `raised` and keep a stale item).
+  new text would keep a stale item).
 - Producer state (timers, flap counters) is in memory. After a Core restart an
   open condition may be raised once more, also when the user had deleted it;
   accepted (decision; not `backup:warning`, see (a)). The user gets two explicit choices, see
@@ -87,10 +87,11 @@ Not in role dev or rehearsal.
   producer keeps the key open (its end still resolves it) and does not retry the
   text. A new condition (first raise, a new failed backup run, the urgent
   escalation) raises without it and creates the item as before. Fixes the delete
-  race of the earlier "list, then raise" check. Such an update does not bump `raised`
-  (T82.6), so a phone in the background does not show an unread card again; a raise with
-  `renotify` does. The HA producer does not use it
+  race of the earlier "list, then raise" check. The HA producer does not use it
   (an HA update of a deleted item recreates it by decision, see (c)).
+- **A changed text is quiet (T97.2):** no raise of an existing item without `renotify`
+  bumps `raised`, with or without `onlyIfExists`. The inbox shows the new text; the phone does
+  not alert again, neither by push nor when the app opens. A raise with `renotify` does alert.
 
 ### (a) Backup failure
 
@@ -241,7 +242,7 @@ Not in role dev or rehearsal.
   [Learned urgency of HA alerts](#learned-urgency-of-ha-alerts-t7w1110); normal
   unless a type is on the learned urgent list.
 - **Flap:** HA already dedupes by id; an update of the same id replaces the item
-  without `renotify`.
+  without `renotify`, so the phone does not alert again for a changed text.
 - Implemented (T7.w.11.5, persistent notifications only; repairs are T7.w.11.6):
   [`ha-client.ts`](../core/src/ha-client.ts) (connection, auth, backoff, only the
   commands in `READ_ONLY_COMMANDS` can be sent; T7.w.11.6 adds `repairs/list_issues`

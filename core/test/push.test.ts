@@ -303,7 +303,7 @@ test("inbox items go to every phone when they are new or raised again, not for a
   await center.raise({ source: "ha", key: "door", urgency: "urgent", title: "Kapı açık", renotify: true });
   await settle();
   assert.equal(h.sent.length, 4);
-  assert.equal(h.sent[3]?.c.raise, 3, "the item's own count, as the page gets it");
+  assert.equal(h.sent[3]?.c.raise, 2, "the item's own count, as the page gets it; the text update did not count");
   await center.raise({ source: "job", key: "morning-summary", title: "Sabah özeti", body: "Açık", renotify: true });
   await settle();
   assert.deepEqual(h.sent.slice(4).map(({ to, c }) => [to, c.title, c.body, c.urgent]), [

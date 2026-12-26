@@ -117,7 +117,7 @@ test("T11-B sequence: keyed raise, renotify, read as acknowledgement, resolve (f
   assert.ok(quiet.ok);
   assert.equal(quiet.item.readAt, "2026-11-07T23:05:00.000Z");
   assert.equal(quiet.item.title, "Kılıf şarjı (güncel)");
-  assert.equal(quiet.item.raised, 3);
+  assert.equal(quiet.item.raised, 2, "a changed text alone is no new raise (T97.2)");
   assert.equal((await store.list()).length, 1);
 
   // Survives a restart with every field.

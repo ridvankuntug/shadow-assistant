@@ -1009,9 +1009,9 @@ approval (source `decision`, [docs/19 D13](19-scheduled-jobs.md#d13-the-suggesti
 | `title`, `body` | Short Turkish text; `body` may be empty. |
 | `spoken` | Optional (T76, added in protocol 1 without a version bump): one line, at most 200 characters, to say instead of title + body when the frame has `"speak":true`. The field alone never makes a client speak: on a `normal` item it is only carried. Absent = title + body are read. System notifications and the inbox show title + body. |
 | `turnId` | Optional (T88.4, added in protocol 1 without a version bump): on `source:"turn"` items that announce an answer, the message id of that turn. An id only (`[A-Za-z0-9_-]`, at most 128), never text (T82.1). A tap asks for it with `turn_request`; the Core gives a turn only to the device that asked it, so on another device (or without the field) the tap opens the history. |
-| `createdAt`, `updatedAt` | ISO 8601. A producer raising the same condition again replaces title / body / urgency and bumps `updatedAt` and `raised`; a mere text update bumps only `updatedAt`. |
+| `createdAt`, `updatedAt` | ISO 8601. A producer raising the same condition again replaces title / body / urgency and bumps `updatedAt`; `raised` grows only when it is meant to be noticed again. |
 | `readAt` | ISO 8601 when read on any device, `null` while unread. Shared by every device. |
-| `raised` | How many times the producer raised it (1 for a new item). Clients show an unread item again when it changes. |
+| `raised` | How many times it was raised to be noticed: 1 for a new item, one more each time the producer reminds of it (`renotify`). A changed text alone does not count (T97.2). Clients show an unread item again when it changes. |
 | `origin` | Optional (T21.3): `"dev"` on an item the development Core sent over its write link (`source` is then `dev` and `title` starts with `[dev] `). Absent on the Core's own items. |
 | `urgencyFeedback` | Optional (T49, added in protocol 1 without a version bump): `false` on a `source:"ha"` item that never takes `urgent_yes` / `urgent_no` (the `ha:access` item; the Core would answer `bad_request`). Clients then do not offer "Bu acildi" / "Acil değildi" on it. Absent = offered as before (feature `ha_urgency_feedback` + `source:"ha"`). |
 

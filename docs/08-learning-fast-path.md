@@ -849,8 +849,8 @@ candidates, suspended rules or urgency suggestions wait for the user, one card
 - `urgency`: `normal` (inbox, tray count, phone notification without sound) or
   `urgent` (also spoken once, phone notification on a high-importance channel).
 - `key` (optional, unique per `source`): dedupe key. `raise({ source, key, … })` on
-  an existing key **replaces** title/body/urgency and bumps `updatedAt` and
-  `raised`; it becomes unread again only when the producer asks (`renotify:
+  an existing key **replaces** title/body/urgency and bumps `updatedAt`; it becomes
+  unread again, and `raised` grows, only when the producer asks (`renotify:
   true`, e.g. a new reminder time). Without a key every raise is a new item.
 - `spoken` (optional, T76, [docs/19 D15](19-scheduled-jobs.md#d15-spoken)): one line, at
   most 200 characters, said instead of title + body. It goes with the raise's text: a

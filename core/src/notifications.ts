@@ -13,8 +13,8 @@
  *
  * - `key` (optional, unique per `source`) dedupes a recurring condition: a
  *   raise on an existing key replaces title / body / urgency and bumps
- *   `updatedAt` and `raised`; it becomes unread again only with
- *   `renotify: true`. Without a key every raise is a new item. A keyed raise
+ *   `updatedAt`; only with `renotify: true` it becomes unread again and
+ *   `raised` grows. Without a key every raise is a new item. A keyed raise
  *   with `onlyIfExists` (T20.2) never creates: it answers `missing` when the
  *   item is gone (deleted by the user), checked in the same store step.
  * - Items are kept until deleted or resolved; nothing is pruned. The hard limit
@@ -57,7 +57,7 @@ export interface NotificationItem {
   updatedAt: string;
   /** ISO 8601 when read, null while unread. */
   readAt: string | null;
-  /** How many times the producer raised it (1 for a new item); a text update (`onlyIfExists` without `renotify`) does not count. */
+  /** How many times it was raised to be noticed: 1 for a new item, one more with each `renotify` (T97.2); a changed text does not count. */
   raised: number;
   /**
    * T21.3 (docs/13 §7.7): `"dev"` on an item the development Core sent over its
@@ -87,7 +87,7 @@ export interface RaiseInput {
   urgency?: NotificationUrgency;
   title: string;
   body?: string;
-  /** On an existing key: make the item unread again. */
+  /** On an existing key: make the item unread again and have the devices alert again (`raised` grows). */
   renotify?: boolean;
   /**
    * Keyed raise only (T20.2): update the item only if it still exists; never
@@ -279,9 +279,11 @@ export class NotificationStore {
             if (clean.turnId !== undefined) existing.turnId = clean.turnId;
             else delete existing.turnId;
             existing.updatedAt = stamp;
-            // A text update is no new raise: clients show an unread item again when `raised` changes.
-            if (!clean.onlyIfExists || clean.renotify) existing.raised++;
-            if (clean.renotify) existing.readAt = null;
+            if (clean.renotify) {
+              // Only this: clients show an unread item again when `raised` changes.
+              existing.raised++;
+              existing.readAt = null;
+            }
             return { result: { ok: true, item: copy(existing), created: false }, changed: true };
           }
           if (clean.onlyIfExists) return { result: { ok: false, reason: "missing" }, changed: false };

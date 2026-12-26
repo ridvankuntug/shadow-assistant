@@ -1820,7 +1820,7 @@ fixed there). Choices taken in the safe direction:
   spoken (decision 4 / R1), so quiet hours do not apply; "Tekrar gösterme" works
   on a keyed item as on the Pi's own. A new item also reaches
   the phone as a push ([docs/02](02-core-protocol.md#push-notifications)); one raised again
-  only through the inbox broadcast on `/ws` (`dev_notify` carries no `renotify`).
+  only changes the text in the inbox, without a new alert (`dev_notify` carries no `renotify`).
 - **Development switch.** The Pi does not look at `agent_mode`: the link works
   whether the PC is switched to development or not.
 
