@@ -76,7 +76,7 @@ jobs:
         working-directory: core
         run: npm ci --no-audit --no-fund
 
-      # Not in ci.yml (Linux only): these are the only CI runs of the PC tests.
+      # ci.yml runs only the PowerShell script tests: these are the only CI runs of the PC tests.
       - name: Service tests
         working-directory: deploy/windows/agent
         env:
