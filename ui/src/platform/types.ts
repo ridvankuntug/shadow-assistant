@@ -162,6 +162,8 @@ export interface PlatformAdapter {
    * on); absent in the browser, where the top bar shows no Gemini button.
    */
   readonly gemini?: GeminiHandoff;
+  /** T101: Health Connect on this phone (Android shells that offer it); absent = no phone part in "Sağlık". */
+  readonly health?: HealthAccess;
   /** The installed app (Android shell); absent in the browser (T16.2). */
   readonly app?: AppInfo;
 }
@@ -216,6 +218,39 @@ export type AppInfo = {
   /** T88.2: why the shell loaded this page (Android shells that say so); goes to the Core's log with the first `hello`. */
   pageStart?: PageStart;
 };
+
+/** Why the phone's last health sync failed; `no_core`: the Core has no place for health data. */
+export type HealthSyncError = "network" | "forbidden" | "no_core" | "hc" | "unknown";
+
+/** What this phone can read from Health Connect (docs/21 D7): type ids and states, never a value. */
+export type HealthStatus =
+  | { supported: false }
+  | {
+      supported: true;
+      /** The type ids this phone has, and those the user allowed. */
+      known: string[];
+      granted: string[];
+      background: boolean;
+      history: boolean;
+      syncing: boolean;
+      /** Epoch ms of the last complete sync; it may stand next to a newer `error`. */
+      lastOk: number | null;
+      error: HealthSyncError | null;
+    };
+
+/** Health Connect through the shell (T101). Reading and sending stay in the shell; nothing here throws. */
+export interface HealthAccess {
+  /** Null = the shell gave no usable answer. */
+  status(): HealthStatus | null;
+  /** "İzin ver": Android's permission screens, one after the other. */
+  request(): void;
+  /** Health Connect's own page for this app. */
+  openSettings(): void;
+  /** "Şimdi eşitle". */
+  sync(): void;
+  /** Something of `status()` changed: ask again. Returns an unsubscribe function. */
+  onChange(listener: () => void): () => void;
+}
 
 /** Why the shell refuses a home address: not a usable `ws(s)://` URL, or plain `ws://` to a host the gate refuses. */
 export type HomeAddressProblem = "invalid" | "cleartext";

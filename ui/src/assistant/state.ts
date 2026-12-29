@@ -15,6 +15,8 @@ import type {
   ConversationItem,
   CoreFeature,
   DeviceNameItem,
+  HealthItem,
+  HealthMessage,
   JobItem,
   JobOfficeDays,
   DevAction,
@@ -252,6 +254,24 @@ export type JobsView = {
 };
 
 /**
+ * "Sağlık" in the settings (Core feature `health`, docs/21 D6): the request model of `JobsView`.
+ * `errorTypeId`: the type whose switch or delete failed (its row says so); null = the list.
+ */
+export type HealthView = {
+  status: "idle" | "loading" | "ready" | "error";
+  requestId: string | null;
+  acting: HealthChange | null;
+  items: HealthItem[] | null;
+  canManage: boolean;
+  sync: HealthMessage["sync"] | null;
+  errorTypeId: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  staleIds: string[];
+};
+export type HealthChange = { typeId: string; to: "on" | "off" | "deleted" };
+
+/**
  * The "Cihaz adları" panel (Core feature `names`, docs/14 Decision 8). Same
  * request model as the memory panel: one `names_list` / `names_delete` at a
  * time (`deleting` = the id being deleted), `error` keeps the last items, and
@@ -371,6 +391,7 @@ export type AssistantState = {
   notifications: NotificationsView;
   pcPermissions: PcPermissionsView;
   jobs: JobsView;
+  health: HealthView;
   names: NamesView;
   pcWake: PcWakeView;
   gameModeOff: GameModeView;
@@ -427,6 +448,9 @@ export type Action =
   | { type: "jobs_requested"; id: string; acting?: { jobId: string; enabled: boolean } }
   | { type: "jobs_timeout"; id: string }
   | { type: "jobs_closed" }
+  | { type: "health_requested"; id: string; acting?: HealthChange }
+  | { type: "health_timeout"; id: string }
+  | { type: "health_closed" }
   | { type: "names_requested"; id: string; deleting?: string }
   | { type: "names_timeout"; id: string }
   | { type: "names_closed" }
@@ -447,6 +471,7 @@ const MAX_STALE_NOTIFICATIONS = 8;
 const MAX_STALE_PC_PERMISSIONS = 8;
 const MAX_STALE_NAMES = 8;
 const MAX_STALE_JOBS = 8;
+const MAX_STALE_HEALTH = 8;
 
 export const initialState: AssistantState = {
   connection: { status: "closed", attempt: 0 },
@@ -513,6 +538,7 @@ export const initialState: AssistantState = {
     staleIds: [],
   },
   jobs: { status: "idle", requestId: null, acting: null, items: null, canManage: false, errorCode: null, errorMessage: null, staleIds: [] },
+  health: { status: "idle", requestId: null, acting: null, items: null, canManage: false, sync: null, errorTypeId: null, errorCode: null, errorMessage: null, staleIds: [] },
   names: { status: "idle", requestId: null, deleting: null, items: null, errorCode: null, errorMessage: null, staleIds: [] },
   pcWake: { pending: false, requestId: null, shown: null },
   gameModeOff: { pending: false, requestId: null, shown: null },
@@ -655,6 +681,11 @@ export function memoryAvailable(s: AssistantState): boolean {
 /** The same office time and the same marked days, in any order. */
 export function sameOfficeDays(a: JobOfficeDays, b: JobOfficeDays): boolean {
   return a.time === b.time && a.days.length === b.days.length && a.days.every((d) => b.days.includes(d));
+}
+
+/** The settings may show "Sağlık": connected to a Core with the `health` feature. */
+export function healthAvailable(s: AssistantState): boolean {
+  return s.connection.status === "connected" && hasFeature(s, "health");
 }
 
 /** The settings may show "Zamanlanmış işler": connected to a Core with the `jobs` feature. */
@@ -954,6 +985,11 @@ function jobsFailed(j: JobsView, code: string, message?: string): JobsView {
   return { ...j, status: "error", acting: null, errorCode: code, errorMessage: message ?? null };
 }
 
+/** A failed or unanswered health request (keeps the shown items); a failed change is said in its row. */
+function healthFailed(h: HealthView, code: string, message?: string): HealthView {
+  return { ...h, status: "error", acting: null, errorTypeId: h.acting?.typeId ?? null, errorCode: code, errorMessage: message ?? null };
+}
+
 /** A failed or unanswered device-names request (keeps the shown items). */
 function namesFailed(n: NamesView, code: string, message?: string): NamesView {
   return { ...n, status: "error", deleting: null, errorCode: code, errorMessage: message ?? null };
@@ -1062,6 +1098,7 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
         notifications: s.notifications.status === "loading" ? notificationsFailed(s.notifications, "connection") : s.notifications,
         pcPermissions: s.pcPermissions.status === "loading" ? pcPermissionsFailed(s.pcPermissions, "connection") : s.pcPermissions,
         jobs: s.jobs.status === "loading" ? jobsFailed(s.jobs, "connection") : s.jobs,
+        health: s.health.status === "loading" ? healthFailed(s.health, "connection") : s.health,
         names: s.names.status === "loading" ? namesFailed(s.names, "connection") : s.names,
         // A wake's answer can no longer arrive; whether wake-svc got it is not known.
         pcWake: s.pcWake.pending
@@ -1331,6 +1368,34 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
       };
     }
 
+    case "health_requested": {
+      const h = s.health;
+      const staleIds = h.requestId && h.requestId !== a.id ? [...h.staleIds, h.requestId].slice(-MAX_STALE_HEALTH) : h.staleIds;
+      return { ...s, health: { ...h, status: "loading", requestId: a.id, acting: a.acting ?? null, errorTypeId: null, errorCode: null, errorMessage: null, staleIds } };
+    }
+
+    case "health_timeout":
+      return s.health.status === "loading" && s.health.requestId === a.id ? { ...s, health: healthFailed(s.health, "timeout") } : s;
+
+    case "health_closed": {
+      // As `jobs_closed`.
+      const h = s.health;
+      if (h.requestId === null) return s;
+      return {
+        ...s,
+        health: {
+          ...h,
+          status: h.items ? "ready" : "idle",
+          requestId: null,
+          acting: null,
+          errorTypeId: null,
+          errorCode: null,
+          errorMessage: null,
+          staleIds: [...h.staleIds, h.requestId].slice(-MAX_STALE_HEALTH),
+        },
+      };
+    }
+
     case "names_requested": {
       const prev = s.names.requestId;
       const staleIds = prev && prev !== a.id ? [...s.names.staleIds, prev].slice(-MAX_STALE_NAMES) : s.names.staleIds;
@@ -1436,6 +1501,8 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
         pcPermissions: initialState.pcPermissions,
         // And the scheduled jobs (the settings ask again).
         jobs: initialState.jobs,
+        // And the health data types (same).
+        health: initialState.health,
         // And the confirmed device names (the panel asks again).
         names: initialState.names,
       };
@@ -1620,6 +1687,11 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
         return s.jobs.status === "loading" ? { ...s, jobs: jobsFailed(s.jobs, msg.code, msg.message) } : s;
       }
       if (msg.id !== undefined && s.jobs.staleIds.includes(msg.id)) return s;
+      // And errors of "Sağlık" in the settings (not_allowed, unknown_item, internal).
+      if (msg.id !== undefined && msg.id === s.health.requestId) {
+        return s.health.status === "loading" ? { ...s, health: healthFailed(s.health, msg.code, msg.message) } : s;
+      }
+      if (msg.id !== undefined && s.health.staleIds.includes(msg.id)) return s;
       // And errors of the "Cihaz adları" panel (bad_request, internal).
       if (msg.id !== undefined && msg.id === s.names.requestId) {
         return s.names.status === "loading" ? { ...s, names: namesFailed(s.names, msg.code, msg.message) } : s;
@@ -1789,6 +1861,23 @@ function reduceServer(s: AssistantState, msg: ServerMessage): AssistantState {
       return {
         ...s,
         jobs: { ...s.jobs, status: "ready", acting: null, items: msg.items, canManage: msg.canManage, errorCode: null, errorMessage: null },
+      };
+
+    case "health":
+      if (s.health.requestId === null || msg.id !== s.health.requestId) return s;
+      return {
+        ...s,
+        health: {
+          ...s.health,
+          status: "ready",
+          acting: null,
+          items: msg.items,
+          canManage: msg.canManage,
+          sync: msg.sync ?? null,
+          errorTypeId: null,
+          errorCode: null,
+          errorMessage: null,
+        },
       };
 
     case "names":

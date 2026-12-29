@@ -89,6 +89,7 @@ export function SettingsPanel({
   voicePicker,
   wake,
   jobs,
+  health,
   onOpenMemory,
   onOpenDev,
   devOpen = 0,
@@ -107,6 +108,8 @@ export function SettingsPanel({
   wake?: ReactNode;
   /** "Zamanlanmış işler" (JobsSection); absent without the Core feature `jobs`. */
   jobs?: ReactNode;
+  /** "Sağlık" (HealthSection); absent without the Core feature `health`. */
+  health?: ReactNode;
   /** Opens the "Hafıza" panel; absent (section hidden) without the Core feature `memory`. */
   onOpenMemory?: () => void;
   /** Opens the "Geliştirme" panel; absent (section hidden) without the Core feature `dev`. */
@@ -148,6 +151,7 @@ export function SettingsPanel({
       {voicePicker}
       {wake}
       {jobs}
+      {health}
       {onOpenMemory && (
         <div className="field">
           <span className="field-label">Hafıza</span>

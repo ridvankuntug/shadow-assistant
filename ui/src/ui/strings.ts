@@ -3,7 +3,7 @@ import type { StudioMessage } from "../wake/studio.ts";
 import type { Notice, PcPermissionGroupKey, Phase } from "../assistant/state.ts";
 import type { ConnectionStatus } from "../protocol/client.ts";
 import type { DevAction, DevRuleInfo, DevRuleResults, DeviceNameItem, MemoryWarning, NotificationAction } from "../protocol/types.ts";
-import type { ShellUpdateError } from "../platform/types.ts";
+import type { HealthSyncError, ShellUpdateError } from "../platform/types.ts";
 import type { Quality } from "../scene/quality.ts";
 import type { SttStatus } from "./serviceHealth.ts";
 
@@ -773,6 +773,76 @@ export function jobsErrorText(code: string, message?: string | null): string {
       return "Çekirdek isteği reddetti. Listeyi yenile.";
     case "internal":
       return "Zamanlanmış işler okunamadı ya da kaydedilemedi.";
+    default:
+      return noticeText(code, message ?? undefined);
+  }
+}
+
+// ------------------------------------------------ health data in the settings (docs/21 D6)
+
+export const HEALTH_TITLE = "Sağlık";
+export const HEALTH_INTRO = "Telefonundaki Health Connect verileri. Kapalı türün yeni verisi kaydedilmez.";
+export const HEALTH_CANNOT_MANAGE = "Bu cihaz sağlık ayarlarını değiştiremez. Çekirdekte CORE_DEV_DEVICES ayarına bu cihazın adı eklenmeli.";
+
+/** The part only the Android app shows. */
+export const HEALTH_PHONE = {
+  oldApp: "Bu bölüm için uygulamayı güncelle.",
+  unreadable: "Health Connect'in durumu okunamadı.",
+  unsupported: "Bu telefon Health Connect'i desteklemiyor (Android 14 gerekli).",
+  background: "Arka planda okuma izni yok: veriler yalnız uygulama açıkken gelir.",
+  history: "Geçmiş izni yok: eski veriler gelmez.",
+  routes: "Rotalar için Health Connect ayarlarında 'Egzersiz rotaları'na izin ver.",
+  allow: "İzin ver",
+  settings: "Health Connect ayarlarını aç",
+  sync: "Şimdi eşitle",
+  syncing: "Eşitleniyor…",
+  typeMissing: "Bu telefonda yok",
+} as const;
+
+export const healthMissingText = (count: number): string => `${count} veri türü için izin yok.`;
+
+const HEALTH_SYNC_ERROR: Record<HealthSyncError, string> = {
+  network: "Çekirdeğe ulaşılamadı.",
+  forbidden: "Çekirdek bu telefondan veri kabul etmiyor.",
+  no_core: "Çekirdek sağlık verisi almıyor.",
+  hc: "Health Connect okunamadı.",
+  unknown: "Bilinmeyen bir hata oldu.",
+};
+export const healthSyncErrorText = (error: HealthSyncError): string => `Son deneme başarısız: ${HEALTH_SYNC_ERROR[error]}`;
+
+export const HEALTH_NEVER = "Telefondan henüz veri gelmedi.";
+export const HEALTH_BACKFILL = "Geçmiş aktarılıyor…";
+
+/** "son: 28.12", with the year when it is not this one. */
+export function healthLastText(last: string | undefined, now = new Date()): string {
+  if (!last) return "veri yok";
+  const [year, month, day] = last.split("-");
+  return `son: ${day}.${month}${year === String(now.getFullYear()) ? "" : `.${year}`}`;
+}
+
+/** The delete button and its question; the type's name stands before `question`. */
+export const HEALTH_DELETE = {
+  button: "Geçmişi sil",
+  question: " verileri silinsin mi? Notlardan da çıkar. Notların eski sürümlerinde (git) ve yedeklerde kalan kopyalar silinmez.",
+  yes: "Sil",
+  cancel: "Vazgeç",
+  acting: "Siliniyor…",
+} as const;
+
+/** Why the last request of the section failed (`timeout` / `connection` are local codes). */
+export function healthErrorText(code: string, message?: string | null): string {
+  switch (code) {
+    case "timeout":
+      return "Çekirdek sağlık isteğine yanıt vermedi.";
+    case "connection":
+      return "Bağlantı koptu; sağlık isteği yanıtsız kaldı.";
+    case "not_allowed":
+      return "Bu cihaz sağlık ayarlarını değiştiremez.";
+    case "unknown_item":
+    case "bad_request":
+      return "Çekirdek isteği reddetti. Listeyi yenile.";
+    case "internal":
+      return "Sağlık verileri okunamadı ya da kaydedilemedi.";
     default:
       return noticeText(code, message ?? undefined);
   }

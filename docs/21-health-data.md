@@ -481,13 +481,15 @@ only if needed, docs/18, `external-text.test.ts`, `core/test/health-{vault,tool}
 - [ ] Tests: exact line; no medical, text or coordinate in it; unchanged month not written; late day; empty month;
   ranges, trend, today, off type, size limit; hostile title is wrapped; no `set` / `delete` in the tool
 
-### 4. UI: "Sağlık" - Status: [ ]
+### 4. UI: "Sağlık" - Status: [x]
 
 Files: `ui/src/ui/HealthSection.tsx` + test, `strings.ts`, `Panels.tsx`, `App.tsx`, `assistant/{state,controller}.ts`,
 `protocol/types.ts`, `platform/{types,android}.ts`, CSS, docs/03 (section 1).
 
-- [ ] Frames as for jobs (one request at a time, timeout, stale ids); section D6; `platform.health` D7
-- [ ] Tests: hidden without the feature; browser, old app, unsupported phone, missing permissions; delete only after
+- [x] Frames as for jobs (one request at a time, timeout, stale ids); section D6; `platform.health` D7
+  Beyond D6: a failed switch or delete is said in its row; "son:" has the year when it is not this one; the route
+  hint has the settings button; the list is asked again when a sync of this phone ends
+- [x] Tests: hidden without the feature; browser, old app, unsupported phone, missing permissions; delete only after
   "Sil"; disabled without `canManage`; contract test passes; 360 px without overflow
 
 ### 5. Android: types, permissions, bridge - Status: [x]

@@ -141,6 +141,12 @@ export type JobsListMessage = { type: "jobs_list"; id: string };
 export type JobSetMessage = { type: "job_set"; id: string; jobId: string; enabled: boolean; time: string; office?: JobOfficeDays };
 /** A job's second time, for the marked weekdays: 1 = Monday ... 7 = Sunday; none = the job's `time` every day (T84.1). */
 export type JobOfficeDays = { time: string; days: number[] };
+/** Asks for the health data types (Core feature `health`, docs/21 D6). */
+export type HealthListMessage = { type: "health_list"; id: string };
+/** Whether later data of one type is stored; only a device in the Core's CORE_DEV_DEVICES may (else `not_allowed`). */
+export type HealthSetMessage = { type: "health_set"; id: string; typeId: string; enabled: boolean };
+/** Deletes everything stored of one type; who as `health_set`. Only ever sent for a press on "Sil" in the row's question. */
+export type HealthDeleteMessage = { type: "health_delete"; id: string; typeId: string };
 /** Asks for the confirmed device names (Core feature `names`, docs/02 §Device names). */
 export type NamesListMessage = { type: "names_list"; id: string };
 /** Deletes confirmed device names (1-200 ids); answered by a fresh `names` frame. */
@@ -220,6 +226,9 @@ export type ClientMessage =
   | PcPermissionGrantMessage
   | JobsListMessage
   | JobSetMessage
+  | HealthListMessage
+  | HealthSetMessage
+  | HealthDeleteMessage
   | NamesListMessage
   | NamesDeleteMessage
   | PcWakeMessage
@@ -262,6 +271,8 @@ export type CoreFeature =
   | "speech_tuning"
   /** T72.3: scheduled jobs: the settings page shows "Zamanlanmış işler" only with it. */
   | "jobs"
+  /** T101: health data from the phone: the settings page shows "Sağlık" only with it. */
+  | "health"
   /** T88: the Core gives this device's last conversation and single turns back (`conversation_request`, `turn_request`). */
   | "conversation"
   /** T88.6: the Core takes `conversation_new`: "Yeni sohbet" is shown only with it. */
@@ -546,6 +557,17 @@ export type JobItem = {
 };
 /** Answer to `jobs_list` / `job_set` (only to the requesting socket). */
 export type JobsMessage = { type: "jobs"; id: string; canManage: boolean; items: JobItem[] };
+
+/** One health data type; `label` and `group` are the Core's texts, a new `group` starts a heading. `last`: the last day with data (`YYYY-MM-DD`). */
+export type HealthItem = { typeId: string; label: string; group: string; enabled: boolean; last?: string };
+/** Answer to `health_list` / `health_set` / `health_delete` (only to the requesting socket). `sync`: the phone's last complete sync, absent = never. */
+export type HealthMessage = {
+  type: "health";
+  id: string;
+  canManage: boolean;
+  items: HealthItem[];
+  sync?: { at: number; device: string; backfill: boolean };
+};
 /** The device a confirmed name points to, as seen when it was confirmed. `areas` may be empty. */
 export type DeviceNameTarget = { name: string; domain: string; areas: string[] };
 /**
@@ -625,6 +647,7 @@ export type ServerMessage =
   | DevLinkMessage
   | DevWriteResultMessage
   | JobsMessage
+  | HealthMessage
   | NamesMessage
   | WakewordMessage
   | WakewordRecordingMessage
@@ -1053,6 +1076,33 @@ function toJobs(o: Obj): JobsMessage | null {
   };
 }
 
+/** A valid health data type with only the known fields, or null. A malformed `last` is dropped, the type stays. */
+function toHealthItem(v: unknown): HealthItem | null {
+  if (!isObj(v) || !str(v, "typeId") || !v.typeId || !str(v, "label") || !str(v, "group") || !bool(v, "enabled")) return null;
+  return {
+    // Sent back in `health_set` / `health_delete`: never cut.
+    typeId: v.typeId as string,
+    label: (v.label as string).slice(0, 100),
+    group: (v.group as string).slice(0, 100),
+    enabled: v.enabled as boolean,
+    ...(str(v, "last") && /^\d{4}-\d{2}-\d{2}$/.test(v.last as string) ? { last: v.last as string } : {}),
+  };
+}
+
+function toHealth(o: Obj): HealthMessage | null {
+  if (!str(o, "id") || !bool(o, "canManage") || !Array.isArray(o.items)) return null;
+  const s = o.sync;
+  return {
+    type: "health",
+    id: o.id as string,
+    canManage: o.canManage as boolean,
+    items: o.items.map(toHealthItem).filter((i): i is HealthItem => i !== null),
+    ...(isObj(s) && num(s, "at") && str(s, "device") && bool(s, "backfill")
+      ? { sync: { at: s.at as number, device: (s.device as string).slice(0, 100), backfill: s.backfill as boolean } }
+      : {}),
+  };
+}
+
 function toNames(o: Obj): NamesMessage | null {
   if (!str(o, "id") || !Array.isArray(o.items)) return null;
   return {
@@ -1253,6 +1303,8 @@ export function parseServerMessage(raw: string): ServerMessage | null {
       return toDevWriteResult(o);
     case "jobs":
       return toJobs(o);
+    case "health":
+      return toHealth(o);
     case "wakeword":
       return str(o, "id") && Array.isArray(o.recordings)
         ? { type: "wakeword", id: o.id as string, recordings: o.recordings.filter(isWakewordRecording), head: toWakewordHead(o.head) }

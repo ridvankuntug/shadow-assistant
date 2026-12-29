@@ -63,6 +63,13 @@ interface PlatformAdapter {
     open(): void;                            // fixed target picked by the host
     onFailed(listener: () => void): () => void; // nothing could be started (T16.3): the UI shows a hint
   };
+  readonly health?: {                         // Android only (T101, docs/21 D7): Health Connect; absent = older shell or browser
+    status(): HealthStatus | null;           // healthStatus(); type ids and states, never a value; null = no usable answer
+    request(): void;                         // healthRequest(): Android's permission screens, only from "İzin ver"
+    openSettings(): void;                    // healthOpenSettings()
+    sync(): void;                            // healthSync()
+    onChange(listener: () => void): () => void; // the `healthChanged` event: ask status() again
+  };
   readonly app?: {                           // Android only (T16.2): the installed app, for "Güncelleme ve sürüm"
     versionName?: string;                    // e.g. "0.1.57"
     versionCode?: number;                    // e.g. 57

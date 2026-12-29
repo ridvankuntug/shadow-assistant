@@ -21,6 +21,7 @@ import {
   devBadgeCount,
   hasFeature,
   memoryAvailable,
+  healthAvailable,
   jobsAvailable,
   namesAvailable,
   notificationsAvailable,
@@ -66,6 +67,7 @@ import { MemoryPanel } from "./ui/MemoryPanel.tsx";
 import { NamesPanel } from "./ui/NamesPanel.tsx";
 import { NotificationsPanel } from "./ui/NotificationsPanel.tsx";
 import { notificationTarget } from "./ui/openedNotification.ts";
+import { HealthSection } from "./ui/HealthSection.tsx";
 import { JobsSection } from "./ui/JobsSection.tsx";
 import { HistoryPanel, SettingsPanel } from "./ui/Panels.tsx";
 import { PermissionsPanel } from "./ui/PermissionsPanel.tsx";
@@ -268,6 +270,16 @@ export default function App({ adapter, controller }: Props) {
   useEffect(() => {
     if (panel !== "settings") return;
     return () => controller.closeJobs();
+  }, [controller, panel]);
+
+  // And the health data types, in the same way.
+  const healthOn = healthAvailable(state);
+  useEffect(() => {
+    if (panel === "settings" && healthOn) controller.requestHealth();
+  }, [controller, panel, healthOn]);
+  useEffect(() => {
+    if (panel !== "settings") return;
+    return () => controller.closeHealth();
   }, [controller, panel]);
 
   // The "Cihaz adları" panel lists the names each time it opens (and again
@@ -887,6 +899,18 @@ export default function App({ adapter, controller }: Props) {
                 connected={connected}
                 onSet={(jobId, enabled, time, office) => controller.setJob(jobId, enabled, time, office)}
                 onRetry={() => controller.requestJobs()}
+              />
+            )
+          }
+          health={
+            hasFeature(state, "health") && (
+              <HealthSection
+                health={state.health}
+                connected={connected}
+                phone={adapter.health ?? (adapter.kind === "android" ? "old_app" : undefined)}
+                onSet={(typeId, enabled) => controller.setHealth(typeId, enabled)}
+                onDelete={(typeId) => controller.deleteHealth(typeId)}
+                onRefresh={() => controller.requestHealth()}
               />
             )
           }

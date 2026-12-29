@@ -10,6 +10,7 @@ import {
   MAX_UTTERANCE_MS,
   WAKE_ANSWER_MS,
   MEMORY_TIMEOUT_MS,
+  HEALTH_TIMEOUT_MS,
   NAMES_TIMEOUT_MS,
   NOTIFICATIONS_RETRY_MS,
   NOTIFICATIONS_TIMEOUT_MS,
@@ -3573,6 +3574,58 @@ describe("scheduled jobs in the settings (docs/19 D11, feature jobs)", () => {
       { type: "job_set", id: "t2", jobId: "evening-check", enabled: true, time: "23:00" },
       { type: "job_set", id: "t3", jobId: "evening-check", enabled: false, time: "23:00", office: { time: "07:45", days: [1, 4] } },
     ]);
+  });
+});
+
+describe("health data in the settings (docs/21 D6, feature health)", () => {
+  const item = { typeId: "sleep", label: "Uyku", group: "Uyku ve zihin", enabled: true };
+  const frame = (id: string, canManage = true): ServerMessage => ({ type: "health", id, canManage, items: [item] });
+
+  it("nothing is sent without the feature; never asked on welcome", () => {
+    expect(setup(undefined, ["jobs"]).controller.requestHealth()).toBe(false);
+    expect(setup(undefined, ["health"]).sentTypes()).not.toContain("health_list");
+  });
+
+  it("one request at a time; only a change of a listed type by a device that may", () => {
+    const t = setup(undefined, ["health"]);
+    expect(t.controller.requestHealth()).toBe(true);
+    expect(t.controller.requestHealth()).toBe(false);
+    t.receive(frame("t1"));
+    expect(t.controller.setHealth("sleep", true)).toBe(false);
+    expect(t.controller.setHealth("other", false)).toBe(false);
+    expect(t.controller.deleteHealth("other")).toBe(false);
+    expect(t.controller.setHealth("sleep", false)).toBe(true);
+    expect(t.controller.deleteHealth("sleep")).toBe(false); // the switch is still on its way
+    t.receive(frame("t2"));
+    expect(t.controller.deleteHealth("sleep")).toBe(true);
+    t.receive(frame("t3", false));
+    expect(t.controller.deleteHealth("sleep")).toBe(false);
+    expect(t.controller.setHealth("sleep", false)).toBe(false);
+    expect(t.sent).toEqual([
+      { type: "health_list", id: "t1" },
+      { type: "health_set", id: "t2", typeId: "sleep", enabled: false },
+      { type: "health_delete", id: "t3", typeId: "sleep" },
+    ]);
+  });
+
+  it("an unanswered delete is said for its row; a late answer of a closed page changes nothing", () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup(undefined, ["health"]);
+      t.controller.requestHealth();
+      t.receive(frame("t1"));
+      t.controller.deleteHealth("sleep");
+      vi.advanceTimersByTime(HEALTH_TIMEOUT_MS);
+      expect(t.controller.getState().health).toMatchObject({ status: "error", errorCode: "timeout", errorTypeId: "sleep", acting: null });
+      t.controller.requestHealth();
+      t.controller.closeHealth();
+      t.receive({ type: "error", id: "t3", code: "internal", message: "x" });
+      vi.advanceTimersByTime(HEALTH_TIMEOUT_MS * 2);
+      expect(t.controller.getState().health).toMatchObject({ status: "ready", errorCode: null });
+      expect(t.controller.getState().notice).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

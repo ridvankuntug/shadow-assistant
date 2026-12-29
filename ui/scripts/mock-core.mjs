@@ -22,6 +22,8 @@
 //               MOCK_JOBS=0 (no `jobs` feature; jobs_list/job_set get bad_request),
 //               MOCK_JOBS_OFFICE=0 (behave like a Core before T84.1: no office days),
 //               MOCK_JOBS_MANAGE=0 (canManage false: switches disabled, job_set gets not_allowed),
+//               MOCK_HEALTH=0 (no `health` feature), MOCK_HEALTH_MANAGE=0 (as MOCK_JOBS_MANAGE),
+//               MOCK_HEALTH_FAIL=1 (health_set / health_delete get internal),
 //               MOCK_PC=off|no_session|full|dev (feature `pc_status` and that `pc` frame after welcome; T22.2),
 //               MOCK_GAME_MODE=1|fail (with MOCK_PC=full: game mode on; "Oyun modunu kapat" works or fails; T91).
 // Permission buttons (T93): a message with "steam" is refused and offers "Bir kez / Her zaman izin ver"
@@ -54,6 +56,8 @@ const NOTIFICATIONS = process.env.MOCK_NOTIFICATIONS !== "0";
 const NAMES = process.env.MOCK_NAMES !== "0";
 const JOBS = process.env.MOCK_JOBS !== "0";
 const WAKEWORD = process.env.MOCK_WAKEWORD !== "0";
+const HEALTH = process.env.MOCK_HEALTH !== "0";
+const HEALTH_MANAGE = process.env.MOCK_HEALTH_MANAGE !== "0";
 const JOBS_MANAGE = process.env.MOCK_JOBS_MANAGE !== "0";
 // Game mode on the PC (T91): "1" = on, the button turns it off after 1.5 s; "fail" = the button fails.
 let gameMode = ["1", "fail"].includes(process.env.MOCK_GAME_MODE ?? "");
@@ -594,6 +598,30 @@ function handleJobs(ctx, msg) {
   later(ctx, 200, () => send(ctx.ws, { type: "jobs", id: msg.id, canManage: JOBS_MANAGE, items: jobsStore }));
 }
 
+// ------------------------------------------------------------- health data
+// docs/21 D6, feature `health`; a few made-up types, kept until the mock restarts.
+const healthStore = [
+  { typeId: "steps", label: "Adım", group: "Hareket", enabled: true, last: "2026-01-02" },
+  { typeId: "wheelchair_pushes", label: "Tekerlekli sandalye itişi", group: "Hareket", enabled: true },
+  { typeId: "exercise_route", label: "Egzersiz rotası (konum)", group: "Egzersiz", enabled: false, last: "2025-06-01" },
+  { typeId: "sleep", label: "Uyku", group: "Uyku ve zihin", enabled: true, last: "2026-01-02" },
+  { typeId: "medical_labs", label: "Laboratuvar sonuçları", group: "Tıbbi kayıtlar", enabled: true },
+];
+
+function handleHealth(ctx, msg) {
+  if (!HEALTH) return sendError(ctx.ws, "bad_request", "health data is disabled", msg.id);
+  if (typeof msg.id !== "string" || msg.id === "") return sendError(ctx.ws, "bad_request", "id must be a non-empty string");
+  if (msg.type !== "health_list") {
+    if (!HEALTH_MANAGE) return sendError(ctx.ws, "not_allowed", "this device may not change the health data", msg.id);
+    const item = healthStore.find((i) => i.typeId === msg.typeId);
+    if (!item) return sendError(ctx.ws, "unknown_item", "unknown health data type", msg.id);
+    if (process.env.MOCK_HEALTH_FAIL === "1") return sendError(ctx.ws, "internal", "the health data could not be read or stored", msg.id);
+    if (msg.type === "health_delete") delete item.last;
+    else item.enabled = msg.enabled === true;
+  }
+  later(ctx, 200, () => send(ctx.ws, { type: "health", id: msg.id, canManage: HEALTH_MANAGE, items: healthStore, sync: { at: Date.now() - 600_000, device: "phone", backfill: true } }));
+}
+
 // --------------------------------------------------------------- development
 // Shared across connections; actions last until the mock restarts. Item
 // statuses follow docs/02 *Development*; `add_rule` needs MOCK_DEV_MANAGE.
@@ -835,6 +863,10 @@ function handleFrame(ctx, msg) {
     case "jobs_list":
     case "job_set":
       return handleJobs(ctx, msg);
+    case "health_list":
+    case "health_set":
+    case "health_delete":
+      return handleHealth(ctx, msg);
     case "pc_game_mode_off":
       setTimeout(() => {
         const ok = process.env.MOCK_GAME_MODE !== "fail";
@@ -897,7 +929,7 @@ function onMessage(ctx, raw) {
     ctx.authed = true;
     clearTimeout(ctx.authTimer);
     const welcome = { type: "welcome", protocol: 1, sessionId: randomUUID(), device: "browser" };
-    const features = ["conversation_new", ...(SPEECH_STREAM ? ["speech_stream", "speech_tuning", "usage_limit"] : []), ...(MEMORY ? ["memory"] : []), ...(DEV ? ["dev"] : []), ...(NOTIFICATIONS ? ["notifications"] : []), ...(NAMES ? ["names"] : []), ...(JOBS ? ["jobs"] : []), ...(WAKEWORD ? ["wakeword"] : []), ...(PC ? ["pc_status", "pc_game_mode"] : []), ...(OFFER ? ["pc_permission_offer"] : [])];
+    const features = ["conversation_new", ...(SPEECH_STREAM ? ["speech_stream", "speech_tuning", "usage_limit"] : []), ...(MEMORY ? ["memory"] : []), ...(DEV ? ["dev"] : []), ...(NOTIFICATIONS ? ["notifications"] : []), ...(NAMES ? ["names"] : []), ...(JOBS ? ["jobs"] : []), ...(HEALTH ? ["health"] : []), ...(WAKEWORD ? ["wakeword"] : []), ...(PC ? ["pc_status", "pc_game_mode"] : []), ...(OFFER ? ["pc_permission_offer"] : [])];
     if (features.length > 0) welcome.features = features;
     send(ctx.ws, welcome);
     send(ctx.ws, { type: "state", state: "idle" });

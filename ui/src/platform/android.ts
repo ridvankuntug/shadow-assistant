@@ -14,6 +14,9 @@ import {
   type DeviceClass,
   type DeviceSpeechCapability,
   type GeminiHandoff,
+  type HealthAccess,
+  type HealthStatus,
+  type HealthSyncError,
   type HomeAddress,
   type HomeAddressProblem,
   type OpenedNotification,
@@ -101,6 +104,11 @@ export interface ShadowAndroidBridge {
   clearOpenedNotification?(id: string): void;
   /** Optional (T88.2): why this page was loaded, one of PAGE_STARTS. */
   getPageStart?(): string;
+  /** Optional (T101, the four together; docs/21 D7): Health Connect. The event `healthChanged` says to ask `healthStatus` (JSON) again. */
+  healthStatus?(): string;
+  healthRequest?(): void;
+  healthOpenSettings?(): void;
+  healthSync?(): void;
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
@@ -237,6 +245,28 @@ export function parseUpdateState(data: Record<string, unknown>): ShellUpdateStat
   }
 }
 
+const HEALTH_ERRORS: HealthSyncError[] = ["network", "forbidden", "no_core", "hc"];
+const idList = (v: unknown): string[] => (Array.isArray(v) ? v.filter(nonEmpty) : []);
+
+/** `healthStatus()` (docs/21 D7); null for anything that does not say whether the phone is supported. */
+export function parseHealthStatus(data: unknown): HealthStatus | null {
+  if (typeof data !== "object" || data === null) return null;
+  const o = data as Record<string, unknown>;
+  if (o.supported === false) return { supported: false };
+  if (o.supported !== true) return null;
+  return {
+    supported: true,
+    known: idList(o.known),
+    granted: idList(o.granted),
+    background: o.background === true,
+    history: o.history === true,
+    syncing: o.syncing === true,
+    lastOk: typeof o.lastOk === "number" && Number.isFinite(o.lastOk) ? o.lastOk : null,
+    // An error of a newer shell is still an error.
+    error: nonEmpty(o.error) ? (HEALTH_ERRORS.find((e) => e === o.error) ?? "unknown") : null,
+  };
+}
+
 export function isAndroidBridge(value: unknown): value is ShadowAndroidBridge {
   if (typeof value !== "object" || value === null) return false;
   const o = value as Record<string, unknown>;
@@ -337,6 +367,7 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
   const backListeners = new Set<() => void>();
   // A tapped inbox notification (T88.4): the shell keeps which one.
   const openedListeners = new Set<() => void>();
+  const healthListeners = new Set<() => void>();
   // The on-device recognizer (T97.1): the request id of the last startListening, so the end of an older one is ignored.
   let listeningId: string | null = null;
   const speechEndedListeners = new Set<() => void>();
@@ -355,6 +386,7 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
     }
     if (name === "geminiFailed") for (const l of geminiFailedListeners) l();
     if (name === "back") for (const l of backListeners) l();
+    if (name === "healthChanged") for (const l of healthListeners) l();
     if (name === "notificationOpened") for (const l of openedListeners) l();
     if (name === "speechEnded" && listeningId !== null && data.id === listeningId) for (const l of speechEndedListeners) l();
     if (name === "coreStatus") {
@@ -525,6 +557,30 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
     app.back = back;
   }
 
+  // T101: Health Connect only with a shell that offers all four methods.
+  const health: HealthAccess | undefined =
+    typeof bridge.healthStatus === "function" &&
+    typeof bridge.healthRequest === "function" &&
+    typeof bridge.healthOpenSettings === "function" &&
+    typeof bridge.healthSync === "function"
+      ? {
+          status() {
+            try {
+              return parseHealthStatus(JSON.parse(bridge.healthStatus?.() ?? ""));
+            } catch {
+              return null;
+            }
+          },
+          request: call(() => bridge.healthRequest?.()),
+          openSettings: call(() => bridge.healthOpenSettings?.()),
+          sync: call(() => bridge.healthSync?.()),
+          onChange(listener) {
+            healthListeners.add(listener);
+            return () => healthListeners.delete(listener);
+          },
+        }
+      : undefined;
+
   if (typeof bridge.getOpenedNotification === "function" && typeof bridge.clearOpenedNotification === "function") {
     const opened: OpenedNotification = {
       current() {
@@ -691,6 +747,7 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
       };
     },
     ...(gemini ? { gemini } : {}),
+    ...(health ? { health } : {}),
     app,
   };
 }

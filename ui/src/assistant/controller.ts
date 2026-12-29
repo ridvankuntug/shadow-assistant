@@ -45,6 +45,8 @@ import {
   initialState,
   isCancelled,
   memoryAvailable,
+  healthAvailable,
+  type HealthChange,
   jobsAvailable,
   sameOfficeDays,
   namesAvailable,
@@ -123,6 +125,8 @@ export const PC_PERMISSIONS_TIMEOUT_MS = 8_000;
 export const NAMES_TIMEOUT_MS = 8_000;
 /** Same for `jobs_list` / `job_set` in the settings. */
 export const JOBS_TIMEOUT_MS = 8_000;
+/** Same for `health_list` / `health_set` / `health_delete` in the settings. */
+export const HEALTH_TIMEOUT_MS = 8_000;
 /** T88: no `turn` by then: the cut message stays marked, the tapped answer is looked for in the history. */
 export const TURN_TIMEOUT_MS = 8_000;
 /** Cut turns asked for after a reconnect; there is hardly ever more than one. */
@@ -326,6 +330,7 @@ export class AssistantController {
   private pcPermissionsTimer: ReturnType<typeof setTimeout> | null = null;
   private namesTimer: ReturnType<typeof setTimeout> | null = null;
   private jobsTimer: ReturnType<typeof setTimeout> | null = null;
+  private healthTimer: ReturnType<typeof setTimeout> | null = null;
   private pcWakeTimer: ReturnType<typeof setTimeout> | null = null;
   private gameModeTimer: ReturnType<typeof setTimeout> | null = null;
   /** Open `turn_request`s by request id (T88). */
@@ -501,6 +506,7 @@ export class AssistantController {
     this.clearMemoryTimer();
     this.clearDevTimer();
     this.clearPcPermissionsTimer();
+    this.clearHealthTimer();
     this.clearNamesTimer();
     this.clearPcWakeTimer();
     this.clearGameModeTimer();
@@ -537,6 +543,7 @@ export class AssistantController {
     this.clearMemoryTimer();
     this.clearDevTimer();
     this.clearPcPermissionsTimer();
+    this.clearHealthTimer();
     this.clearNamesTimer();
     this.clearPcWakeTimer();
     this.clearGameModeTimer();
@@ -1185,6 +1192,44 @@ export class AssistantController {
     return true;
   }
 
+  /** Asks the Core for the health data types (`health_list`). Only with the `health` feature, while connected and no such request is in flight. */
+  requestHealth(): boolean {
+    return this.sendHealth((id) => ({ type: "health_list", id }));
+  }
+
+  /** Whether later data of a listed type is stored (`health_set`); only a change, by a device that may (`canManage`). */
+  setHealth(typeId: string, enabled: boolean): boolean {
+    const h = this.state.health;
+    if (!h.canManage || h.items?.find((i) => i.typeId === typeId)?.enabled !== !enabled) return false;
+    return this.sendHealth((id) => ({ type: "health_set", id, typeId, enabled }), { typeId, to: enabled ? "on" : "off" });
+  }
+
+  /** Deletes everything stored of a listed type (`health_delete`). Only for a press on "Sil" in the row's question, never for speech. */
+  deleteHealth(typeId: string): boolean {
+    const h = this.state.health;
+    if (!h.canManage || !h.items?.some((i) => i.typeId === typeId)) return false;
+    return this.sendHealth((id) => ({ type: "health_delete", id, typeId }), { typeId, to: "deleted" });
+  }
+
+  /** The settings were closed: as closeJobs. */
+  closeHealth(): void {
+    this.clearHealthTimer();
+    this.dispatch({ type: "health_closed" });
+  }
+
+  private sendHealth(frame: (id: string) => Extract<ClientMessage, { type: "health_list" | "health_set" | "health_delete" }>, acting?: HealthChange): boolean {
+    if (!healthAvailable(this.state) || this.state.health.status === "loading") return false;
+    const id = this.newId();
+    if (!this.client?.send(frame(id))) return false;
+    this.dispatch({ type: "health_requested", id, ...(acting ? { acting } : {}) });
+    this.clearHealthTimer();
+    this.healthTimer = setTimeout(() => {
+      this.healthTimer = null;
+      this.dispatch({ type: "health_timeout", id });
+    }, HEALTH_TIMEOUT_MS);
+    return true;
+  }
+
   /**
    * Asks the Core for the confirmed device names (`names_list`). Only with the
    * `names` feature, while connected and no request of the panel is in flight.
@@ -1565,6 +1610,11 @@ export class AssistantController {
     this.jobsTimer = null;
   }
 
+  private clearHealthTimer(): void {
+    if (this.healthTimer !== null) clearTimeout(this.healthTimer);
+    this.healthTimer = null;
+  }
+
   private clearNamesTimer(): void {
     if (this.namesTimer !== null) clearTimeout(this.namesTimer);
     this.namesTimer = null;
@@ -1619,6 +1669,7 @@ export class AssistantController {
         this.clearDevTimer(); // and the Development view
         this.clearPcPermissionsTimer(); // and the İzinler page
         this.clearJobsTimer(); // and the scheduled jobs
+        this.clearHealthTimer(); // and the health data types
         this.clearNamesTimer(); // and the device names
         this.clearNotificationsTimer(); // and the inbox
         this.catchUpPending = true;
@@ -1656,6 +1707,9 @@ export class AssistantController {
         break;
       case "jobs":
         if (msg.id === this.state.jobs.requestId) this.clearJobsTimer();
+        break;
+      case "health":
+        if (msg.id === this.state.health.requestId) this.clearHealthTimer();
         break;
       case "names":
         if (msg.id === this.state.names.requestId) this.clearNamesTimer();
@@ -1742,6 +1796,12 @@ export class AssistantController {
           break;
         }
         if (msg.id !== undefined && this.state.pcPermissions.staleIds.includes(msg.id)) break;
+        // Same for "Sağlık" in the settings.
+        if (msg.id !== undefined && msg.id === this.state.health.requestId) {
+          this.clearHealthTimer();
+          break;
+        }
+        if (msg.id !== undefined && this.state.health.staleIds.includes(msg.id)) break;
         // Same for the "Cihaz adları" panel.
         if (msg.id !== undefined && msg.id === this.state.names.requestId) {
           this.clearNamesTimer();

@@ -272,6 +272,36 @@ describe("Android adapter", () => {
     expect(createAndroidAdapter({ ShadowAndroid: fakeBridge() }).app?.pageStart).toBeUndefined();
   });
 
+  it("health only with a shell that offers all four methods; a broken answer is null, the event is passed on (T101)", () => {
+    const answer = { raw: "" };
+    const methods = { healthStatus: () => answer.raw, healthRequest: vi.fn(), healthOpenSettings: vi.fn(), healthSync: vi.fn() };
+    const win: AndroidWindow = { ShadowAndroid: fakeBridge(methods) };
+    const health = createAndroidAdapter(win).health;
+    const status = (v: unknown) => {
+      answer.raw = JSON.stringify(v);
+      return health?.status();
+    };
+    const full = { supported: true, known: ["steps", "sleep"], granted: ["steps"], background: true, history: false, syncing: false, lastOk: 1760000000000, error: "hc" };
+    expect(status(full)).toEqual(full);
+    expect(status({ ...full, lastOk: null, error: null })).toMatchObject({ lastOk: null, error: null });
+    expect(status({ ...full, error: "new_one" })).toMatchObject({ error: "unknown" });
+    expect(status({ supported: false })).toEqual({ supported: false });
+    expect(status({ known: [] })).toBeNull();
+    answer.raw = "junk";
+    expect(health?.status()).toBeNull();
+
+    const changed = vi.fn();
+    const off = health?.onChange(changed);
+    win.__shadowAndroidEvent?.("healthChanged", "{}");
+    off?.();
+    win.__shadowAndroidEvent?.("healthChanged", "{}");
+    expect(changed).toHaveBeenCalledTimes(1);
+    health?.request();
+    expect(methods.healthRequest).toHaveBeenCalledTimes(1);
+
+    expect(createAndroidAdapter({ ShadowAndroid: fakeBridge({ ...methods, healthSync: undefined }) }).health).toBeUndefined();
+  });
+
   it("app.homeAddress only with a shell that offers all three methods; answers mapped, nothing throws (T65.2)", () => {
     const stored = { url: "ws://192.168.1.20:8700/ws" };
     const getHomeCoreUrl = vi.fn(() => stored.url);
