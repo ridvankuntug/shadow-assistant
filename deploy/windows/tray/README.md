@@ -45,8 +45,9 @@ own to a production Core** and carries no chat:
   makes a merge commit from the answer beside the vault and moves to it with the checks
   above. **The conflicting notes go to Anthropic**: the whole three texts when they fit in
   96 KB, else the part that differs, and up to 3 commits a side that changed the note
-  (time, subject, a small diff of that note; no names or addresses, and no subject that
-  says "Private" or belongs to a commit that also changed something there).
+  (time, subject, a small diff of that note; no names or addresses, no subject that says
+  "Private" or belongs to a commit that also changed something there, and no diff of a
+  note such a commit changed).
   - Yours alone, as before: anything below a top folder `Private` (never opened, backed
     up, committed or sent), files other than UTF-8 `.md .txt .json .csv .yml .yaml`,
     more than 200 KB a file, 400 KB in all or 96 KB to send, a file deleted or renamed

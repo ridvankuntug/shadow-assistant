@@ -126,10 +126,14 @@ public static partial class VaultMerge
     public const string HistoryFormat = "%x01%m%x00%H%x00%ct%x00%s";
 
     /// <summary>The last commits of each side for each of <paramref name="paths"/>, from git's output in <see cref="HistoryFormat"/>.</summary>
-    /// <param name="touchPrivate">Commits that also changed something in <c>Private</c>: their subject may tell about it.</param>
+    /// <param name="touchPrivate">
+    /// Commits that also changed something in <c>Private</c>: their subject may tell about it. Text may have come from there into
+    /// a file they changed and be gone from it since, so of such a file no diff is given at all.
+    /// </param>
     public static IReadOnlyList<IReadOnlyList<PastChange>> History(string log, IReadOnlyList<string> paths, IReadOnlySet<string> touchPrivate)
     {
         var found = paths.Select(_ => new List<PastChange>()).ToList();
+        var withPrivate = new HashSet<int>();
         foreach (var commit in ("\n" + log).Split("\n\u0001").Skip(1))
         {
             var files = commit.Split("\ndiff --git ");
@@ -140,13 +144,14 @@ public static partial class VaultMerge
             {
                 var header = file.Split('\n', 2)[0];
                 var i = paths.ToList().FindIndex(p => header == $"a/{p} b/{p}");
+                if (i >= 0 && touchPrivate.Contains(id)) withPrivate.Add(i);
                 if (i < 0 || found[i].Count(c => c.Local == (side == "<")) >= HistoryPerSide) continue;
                 var start = file.IndexOf("\n@@", StringComparison.Ordinal);
                 var diff = start < 0 || file.Length - start > MaxDiffLength ? null : file[(start + 1)..].TrimEnd('\n');
                 found[i].Add(new PastChange(side == "<", time, names ? null : OneLine(subject), diff));
             }
         }
-        return found;
+        return found.Select((f, i) => withPrivate.Contains(i) ? f.Select(c => c with { Diff = null }).ToList() : f).ToList();
     }
 
     // ------------------------------------------------------------------ answer

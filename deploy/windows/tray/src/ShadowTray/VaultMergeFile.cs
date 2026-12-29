@@ -171,8 +171,6 @@ public static partial class VaultMerge
             var answers = regions.EnumerateArray().ToDictionary(r => r.GetProperty("region").GetInt32());
             if (answers.Count != _parts.Count(p => p.Clean is null)) return null;
             var lines = new List<string>();
-            // Everything but the replaced regions, which are checked one by one.
-            List<string> restBase = [], restLocal = [], restRemote = [], rest = [];
             var decisions = new List<Decision>();
             var asked = 0;
             foreach (var part in _parts)
@@ -182,18 +180,12 @@ public static partial class VaultMerge
                 {
                     var answer = answers[++asked];
                     var kept = answer.GetProperty("kept").GetString()!;
-                    merged = Merged(part, kept, answer.GetProperty("text").GetString()!);
+                    merged = Merged(part, kept, answer.GetProperty("text").GetString()!, ReplacedTimes(part));
                     if (merged is null || !part.Choices.Contains(kept)) return null;
                     if (part.Replaced) decisions.Add(new Decision(kept, part.Local, part.Remote, merged, OneLine(answer.GetProperty("reason").GetString()!)));
                 }
                 lines.AddRange(merged);
-                if (part.Replaced) continue;
-                restBase.AddRange(part.Base);
-                restLocal.AddRange(part.Local);
-                restRemote.AddRange(part.Remote);
-                rest.AddRange(merged);
             }
-            if (!Holds([.. restBase], [.. restLocal], [.. restRemote], [.. rest], ReplacedTimes([.. restBase], [.. restLocal], [.. restRemote]))) return null;
 
             string[] all = [.. lines];
             if (all.Any(l => l.Contains('\r') || Marker().IsMatch(l))) return null;
@@ -207,7 +199,7 @@ public static partial class VaultMerge
         }
 
         /// <summary>The region's lines when the text is what <paramref name="kept"/> says it is.</summary>
-        private static string[]? Merged(Part part, string kept, string text)
+        private static string[]? Merged(Part part, string kept, string text, HashSet<string> except)
         {
             var body = Body(text.Replace("\r\n", "\n").Split('\n'));
             switch (kept)
@@ -217,8 +209,8 @@ public static partial class VaultMerge
                 case "remote":
                     return body.SequenceEqual(Body(part.Remote)) ? part.Remote : null;
                 case "both":
-                    // Where nothing was replaced, the check of the whole file decides.
-                    if (part.Replaced && !Holds([], part.Local, part.Remote, body, [])) return null;
+                    // By itself, not over the whole file: a line that is gone at another place would count for the one here.
+                    if (!Holds(part.Replaced ? [] : part.Base, part.Local, part.Remote, body, except)) return null;
                     break;
                 case "combined":
                     static string Indent(string line) => line[..^line.TrimStart().Length];
@@ -236,8 +228,8 @@ public static partial class VaultMerge
         }
 
         /// <summary>
-        /// The words of the lines. A number with the word after it (a date, an amount), a link or a checkbox is one word, so
-        /// none can come out of two; punctuation at the end of a word is one of its own.
+        /// The words of the lines. A date, a number with its groups and the word after it (an amount), a link or a checkbox is
+        /// one word, so none can come out of two; punctuation at the end of a word is one of its own.
         /// </summary>
         private static string[] Words(string[] lines) => lines.SelectMany(l => Word().Matches(l)).Select(m => m.Value).ToArray();
 
@@ -272,13 +264,13 @@ public static partial class VaultMerge
             }
         }
 
-        /// <summary>The remote's times of change that the local side set too: one is enough, a second one would break the note's properties.</summary>
-        private HashSet<string> ReplacedTimes(string[] common, string[] local, string[] remote)
+        /// <summary>The remote's times of change that the local side set in the same region: one is enough, a second one would break the note's properties.</summary>
+        private HashSet<string> ReplacedTimes(Part part)
         {
-            if (_type != "md") return [];
-            Dictionary<string, int> inBase = Count(common), inLocal = Count(local), inRemote = Count(remote);
-            var fromLocal = Properties(local).Where(p => ChangeTimes.Contains(p.Key, StringComparer.OrdinalIgnoreCase) && Of(inLocal, p.Line) > Of(inBase, p.Line)).Select(p => p.Key).ToHashSet();
-            return Properties(remote).Where(p => fromLocal.Contains(p.Key) && inRemote[p.Line] == 1).Select(p => p.Line).ToHashSet();
+            if (_type != "md" || part.Replaced) return [];
+            var fromLocal = Properties(_local).Where(p => ChangeTimes.Contains(p.Key, StringComparer.OrdinalIgnoreCase) && part.Local.Contains(p.Line) && !part.Base.Contains(p.Line)).Select(p => p.Key).ToHashSet();
+            var inRemote = Count(_remote);
+            return Properties(_remote).Where(p => fromLocal.Contains(p.Key) && inRemote[p.Line] == 1).Select(p => p.Line).ToHashSet();
         }
 
         private static int Of(Dictionary<string, int> counts, string item) => counts.GetValueOrDefault(item);
@@ -318,6 +310,12 @@ public static partial class VaultMerge
     [GeneratedRegex(@"^[\w-]+(?=:(\s|$))")]
     private static partial Regex Property();
 
-    [GeneratedRegex(@"\[[ xX]\](?=\s|$)|\d\S*[ \t]+\p{L}[\p{L}'’]*|\S+?(?=[.,;:!?]*(\s|$))|[.,;:!?]")]
+    // In this order: a checkbox; a link with what sticks to it; a number, its groups, one word, a year ("1 250 TL", "5 Mart
+    // 2026"); a word and a year; any other word; punctuation at a word's end.
+    [GeneratedRegex(@"\[[ xX]\](?=\s|$)"
+        + @"|[^\s\[]*(\[\[[^\]]*\]\]|\[[^\]]*\]\([^)]*\))\S*?(?=[.,;:!?]*(\s|$))"
+        + @"|[+(-]*\d\S*?(?=[.,;:!?]*(\s|$))([ \t]+\d+(?=[^\w:.,/-]|[.,;:!?]*(\s|$)))*([ \t]+\p{L}[\p{L}'’]*([ \t]+\d{4}(?!\w))?)?"
+        + @"|\p{L}+[ \t]+\d{4}(?!\w)"
+        + @"|\S+?(?=[.,;:!?]*(\s|$))|[.,;:!?]")]
     private static partial Regex Word();
 }

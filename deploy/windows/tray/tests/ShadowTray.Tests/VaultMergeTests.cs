@@ -136,6 +136,31 @@ public sealed class VaultMergeTests
     }
 
     [Fact]
+    public void A_region_is_checked_by_itself()
+    {
+        // Both took "x" out above, the local side put it here: the line gone there does not excuse the one missing here.
+        const string common = "a\nx\nb\n", local = "a\nb\nx\n", remote = "a\nb\ny\n";
+        Assert.Null(Merged(common, local, remote, "y"));
+        Assert.Equal("a\nb\nx\ny\n", Merged(common, local, remote, "x\ny"));
+        // Nor does a line move into the next region.
+        const string two = "a\nl1\n\nl2\nb\n", others = "a\nr1\n\nr2\nb\n";
+        Assert.Null(Decided("a\n\nb\n", two, others, ("both", ""), ("both", "l1\nr1\nl2\nr2")));
+        Assert.Equal("a\nl1\nr1\n\nl2\nr2\nb\n", Decided("a\n\nb\n", two, others, ("both", "l1\nr1"), ("both", "l2\nr2")));
+    }
+
+    [Theory]
+    [InlineData("3 Ocak 2026", "5 Ocak 2026", "3 Ocak 2027", "5 Ocak 2027")]
+    [InlineData("Ocak 2026", "Mart 2026", "Ocak 2027", "Mart 2027")]
+    [InlineData("1 200 TL", "1 250 TL", "2 200 TL", "2 250 TL")]
+    [InlineData("0532 123 45 67", "0532 124 45 67", "0532 123 45 68.", "0532 124 45 68.")]
+    [InlineData("[[Proje Planı]]", "[[Proje Takvimi]]", "[[Ev Planı]]", "[[Ev Takvimi]]")]
+    [InlineData("([a b](http://x/1))", "([a c](http://x/1))", "([a b](http://x/2))", "([a c](http://x/2))")]
+    [InlineData("2,5 kg elma", "3,5 kg elma", "2,5 kg armut", "3,5 kg armut", true)]
+    [InlineData("Ali gel", "Ali gel, 5 Mart 2026", "Ali gel. [[Ev Planı]]", "Ali gel, 5 Mart 2026. [[Ev Planı]]", true)]
+    public void No_date_number_or_link_is_made_out_of_two(string common, string local, string remote, string combined, bool holds = false) =>
+        Assert.Equal(holds ? combined : null, Decided(common, local, remote, ("combined", combined)));
+
+    [Fact]
     public void Decisions_come_with_both_versions_and_are_reported()
     {
         var verdict = VaultMerge.Answer([Of(Before, Here, There)!], Json(("remote", "- [ ] Ali'yi 10:30'da ara")));
@@ -206,13 +231,18 @@ public sealed class VaultMergeTests
             $"\u0001{side}\0{id}\0{time}\0{subject}\n\n" + string.Concat(files.Select(f => $"diff --git a/{f} b/{f}\nindex 1..2 100644\n--- a/{f}\n+++ b/{f}\n@@ -1 +1 @@\n-old\n+{id} in {f}\n"));
         var log = Commit('<', "l1", 0, "here\u001b[31m", "a.md", "secret-name.md") + Commit('>', "r1", 3600, "there", "a.md") + Commit('>', "r2", 60, "pRİvate/x", "a.md") + Commit('>', "r3", 60, "about the diary", "a.md", "ş b.md")
             + Commit('>', "r4", 60, "too many", "a.md") + Commit('<', "l2", 0, "long", "a.md").Replace("-old", "-" + new string('o', 3000));
-        var found = VaultMerge.History(log, ["a.md", "ş b.md"], new HashSet<string> { "r3" });
-        Assert.Equal([(true, "1970-01-01 00:00 UTC", "here [31m"), (false, "1970-01-01 01:00 UTC", "there"), (false, "1970-01-01 00:01 UTC", null), (false, "1970-01-01 00:01 UTC", null), (true, "1970-01-01 00:00 UTC", "long")],
+        var found = VaultMerge.History(log, ["a.md", "ş b.md"], new HashSet<string>());
+        Assert.Equal([(true, "1970-01-01 00:00 UTC", "here [31m"), (false, "1970-01-01 01:00 UTC", "there"), (false, "1970-01-01 00:01 UTC", null), (false, "1970-01-01 00:01 UTC", "about the diary"), (true, "1970-01-01 00:00 UTC", "long")],
             found[0].Select(c => (c.Local, c.Time, c.Subject)));
         Assert.Equal("@@ -1 +1 @@\n-old\n+l1 in a.md", found[0][0].Diff);
         Assert.Null(found[0][4].Diff);
         Assert.Equal("@@ -1 +1 @@\n-old\n+r3 in ş b.md", Assert.Single(found[1]).Diff);
         Assert.Contains("r1 in a.md", VaultMerge.Question([Of("a", "a\nx", "a\ny")!, Of("a", "a\nx", "a\ny")!], found));
+
+        // A commit that touched Private: no subject of it, and no diff of a file it changed, also not of the other commits.
+        found = VaultMerge.History(log, ["a.md", "ş b.md"], new HashSet<string> { "r4" });
+        Assert.All(found[0], c => Assert.Null(c.Diff));
+        Assert.NotNull(Assert.Single(found[1]).Diff);
     }
 
     [Theory]

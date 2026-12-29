@@ -39,6 +39,7 @@ public sealed partial class VaultPull
     private DateTime _toldLock;
     /// <summary>Since when a file in the way is found just changed in every round.</summary>
     private DateTimeOffset? _writingSince;
+    private DateTimeOffset _writingSeen;
 
     // ------------------------------------------------------------------ local changes
 
@@ -50,10 +51,12 @@ public sealed partial class VaultPull
     {
         var paths = untracked.Concat(dirty).Distinct().ToList();
         var stopped = paths.Where(p => half is not null && Incoming(half, p)).ToList();
-        VaultPullResult ToUser(string? why = null) => stopped.Count > 0 ? CutOff(stopped) : untracked.Count > 0 ? Untracked(untracked, why) : Dirty(dirty, why);
+        var whole = stopped.Count == 0; // or shown to be, below
+        VaultPullResult ToUser(string? why = null) => !whole ? CutOff(stopped) : untracked.Count > 0 ? Untracked(untracked, why) : Dirty(dirty, why);
         // Not the advice to commit: that would make the missing rest a deletion.
         VaultPullResult CutOff(IReadOnlyList<string> files) =>
-            Problem("half", "git yarıda kaldı, dosya eksik yazılmış olabilir", files, "Eksikse commit etmeyin, \"git restore\" ile geri alın.");
+            Problem("half", "git yarıda kaldı, dosya eksik yazılmış olabilir", files,
+                files.All(untracked.Contains) ? "Eksikse commit etmeyin, vault dışına taşıyın." : "Eksikse commit etmeyin, \"git restore\" ile geri alın.");
 
         // The names first: nothing is opened when one of them is the user's alone. A file that would only run into a
         // deletion or a folder of the same name ends as a conflict for the user anyway.
@@ -62,11 +65,17 @@ public sealed partial class VaultPull
 
         var state = string.Join('\0', paths.Select(p => $"{p}\0{File.GetLastWriteTimeUtc(Full(p)).Ticks}").Prepend(now.Head));
         const string NoCommit = "Yerel commit yapılamadı";
-        if (_refusedCommit == state) return ToUser(NoCommit);
+        if (_refusedCommit == state)
+        {
+            whole = true;
+            return ToUser(NoCommit);
+        }
         if (paths.Any(JustChanged))
         {
             // A program that writes it all the time would keep the vault back without a word.
-            _writingSince ??= _time.GetUtcNow();
+            if (_time.GetUtcNow() - _writingSeen > TellAfter / 2) _writingSince = null; // not every round since then
+            _writingSeen = _time.GetUtcNow();
+            _writingSince ??= _writingSeen;
             return _time.GetUtcNow() - _writingSince >= TellAfter ? ToUser("Dosya sürekli değişiyor") : Skip("a file in the way was changed minutes ago");
         }
         _writingSince = null;
@@ -103,6 +112,7 @@ public sealed partial class VaultPull
             if (parts.Count > 0) return CutOff(parts);
         }
 
+        whole = true;
         cancel.ThrowIfCancellationRequested();
         if (!BackUp(files)) return ToUser("Yedek alınamadı");
         if (Busy(gitDir) is { } busy) return Skip(busy);
@@ -285,10 +295,10 @@ public sealed partial class VaultPull
     private async Task<IReadOnlyList<IReadOnlyList<VaultMerge.PastChange>>?> HistoryAsync(Trial trial, IReadOnlyList<string> paths, CancellationToken cancel)
     {
         var sides = $"{trial.Head}...{trial.Upstream}";
-        var touchPrivate = await git.RunAsync(LocalLimit, cancel, "log", "--format=%H", "--no-show-signature", sides, "--", ":(top,icase)Private").ConfigureAwait(false);
+        var touchPrivate = await git.RunAsync(LocalLimit, cancel, "log", "--full-history", "--format=%H", "--no-show-signature", sides, "--", ":(top,icase)Private").ConfigureAwait(false);
         if (!touchPrivate.Ok) return null;
         // Never along a rename: that could lead into another folder's text.
-        var log = await git.RunAsync(LocalLimit, cancel, ["--literal-pathspecs", "-c", "log.follow=false", "-c", "core.quotePath=false", "log", "--left-right", "--format=" + VaultMerge.HistoryFormat,
+        var log = await git.RunAsync(LocalLimit, cancel, ["--literal-pathspecs", "-c", "log.follow=false", "-c", "core.quotePath=false", "log", "--full-history", "--left-right", "--format=" + VaultMerge.HistoryFormat,
             "--encoding=UTF-8", "--no-show-signature", "--patch", "--unified=1", "--no-color", "--no-renames", "--no-diff-merges", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
             sides, "--", .. paths]).ConfigureAwait(false);
         return log.Ok ? VaultMerge.History(log.Output, paths, touchPrivate.Output.Split('\n').ToHashSet()) : null;

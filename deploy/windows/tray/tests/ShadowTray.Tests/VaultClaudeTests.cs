@@ -121,13 +121,15 @@ public sealed class VaultClaudeConflictTests : VaultClaudeRepos
         Assert.Contains("Yedek alınamadı", Assert.Single(_told));
     }
 
-    [Fact]
-    public async Task The_history_goes_along_without_a_subject_that_may_tell_about_Private()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_history_goes_along_without_what_may_tell_about_Private(bool withPrivate)
     {
         Write(Pi, "other.md", "other 2\n");
         Push("subject of another file");
         Write(Pi, Note, "one\nfirst\n");
-        Write(Pi, "private/diary.md", "secret text\n");
+        if (withPrivate) Write(Pi, "private/diary.md", "secret text\n");
         Push("about the diary");
         Diverge();
         _answer = _ => Answer("here\nthere\n");
@@ -136,9 +138,9 @@ public sealed class VaultClaudeConflictTests : VaultClaudeRepos
         var asked = question[question.LastIndexOf("\n{", StringComparison.Ordinal)..];
         using var json = JsonDocument.Parse(asked);
         var history = json.RootElement.GetProperty("files")[0].GetProperty("history").EnumerateArray()
-            .Select(h => (h.GetProperty("side").GetString(), h.GetProperty("subject").GetString(), h.GetProperty("diff").GetString()!.Split('\n')[^1])).ToHashSet();
-        Assert.Equal([("local", "here", "+here"), ("remote", "pi", "+there"), ("remote", null, "+first")], history);
-        foreach (var hidden in new[] { "diary", "secret", "another file", "example.invalid" }) Assert.DoesNotContain(hidden, asked);
+            .Select(h => (h.GetProperty("side").GetString(), h.GetProperty("subject").GetString(), h.GetProperty("diff").GetString()?.Split('\n')[^1])).ToHashSet();
+        Assert.Equal(withPrivate ? [("local", "here", null), ("remote", "pi", null), ("remote", null, null)] : [("local", "here", "+here"), ("remote", "pi", "+there"), ("remote", "about the diary", "+first")], history);
+        foreach (var hidden in new[] { withPrivate ? "diary" : "secret", withPrivate ? "first" : "secret", "secret", "another file", "example.invalid" }) Assert.DoesNotContain(hidden, asked);
     }
 
     [Fact]
