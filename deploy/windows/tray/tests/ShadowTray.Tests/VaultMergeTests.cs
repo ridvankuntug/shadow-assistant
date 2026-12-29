@@ -50,6 +50,9 @@ public sealed class VaultMergeTests
         Assert.Equal("a\n- x\n- x\ny\n", Merged("a\n", "a\n- x\n- x\n", "a\ny\n", "a\n- x\n- x\ny\n"));
         Assert.Equal("a\nnew\n", Merged("a\nold\n", "a\n", "a\nold\nnew\n", "a\nnew\n"));
         Assert.Equal("new\nx\n", Merged("a\nold\n", "a\nnew\n", "old\nx\n", "new\nx\n"));
+        // Repeated, and back although both took it out.
+        Assert.Null(Merged("a\n", "a\nx\n", "a\ny\n", "a\nx\ny\na\n"));
+        Assert.Null(Merged("a\nold\n", "a\nx\n", "a\ny\n", "a\nold\nx\ny\n"));
         // Both added the file.
         Assert.Equal("x\ny\n", Merged("", "x\n", "y\n", "x\ny\n"));
         Assert.Null(Merged("", "x\n", "y\n", ""));
@@ -62,6 +65,8 @@ public sealed class VaultMergeTests
         Assert.Equal("---\nupdated: 2\n---\na\nupdated: here\ny\n", Merged(common, local, remote, "---\nupdated: 2\n---\na\nupdated: here\ny\n"));
         Assert.Null(Merged(common, local, remote, "---\nupdated: 3\n---\na\nupdated: here\ny\n"));
         Assert.Null(Merged(common, local, remote, "---\nupdated: 2\nupdated: 3\n---\na\nupdated: here\ny\n"));
+        // Any other property is text.
+        Assert.Null(Merged("---\ntags: a\n---\n", "---\ntags: b\n---\n", "---\ntags: c\n---\n", "---\ntags: b\n---\n"));
         // Only there: below, the remote's line is text.
         Assert.Null(Merged("a\n", "a\nPlan: x\n", "a\nPlan: y\n", "a\nPlan: x\n"));
     }

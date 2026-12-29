@@ -72,6 +72,9 @@ public static partial class VaultMerge
         /// <summary>Lines both sides share that go along on each end, so the changes can be understood.</summary>
         private const int Context = 10;
 
+        /// <summary>Properties that only say when a note was changed; any other is text a side wrote.</summary>
+        private static readonly string[] ChangeTimes = ["updated", "updated_at", "updated-at", "modified", "last_modified", "last-modified", "lastmod", "mtime", "güncellendi", "güncelleme"];
+
         private readonly string _type, _lineEnd, _end;
         private readonly bool _bom;
         private readonly string[] _base, _local, _remote;
@@ -131,10 +134,11 @@ public static partial class VaultMerge
         {
             Dictionary<string, int> inBase = Count(_base), inLocal = Count(_local), inRemote = Count(_remote), inResult = Count(result);
             if (result.Any(l => l.Contains('\r') || Marker().IsMatch(l))) return false;
-            if (inResult.Keys.Any(l => !inBase.ContainsKey(l) && !inLocal.ContainsKey(l) && !inRemote.ContainsKey(l))) return false;
+            // None invented, none repeated, and none back that both sides took out.
+            if (inResult.Any(l => l.Value > Math.Max(Math.Max(Of(inLocal, l.Key), Of(inRemote, l.Key)), Of(inLocal, l.Key) + Of(inRemote, l.Key) - Of(inBase, l.Key)))) return false;
 
-            // Of a property both sides set (say "updated:"), the local one is enough: a second one would break the note's properties.
-            var fromLocal = _type == "md" ? Properties(_local).Where(p => Of(inLocal, p.Line) > Of(inBase, p.Line)).Select(p => p.Key).ToHashSet() : [];
+            // Of a time of change both sides set, the local one is enough: a second one would break the note's properties.
+            var fromLocal = _type == "md" ? Properties(_local).Where(p => ChangeTimes.Contains(p.Key, StringComparer.OrdinalIgnoreCase) && Of(inLocal, p.Line) > Of(inBase, p.Line)).Select(p => p.Key).ToHashSet() : [];
             var replaced = _type == "md" ? Properties(_remote).Where(p => fromLocal.Contains(p.Key) && inRemote[p.Line] == 1).Select(p => p.Line).ToHashSet() : [];
             if (_type == "md" && Twice(result) && !Twice(_local)) return false;
             return Keeps(_local, inLocal, inRemote, []) && Keeps(_remote, inRemote, inLocal, replaced);
@@ -215,8 +219,8 @@ public static partial class VaultMerge
           goes only when one side deleted or changed it and the other side left it alone.
         - Write no line that is in none of the three texts. Do not correct, translate, shorten or reformat anything.
         - Keep the order of the lines of each side.
-        - One exception: when both sides changed the same technical property between the "---" lines at the top of a note, like
-          the time of the last change, keep only the local line.
+        - One exception: when both sides changed the property for the time of the last change (like "updated:") between the "---"
+          lines at the top of a note, keep only the local line. Two values for any other property are a risk.
 
         Set "risk" to true, and give the local texts back, when the two sides contradict each other, when keeping both makes no
         sense or changes a meaning, or when you are not sure. The user then merges by hand.

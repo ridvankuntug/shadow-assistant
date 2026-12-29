@@ -275,6 +275,75 @@ public sealed class VaultClaudeLocalTests : VaultClaudeRepos
         Assert.Single(Backups);
     }
 
+    [Theory]
+    [InlineData(true, false)] // a commit made beside the vault
+    [InlineData(true, true)]
+    [InlineData(false, true)] // git's own merge
+    public async Task A_merged_file_that_was_cut_off_is_never_taken_for_a_local_change(bool staged, bool restarted)
+    {
+        const string text = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
+        Write(Pi, "other.md", text);
+        Push("longer");
+        Assert.Equal(VaultPullResult.Merged, await _pull.RoundAsync());
+        Write(Vault, "other.md", "here\n" + text);
+        Commit(Vault, "here");
+        Write(Pi, "other.md", text.Replace("5", "five"));
+        Write(Pi, "zz.md", "z\n");
+        Push("pi");
+        if (staged)
+        {
+            Write(Vault, "staged.md", "staged\n");
+            Git(Vault, "add", "staged.md");
+        }
+        // Stopped as by a power cut: the tried merge is noted, git wrote a part of the file.
+        var pull = _pull;
+        if (staged)
+        {
+            Write(Vault, ".git/info/attributes", "zz.md filter=broken\n");
+            Git(Vault, "config", "filter.broken.smudge", "false");
+            Git(Vault, "config", "filter.broken.required", "true");
+            Assert.Equal(VaultPullResult.Skipped, await pull.RoundAsync());
+            Assert.Equal("here\n" + text.Replace("5", "five"), Read("other.md"));
+        }
+        else
+        {
+            Directory.CreateDirectory(Data);
+            Git(Vault, "fetch", "-q");
+            File.WriteAllText(Path.Combine(Data, "merging"), Git(Vault, "merge-tree", "--write-tree", "main", "origin/main"));
+        }
+        Write(Vault, "other.md", "here\n1\n2\n3\n4\nfi");
+        if (restarted) pull = new VaultPull(new GitRunner(GitExe, Vault), Vault, _told.Add, _log.Add, () => _paused, _time,
+            new VaultClaude((_, _) => throw new InvalidOperationException("Claude was asked"), Data, _done.Add));
+        var before = Snapshot();
+        Assert.Equal(VaultPullResult.Problem, await pull.RoundAsync());
+        Assert.Equal(before, Snapshot());
+        Assert.Contains("yarım kalmış", Assert.Single(_told));
+        Assert.Empty(Backups);
+
+        // Put right by the user, it goes on and the stopped merge is forgotten.
+        Git(Vault, "checkout", "-q", "HEAD", "--", "other.md");
+        if (staged) Git(Vault, "config", "filter.broken.smudge", "cat");
+        Assert.Equal(VaultPullResult.Merged, await pull.RoundAsync());
+        Assert.Equal("here\n" + text.Replace("5", "five"), Read("other.md"));
+        Assert.False(File.Exists(Path.Combine(Data, "merging")));
+    }
+
+    [Fact]
+    public async Task A_file_that_never_rests_is_told_after_a_day()
+    {
+        Write(Pi, Note, "one\ntwo\n");
+        Push("pi");
+        for (var hour = 0; hour <= 24; hour += 8)
+        {
+            Assert.Empty(_told);
+            _time.Now = DateTimeOffset.UtcNow.AddHours(hour);
+            Write(Vault, Note, "written again\n");
+            File.SetLastWriteTimeUtc(Path.Combine(Vault, Note), _time.Now.UtcDateTime);
+            await Leaves(hour < 24 ? VaultPullResult.Skipped : VaultPullResult.Problem);
+        }
+        Assert.Contains("sürekli değişiyor", Assert.Single(_told));
+    }
+
     [Fact]
     public async Task A_file_changed_minutes_ago_waits()
     {

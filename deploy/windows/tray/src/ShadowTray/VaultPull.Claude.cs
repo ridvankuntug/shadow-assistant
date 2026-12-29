@@ -35,6 +35,8 @@ public sealed partial class VaultPull
     /// <summary>The state in which the user's git refused the local commit: not tried again until something changes.</summary>
     private string? _refusedCommit;
     private DateTime _toldLock;
+    /// <summary>Since when a file in the way is found just changed in every round.</summary>
+    private DateTimeOffset? _writingSince;
 
     // ------------------------------------------------------------------ local changes
 
@@ -42,7 +44,7 @@ public sealed partial class VaultPull
     /// Backs up and commits exactly the files in the way, with the user's hooks and signing.
     /// </summary>
     /// <returns>Null when they are committed.</returns>
-    private async Task<VaultPullResult?> CommitLocalAsync(Trial trial, Status now, IReadOnlyList<string> untracked, IReadOnlyList<string> dirty, string gitDir, CancellationToken cancel)
+    private async Task<VaultPullResult?> CommitLocalAsync(Trial trial, Trial? half, Status now, IReadOnlyList<string> untracked, IReadOnlyList<string> dirty, string gitDir, CancellationToken cancel)
     {
         var paths = untracked.Concat(dirty).Distinct().ToList();
         VaultPullResult ToUser(string? why = null) => untracked.Count > 0 ? Untracked(untracked, why) : Dirty(dirty, why);
@@ -53,9 +55,15 @@ public sealed partial class VaultPull
         if (now.Changed.Any(c => !c.Plain && paths.Contains(c.Path)) || !paths.All(IsPlainFile)) return ToUser();
 
         var state = string.Join('\0', paths.Select(p => $"{p}\0{File.GetLastWriteTimeUtc(Full(p)).Ticks}").Prepend(now.Head));
-        const string NoCommit = "Yerel commit yapılamadı";
+        const string NoCommit = "Yerel commit yapılamadı", CutOff = "Dosya yarım kalmış olabilir";
         if (_refusedCommit == state) return ToUser(NoCommit);
-        if (paths.Any(JustChanged)) return Skip("a file in the way was changed minutes ago");
+        if (paths.Any(JustChanged))
+        {
+            // A program that writes it all the time would keep the vault back without a word.
+            _writingSince ??= _time.GetUtcNow();
+            return _time.GetUtcNow() - _writingSince >= TellAfter ? ToUser("Dosya sürekli değişiyor") : Skip("a file in the way was changed minutes ago");
+        }
+        _writingSince = null;
         if (paths.Any(InUse)) return Skip("a file in the way is in use");
 
         var files = new List<(string Path, byte[] Bytes)>();
@@ -75,12 +83,17 @@ public sealed partial class VaultPull
             if (ignored.ExitCode != 1) return Failed("check-ignore", ignored);
         }
         // A git that was ended while it wrote a file leaves its beginning: as a local change that would delete the rest.
+        // So of a file a stopped merge was to write, only the whole one is taken for a commit.
+        var written = files.Where(f => half?.Written!.ContainsKey(f.Path) == true).ToList();
+        if (written.Count > 0 && (await BlobsAsync(written.Select(f => $"{half!.Tree}:{f.Path}").ToList(), cancel).ConfigureAwait(false) is not { } meant
+            || written.Zip(meant).Any(f => VaultMerge.Text(f.Second) != VaultMerge.Text(f.First.Bytes)))) return ToUser(CutOff);
+        // The same for one whose merge was not noted (made without this feature).
         var tracked = files.Where(f => !untracked.Contains(f.Path)).ToList();
         if (tracked.Count > 0)
         {
             if (await BlobsAsync(tracked.Select(f => $"{trial.Upstream}:{f.Path}").ToList(), cancel).ConfigureAwait(false) is not { } incoming) return ToUser();
             if (tracked.Zip(incoming).Any(f => VaultMerge.Text(f.Second) is { } whole && VaultMerge.Text(f.First.Bytes) is { } here
-                && here.Length < whole.Length && whole.StartsWith(here, StringComparison.Ordinal))) return ToUser("Dosya yarım kalmış olabilir");
+                && here.Length < whole.Length && whole.StartsWith(here, StringComparison.Ordinal))) return ToUser(CutOff);
         }
 
         cancel.ThrowIfCancellationRequested();
@@ -108,6 +121,33 @@ public sealed partial class VaultPull
 
         Task<GitResult> OnPathsAsync(IReadOnlyList<string> on, params string[] command) =>
             git.RunWithAsync(HookLimit, CancellationToken.None, ["--literal-pathspecs", .. command, "--pathspec-from-file=-", "--pathspec-file-nul"], Lines(on, '\0'));
+    }
+
+    // ------------------------------------------------------------------ a merge that was stopped
+
+    /// <summary>
+    /// Names the tree a merge is writing into the vault, from before its start until it is through. It outlives the tray and a
+    /// power cut: by its content alone a file git wrote half cannot be told from the user's change.
+    /// </summary>
+    private string StartedFile => Path.Combine(claude!.DataDir, "merging");
+
+    private void NoteStart(string tree)
+    {
+        Directory.CreateDirectory(claude!.DataDir);
+        using var file = new FileStream(StartedFile, FileMode.Create, FileAccess.Write);
+        file.Write(Encoding.UTF8.GetBytes(tree));
+        file.Flush(flushToDisk: true);
+    }
+
+    private void NoteEnd() => File.Delete(StartedFile);
+
+    /// <summary>What a merge that did not end was to change, or null; or how the round ends when git does not say.</summary>
+    private async Task<(Trial? Half, VaultPullResult? Failed)> HalfAsync(Trial trial, CancellationToken cancel)
+    {
+        if (!File.Exists(StartedFile)) return (null, null);
+        var tree = await File.ReadAllTextAsync(StartedFile, cancel).ConfigureAwait(false);
+        var (half, failed) = await ChangesAsync(trial with { Tree = tree }, cancel).ConfigureAwait(false);
+        return half is null ? (null, failed) : (half, null);
     }
 
     /// <summary>A file with just this name, not reached through a link: that could lead into another folder.</summary>
@@ -226,7 +266,7 @@ public sealed partial class VaultPull
         var signedOut = outcome == ClaudeOutcome.SignedOut;
         log($"warning: vault pull: no answer from Claude ({(signedOut ? "not signed in" : "not installed, a limit, the network or too slow")})");
         VaultPullResult Say() => signedOut
-            ? Problem("signed-out", "PC'deki Claude oturumu kapanmış, çakışma birleştirilemedi", paths, "Terminalde claude'u açıp giriş yapın ya da elle birleştirin.")
+            ? Problem("signed-out", "PC'deki Claude oturumu kapanmış, çakışma birleştirilemedi", paths, "Terminalde claude'u açıp giriş yapın, sonra Shadow tepsisini yeniden başlatın ya da elle birleştirin.")
             : Problem("unanswered", "aynı yer iki tarafta da değişmiş, Claude'dan yanıt alınamadı", paths, "Vault'ta elle birleştirin.");
         if (_asks >= Attempts) _stopped = Say;
         return signedOut || _asks >= Attempts || _unanswered >= Attempts ? Say() : Skip("no answer from Claude");

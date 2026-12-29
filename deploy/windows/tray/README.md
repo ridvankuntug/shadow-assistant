@@ -51,11 +51,13 @@ own to a production Core** and carries no chat:
     on one side, ignored files, and a file staged and then changed again.
   - The answer is used only if every line a side added and every line both still have is
     there, in order, no line is new, there are no conflict markers and JSON parses. One
-    exception: of a note property (between the `---` lines) both sides set, the local
-    line is enough. If Claude sees a risk or a check fails, nothing changes and you are
+    exception: of a change time like `updated:` (between the `---` lines) that both sides
+    set, the local line is enough. If Claude sees a risk or a check fails, nothing changes and you are
     told once. A pair of commits is asked about once, three times if there is no answer.
   - Backups: `%LOCALAPPDATA%\ShadowAssistant\vault-claude\backup`, the newest 20.
   - A merge commit made this way runs no commit hooks; `commit.gpgSign` is followed.
+  - Conflicts need git 2.43 or newer; with an older one they are only told.
+  - A file a stopped merge left is committed only when it is whole, else told.
   - An `index.lock` older than an hour is told once and never deleted.
   - Code: `VaultPull.Claude.cs`, `VaultMerge.cs` (the rules), `ClaudeCli.cs`.
 - **O5**: without the service or without the Pi link the tray sends nothing and only

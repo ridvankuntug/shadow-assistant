@@ -153,7 +153,9 @@ public sealed partial class VaultPull(GitRunner git, string vault, Action<string
         switch (_trial.Kind)
         {
             case TrialKind.UpToDate:
-                _committed.Clear();
+                if (_committed.Count > 0) TellMerged(upstream); // the user merged by hand after a local commit
+                // Nor is anything left of a merge that was stopped once no tracked file has a change.
+                if (claude is not null && File.Exists(StartedFile) && await StatusAsync(cancel).ConfigureAwait(false) is { Changed.Count: 0 }) NoteEnd();
                 return VaultPullResult.UpToDate;
             case TrialKind.Conflict when claude is null:
                 return Conflict(_trial.Conflicts!);
@@ -228,7 +230,14 @@ public sealed partial class VaultPull(GitRunner git, string vault, Action<string
         if (now.Head != trial.Head || "refs/heads/" + now.Branch != branch) return (null, Skip(BranchMoved));
         // With Claude, another staged file is not in the way: see MergeAsync.
         var dirty = now.Changed.Where(c => Incoming(trial, c.Path) || (claude is null && !trial.FastForward && c.Staged)).Select(c => c.Path).ToList();
-        if (claude is not null && inTheWay.Count + dirty.Count > 0) return (null, await CommitLocalAsync(trial, now, inTheWay, dirty, gitDir, cancel).ConfigureAwait(false));
+        if (claude is not null)
+        {
+            var (half, failed) = await HalfAsync(trial, cancel).ConfigureAwait(false);
+            if (failed is not null) return (null, failed);
+            // What a stopped merge wrote is looked at also when it does not come in any more.
+            if (half is not null) dirty = dirty.Union(now.Changed.Select(c => c.Path).Where(p => Incoming(half, p))).ToList();
+            if (inTheWay.Count + dirty.Count > 0) return (null, await CommitLocalAsync(trial, half, now, inTheWay, dirty, gitDir, cancel).ConfigureAwait(false));
+        }
         return dirty.Count > 0 ? (null, Dirty(dirty)) : (now, null);
     }
 
@@ -254,13 +263,18 @@ public sealed partial class VaultPull(GitRunner git, string vault, Action<string
 
         cancel.ThrowIfCancellationRequested();
         if (Busy(gitDir) is { } busy) return Skip(busy);
+        if (claude is not null) NoteStart(trial.Tree!);
         // The options undo settings that would stash, squash or stop before the commit. Not cancelled at exit: half a merge is worse.
         var merge = await git.RunAsync(LocalLimit, CancellationToken.None, ["merge", "--no-autostash", "--no-squash", "--commit", "--no-overwrite-ignore",
             .. trial.FastForward ? new[] { "--ff-only" } : ["--ff", "--no-edit"], trial.Upstream]).ConfigureAwait(false);
         if (merge.Ok)
         {
             log($"vault pull: {trial.Written!.Count + trial.Deleted!.Count} file(s) updated ({(trial.FastForward ? "fast-forward" : "merge")})");
-            if (claude is not null) TellMerged(trial.Upstream);
+            if (claude is not null)
+            {
+                NoteEnd();
+                TellMerged(trial.Upstream);
+            }
             return VaultPullResult.Merged;
         }
         log($"warning: vault pull: merge did not go through ({Outcome(merge)})");
@@ -290,6 +304,7 @@ public sealed partial class VaultPull(GitRunner git, string vault, Action<string
         var left = (now?.Changed.Select(c => c.Path).Where(p => Incoming(trial, p)) ?? [])
             .Concat(trial.Written!.Where(w => w.Value && InTheWay(w.Key, trial.Deleted!) is not null).Select(w => w.Key)).Distinct().ToList();
         if (left.Count > 0 && claude is not null) return Skip("a merge stopped half-way; the next round looks at the files it left");
+        if (claude is not null && now is not null) NoteEnd(); // nothing of it is in the vault
         if (left.Count > 0) return Stop("half", "git yarıda kaldı, gelen bazı dosyalar değişti", left, "Vault'ta \"git status\" ile bakın.");
         return undone ? Stop("undone", "birleştirme tamamlanamadı ve geri alındı", [], "Vault'ta elle birleştirin.")
             : (_stopped = Refused)();
