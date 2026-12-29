@@ -7,7 +7,6 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.health.connect.HealthConnectManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -438,12 +437,12 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
         healthSettingsOpen = true
         try {
-            startActivity(
-                // Only the constant's text is used; the class itself is not on older phones.
-                Intent(HealthConnectManager.ACTION_MANAGE_HEALTH_PERMISSIONS).putExtra(Intent.EXTRA_PACKAGE_NAME, packageName),
-            )
+            startActivity(Intent(HEALTH_HOME_SETTINGS))
         } catch (e: ActivityNotFoundException) {
             Log.w(TAG, "No Health Connect settings screen", e)
+            openAppSettings()
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Health Connect settings screen refused", e)
             openAppSettings()
         }
     }
@@ -868,6 +867,12 @@ class MainActivity : Activity() {
         const val REQ_LOCAL_NETWORK = 3
         const val REQ_FILES = 4
         const val REQ_HEALTH = 5
+
+        /**
+         * Health Connect's home screen; not a public constant. Its page for one app (ACTION_MANAGE_HEALTH_PERMISSIONS)
+         * is open to system apps only on newer Android versions.
+         */
+        const val HEALTH_HOME_SETTINGS = "android.health.connect.action.HEALTH_HOME_SETTINGS"
         const val FLAG_NOTIFY_ASKED = "notifyPermissionAsked"
         const val FLAG_CASE_BATTERY_ASKED = "caseBatteryPermissionAsked"
         const val KEY_UPDATE_STATUS = "updateStatus"

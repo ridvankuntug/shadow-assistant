@@ -791,7 +791,7 @@ export const HEALTH_PHONE = {
   unsupported: "Bu telefon Health Connect'i desteklemiyor (Android 14 gerekli).",
   background: "Arka planda okuma izni yok: veriler yalnız uygulama açıkken gelir.",
   history: "Geçmiş izni yok: eski veriler gelmez.",
-  routes: "Rotalar için Health Connect ayarlarında 'Egzersiz rotaları'na izin ver.",
+  routes: "Rotalar için Health Connect'te Uygulama izinleri → Shadow → 'Egzersiz rotaları'na izin ver.",
   allow: "İzin ver",
   settings: "Health Connect ayarlarını aç",
   sync: "Şimdi eşitle",

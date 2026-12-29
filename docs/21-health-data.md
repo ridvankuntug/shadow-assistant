@@ -358,7 +358,7 @@ other three, as for `getHomeCoreUrl`. `bridgeVersion` stays 1.
 |---|---|
 | `healthStatus(): String` | JSON, sync: `{"supported":true,"known":["steps",…],"granted":["steps",…],"background":true,"history":true,"syncing":false,"lastOk":1798525300000,"error":null}`. `error`: `null`, `network`, `forbidden`, `no_core`, `hc`. `supported:false` -> the other fields may be missing |
 | `healthRequest()` | shows Android's permission screens; ignored while one is open |
-| `healthOpenSettings()` | HC's page for this app (`ACTION_MANAGE_HEALTH_PERMISSIONS` with the package name; fallback: app settings) |
+| `healthOpenSettings()` | HC's home screen (`android.health.connect.action.HEALTH_HOME_SETTINGS`; fallback: app settings). HC's page for one app (`ACTION_MANAGE_HEALTH_PERMISSIONS`) is for system apps only on newer Android versions and throws `SecurityException` |
 | `healthSync()` | a run now |
 
 Event `healthChanged` `{}`: the page asks `healthStatus()` again (permission screens closed, run started
