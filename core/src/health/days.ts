@@ -55,8 +55,9 @@ export type DaySummary =
 
 /** One day from the records of that day and HC's aggregate; undefined = nothing to say. */
 export function summarizeDay(type: HealthType, day: string, records: readonly HealthRecord[], aggregate: Values | undefined, blocked: Blocked): DaySummary | undefined {
-  // A blocked part: the aggregate would hold the refused data.
-  if (aggregate && !isDayBlocked(blocked, day)) {
+  // A blocked part: the aggregate would hold refused data, or lack what came after it. Not so if the blocked time began
+  // when the day was over at home: it was stored before (none is taken since), and an old day must not change.
+  if (aggregate && !isDayBlocked(blocked.filter(([from]) => localDay(from) <= day), day)) {
     if (type.day === "total-hc") return { kind: "total", values: aggregate };
     const { avg, min, max } = aggregate;
     if (type.main && avg !== undefined && min !== undefined && max !== undefined) return { kind: "stats", values: { [type.main]: { avg, min, max } } };

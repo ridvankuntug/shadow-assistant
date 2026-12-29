@@ -196,6 +196,34 @@ test("a change while the note is written keeps its month marked", async () => {
   assert.deepEqual(t.state().dirty, []);
 });
 
+test("a delete during the daily run: if its own run fails, the next try is the same day", async () => {
+  const t = await setup();
+  await send(t.store, "weight", { records: [kg("a", NOON - 30 * D, 80)] });
+  t.sink.before = async () => {
+    t.sink.before = undefined;
+    await t.store.remove("phone", "weight");
+    t.sink.before = async () => Promise.reject(new Error("x"));
+  };
+  await t.vault.run();
+  await t.vault.run(); // waits for the one of the delete
+  assert.deepEqual([t.state().dirty, t.state().vaultDay], [["2026-02"], undefined]);
+  t.sink.before = undefined;
+  t.clock.now += H;
+  await t.vault.run();
+  assert.match(t.files.get("health/2026-02.md") ?? "", /kayıt yok/);
+});
+
+test("switching a type off leaves yesterday's line as it was", async () => {
+  const t = await setup();
+  await send(t.store, "steps", { records: [rec("a", NOON, { values: { count: 100 } })], days: { "2026-03-15": { count: 8240 } } });
+  await t.vault.run();
+  await t.store.set("phone", "steps", false);
+  t.clock.now += D;
+  await t.vault.run();
+  assert.match(t.files.get("health/2026-03.md") ?? "", /- 15\.03 · 8\.240 adım\n$/);
+  assert.equal(t.writes.length, 1);
+});
+
 test("without the vault the marks are months only, each once", async () => {
   const t = await setup();
   for (let i = 0; i < 40; i++) await send(t.store, "weight", { records: [kg(`r${i}`, NOON - i * D, 80)] });

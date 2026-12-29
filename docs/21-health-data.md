@@ -200,6 +200,8 @@ total types `{"count": 8240}` (keys as in `values`), stats types `{"avg":…, "m
 The day summary is computed when it is read, in this order:
 
 1. The day overlaps a blocked interval in any time zone (the phone's day; the Core does not know its zone) -> never the aggregate (it would hold refused data); rule 3.
+   Not for a blocked time that began after the day was over in Istanbul: a stored aggregate is from before it (the
+   upload refuses later ones), and switching off must not change an old day.
 2. A stored aggregate exists -> it.
 3. From records: **total** = the largest sum of one `app` (not the sum over apps); **stats** = mean
    weighted by `n` (or 1), min, max, for each value key; **last** = latest `start`; **count** = number of records;
@@ -407,7 +409,7 @@ Service `shadow-health`, tool `health`, level `read`, `readOnlyHint`, built like
 - Output, at most 4,000 characters: per type a line per day (up to 31 days), per week (up to 92) or per
   month, then mean, lowest, highest and the change between the first and second half. Today is marked "şu
   ana kadar", with the time of the last sync. Exercise: up to 20 sessions with kind, duration, title. Symptoms:
-  kind and severity in Turkish. Medical: up to 20 entries, date and `code.text` / first `display`.
+  kind and severity in Turkish. Medical: up to 20 entries, date and `code.text` / first `display`, of the code before the rest.
   Routes: number and dates only, no coordinates. Planned exercise: kind, length, title.
 - What does not fit gets coarser (day, week, month, only the averages; 20, 10, 5, 3 entries) and a note says so. A
   total of today is not in the averages. Types with `Day` `-`: without a range the newest 20 of all time, as they
@@ -434,7 +436,10 @@ Limits:
 - A health note edited by hand in the vault can leave a conflict copy (docs/13 §7.3); "geçmişi sil" does not touch it.
 - A record that spans a switch or delete moment is lost as a whole (at most one night).
 - After "geçmişi sil" on a medical type, a record dated a day or more ahead (a real appointment) is refused, also one
-  made after the delete: it cannot be told from an old one.
+  made after the delete: it cannot be told from an old one. One less than a day ahead (tomorrow's date without a time
+  too) counts by its start, so it comes back if the phone sends it again.
+- `state.json` lost before the note of a deleted month was rewritten: a month without any data left is not marked again,
+  so its old note stays.
 - Copies in the vault's git history and encrypted backups stay after a delete; a restored backup brings them back.
 - A delete that could not be finished **and** a `settings.json` lost before the next try: every type is off, but the
   type's old data is still there until "geçmişi sil" is pressed again.
@@ -486,13 +491,13 @@ Files: `core/src/protocol.ts`, `session.ts`, `index.ts` (feature), `core/test/pr
 - [x] Tests: `canManage`, `not_allowed`, unknown type, unavailable store, set and delete reach the store; no
   tool or router rule names them. The UI contract test may fail until task 4: run it, report it
 
-### 3. Core: vault line and model tool - Status: [~]
+### 3. Core: vault line and model tool - Status: [x]
 
 Files: `core/src/health/{vault,tool,names}.ts`, `index.ts` (timer, shutdown order before the sync), `core/prompts/system.md`
 only if needed, docs/18, `external-text.test.ts`, `core/test/health-{vault,tool}.test.ts`.
 
-- [ ] D8 with `dirty`, 10:00 run, run after a delete; Turkish names of exercise kinds, sleep stages, symptoms D9
-- [ ] Tests: exact line; no medical, text or coordinate in it; unchanged month not written; late day; empty month;
+- [x] D8 with `dirty`, 10:00 run, run after a delete; Turkish names of exercise kinds, sleep stages, symptoms D9
+- [x] Tests: exact line; no medical, text or coordinate in it; unchanged month not written; late day; empty month;
   ranges, trend, today, off type, size limit; hostile title is wrapped; no `set` / `delete` in the tool
 
 ### 4. UI: "Sağlık" - Status: [x]

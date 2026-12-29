@@ -119,6 +119,9 @@ test("medical records: without a range the newest of all, date and name only", a
   assert.match(all, /- 06\.05\.2020: Örnek test\n- tarihsiz: Diğer test\n/);
   assert.doesNotMatch(all, /SONUC/);
   assert.match((await t.ask({ types: ["medical_labs"], from: day(-5) })).text, /Laboratuvar sonuçları: bu aralıkta veri yok; son veri 06\.05\.2020\./);
+  const hidden = { category: [{ coding: [{ display: "Grup" }] }], subject: { display: "Ad Soyad" }, code: { coding: [{ code: "1", display: "Doğru ad" }] } };
+  assert.equal(medicalName(JSON.stringify(hidden)), "Doğru ad");
+  assert.equal(medicalName(JSON.stringify({ code: { text: `${"x".repeat(98)}😀${"x".repeat(9)}` } })), `${"x".repeat(98)}…`);
   assert.equal(medicalName(JSON.stringify({ code: { text: "x".repeat(5000) } })).length, 100);
   assert.equal(medicalName(`{"a":${"[".repeat(30_000)}${"]".repeat(30_000)}}`), "adı yok");
   for (const bad of [undefined, "{", "[]", "{}", '{"code":{"text":5}}']) assert.equal(medicalName(bad), "adı yok");
@@ -150,6 +153,16 @@ test("never more than the size limit: days become weeks, then months", async () 
   const s = { available: true, sync: { at: NOW, device: "phone", backfill: true }, list: () => HEALTH_TYPES.map((x) => ({ typeId: x.id, label: x.label, group: x.group, enabled: false, last: day(0) })) };
   const all = await healthTool({ ...s, days: t.store.days.bind(t.store), newest: t.store.newest.bind(t.store) }).handler({}, {} as never);
   assert.ok(all.text.length <= MAX_TEXT, String(all.text.length));
+});
+
+test("days that do not fit are never called no data", async () => {
+  const t = await setup();
+  const ids = HEALTH_TYPES.filter((x) => x.day === "total-hc").slice(0, 6);
+  for (const x of ids) await t.send(x.id, { days: Object.fromEntries(Array.from({ length: 365 }, (_, i) => [day(i - 364), { [x.main as string]: 123_456 }])) });
+  await t.send("menstruation", { records: [rec("m1", NOON - 3 * D), rec("m2", NOON - 2 * D)] });
+  await t.send("height", { records: [rec("h", NOON - 4 * D, { values: { m: 1.8 } })] });
+  const { text } = await t.ask({ types: [...ids.map((x) => x.id), "menstruation", "height"], from: day(-364) });
+  assert.match(text, /\nAdet: 2 günde veri var; sonuncusu 13\.03\.2026: adet\.\nBoy: 1 günde veri var; sonuncusu 11\.03\.2026: boy 1,80 m\.\n/);
 });
 
 test("bad ranges and files that cannot be read: one fixed sentence, the class name in the log", async () => {

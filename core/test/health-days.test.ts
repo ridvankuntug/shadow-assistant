@@ -28,11 +28,12 @@ test("a day with a blocked part uses its records, never the aggregate", () => {
   const steps = [at(8, { values: { count: 100 } })];
   const cases: Array<[Blocked, number]> = [
     [[[T0 + 10 * H, T0 + 11 * H]], 100],
-    // The phone may be in any zone: the 15th begins at 10:00 UTC on the 14th and ends at 12:00 UTC on the 16th.
+    // The phone may be in any zone: the 15th begins at 10:00 UTC on the 14th.
     [[[0, Date.UTC(2026, 2, 14, 10)]], 100],
-    [[[Date.UTC(2026, 2, 16, 12) - 1, null]], 100],
+    // Switched off during the day, or after it was over at home: an old day does not change.
+    [[[T0 + 24 * H - 1, null]], 100],
+    [[[T0 + 24 * H, null]], 180],
     [[[0, Date.UTC(2026, 2, 14, 10) - 1]], 180],
-    [[[Date.UTC(2026, 2, 16, 12), null]], 180],
   ];
   for (const [blocked, count] of cases) assert.deepEqual(day("steps", steps, { count: 180 }, blocked), { kind: "total", values: { count } }, JSON.stringify(blocked));
   assert.equal(day("steps", [], { count: 180 }, [[0, T0]]), undefined);

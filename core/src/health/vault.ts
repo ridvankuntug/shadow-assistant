@@ -100,10 +100,10 @@ export class HealthVault {
     if (!atOnce && work.day === today) return;
 
     const thisMonth = today.slice(0, 7);
-    const written = new Map<string, number>();
+    const written = new Set<string>();
     let changed = 0;
     let ok = true;
-    for (const [month, mark] of [...work.months].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    for (const month of [...work.months.keys()].sort()) {
       // No day of it is over yet: nothing to say.
       if (month > thisMonth || today === `${month}-01`) continue;
       if (this.closed) return;
@@ -111,13 +111,13 @@ export class HealthVault {
         const content = await renderMonth(this.o.store, month, today);
         if (this.closed) return;
         if ((await this.o.sink.writeIfChanged(`health/${month}.md`, content)).changed) changed++;
-        if (month < thisMonth) written.set(month, mark);
+        if (month < thisMonth) written.add(month);
       } catch (err) {
         ok = false;
         this.failed(`health/${month}.md`, err);
       }
     }
-    await this.o.store.vaultDone(written, ok && due ? today : undefined);
+    await this.o.store.vaultDone(work, written, ok && due ? today : undefined);
     if (ok) this.errors.clear();
     if (changed > 0) this.o.logger.info(`[shadow-core] health notes: ${changed} month(s) written`);
   }

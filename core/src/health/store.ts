@@ -83,6 +83,8 @@ interface HealthState {
 export interface VaultWork {
   day: string | undefined;
   months: ReadonlyMap<string, number>;
+  /** Deletes since the start: after one that came meanwhile the daily run is not done. */
+  deletes: number;
 }
 
 interface DataFile {
@@ -123,6 +125,7 @@ export class HealthStore {
   private readonly ids = new Map<string, Map<string, Uint32Array>>();
   /** month -> its changes since the start: one that came while the vault was written keeps the month marked. */
   private readonly marks = new Map<string, number>();
+  private deletes = 0;
   /** Called after a delete that took something out of a vault note (D8); must not wait for the store. */
   onDeleted: (() => void) | undefined;
 
@@ -268,15 +271,16 @@ export class HealthStore {
 
   /** The months whose vault note must be written. On the chain: no upload is half way when the marks are taken. */
   vaultWork(): Promise<VaultWork> {
-    return this.serial(async () => ({ day: this.state.vaultDay, months: new Map([...this.state.dirty].map((m) => [m, this.marks.get(m) ?? 0])) }));
+    return this.serial(async () => ({ day: this.state.vaultDay, months: new Map([...this.state.dirty].map((m) => [m, this.marks.get(m) ?? 0])), deletes: this.deletes }));
   }
 
-  /** `written` (months of `vaultWork`) are in the vault: unmarked, unless they changed since. `day`: the daily run is done. */
-  vaultDone(written: ReadonlyMap<string, number>, day?: string): Promise<void> {
+  /** `written` (months of `work`) are in the vault: unmarked, unless they changed since. `day`: the daily run is done. */
+  vaultDone(work: VaultWork, written: ReadonlySet<string>, day?: string): Promise<void> {
     return this.serial(async () => {
-      const dirty = new Set([...this.state.dirty].filter((m) => written.get(m) !== (this.marks.get(m) ?? 0)));
-      if (dirty.size === this.state.dirty.size && day === undefined) return;
-      await this.saveState({ dirty, ...(day === undefined ? {} : { vaultDay: day }) });
+      const dirty = new Set([...this.state.dirty].filter((m) => !written.has(m) || work.months.get(m) !== (this.marks.get(m) ?? 0)));
+      const done = day !== undefined && work.deletes === this.deletes;
+      if (dirty.size === this.state.dirty.size && !done) return;
+      await this.saveState({ dirty, ...(done ? { vaultDay: day } : {}) });
     });
   }
 
@@ -513,6 +517,7 @@ export class HealthStore {
   private async finishPurge(type: HealthType): Promise<void> {
     const months = type.day === "none" ? [] : (await names(this.folder(type))).filter((n) => /^\d{4}-\d{2}/.test(n)).map((n) => n.slice(0, 7));
     this.mark(months);
+    if (months.length > 0) this.deletes++;
     await this.saveState({
       dirty: new Set([...this.state.dirty, ...months]),
       last: withLast(this.state.last, type, undefined),

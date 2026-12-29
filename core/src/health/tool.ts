@@ -10,6 +10,7 @@
  */
 import { z } from "zod";
 import { EXTERNAL_SOURCES, externalText } from "../external-text.js";
+import { clipText } from "../ha-producer.js";
 import type { GatewaySource, LocalTool } from "../mcp-gateway.js";
 import type { ServiceDef } from "../services.js";
 import { DAY_MS, isDay, localDay, type DaySummary } from "./days.js";
@@ -59,7 +60,7 @@ const plusDays = (day: string, n: number): string => new Date(Date.parse(`${day}
 const daysBetween = (from: string, to: string): number => Math.round((Date.parse(to) - Date.parse(from)) / DAY_MS);
 const oneLine = (s: string): string => {
   const t = s.replace(/\s+/gu, " ").trim();
-  return t.length > MAX_NAME ? `${t.slice(0, MAX_NAME - 1)}…` : t;
+  return t.length > MAX_NAME ? `${clipText(t, MAX_NAME - 1)}…` : t;
 };
 const mean = (all: readonly number[]): number => all.reduce((a, b) => a + b, 0) / all.length;
 
@@ -87,7 +88,7 @@ const length = (r: HealthRecord): string => duration((r.end ?? r.start) - r.star
 const title = (r: HealthRecord): string => (r.text?.title ? `"${oneLine(r.text.title)}"` : "");
 const entryOf = (type: HealthType): ((r: HealthRecord) => string) | undefined => (type.medical ? (r) => medicalName(r.text?.fhir) : ENTRY[type.id]);
 
-/** The name of a FHIR resource: the text of its code, else the first `display` in it. */
+/** The name of a FHIR resource: the text of its code, else the first `display` of its code, else of the whole document. */
 export function medicalName(fhir: string | undefined): string {
   const none = "adı yok";
   let doc: unknown;
@@ -97,11 +98,13 @@ export function medicalName(fhir: string | undefined): string {
     return none;
   }
   if (!isObj(doc)) return none;
-  for (const code of [doc.code, doc.vaccineCode, doc.medicationCodeableConcept]) {
+  const codes = [doc.code, doc.vaccineCode, doc.medicationCodeableConcept];
+  for (const code of codes) {
     if (isObj(code) && typeof code.text === "string" && code.text.trim() !== "") return oneLine(code.text);
   }
-  // A stack, not recursion: the document may be nested as deep as its 64 KiB allow.
-  const open: unknown[] = [doc];
+  // A stack, not recursion: the document may be nested as deep as its 64 KiB allow. The codes are on top: a category or
+  // the patient's name can stand before them in the document.
+  const open: unknown[] = [doc, ...codes.reverse()];
   while (open.length > 0) {
     const v = open.pop();
     if (typeof v !== "object" || v === null) continue;
@@ -211,6 +214,13 @@ function section(d: TypeData, range: Range, by: By, max: number): string {
     if (entries.more || entries.records.length > max) lines.push("Daha eski kayıtlar da var.");
   } else if (by !== "none") lines.push(...dayLines(d, range, by));
   lines.push(...summary(d, range));
+  const newest = [...d.days].at(-1);
+  if (lines.length === 0 && newest) {
+    // Nothing to average (one day, or a type without amounts) and no room for its days: still not "no data".
+    const [day, s] = newest;
+    const text = dayText(type, s, true);
+    return `${type.label}: ${d.days.size} günde veri var; sonuncusu ${shown(day)}${day === range.today ? " (bugün, şu ana kadar)" : ""}${text === undefined ? "" : `: ${text}`}.`;
+  }
   if (lines.length === 0) return `${type.label}: bu aralıkta veri yok${d.last ? `; son veri ${shown(d.last)}` : ""}.`;
   return [`${type.label}:`, ...lines.map((l) => `- ${l}`)].join("\n");
 }
@@ -239,7 +249,7 @@ function dayLines({ type, days }: TypeData, range: Range, by: Exclude<By, "none"
     else groups.set(name, [[day, s]]);
   }
   const today = days.get(range.today);
-  return [...[...groups].map(([name, group]) => `${name}: ${averages(type, group.map(([, s]) => s)) ?? `${group.length} günde kayıt`} (${group.length} gün)`), ...(today ? line(range.today, today) : [])];
+  return [...[...groups].map(([name, group]) => `${name}: ${averages(type, group.map(([, s]) => s)) ?? "kayıt var"} (${group.length} gün)`), ...(today ? line(range.today, today) : [])];
 }
 
 function averages(type: HealthType, all: readonly DaySummary[]): string | undefined {
