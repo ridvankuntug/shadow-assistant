@@ -118,6 +118,12 @@ describe("HealthSection", () => {
     expect(route).not.toContain(HEALTH_PHONE.allow);
   });
 
+  it("no sync before a permission is given", () => {
+    const button = `disabled="">${HEALTH_PHONE.sync}<`;
+    expect(html(view(), on({ granted: [] }))).toContain(button);
+    expect(html(view(), on({ granted: ["steps"] }))).not.toContain(button);
+  });
+
   it("the last good sync and a newer error stand side by side; a running sync cannot be started again", () => {
     const both = html(view(), on({ lastOk: 1760000000000, error: "hc" }));
     expect(both).toContain("Son eşitleme: ");

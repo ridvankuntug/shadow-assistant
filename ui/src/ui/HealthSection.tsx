@@ -165,7 +165,7 @@ function PhonePart({ access, status }: { access: HealthAccess; status: HealthSta
       {status.lastOk !== null && <p className="hint">Son eşitleme: {formatTime(status.lastOk)}</p>}
       {status.error && <p className="hint memory-error">{healthSyncErrorText(status.error)}</p>}
       <div className="memory-actions">
-        <button type="button" className="btn btn-ghost" disabled={status.syncing} onClick={access.sync}>
+        <button type="button" className="btn btn-ghost" disabled={status.syncing || status.granted.length === 0} onClick={access.sync}>
           {status.syncing ? HEALTH_PHONE.syncing : HEALTH_PHONE.sync}
         </button>
       </div>
