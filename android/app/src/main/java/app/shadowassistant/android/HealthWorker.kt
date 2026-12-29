@@ -57,7 +57,10 @@ class HealthWorker(context: Context, params: WorkerParameters) : Worker(context,
         }
         val granted = HealthPermissions.granted(ctx)
         val background = granted(HealthTypes.BACKGROUND)
-        val stopped = { isStopped || !(background || AppFront.resumed) }
+        // Without the background permission Health Connect answers an app that is not in front with nothing, which looks
+        // like "no data". So a run that lost the front once ends, also when the app is back.
+        val left = AppFront.left
+        val stopped = { isStopped || !(background || (AppFront.resumed && AppFront.left == left)) }
         if (stopped()) return HealthSync.Result.END
         val localNetwork = ctx.checkSelfPermission(LocalNetworkPermission.PERMISSION) == PackageManager.PERMISSION_GRANTED
         if (LocalNetworkPermission.missing(Build.VERSION.SDK_INT, localNetwork)) return HealthSync.Result.END
@@ -96,7 +99,7 @@ class HealthWorker(context: Context, params: WorkerParameters) : Worker(context,
 
         private val busy = AtomicBoolean(false)
 
-        /** Asked for while a run was on that does not have the new permissions: one more after it. */
+        /** Asked for while a run was on ([syncNow]'s `again`): one more after it. */
         private val rerun = AtomicBoolean(false)
 
         /** For all runs of the process: the Core counts them together. */
@@ -113,12 +116,15 @@ class HealthWorker(context: Context, params: WorkerParameters) : Worker(context,
             if (HealthPermissions.readable(context).isEmpty()) return
             enqueueHourly(context)
             val last = AppStorage.health(context).lastOk ?: 0
-            if (System.currentTimeMillis() - last !in 0..OPEN_AFTER_MS) syncNow(context)
+            if (System.currentTimeMillis() - last !in 0..OPEN_AFTER_MS) {
+                // Without the background permission a run still on ends by itself: it lost the front.
+                syncNow(context, again = !HealthPermissions.granted(context)(HealthTypes.BACKGROUND))
+            }
         }
 
         /**
          * A run now, also when one waits for its next attempt. While one runs nothing is added, except with [again]
-         * (new permissions, which that run does not have): then one follows it.
+         * (that run does not have the new permissions, or is about to end): then one follows it.
          */
         fun syncNow(context: Context, again: Boolean = false) {
             if (HealthPermissions.readable(context).isEmpty()) return

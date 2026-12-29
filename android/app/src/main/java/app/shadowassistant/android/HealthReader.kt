@@ -53,19 +53,20 @@ class HealthReader private constructor(private val manager: HealthConnectManager
         val request = ChangeLogsRequest.Builder(token).setPageSize(PAGE).build()
         val r = call<ChangeLogsResponse>(refusedToken = true) { manager.getChangeLogs(request, DIRECT, it) }
         val records = ArrayList<HealthRecord>()
-        val deleted = LinkedHashSet<String>()
+        val absent = ArrayList<String>()
+        val deleted: List<String>
         if (type.medical != null) {
             if (SdkExtensions.getExtensionVersion(UPSIDE_DOWN_CAKE) < 19) throw HealthDataException(HealthDataException.Kind.OTHER)
             records += r.upsertedMedicalResources.map(::medicalRecord)
-            r.deletedMedicalResources.mapTo(deleted) { medicalId(it.deletedMedicalResourceId) }
+            deleted = r.deletedMedicalResources.map { medicalId(it.deletedMedicalResourceId) }
         } else {
-            r.deletedLogs.mapTo(deleted) { it.deletedRecordId }
+            deleted = r.deletedLogs.map { it.deletedRecordId }
             for (record in r.upsertedRecords) {
                 // Nothing (more) for this type, e.g. an exercise whose route is gone.
-                map(type, record, records) { deleted += record.metadata.id }
+                map(type, record, records) { absent += record.metadata.id }
             }
         }
-        return HealthChanges(records.filter { it.id !in deleted }, deleted.toList(), r.nextChangesToken, r.hasMorePages())
+        return HealthChanges.of(records, absent, deleted, r.nextChangesToken, r.hasMorePages())
     }
 
     override fun read(type: HealthType, from: Long, to: Long?, max: Int): List<HealthRecord>? {

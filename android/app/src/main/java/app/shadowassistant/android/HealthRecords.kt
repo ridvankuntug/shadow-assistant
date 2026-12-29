@@ -336,9 +336,10 @@ object HealthRecords {
 
     private fun ext12(): Map<String, HealthSource> = mapOf(
         HealthTypes.EXERCISE_ROUTE to source<ExerciseSessionRecord> { r ->
-            val points = r.route?.routeLocations.orEmpty()
+            val route = r.route
+            val points = route?.routeLocations.orEmpty()
             // Held back, not missing: said as an error, or the Core would be told to delete the route.
-            if (points.isEmpty() && r.hasRoute()) throw HealthDataException(HealthDataException.Kind.OTHER)
+            if (route == null && r.hasRoute()) throw HealthDataException(HealthDataException.Kind.OTHER)
             absent = points.isEmpty()
             value("n", points.size)
             rows(

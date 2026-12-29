@@ -275,14 +275,16 @@ still to send for changes already sent). One run at a time (lock).
    changed day if older, at most 400) **before** the last token is stored: one `aggregateGroupByPeriod` (1 day,
    `LocalTimeRangeFilter`).
 4. **Back-fill**, after the changes of all types: newest to oldest, slices of 30 days (busy types 1 day),
-   halved until they fit the limits, each a POST with `window` (also when empty) and, for `-hc`, the
+   halved until they fit the limits (and doubled again after each one that did), each a POST with `window` (also when empty) and, for `-hc`, the
    `days` it touches; after 200 `cursor = from`. Ends at the oldest record (one ascending read, page
    size 1) or at `since`. The phone filters by `start` itself, whatever HC's range filter includes.
 5. POST `done`.
 
 - **Crash or no network:** nothing is stored before the 200, so the next run repeats the last request.
 - **Token expired** (30 days without a sync): step 2 again; the windows also remove what was deleted
-  meanwhile. No second mechanism.
+  meanwhile. No second mechanism. Not removed: deleted records older than the oldest one HC still has, which look
+  the same as an earlier phone's.
+- **An id in both lists** of a change page was deleted and written again: it is sent as a record only.
 - **Off, or permission revoked:** state stays. On again within 30 days the token brings the changes and
   the Core refuses what was measured while off.
 - **Medical:** the same change tokens (upserts and deletions, ext 19). The first read has no time filter:
@@ -300,7 +302,7 @@ still to send for changes already sent). One run at a time (lock).
 - **When:** unique periodic work every hour (network needed) and a one-time run when the app opens, if the
   last good run is more than 10 minutes old, or "Şimdi eşitle". A run stops after 8 minutes and enqueues its
   continuation while the back-fill is not done. Without the background permission only runs with the app
-  in front read. No work is enqueued before a health permission is granted.
+  in front read, and one that lost the front ends: HC then answers with an empty list, which must not count. No work is enqueued before a health permission is granted.
 
 ## D6 - UI protocol
 
@@ -434,6 +436,7 @@ Limits:
 - [ ] `READ_EXERCISE_ROUTES`, given in HC's settings: are routes readable in the background?
 - [ ] `cycling_cadence` readable with `READ_EXERCISE`, `steps_cadence` with `READ_STEPS`?
 - [ ] Symptoms with only some of the 59 permissions: filtered, or an error? (Error: require all.)
+- [ ] Symptoms with some refused: does the read for the oldest record (page size 1) still find one?
 - [ ] Which error an expired token gives (the 29-day rule covers it either way).
 - [ ] The four permission batches come one after the other; the size of a first back-fill and HC's rate limit.
 - [ ] Where Samsung ends a night, and whether the day totals equal those of Samsung Health.

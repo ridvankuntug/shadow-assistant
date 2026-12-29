@@ -477,6 +477,69 @@ class HealthSyncTest {
         assertNull(store.lastOk)
     }
 
+    /** Health Connect gives an app in the background an empty answer, not an error. */
+    @Test
+    fun `an empty answer after the app left the front changes nothing`() {
+        fill()
+        run()
+        val saved = HashMap(prefs.map)
+        for (call in listOf("oldest sleep", "read sleep", "changes sleep", "days steps", "token sleep")) {
+            prefs.map.clear()
+            if (call.startsWith("changes")) prefs.map.putAll(saved)
+            val before = core.records.mapValues { HashMap(it.value) }
+            stopped = false
+            val items = LinkedHashMap(hc.items)
+            hc.refuse = {
+                if (hc.calls.last() == call) {
+                    stopped = true
+                    hc.items.clear()
+                }
+                null
+            }
+            assertEquals(call, HealthSync.Result.END, run())
+            hc.items.putAll(items)
+            hc.refuse = { null }
+            assertEquals(call, before, core.records.mapValues { HashMap(it.value) })
+            stopped = false
+            run()
+            assertSame()
+            assertNull(store.type("sleep")!!.cursor)
+        }
+    }
+
+    @Test
+    fun `an id that was deleted and written again stays`() {
+        val night = HealthJson.record("n", 1, 2, null, null, 3, HealthFields(1))
+        val page = HealthChanges.of(listOf(night), absent = listOf("route"), deleted = listOf("n", "gone"), next = "t", more = false)
+        assertEquals(listOf("n"), page.records.map { it.id })
+        assertEquals(listOf("gone", "route"), page.deleted)
+    }
+
+    @Test
+    fun `many deletions next to a full request go on their own`() {
+        run()
+        hc.page = 10_000
+        val long = "x".repeat(290)
+        for (i in 0 until 1_500) hc.put("$long$i", "weight", clock)
+        core.posts.clear()
+        run()
+        for (i in 0 until 1_500) hc.delete("$long$i")
+        for (i in 0 until 80) hc.put("w$i", "weight", clock, fat = 1_000)
+        core.sizes.clear()
+        run()
+        assertSame()
+        assertTrue(core.sizes.max() <= 512 * 1024)
+    }
+
+    @Test
+    fun `one dense stretch does not keep the rest in small steps`() {
+        for (i in 0 until 9_000) hc.put("s$i", "sleep", clock - i * 1_000L)
+        hc.put("first", "sleep", clock - 900 * day)
+        run("sleep")
+        assertSame("sleep")
+        assertTrue("${core.posts.size}", core.posts.size < 70)
+    }
+
     @Test
     fun `a run stops after eight minutes and says that more is to come`() {
         for (i in 0 until 60) hc.put("st$i", "steps", clock - i * day)

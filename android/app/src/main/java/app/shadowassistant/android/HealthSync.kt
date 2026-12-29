@@ -25,7 +25,19 @@ interface HealthData {
     fun medical(type: HealthType, page: String?): HealthPage
 }
 
-class HealthChanges(val records: List<HealthRecord>, val deleted: List<String>, val next: String, val more: Boolean)
+class HealthChanges(val records: List<HealthRecord>, val deleted: List<String>, val next: String, val more: Boolean) {
+    companion object {
+        /**
+         * One page of Health Connect's change log. A record comes with its content, so it exists now: an id that is in
+         * [deleted] too was deleted and written again (an app that replaces a night), and stays. [absent]: records that
+         * have nothing (more) for this type.
+         */
+        fun of(records: List<HealthRecord>, absent: List<String>, deleted: List<String>, next: String, more: Boolean): HealthChanges {
+            val there = records.mapTo(HashSet()) { it.id }
+            return HealthChanges(records, (deleted + absent).distinct() - there, next, more)
+        }
+    }
+}
 
 class HealthPage(val records: List<HealthRecord>, val next: String?)
 
@@ -165,6 +177,9 @@ class HealthSync(
         }
     }
 
+    /** A call to Health Connect. What it said counts only if the run may still read: see [stopped]. */
+    private inline fun <T> ask(call: HealthData.() -> T): T = data.call().also { checkStopped() }
+
     // --- Changes ------------------------------------------------------------------------------
 
     private fun changes(type: HealthType) {
@@ -172,7 +187,7 @@ class HealthSync(
         if (now() - s.tokenAt > TOKEN_MS || (history && !s.history)) return begin(type)
         while (true) {
             val page = try {
-                data.changes(type, s.token)
+                ask { changes(type, s.token) }
             } catch (e: HealthDataException) {
                 if (e.kind == HealthDataException.Kind.TOKEN) return begin(type)
                 throw e
@@ -194,13 +209,13 @@ class HealthSync(
 
     /** The token first: what changes while the back-fill reads comes with the next run's changes. */
     private fun begin(type: HealthType) {
-        val token = data.token(type)
+        val token = ask { token(type) }
         store.save(type.id, HealthTypeState(token, now(), HealthTypeState.OPEN, history))
     }
 
     private fun sendDays(type: HealthType, from: Long, today: Long) {
         val first = minOf(from, today - (CHANGE_DAYS - 1)).coerceAtLeast(today - (MAX_DAYS - 1))
-        val days = data.days(type, LocalDate.ofEpochDay(first), LocalDate.ofEpochDay(today))
+        val days = ask { days(type, LocalDate.ofEpochDay(first), LocalDate.ofEpochDay(today)) }
         if (days.isNotEmpty() && send(type, body(type, emptyList(), emptyList(), null, days)) != 200) refused(type, 413)
     }
 
@@ -212,8 +227,9 @@ class HealthSync(
         var cursor = s.cursor ?: return
         if (type.medical != null) return medical(type, s)
         // Not below the oldest record: what an earlier phone sent from before this one's time stays.
-        val floor = data.oldest(type)?.let { maxOf(it, since) }
-        var span = if (type.busy) DAY_MS else 30 * DAY_MS
+        val floor = ask { oldest(type) }?.let { maxOf(it, since) }
+        val full = if (type.busy) DAY_MS else 30 * DAY_MS
+        var span = full
         while (floor != null && cursor > floor) {
             checkTime()
             val to = cursor.takeIf { it != HealthTypeState.OPEN }
@@ -221,7 +237,7 @@ class HealthSync(
             val from = maxOf(floor, end - span)
             val window = Window(from, to)
             val smallest = span <= MIN_SPAN_MS || end - from <= MIN_SPAN_MS
-            val records = data.read(type, from, to, if (smallest) Int.MAX_VALUE else MAX_RECORDS)
+            val records = ask { read(type, from, to, if (smallest) Int.MAX_VALUE else MAX_RECORDS) }
             val body = records?.takeIf { it.size <= MAX_RECORDS }
                 ?.let { body(type, it, emptyList(), window, touchedDays(type, from, end)) }
             val fits = body != null && body.length <= MAX_BYTES && body.toByteArray(Charsets.UTF_8).size <= MAX_BYTES
@@ -235,12 +251,14 @@ class HealthSync(
             }
             cursor = from
             store.save(type.id, s.copy(cursor = cursor))
+            // One dense stretch does not keep the rest in small steps.
+            span = minOf(full, span * 2)
         }
         store.save(type.id, s.copy(cursor = null))
     }
 
     private fun touchedDays(type: HealthType, from: Long, end: Long): Map<LocalDate, Map<String, Double>> =
-        if (type.days) data.days(type, day(from), day(end - 1)) else emptyMap()
+        if (type.days) ask { days(type, day(from), day(end - 1)) } else emptyMap()
 
     /** Medical records have no time to read by: all of them, page by page, from the start again if it was cut. */
     private fun medical(type: HealthType, s: HealthTypeState) {
@@ -248,7 +266,7 @@ class HealthSync(
         var page: String? = null
         do {
             checkStopped()
-            val p = data.medical(type, page)
+            val p = ask { medical(type, page) }
             sendAll(type, p.records, emptyList(), window)
             window = null
             page = p.next
@@ -258,7 +276,7 @@ class HealthSync(
 
     // --- Requests -----------------------------------------------------------------------------
 
-    /** In as many requests as the limits need: [window] goes with the first, [deleted] with the last. */
+    /** In as many requests as the limits need: [window] goes with the first, [deleted] with the last or after it. */
     private fun sendAll(type: HealthType, records: List<HealthRecord>, deleted: List<String>, window: Window?) {
         if (records.isEmpty() && deleted.isEmpty() && window == null) return
         val parts = ArrayList<List<HealthRecord>>()
@@ -274,9 +292,12 @@ class HealthSync(
             bytes += r.bytes + 1
         }
         parts += part
-        val gone = deleted.chunked(MAX_RECORDS)
-        parts.forEachIndexed { i, p -> sendPart(type, p, if (i == parts.lastIndex) gone.firstOrNull().orEmpty() else emptyList(), window.takeIf { i == 0 }) }
-        for (ids in gone.drop(1)) sendPart(type, emptyList(), ids, null)
+        // `bytes` is the last part's: the ids go with it if they fit, an id being at most 300 characters.
+        val together = deleted.size <= MAX_DELETED && bytes + deleted.sumOf { it.length + 4 } <= MAX_BYTES - ENVELOPE_BYTES
+        parts.forEachIndexed { i, p ->
+            sendPart(type, p, if (together && i == parts.lastIndex) deleted else emptyList(), window.takeIf { i == 0 })
+        }
+        if (!together) for (ids in deleted.chunked(MAX_DELETED)) sendPart(type, emptyList(), ids, null)
     }
 
     private fun sendPart(type: HealthType, records: List<HealthRecord>, deleted: List<String>, window: Window?) {
@@ -347,6 +368,9 @@ class HealthSync(
         /** The Core takes 512 KiB; [ENVELOPE_BYTES] of this stay free for the type and the window. */
         const val MAX_BYTES = 480 * 1024
         const val MAX_RECORDS = 2_000
+
+        /** Half of what the Core takes, so the longest ids fit the size too. */
+        private const val MAX_DELETED = 1_000
         private const val ENVELOPE_BYTES = 1024
 
         /** WorkManager gives a run ten minutes. */

@@ -61,6 +61,15 @@ object PushFirebase {
 object AppFront {
     @Volatile
     var resumed = false
+        set(value) {
+            if (field && !value) left++
+            field = value
+        }
+
+    /** How often the app left the front: tells a run that it did, also when it is back already (T101). */
+    @Volatile
+    var left = 0
+        private set
 }
 
 /** Receives the Core's push messages, also while the app is closed (FCM starts the process). */
