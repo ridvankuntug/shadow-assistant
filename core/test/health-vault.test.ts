@@ -224,6 +224,18 @@ test("switching a type off leaves yesterday's line as it was", async () => {
   assert.equal(t.writes.length, 1);
 });
 
+test("off and on again: a late record of yesterday is not hidden by the older day total", async () => {
+  const t = await setup();
+  const walk = (id: string, start: number, count: number) => rec(id, start, { end: start + 60_000, values: { count } });
+  await send(t.store, "steps", { records: [walk("a", NOON, 5000)], days: { "2026-03-15": { count: 5000 } } });
+  await t.store.set("phone", "steps", false);
+  t.clock.now += 60_000;
+  await t.store.set("phone", "steps", true);
+  await send(t.store, "steps", { records: [walk("b", NOON + 8 * H, 3240)], days: { "2026-03-15": { count: 8240 } } });
+  await t.vault.run();
+  assert.match(t.files.get("health/2026-03.md") ?? "", /- 15\.03 · 8\.240 adım\n$/);
+});
+
 test("without the vault the marks are months only, each once", async () => {
   const t = await setup();
   for (let i = 0; i < 40; i++) await send(t.store, "weight", { records: [kg(`r${i}`, NOON - i * D, 80)] });

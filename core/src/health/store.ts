@@ -385,6 +385,7 @@ export class HealthStore {
   ): Promise<boolean> {
     const data = await this.read(type, file);
     await breathe(); // parsing, merging and writing a full file each take a few ms
+    const { blocked } = this.entry(type);
     const before = new Map(data.days);
     /** Days whose records changed. */
     const changed = new Set<string>();
@@ -403,6 +404,8 @@ export class HealthStore {
       const day = dayOf(type, record);
       if (old && dayOf(type, old) !== day) drop(id, old);
       data.records.set(id, record);
+      // A new aggregate of such a day is refused for good, so the stored one would hide this record.
+      if (isDayBlocked(blocked, day)) data.days.delete(day);
       changed.add(day);
       counts.stored++;
     }

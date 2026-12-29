@@ -201,7 +201,8 @@ The day summary is computed when it is read, in this order:
 
 1. The day overlaps a blocked interval in any time zone (the phone's day; the Core does not know its zone) -> never the aggregate (it would hold refused data); rule 3.
    Not for a blocked time that began after the day was over in Istanbul: a stored aggregate is from before it (the
-   upload refuses later ones), and switching off must not change an old day.
+   upload refuses later ones), and switching off must not change an old day. A record of such a day that comes later
+   drops the stored aggregate, whose successor is refused.
 2. A stored aggregate exists -> it.
 3. From records: **total** = the largest sum of one `app` (not the sum over apps); **stats** = mean
    weighted by `n` (or 1), min, max, for each value key; **last** = latest `start`; **count** = number of records;
