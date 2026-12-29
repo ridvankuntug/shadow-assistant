@@ -1,7 +1,7 @@
 /** The summary of a day (docs/21 D4). All values are invented. */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { dayOf, isDayBlocked, localDay, summarizeDay } from "../src/health/days.js";
+import { dayOf, localDay, summarizeDay } from "../src/health/days.js";
 import type { HealthRecord } from "../src/health/record.js";
 import type { Blocked } from "../src/health/settings.js";
 import { healthType, type HealthType } from "../src/health/types.js";
@@ -28,10 +28,11 @@ test("a day with a blocked part uses its records, never the aggregate", () => {
   const steps = [at(8, { values: { count: 100 } })];
   const cases: Array<[Blocked, number]> = [
     [[[T0 + 10 * H, T0 + 11 * H]], 100],
-    [[[0, T0]], 100],
-    [[[T0 + 24 * H - 1, null]], 100],
-    [[[0, T0 - 1]], 180],
-    [[[T0 + 24 * H, null]], 180],
+    // The phone may be in any zone: the 15th begins at 10:00 UTC on the 14th and ends at 12:00 UTC on the 16th.
+    [[[0, Date.UTC(2026, 2, 14, 10)]], 100],
+    [[[Date.UTC(2026, 2, 16, 12) - 1, null]], 100],
+    [[[0, Date.UTC(2026, 2, 14, 10) - 1]], 180],
+    [[[Date.UTC(2026, 2, 16, 12), null]], 180],
   ];
   for (const [blocked, count] of cases) assert.deepEqual(day("steps", steps, { count: 180 }, blocked), { kind: "total", values: { count } }, JSON.stringify(blocked));
   assert.equal(day("steps", [], { count: 180 }, [[0, T0]]), undefined);
@@ -69,7 +70,6 @@ test("local days: own offset, else Istanbul; a night belongs to the morning", ()
   assert.equal(localDay(T0, 0), "2026-03-14");
   assert.equal(dayOf(type("sleep"), { start: T0 - H, end: T0 + 7 * H, modified: 0 }), DAY);
   assert.equal(dayOf(type("steps"), { start: T0 - H, end: T0 + 7 * H, modified: 0 }), "2026-03-14");
-  // Istanbul still changed its clocks in 2015: 29 March began at UTC+2 and had 23 hours.
-  const start = Date.UTC(2015, 2, 28, 22);
-  assert.deepEqual([[[start - 1, start - 1]], [[start, start]], [[start + 23 * H - 1, null]], [[start + 23 * H, null]]].map((b) => isDayBlocked(b as unknown as Blocked, "2015-03-29")), [false, true, true, false]);
+  // Istanbul was at UTC+2 in the winter of 2015.
+  assert.deepEqual([localDay(Date.UTC(2015, 0, 9, 22)), localDay(Date.UTC(2015, 0, 9, 22) - 1)], ["2015-01-10", "2015-01-09"]);
 });

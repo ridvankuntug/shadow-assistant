@@ -3,6 +3,7 @@
  * one rule, and `settings.json` that keeps it. Pure; the store owns the file.
  */
 import { isObj, isTime, type HealthRecord } from "./record.js";
+import type { HealthType } from "./types.js";
 
 /** `[from, to]` in epoch ms, both ends included; `null` = still open (only the last one): the type is off. */
 export type Blocked = ReadonlyArray<readonly [from: number, to: number | null]>;
@@ -26,9 +27,14 @@ export const isOff = (b: Blocked): boolean => b.at(-1)?.[1] === null;
 /** Whether `[from, to]` touches a blocked time. */
 export const isBlocked = (b: Blocked, from: number, to: number): boolean => b.some(([f, t]) => from <= (t ?? Infinity) && to >= f);
 
-/** A record planned for the future counts as measured when it was written. */
-export function isRefused(b: Blocked, r: HealthRecord): boolean {
-  return r.start > r.modified ? isBlocked(b, r.modified, r.modified) : isBlocked(b, r.start, r.end ?? r.start);
+/**
+ * A record planned for the future counts as measured when it was written. A medical one does not say when that
+ * was (`modified` is the time of reading, new with every read), so it counts as undated.
+ */
+export function isRefused(type: HealthType, b: Blocked, r: HealthRecord): boolean {
+  if (r.start <= r.modified) return isBlocked(b, r.start, r.end ?? r.start);
+  const written = type.medical ? 0 : r.modified;
+  return isBlocked(b, written, written);
 }
 
 export function switched(b: Blocked, on: boolean, now: number): Blocked {

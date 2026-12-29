@@ -216,6 +216,11 @@ test("geçmişi sil: the folder goes, its months are dirty, late old data stays 
   // An undated medical record can never be told from an old one.
   await s2.remove("phone", "medical_labs");
   assert.deepEqual(await send(s2, "medical_labs", { records: [{ id: "u2", modified: cut + D, text: { fhir: "{}" } }] }), counts(0, 0, 1));
+  // Nor can one with a future date: every reading makes it look newly written.
+  const visit = (id: string) => ({ id, modified: cut + D, text: { fhir: JSON.stringify({ period: { start: "2027-01-20" } }) } });
+  assert.deepEqual(await send(s2, "medical_visits", { records: [visit("v")] }), counts(1));
+  await s2.remove("phone", "medical_visits");
+  assert.deepEqual(await send(s2, "medical_visits", { records: [visit("v")] }), counts(0, 0, 1));
   // Off stays off.
   await s2.set("phone", "steps", false);
   await s2.remove("phone", "steps");
@@ -350,6 +355,30 @@ test("bad records are left out and counted; hostile keys reach no object and no 
   for (const x of [[[]], [[1, 2, 3, 4, 5, 6, 7, 8, 9]], [["1"]], [1], Array.from({ length: 1001 }, () => [0, 1])]) assert.equal(parseRecord(hr, { ...good, series: { samples: x } }), undefined);
   // Null in an optional field = absent; unknown fields go.
   assert.deepEqual(parseRecord(hr, { id: "n", start: 5, modified: 6, end: null, offset: null, app: null, values: null, series: null, text: null, extra: 1 }), { id: "n", record: { start: 5, modified: 6 } });
+});
+
+test("travelling: the aggregate of a day that touches a blocked time in any zone is refused", async () => {
+  const t = setup();
+  const s = await t.open();
+  // 18:00-18:30 on the 15th in New York is already the 16th in Istanbul.
+  t.clock.now = Date.UTC(2026, 2, 15, 22);
+  await s.set("phone", "steps", false);
+  t.clock.now += H / 2;
+  await s.set("phone", "steps", true);
+  const walked = rec("r", Date.UTC(2026, 2, 15, 22, 10), { offset: -240 });
+  assert.deepEqual(await send(s, "steps", { records: [walked], days: { "2026-03-15": { count: 999 }, "2026-03-13": { count: 5 } } }), counts(1, 0, 2));
+  assert.deepEqual([...(await s.days("steps", "2026-03-01", "2026-03-31")).keys()], ["2026-03-13"]);
+});
+
+test("undated records have no last day; an invalid data file is logged by its type only", async () => {
+  const t = setup();
+  const s = await t.open();
+  await send(s, "medical_personal", { records: [{ id: "u", modified: NOON }] });
+  assert.equal(s.list().find((i) => i.typeId === "medical_personal")?.last, undefined);
+  mkdirSync(join(t.dir, "weight"));
+  writeFileSync(join(t.dir, "weight", "2026-03.json"), "{");
+  assert.equal((await s.days("weight", "2026-03-01", "2026-03-31")).size, 0);
+  assert.deepEqual(t.logs, ["[shadow-core] health: invalid weight file (invalid_json) moved aside"]);
 });
 
 test("day values: only for -hc types, stats need avg, min and max", async () => {

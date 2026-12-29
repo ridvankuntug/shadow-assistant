@@ -1,6 +1,6 @@
 # 21 - Health data from the phone (T101)
 
-Status: design (2026-12-29), nothing built. A trial on the phone showed that the sideloaded app gets
+Status: in progress (2026-12-29), see "Tasks". A trial on the phone showed that the sideloaded app gets
 Health Connect permissions and can read in the background. No value in this document is real.
 
 Contract for three independent parts: Core, UI, Android. Where code and this document differ, change
@@ -170,7 +170,8 @@ more than 240 rows; `values` avg/min/max/n come from all raw samples. Routes: ev
 ### Blocked time: switches and "geçmişi sil" in one rule
 
 `blocked` lists the times whose data is not taken. A record is **refused** when `[start, end]`
-overlaps a blocked interval. (A record planned for the future counts as measured at `modified`.)
+overlaps a blocked interval. (A record planned for the future counts as measured at `modified`; a
+medical one, whose `modified` is only the time of reading, as undated: `start` 0.)
 
 - Off: append `[now, null]`. On: close it with `now`. Off = the last interval is open. No entry = on.
 - "Geçmişi sil": `blocked = [[0, now]]` (type off: `[[0, null]]`), so it is by **measurement time**:
@@ -197,7 +198,7 @@ total types `{"count": 8240}` (keys as in `values`), stats types `{"avg":…, "m
 
 The day summary is computed when it is read, in this order:
 
-1. The day overlaps a blocked interval -> never the aggregate (it would hold refused data); rule 3.
+1. The day overlaps a blocked interval in any time zone (the phone's day; the Core does not know its zone) -> never the aggregate (it would hold refused data); rule 3.
 2. A stored aggregate exists -> it.
 3. From records: **total** = the largest sum of one `app` (not the sum over apps); **stats** = mean
    weighted by `n` (or 1), min, max, for each value key; **last** = latest `start`; **count** = number of records;
@@ -319,7 +320,7 @@ Feature `health` (role prod, store built). Request model, errors and "answer to 
 ```
 
 - `items` in table order; a new `group` value starts a group. `last`: last day with data, absent = none.
-  No record count (it would need reading files). `sync` absent = never.
+  Undated medical records give none; a plan can give a day to come. No record count (it would need reading files). `sync` absent = never.
 - `health_list` is open to every device; `health_set` / `health_delete` need `canManage`
   (`CORE_DEV_DEVICES`), else `not_allowed`; unknown `typeId` -> `unknown_item`; file error -> `internal`.
 - **Only by touch:** as with `job_set`, the change exists only as a client frame. No turn, router
@@ -418,6 +419,8 @@ Limits:
 - An answer spoken or shown is part of the conversation record like any other answer.
 - A record that spans a switch or delete moment is lost as a whole (at most one night).
 - Copies in the vault's git history and encrypted backups stay after a delete; a restored backup brings them back.
+- A delete that could not be finished **and** a `settings.json` lost before the next try: every type is off, but the
+  type's old data is still there until "geçmişi sil" is pressed again.
 - An older restored `health/` with the same `epoch` misses what came after the backup.
 
 ## Deviations from the brief

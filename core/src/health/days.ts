@@ -6,7 +6,7 @@ import type { HealthRecord, Values } from "./record.js";
 import { isBlocked, type Blocked } from "./settings.js";
 import type { HealthType } from "./types.js";
 
-export const HOUR_MS = 3_600_000;
+const HOUR_MS = 3_600_000;
 export const DAY_MS = 24 * HOUR_MS;
 
 /** The home's zone, as clock.ts. The Swedish date form is YYYY-MM-DD. */
@@ -24,17 +24,13 @@ export function isDay(v: string): boolean {
   return !Number.isNaN(ms) && new Date(ms).toISOString().slice(0, 10) === v;
 }
 
-/** First ms of a day in Europe/Istanbul (UTC+2 to +4 since 1970). */
-function dayStart(day: string): number {
-  const utc = Date.parse(`${day}T00:00:00Z`);
-  const starts = [4, 3, 2].map((h) => utc - h * HOUR_MS);
-  return starts.find((t) => localDay(t) === day && localDay(t - 1) !== day) ?? utc - 3 * HOUR_MS;
-}
-
+/**
+ * Whether a day may hold blocked time. The aggregate is of the phone's local day and does not say its zone, so
+ * the day counts from its first moment anywhere (UTC+14) to its last (UTC-12).
+ */
 export function isDayBlocked(b: Blocked, day: string): boolean {
-  if (b.length === 0) return false;
-  const next = new Date(Date.parse(`${day}T00:00:00Z`) + DAY_MS).toISOString().slice(0, 10);
-  return isBlocked(b, dayStart(day), dayStart(next) - 1);
+  const utc = Date.parse(`${day}T00:00:00Z`);
+  return isBlocked(b, utc - 14 * HOUR_MS, utc + DAY_MS + 12 * HOUR_MS - 1);
 }
 
 /** The day a record belongs to: of its start, for a session of its end (a night belongs to the morning). */

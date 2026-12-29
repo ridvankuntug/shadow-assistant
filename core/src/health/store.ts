@@ -263,10 +263,11 @@ export class HealthStore {
       }
       const { id, record } = parsed;
       listed.add(id);
-      if (isRefused(blocked, record)) counts.refused++;
+      if (isRefused(type, blocked, record)) counts.refused++;
       else if (!((incoming.get(id)?.modified ?? -1) > record.modified)) incoming.set(id, record);
     }
-    for (const id of req.deleted) {
+    for (const [i, id] of req.deleted.entries()) {
+      if (i % CHUNK === CHUNK - 1) await breathe();
       incoming.delete(id);
       for (const file of filesWith(index, id)) plan(file).deleted.add(id);
     }
@@ -279,7 +280,8 @@ export class HealthStore {
       for (const file of index.keys()) if (file >= first && (last === undefined || file <= last)) plan(file).window = true;
     }
     if (hasAggregate(type)) {
-      for (const [day, raw] of Object.entries(req.days)) {
+      for (const [i, [day, raw]] of Object.entries(req.days).entries()) {
+        if (i % CHUNK === CHUNK - 1) await breathe();
         const aggregate = isDay(day) ? parseAggregate(type, raw) : undefined;
         if (!aggregate) counts.invalid++;
         else if (isDayBlocked(blocked, day)) counts.refused++;
@@ -411,7 +413,7 @@ export class HealthStore {
   private async read(type: HealthType, file: string): Promise<DataFile> {
     const data = await readJsonOrQuarantine(join(this.folder(type), file), validateData, {
       ...this.io(),
-      onQuarantine: (q) => this.quarantined(`${type.id}/${file}`, q),
+      onQuarantine: (q) => this.quarantined(`${type.id} file`, q),
     });
     return data ?? { records: new Map(), days: new Map() };
   }
@@ -548,10 +550,12 @@ const breathe = (): Promise<void> => new Promise((resolve) => setImmediate(resol
 
 const fileOf = (type: HealthType, day: string): string => `${day.slice(0, type.busy ? 9 : 7)}.json`;
 
+/** An undated medical record (`start` 0) has no day to show. */
 const lastOf = (type: HealthType, data: DataFile): string | undefined => {
   let last: string | undefined;
   for (const day of data.days.keys()) if (last === undefined || day > last) last = day;
   for (const r of data.records.values()) {
+    if (r.start === 0) continue;
     const day = dayOf(type, r);
     if (last === undefined || day > last) last = day;
   }
