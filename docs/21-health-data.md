@@ -16,7 +16,7 @@ this document first. `HC` = Health Connect (the Android platform API, `android.h
 ## D1 - Types
 
 The Core's table (`core/src/health/types.ts`) is the source of truth for ids, labels, groups and
-treatment. The phone has its own table from id to record class (`HealthTypes.kt`). Each side skips ids
+treatment. The phone has its own table (`HealthTypes.kt`; the record classes in `HealthRecords.kt`). Each side skips ids
 it does not know. One row = one switch = one storage folder = one sync unit of the phone.
 
 `compileSdk` is 37 (extension level 22), so **every type below is in the installed `android.jar`; no
@@ -342,12 +342,14 @@ other three, as for `getHomeCoreUrl`. `bridgeVersion` stays 1.
 | `healthSync()` | a run now |
 
 Event `healthChanged` `{}`: the page asks `healthStatus()` again (permission screens closed, run started
-or ended). No value goes over the bridge.
+or ended; also on the return from HC's settings). No value goes over the bridge.
 
 **Permissions:** 115 in the manifest (42 data, 59 symptoms, 12 medical, history, background). Asked in
 **four batches**, one after the other from `onRequestPermissionsResult`: data, symptoms, medical, history +
 background (these need a granted data type). Only permissions the phone knows (`getPermissionInfo`) and that
-are missing; an empty batch is skipped. Decide by `checkSelfPermission`, not by the result arrays. A
+are missing; an empty batch is skipped. `READ_EXERCISE_ROUTES` is in the manifest but in no batch: the SDK says that
+Android ignores a request for it, only the user gives it in HC's settings. So `exercise_route` stays in `known` without
+being in `granted` until then; the page shows its own hint for it and does not count it as missing for "İzin ver". Decide by `checkSelfPermission`, not by the result arrays. A
 refusal goes on with the next batch and nothing is asked again without the button.
 `symptoms` is read when at least one symptom permission is granted. Manifest: exported `activity-alias`
 `HealthPermissionUsage` on `MainActivity`, permission `START_VIEW_PERMISSION_USAGE`, action
@@ -411,11 +413,11 @@ Limits:
    goals and links. A FHIR document over 64 KiB is sent without `text` and stored as an entry without content.
 5. **No off period for undated medical records:** they cannot be placed in time, so one that appeared while
    the type was off comes in when it is on again. After a delete they stay out.
-6. Route permission: probably only in HC's own settings (below), so there is a hint in addition to the button.
+6. Route permission: only in HC's own settings (documented in the SDK), so there is a hint and no button for it.
 
 ## To check on the phone (from memory or not documented in the SDK jar)
 
-- [ ] `READ_EXERCISE_ROUTES`: is it granted by the normal request, and are routes readable in the background?
+- [ ] `READ_EXERCISE_ROUTES`, given in HC's settings: are routes readable in the background?
 - [ ] `cycling_cadence` readable with `READ_EXERCISE`, `steps_cadence` with `READ_STEPS`?
 - [ ] Symptoms with only some of the 59 permissions: filtered, or an error? (Error: require all.)
 - [ ] Which error an expired token gives (the 29-day rule covers it either way).
@@ -426,14 +428,14 @@ Limits:
 
 `[ ]` open, `[~]` in progress, `[x]` done. One commit each. 1 -> 2 -> 3; then 4 and 5 -> 6 in parallel.
 
-### 1. Core: types, store, route - Status: [ ]
+### 1. Core: types, store, route - Status: [~]
 
 Files: `core/src/health/{types,settings,store,days,route}.ts`, `server.ts`, `index.ts`, `core/test/health-*.test.ts`,
 docs/02 ("Device health"), docs/05 (`CORE_DEV_DEVICES`), `deploy/linux/core.env.example` (comment).
 
-- [ ] Table D1; envelope and record validation D2; files, id map, merge, blocked time, purge, fail closed D3
-- [ ] Day summary D4; GET / POST with limits, rate and counts D5; wired in role prod only
-- [ ] Tests: repeat = no change; update that moves a file; delete by id after a restart; window removes, empty
+- [~] Table D1; envelope and record validation D2; files, id map, merge, blocked time, purge, fail closed D3
+- [~] Day summary D4; GET / POST with limits, rate and counts D5; wired in role prod only
+- [~] Tests: repeat = no change; update that moves a file; delete by id after a restart; window removes, empty
   window too; refused by switch, by cut, across the edge, future plan, undated medical; bad record counted;
   phone + watch steps not doubled; day with a blocked part; night over a month's end; crash after each delete
   step; corrupt or missing settings = all off; every status code; no value in any log line
@@ -465,14 +467,15 @@ Files: `ui/src/ui/HealthSection.tsx` + test, `strings.ts`, `Panels.tsx`, `App.ts
 - [ ] Tests: hidden without the feature; browser, old app, unsupported phone, missing permissions; delete only after
   "Sil"; disabled without `canManage`; contract test passes; 360 px without overflow
 
-### 5. Android: types, permissions, bridge - Status: [ ]
+### 5. Android: types, permissions, bridge - Status: [x]
 
-Files: `HealthTypes.kt`, `HealthPermissions.kt`, `ShadowBridge.kt`, `BridgeJs.kt`, `MainActivity.kt`,
+Files: `HealthTypes.kt` (table, no Android classes), `HealthRecords.kt` (record classes and mapper, loaded on Android 14+
+only), `HealthJson.kt` (D2 and its limits), `HealthPermissions.kt`, `ShadowBridge.kt`, `BridgeJs.kt`, `MainActivity.kt`,
 `src/main/AndroidManifest.xml`, unit tests, docs/03 (4.1, 4.3, 4.4).
 
-- [ ] Table id -> classes, permissions, ext, mapper to D2 JSON; status, four batches, HC settings, alias; `healthSync()`
+- [x] Table id -> classes, permissions, ext, mapper to D2 JSON; status, four batches, HC settings, alias; `healthSync()`
   calls an empty hook until task 6
-- [ ] Tests: ids and permissions equal D1 and the manifest; ext filter; batches; status JSON; down-sampling limits
+- [x] Tests: ids and permissions equal D1 and the manifest; ext filter; batches; status JSON; down-sampling limits
 
 ### 6. Android: sync, trial removed - Status: [ ]
 

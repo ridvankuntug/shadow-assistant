@@ -104,6 +104,12 @@ object BridgeJs {
      */
     const val BACK = "back"
 
+    /**
+     * Event `healthChanged` (T101), payload `{}`: a permission screen closed, or a health sync began or ended; the page
+     * asks `healthStatus()` again. No value ever goes over the bridge.
+     */
+    const val HEALTH_CHANGED = "healthChanged"
+
     fun updateState(view: UpdateView): JSONObject {
         val o = JSONObject()
         when (view) {

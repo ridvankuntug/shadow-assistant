@@ -62,6 +62,9 @@ class ShadowBridgeTest {
         assertTrue("canListenOnDevice" in jsMethods && "startListening" in jsMethods && "hasOnDeviceSpeech" in callbacks)
         // T97.2: the notifications of items that are gone.
         assertTrue("shownItems" in jsMethods && "dismissItem" in jsMethods && "notifiedItems" in callbacks && "cancelItem" in callbacks)
+        // T101: Health Connect.
+        assertTrue(jsMethods.containsAll(listOf("healthStatus", "healthRequest", "healthOpenSettings", "healthSync")))
+        assertTrue(callbacks.containsAll(listOf("healthInfo", "askHealth", "showHealthSettings", "startHealthSync")))
         val names = methods.map { it.name }.toSet()
         assertEquals(emptySet<String>(), callbacks.filter { it in names && it !in allowed }.toSet())
     }

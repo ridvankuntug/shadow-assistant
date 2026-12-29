@@ -60,6 +60,11 @@ class ShadowBridge(
     private val cancelItem: (String) -> Unit,
     // T97.1, called on the JavaBridge thread; named unlike the bridge method.
     private val hasOnDeviceSpeech: () -> Boolean,
+    // T101, the first called on the JavaBridge thread; named unlike the bridge methods.
+    private val healthInfo: () -> String,
+    private val askHealth: () -> Unit,
+    private val showHealthSettings: () -> Unit,
+    private val startHealthSync: () -> Unit,
 ) {
     @JavascriptInterface
     fun getInfo(): String = if (trusted()) info else "{}"
@@ -302,6 +307,31 @@ class ShadowBridge(
         if (!trusted()) return
         val itemId = Notifier.validItemId(id) ?: return
         main.post { onOpenedItemShown(itemId) }
+    }
+
+    /**
+     * What this phone can read from Health Connect (T101, docs/21 D7; the four methods together are optional for the
+     * page): type ids and states as JSON, never a health value. `{"supported":false}` below Android 14.
+     */
+    @JavascriptInterface
+    fun healthStatus(): String = if (trusted()) healthInfo() else "{\"supported\":false}"
+
+    /** "İzin ver": Android's permission screens for what is missing. The only place that asks for them. */
+    @JavascriptInterface
+    fun healthRequest() {
+        if (trusted()) main.post { askHealth() }
+    }
+
+    /** Health Connect's own page for this app (a fixed target; the page passes nothing). */
+    @JavascriptInterface
+    fun healthOpenSettings() {
+        if (trusted()) main.post { showHealthSettings() }
+    }
+
+    /** "Şimdi eşitle". The event `healthChanged` says when it begins and ends. */
+    @JavascriptInterface
+    fun healthSync() {
+        if (trusted()) main.post { startHealthSync() }
     }
 
     @JavascriptInterface

@@ -7,6 +7,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.health.connect.HealthConnectManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -128,6 +129,12 @@ class MainActivity : Activity() {
     /** The page's open file chooser ("Ses dosyası yükle", T42). */
     private var fileAsk: ValueCallback<Array<Uri>>? = null
 
+    /** The open health permission screen ([HealthTypes.BATCHES], T101), -1 = none. */
+    private var healthBatch = -1
+
+    /** Health Connect's settings were opened: a type may be allowed on the return. */
+    private var healthSettingsOpen = false
+
     /** The permission request was answered without it: the page shows its local network screen. */
     private var localNetworkExplained = false
 
@@ -199,6 +206,7 @@ class MainActivity : Activity() {
         // granted; until the request is answered the shell does not check the Core.
         uiDeferred = localNetworkMissing()
         if (startup.isNotEmpty()) requestPermissions(startup.toTypedArray(), REQ_STARTUP)
+        healthBatch = savedInstanceState?.getInt(KEY_HEALTH_BATCH, -1) ?: -1
         // Before the page loads: it asks for the tapped item when it starts.
         openedItem = savedInstanceState?.getString(KEY_OPENED_ITEM)
             ?: tappedItem(
@@ -270,6 +278,7 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         if (openedItem.isNotEmpty()) outState.putString(KEY_OPENED_ITEM, openedItem)
+        if (healthBatch >= 0) outState.putInt(KEY_HEALTH_BATCH, healthBatch)
         val status = update.lastStatus
         if (status != null) {
             outState.putParcelable(KEY_UPDATE_STATUS, status)
@@ -391,6 +400,46 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
         } catch (e: ActivityNotFoundException) {
             Log.w(TAG, "No app settings screen", e)
+        }
+    }
+
+    private fun healthStatus(): String = HealthPermissions.status(
+        extension = HealthPermissions.extension(),
+        known = HealthPermissions.known(this),
+        granted = HealthPermissions.granted(this),
+        syncing = false,
+        lastOk = null,
+        error = null,
+    ).toString()
+
+    /**
+     * The next health permission screen after batch [after] (T101); the answers come one by one in
+     * [onRequestPermissionsResult]. Whatever was refused, the next one follows; none is asked again without the button.
+     */
+    private fun askHealth(after: Int) {
+        val next = HealthPermissions.nextBatch(after, HealthPermissions.known(this), HealthPermissions.granted(this))
+        healthBatch = next?.first ?: -1
+        if (next != null) requestPermissions(next.second.toTypedArray(), REQ_HEALTH) else healthAccessChanged()
+    }
+
+    private fun healthAccessChanged() {
+        sendEvent(BridgeJs.HEALTH_CHANGED, JSONObject())
+    }
+
+    /** The sync comes with docs/21 task 6. */
+    private fun startHealthSync() = Unit
+
+    private fun openHealthSettings() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+        healthSettingsOpen = true
+        try {
+            startActivity(
+                // Only the constant's text is used; the class itself is not on older phones.
+                Intent(HealthConnectManager.ACTION_MANAGE_HEALTH_PERMISSIONS).putExtra(Intent.EXTRA_PACKAGE_NAME, packageName),
+            )
+        } catch (e: ActivityNotFoundException) {
+            Log.w(TAG, "No Health Connect settings screen", e)
+            openAppSettings()
         }
     }
 
@@ -571,6 +620,10 @@ class MainActivity : Activity() {
             notifiedItems = notifier::shownItemIds,
             cancelItem = notifier::cancelItem,
             hasOnDeviceSpeech = { AndroidOnDeviceEngine.available(this) },
+            healthInfo = ::healthStatus,
+            askHealth = { if (!destroyed && healthBatch < 0) askHealth(after = -1) },
+            showHealthSettings = { if (!destroyed) openHealthSettings() },
+            startHealthSync = { if (!destroyed) startHealthSync() },
         )
         // Injected before the first load so selectAdapter() finds it (docs/03 §2).
         webView.addJavascriptInterface(bridge, "ShadowAndroid")
@@ -732,6 +785,7 @@ class MainActivity : Activity() {
         }
         // Same here: decide from checkSelfPermission, not grantResults.
         if (requestCode == REQ_STARTUP || requestCode == REQ_LOCAL_NETWORK) resumeDeferredUi(explain = true)
+        if (requestCode == REQ_HEALTH) askHealth(after = healthBatch)
     }
 
     @Deprecated("The framework Activity has no other result API")
@@ -765,6 +819,10 @@ class MainActivity : Activity() {
         CaseBatterySync.syncIfAllowed(this)
         // T60: registers for push notifications if the Core offers them and does not have this phone's key.
         PushWorker.enqueue(this)
+        if (healthSettingsOpen) {
+            healthSettingsOpen = false
+            healthAccessChanged()
+        }
     }
 
     override fun onPause() {
@@ -800,12 +858,14 @@ class MainActivity : Activity() {
         const val REQ_STARTUP = 2 // local network (API 37+) and/or the one-time notification prompt
         const val REQ_LOCAL_NETWORK = 3
         const val REQ_FILES = 4
+        const val REQ_HEALTH = 5
         const val FLAG_NOTIFY_ASKED = "notifyPermissionAsked"
         const val FLAG_CASE_BATTERY_ASKED = "caseBatteryPermissionAsked"
         const val KEY_UPDATE_STATUS = "updateStatus"
         const val KEY_UPDATE_OPEN = "updateOpen"
         const val KEY_UPDATE_HIDDEN = "updateHidden"
         const val KEY_OPENED_ITEM = "openedItem"
+        const val KEY_HEALTH_BATCH = "healthBatch"
 
         /** The WebView's renderer is gone and this process builds the activity again (T88.2). */
         var rendererGone = false

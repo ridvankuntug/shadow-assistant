@@ -285,6 +285,10 @@ never block the bridge thread for long.
 | `getOpenedNotification()` | String | sync | The inbox item id (as given to `notifyItem`) of the last tapped notification the page has not cleared yet; `""` when none (T88.4). The shell keeps it across a page load and a recreation of its activity. Optional, only together with `clearOpenedNotification`; missing = a tap only opens the app, as before. |
 | `clearOpenedNotification(id: String)` | void | sync | The page has shown that item (T88.4). Another one tapped meanwhile stays. Optional (see `getOpenedNotification`). |
 | `getPageStart()` | String | sync | Why this page was loaded (T88.2): `cold`, `recreated` (the activity was built again), `renderer_gone`, `address_home` / `address_away` (the Core address in use changed to that one), `policy` (same address, another page policy), `permission` (local network permission granted) or `retry` (native panel). Never an address. The page sends it with its first `hello` (docs/02 `pageStart`). Optional. |
+| `healthStatus(): String` | JSON | sync | Health Connect on this phone (T101, docs/21 D7): `{"supported":true,"known":["steps"],"granted":["steps"],"background":true,"history":true,"syncing":false,"lastOk":1798525300000,"error":null}`. `known` / `granted`: type ids this phone has / may read; `error`: `null`, `network`, `forbidden`, `no_core`, `hc`. `{"supported":false}` below Android 14. Never a health value. Optional, only together with the next three; missing = "Bu bölüm için uygulamayı güncelle." |
+| `healthRequest()` | void | sync | "İzin ver": Android's permission screens for what is missing, up to four one after the other; ignored while one is open. The only place that asks (§4.4). `healthChanged` follows. Optional (see `healthStatus`). |
+| `healthOpenSettings()` | void | sync | Health Connect's own page for this app (a fixed target; else the app's settings page). The permission for exercise routes can only be given there. Optional (see `healthStatus`). |
+| `healthSync()` | void | sync | "Şimdi eşitle": a run now, unless one is running. `healthChanged` says when it begins and ends. Optional (see `healthStatus`). |
 | `getItem(key: String): String?` | string or null | sync | Persistent storage (see storage keys). Store `shadow.deviceToken` encrypted (e.g. Android Keystore-backed). |
 | `setItem(key: String, value: String)` | void | sync | |
 | `removeItem(key: String)` | void | sync | |
@@ -350,6 +354,7 @@ window.__shadowAndroidEvent(name, payload)   // payload: JSON string or object
 
 | `notificationOpened` | `{}` | an inbox notification was tapped while the page runs (T88.4), and after a page load while one is not cleared yet. The page reads it with `getOpenedNotification()`. |
 | `speechEnded` | `{"id":"<requestId>"}` | the recognizer of the running capture (by its `startListening` id) ended by itself, with a result or an error (T97.1). The page calls `stopCapture`, which answers at once. Another id is ignored. |
+| `healthChanged` | `{}` | the health permission screens or Health Connect's settings were closed, or a health sync began or ended (T101). The page asks `healthStatus()` again. |
 | `back` | `{}` | Android's Back key/gesture while the page last reported `setBackLayers(true)` (T64.7, §4.6). The page closes its top layer. Carries nothing. |
 
 **Notification entry (T88.4).** The `PendingIntent` of an inbox item's notification targets the
@@ -386,6 +391,10 @@ recommended so the WebView throttles timers.
   `getUserMedia`. The shell grants it only to the bundled page, in front, with
   `RECORD_AUDIO` already granted, and never asks from there. It also opens the file
   chooser for `<input type="file">` (sound files).
+- Health Connect (T101): asked only by `healthRequest()`, in four screens: data, symptoms, medical, then
+  history and background (Android gives these only next to a data type). A refusal goes on with the next
+  one. The exported alias `HealthPermissionUsage`, which only the system can start, is the page Android
+  requires for these permissions; it just opens the app.
 - Audio focus: request transient focus while recording/playing/speaking;
   losing focus while playing should stop playback and answer the pending
   `playAudio`/`speak` callback with `{"ok":true}`.
