@@ -21,6 +21,7 @@ Project documentation and plans.
 - [`18-external-text.md`](18-external-text.md): the wrapper for text from outside that goes to the model, and the inventory of those paths (T71).
 - [`19-scheduled-jobs.md`](19-scheduled-jobs.md): scheduled read-only jobs (morning summary, evening check), one card per topic and the spoken sentence of a card (T72, T76; built, live check open).
 - [`20-wake-word.md`](20-wake-word.md): "Hey Shadow": who listens when, the command behind it, recordings and personal training (T42; built, live check open).
+- [`21-health-data.md`](21-health-data.md): health data from the phone (Health Connect): types, sync, storage, settings section, vault line and model tool (T101 design).
 
 Archive (completed plans, kept for history):
 
