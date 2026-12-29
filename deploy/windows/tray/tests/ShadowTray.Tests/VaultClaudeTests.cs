@@ -276,10 +276,11 @@ public sealed class VaultClaudeLocalTests : VaultClaudeRepos
     }
 
     [Theory]
-    [InlineData(true, false)] // a commit made beside the vault
-    [InlineData(true, true)]
-    [InlineData(false, true)] // git's own merge
-    public async Task A_merged_file_that_was_cut_off_is_never_taken_for_a_local_change(bool staged, bool restarted)
+    [InlineData(true, false, false)] // a commit made beside the vault
+    [InlineData(true, true, false)]
+    [InlineData(false, true, false)] // git's own merge
+    [InlineData(false, true, true)] // whose tree is gone
+    public async Task A_merged_file_that_was_cut_off_is_never_taken_for_a_local_change(bool staged, bool restarted, bool gone)
     {
         const string text = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
         Write(Pi, "other.md", text);
@@ -309,7 +310,7 @@ public sealed class VaultClaudeLocalTests : VaultClaudeRepos
         {
             Directory.CreateDirectory(Data);
             Git(Vault, "fetch", "-q");
-            File.WriteAllText(Path.Combine(Data, "merging"), Git(Vault, "merge-tree", "--write-tree", "main", "origin/main"));
+            File.WriteAllText(Path.Combine(Data, "merging"), gone ? new string('1', 40) : Git(Vault, "merge-tree", "--write-tree", "main", "origin/main"));
         }
         Write(Vault, "other.md", "here\n1\n2\n3\n4\nfi");
         if (restarted) pull = new VaultPull(new GitRunner(GitExe, Vault), Vault, _told.Add, _log.Add, () => _paused, _time,
@@ -317,7 +318,7 @@ public sealed class VaultClaudeLocalTests : VaultClaudeRepos
         var before = Snapshot();
         Assert.Equal(VaultPullResult.Problem, await pull.RoundAsync());
         Assert.Equal(before, Snapshot());
-        Assert.Contains("yarım kalmış", Assert.Single(_told));
+        Assert.Contains("(other.md). Eksikse commit etmeyin", Assert.Single(_told));
         Assert.Empty(Backups);
 
         // Put right by the user, it goes on and the stopped merge is forgotten.
@@ -390,7 +391,7 @@ public sealed class VaultClaudeLocalTests : VaultClaudeRepos
         }
         await Leaves(VaultPullResult.Problem);
         await Leaves(VaultPullResult.Problem);
-        Assert.Single(_told);
+        Assert.Equal(kind == "cut off", Assert.Single(_told).Contains("commit etmeyin", StringComparison.Ordinal));
         Assert.Empty(Backups);
         Assert.Empty(_asked);
     }

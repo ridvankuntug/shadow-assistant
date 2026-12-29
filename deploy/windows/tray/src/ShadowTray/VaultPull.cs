@@ -99,6 +99,7 @@ public sealed partial class VaultPull(GitRunner git, string vault, Action<string
             if (result != VaultPullResult.Problem) _told = null;
         }
         if (result is not (VaultPullResult.Skipped or VaultPullResult.Off)) _lastNote = null;
+        if (result is VaultPullResult.Merged or VaultPullResult.UpToDate) _writingSince = null;
         return result;
     }
 

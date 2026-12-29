@@ -47,7 +47,11 @@ public sealed partial class VaultPull
     private async Task<VaultPullResult?> CommitLocalAsync(Trial trial, Trial? half, Status now, IReadOnlyList<string> untracked, IReadOnlyList<string> dirty, string gitDir, CancellationToken cancel)
     {
         var paths = untracked.Concat(dirty).Distinct().ToList();
-        VaultPullResult ToUser(string? why = null) => untracked.Count > 0 ? Untracked(untracked, why) : Dirty(dirty, why);
+        var stopped = paths.Where(p => half is not null && Incoming(half, p)).ToList();
+        VaultPullResult ToUser(string? why = null) => stopped.Count > 0 ? CutOff(stopped) : untracked.Count > 0 ? Untracked(untracked, why) : Dirty(dirty, why);
+        // Not the advice to commit: that would make the missing rest a deletion.
+        VaultPullResult CutOff(IReadOnlyList<string> files) =>
+            Problem("half", "git yarıda kaldı, dosya eksik yazılmış olabilir", files, "Eksikse commit etmeyin, \"git restore\" ile geri alın.");
 
         // The names first: nothing is opened when one of them is the user's alone. A file that would only run into a
         // deletion or a folder of the same name ends as a conflict for the user anyway.
@@ -55,7 +59,7 @@ public sealed partial class VaultPull
         if (now.Changed.Any(c => !c.Plain && paths.Contains(c.Path)) || !paths.All(IsPlainFile)) return ToUser();
 
         var state = string.Join('\0', paths.Select(p => $"{p}\0{File.GetLastWriteTimeUtc(Full(p)).Ticks}").Prepend(now.Head));
-        const string NoCommit = "Yerel commit yapılamadı", CutOff = "Dosya yarım kalmış olabilir";
+        const string NoCommit = "Yerel commit yapılamadı";
         if (_refusedCommit == state) return ToUser(NoCommit);
         if (paths.Any(JustChanged))
         {
@@ -86,14 +90,15 @@ public sealed partial class VaultPull
         // So of a file a stopped merge was to write, only the whole one is taken for a commit.
         var written = files.Where(f => half?.Written!.ContainsKey(f.Path) == true).ToList();
         if (written.Count > 0 && (await BlobsAsync(written.Select(f => $"{half!.Tree}:{f.Path}").ToList(), cancel).ConfigureAwait(false) is not { } meant
-            || written.Zip(meant).Any(f => VaultMerge.Text(f.Second) != VaultMerge.Text(f.First.Bytes)))) return ToUser(CutOff);
+            || written.Zip(meant).Any(f => VaultMerge.Text(f.Second) != VaultMerge.Text(f.First.Bytes)))) return CutOff(stopped);
         // The same for one whose merge was not noted (made without this feature).
         var tracked = files.Where(f => !untracked.Contains(f.Path)).ToList();
         if (tracked.Count > 0)
         {
             if (await BlobsAsync(tracked.Select(f => $"{trial.Upstream}:{f.Path}").ToList(), cancel).ConfigureAwait(false) is not { } incoming) return ToUser();
-            if (tracked.Zip(incoming).Any(f => VaultMerge.Text(f.Second) is { } whole && VaultMerge.Text(f.First.Bytes) is { } here
-                && here.Length < whole.Length && whole.StartsWith(here, StringComparison.Ordinal))) return ToUser(CutOff);
+            var parts = tracked.Zip(incoming).Where(f => VaultMerge.Text(f.Second) is { } whole && VaultMerge.Text(f.First.Bytes) is { } here
+                && here.Length < whole.Length && whole.StartsWith(here, StringComparison.Ordinal)).Select(f => f.First.Path).ToList();
+            if (parts.Count > 0) return CutOff(parts);
         }
 
         cancel.ThrowIfCancellationRequested();
@@ -134,9 +139,13 @@ public sealed partial class VaultPull
     private void NoteStart(string tree)
     {
         Directory.CreateDirectory(claude!.DataDir);
-        using var file = new FileStream(StartedFile, FileMode.Create, FileAccess.Write);
-        file.Write(Encoding.UTF8.GetBytes(tree));
-        file.Flush(flushToDisk: true);
+        var next = StartedFile + ".new";
+        using (var file = new FileStream(next, FileMode.Create, FileAccess.Write))
+        {
+            file.Write(Encoding.UTF8.GetBytes(tree));
+            file.Flush(flushToDisk: true);
+        }
+        File.Move(next, StartedFile, overwrite: true);
     }
 
     private void NoteEnd() => File.Delete(StartedFile);
@@ -146,6 +155,10 @@ public sealed partial class VaultPull
     {
         if (!File.Exists(StartedFile)) return (null, null);
         var tree = await File.ReadAllTextAsync(StartedFile, cancel).ConfigureAwait(false);
+        var there = await git.RunAsync(LocalLimit, cancel, "cat-file", "-e", tree + "^{tree}").ConfigureAwait(false);
+        if (there.ExitCode is null) return (null, Failed("cat-file", there));
+        // Cleaned up by git meanwhile: no file in the way can be shown to be whole, so each of them is the user's.
+        if (!there.Ok) return (trial with { Tree = "unknown" }, null);
         var (half, failed) = await ChangesAsync(trial with { Tree = tree }, cancel).ConfigureAwait(false);
         return half is null ? (null, failed) : (half, null);
     }
