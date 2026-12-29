@@ -75,8 +75,14 @@ interface HealthState {
   sync?: HealthSyncInfo;
   last: ReadonlyMap<string, string>;
   dirty: ReadonlySet<string>;
-  /** Day of the last vault run (D8). */
-  vaultDay?: string;
+  /** Day of the last vault run (D8); a delete clears it, so a run it could not start is made up for. */
+  vaultDay?: string | undefined;
+}
+
+/** What the vault needs written: the marked months, each with the mark it had (`vaultDone`). */
+export interface VaultWork {
+  day: string | undefined;
+  months: ReadonlyMap<string, number>;
 }
 
 interface DataFile {
@@ -115,6 +121,10 @@ export class HealthStore {
   private chain: Promise<unknown> = Promise.resolve();
   /** type -> file -> sorted hashes of its record ids; built at the first upload of the type. */
   private readonly ids = new Map<string, Map<string, Uint32Array>>();
+  /** month -> its changes since the start: one that came while the vault was written keeps the month marked. */
+  private readonly marks = new Map<string, number>();
+  /** Called after a delete that took something out of a vault note (D8); must not wait for the store. */
+  onDeleted: (() => void) | undefined;
 
   constructor(private readonly o: HealthStoreOptions) {
     this.now = o.now ?? Date.now;
@@ -235,6 +245,43 @@ export class HealthStore {
       }
     }
     return out;
+  }
+
+  /** The newest records of the days `from`..`to` (absent = no end), newest first; `more`: there are older ones. */
+  async newest(typeId: string, limit: number, from = "", to = "9"): Promise<{ records: HealthRecord[]; more: boolean }> {
+    if (!this.readable) throw new HealthUnavailableError();
+    const type = healthType(typeId);
+    const found: HealthRecord[] = [];
+    if (!type || this.entry(type).purge) return { records: found, more: false };
+    for (const file of (await this.files(type)).reverse()) {
+      if ((from !== "" && file < fileOf(type, from)) || (to !== "9" && file > fileOf(type, to))) continue;
+      if (found.length > limit) break;
+      await breathe();
+      for (const r of (await this.read(type, file)).records.values()) {
+        const day = dayOf(type, r);
+        if (day >= from && day <= to) found.push(r);
+      }
+    }
+    found.sort((a, b) => b.start - a.start);
+    return { records: found.slice(0, limit), more: found.length > limit };
+  }
+
+  /** The months whose vault note must be written. On the chain: no upload is half way when the marks are taken. */
+  vaultWork(): Promise<VaultWork> {
+    return this.serial(async () => ({ day: this.state.vaultDay, months: new Map([...this.state.dirty].map((m) => [m, this.marks.get(m) ?? 0])) }));
+  }
+
+  /** `written` (months of `vaultWork`) are in the vault: unmarked, unless they changed since. `day`: the daily run is done. */
+  vaultDone(written: ReadonlyMap<string, number>, day?: string): Promise<void> {
+    return this.serial(async () => {
+      const dirty = new Set([...this.state.dirty].filter((m) => written.get(m) !== (this.marks.get(m) ?? 0)));
+      if (dirty.size === this.state.dirty.size && day === undefined) return;
+      await this.saveState({ dirty, ...(day === undefined ? {} : { vaultDay: day }) });
+    });
+  }
+
+  private mark(months: Iterable<string>): void {
+    for (const m of new Set(months)) this.marks.set(m, (this.marks.get(m) ?? 0) + 1);
   }
 
   // ---------------------------------------------------------------- merge
@@ -379,7 +426,9 @@ export class HealthStore {
     const here = lastOf(type, data);
     const last = this.state.last.get(type.id);
     const newer = here !== undefined && (last === undefined || here > last);
-    const months = type.day === "none" ? [] : [...changed].map((d) => d.slice(0, 7)).filter((m) => !this.state.dirty.has(m));
+    const touched = type.day === "none" ? [] : [...changed].map((d) => d.slice(0, 7));
+    this.mark(touched);
+    const months = touched.filter((m) => !this.state.dirty.has(m));
     if (newer || months.length > 0) {
       await this.saveState({
         ...(newer ? { last: withLast(this.state.last, type, here) } : {}),
@@ -463,10 +512,16 @@ export class HealthStore {
   /** Steps 2-4 of a delete (D3); step 1, the `purge` mark, is on disk. Every step may be repeated. */
   private async finishPurge(type: HealthType): Promise<void> {
     const months = type.day === "none" ? [] : (await names(this.folder(type))).filter((n) => /^\d{4}-\d{2}/.test(n)).map((n) => n.slice(0, 7));
-    await this.saveState({ dirty: new Set([...this.state.dirty, ...months]), last: withLast(this.state.last, type, undefined) });
+    this.mark(months);
+    await this.saveState({
+      dirty: new Set([...this.state.dirty, ...months]),
+      last: withLast(this.state.last, type, undefined),
+      ...(months.length > 0 ? { vaultDay: undefined } : {}),
+    });
     this.ids.delete(type.id);
     await this.removePath(this.folder(type));
     await this.saveSettings(type, { blocked: this.entry(type).blocked });
+    if (months.length > 0) this.onDeleted?.();
   }
 
   private async saveSettings(type: HealthType, entry: TypeSettings): Promise<void> {

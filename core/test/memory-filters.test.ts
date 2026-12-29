@@ -13,9 +13,11 @@ import {
   redactSecrets,
   redactTurn,
   rejectReason,
+  HEALTH_SERVER,
   VAULT_SERVER,
   type FilterName,
 } from "../src/memory/filters.js";
+import { HEALTH_SERVICE } from "../src/health/tool.js";
 import { VAULT_SERVER_NAME } from "../src/vault.js";
 
 // ---------------------------------------------------------------------------
@@ -318,6 +320,10 @@ test("redactTurn drops the assistant text of a turn that used a shadow-vault too
   });
   assert.deepEqual(vault, { user: "Notlarımda kira ne kadar yazıyor?", counts: { private_path: 1 } });
 
+  // Said values have no health word the output filter would know.
+  const health = redactTurn({ user: "Dün kaç adım attım?", assistant: "Dün 8.240 adım attın.", tools: [`mcp__${HEALTH_SERVER}__health`] });
+  assert.deepEqual(health, { user: "Dün kaç adım attım?", counts: { health: 1 } });
+
   const ha = redactTurn({
     user: "Salonun ışığını aç, wifi şifresi Kedi1234!",
     assistant: "Açtım.",
@@ -332,6 +338,7 @@ test("redactTurn drops the assistant text of a turn that used a shadow-vault too
 
 test("isVaultTool / mentionsPrivatePath", () => {
   assert.equal(VAULT_SERVER, VAULT_SERVER_NAME, "copy of vault.ts constant");
+  assert.equal(HEALTH_SERVER, HEALTH_SERVICE, "copy of health/tool.ts constant");
   assert.equal(isVaultTool("mcp__shadow-vault__list_notes"), true);
   assert.equal(isVaultTool("mcp__home-assistant__HassTurnOn"), false);
   assert.equal(isVaultTool("shadow-vault"), false);

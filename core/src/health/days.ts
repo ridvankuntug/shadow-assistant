@@ -50,8 +50,8 @@ export type DaySummary =
   | { kind: "stats"; values: Record<string, Stats> }
   | { kind: "last"; start: number; values: Values }
   | { kind: "count"; count: number }
-  /** `deepMs`: sleep with stages only. */
-  | { kind: "session"; ms: number; deepMs?: number; count: number };
+  /** `stages`: ms per HC stage, sleep with stages only; `ms` is without the awake ones. */
+  | { kind: "session"; ms: number; stages?: Readonly<Record<number, number>>; count: number };
 
 /** One day from the records of that day and HC's aggregate; undefined = nothing to say. */
 export function summarizeDay(type: HealthType, day: string, records: readonly HealthRecord[], aggregate: Values | undefined, blocked: Blocked): DaySummary | undefined {
@@ -119,7 +119,6 @@ function stats(type: HealthType, records: readonly HealthRecord[]): Record<strin
 
 /** HC sleep stages: awake, out of bed, awake in bed. */
 const AWAKE: readonly unknown[] = [1, 3, 7];
-const DEEP = 5;
 
 /** Two apps record the same night: of overlapping sessions one counts, best the one with stages. */
 function sessions(type: HealthType, records: readonly HealthRecord[]): DaySummary {
@@ -131,7 +130,7 @@ function sessions(type: HealthType, records: readonly HealthRecord[]): DaySummar
     until = Math.max(until, r.end ?? r.start);
   }
   let ms = 0;
-  let deepMs: number | undefined;
+  let sum: Record<number, number> | undefined;
   for (const group of groups) {
     const length = (r: HealthRecord) => (r.end ?? r.start) - r.start;
     const staged = group.filter((r) => r.series?.stages);
@@ -141,12 +140,12 @@ function sessions(type: HealthType, records: readonly HealthRecord[]): DaySummar
       ms += length(best);
       continue;
     }
-    deepMs ??= 0;
+    sum ??= {};
     for (const [from, to, stage] of stages) {
-      if (typeof from !== "number" || typeof to !== "number" || to <= from || AWAKE.includes(stage)) continue;
-      ms += (to - from) * 1000;
-      if (stage === DEEP) deepMs += (to - from) * 1000;
+      if (typeof from !== "number" || typeof to !== "number" || typeof stage !== "number" || to <= from) continue;
+      sum[stage] = (sum[stage] ?? 0) + (to - from) * 1000;
+      if (!AWAKE.includes(stage)) ms += (to - from) * 1000;
     }
   }
-  return { kind: "session", ms, ...(deepMs === undefined ? {} : { deepMs }), count: groups.length };
+  return { kind: "session", ms, ...(sum ? { stages: sum } : {}), count: groups.length };
 }

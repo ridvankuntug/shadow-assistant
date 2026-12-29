@@ -5,7 +5,7 @@
  *   - on the extractor's input (`redactForExtraction`, `redactTurn`): secrets
  *     and personal numbers are replaced with `[gizli]`, lines that mention a
  *     vault `Private` path are dropped, and the assistant text of a turn that
- *     used a `shadow-vault` tool is dropped. Health, permission-like and
+ *     used a `shadow-vault` or the health tool is dropped. Health, permission-like and
  *     time-bound wording is kept (the model needs the context);
  *   - on every proposed memory text (`rejectReason`): any hit rejects the text.
  *
@@ -43,6 +43,8 @@ import { LESSON_RULES, type LessonRule, type MemoryKind } from "./types.js";
  * agent SDK through vault.ts; a test keeps the two equal.
  */
 export const VAULT_SERVER = "shadow-vault";
+/** health/tool.ts `HEALTH_SERVICE`, copied for the same reason. */
+export const HEALTH_SERVER = "shadow-health";
 
 export type FilterName =
   | "secret"
@@ -696,6 +698,11 @@ export function isVaultTool(toolName: string): boolean {
   return toolName.startsWith(`mcp__${VAULT_SERVER}__`);
 }
 
+/** The same for the health tool (docs/21): its values ("8.240 adım") have no health word the output filter knows. */
+export function isHealthTool(toolName: string): boolean {
+  return toolName.startsWith(`mcp__${HEALTH_SERVER}__`);
+}
+
 // ---------------------------------------------------------------------------
 // Permission-like (output only)
 
@@ -1225,8 +1232,8 @@ export interface ExtractionTurn {
 
 /**
  * Input filter for one conversation turn: the assistant text of a turn that
- * used a `shadow-vault` tool is dropped (counted as private_path); the user's
- * own words stay. Both texts then go through redactForExtraction.
+ * used a `shadow-vault` tool (counted as private_path) or the health tool
+ * (counted as health) is dropped; the user's own words stay. Both texts then go through redactForExtraction.
  */
 export function redactTurn(turn: ExtractionTurn): { user: string; assistant?: string; counts: FilterCounts } {
   const counts: FilterCounts = {};
@@ -1235,6 +1242,10 @@ export function redactTurn(turn: ExtractionTurn): { user: string; assistant?: st
   if (turn.assistant === undefined) return { user: user.text, counts };
   if (turn.tools?.some(isVaultTool)) {
     add(counts, "private_path");
+    return { user: user.text, counts };
+  }
+  if (turn.tools?.some(isHealthTool)) {
+    add(counts, "health");
     return { user: user.text, counts };
   }
   const assistant = redactForExtraction(turn.assistant);

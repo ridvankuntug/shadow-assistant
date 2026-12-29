@@ -58,9 +58,9 @@ test("sleep: overlapping sessions count once, the one with stages; awake is not 
   const s = (from: number, to: number, stages?: number[][]): HealthRecord => at(from, { end: T0 + to * H, ...(stages ? { series: { stages } } : {}) });
   // 7 h in bed on the phone; the watch saw 6 h: 1 h light, 1 h awake, 2 h deep, 2 h REM.
   const night = [s(0, 7), s(0.5, 6.5, [[0, 3600, 4], [3600, 7200, 1], [7200, 14_400, 5], [14_400, 21_600, 6]])];
-  assert.deepEqual(day("sleep", night), { kind: "session", ms: 5 * H, deepMs: 2 * H, count: 1 });
+  assert.deepEqual(day("sleep", night), { kind: "session", ms: 5 * H, stages: { 1: H, 4: H, 5: 2 * H, 6: 2 * H }, count: 1 });
   // A nap on its own is added; without stages its length counts.
-  assert.deepEqual(day("sleep", [...night, s(14, 15)]), { kind: "session", ms: 6 * H, deepMs: 2 * H, count: 2 });
+  assert.deepEqual(day("sleep", [...night, s(14, 15)]), { kind: "session", ms: 6 * H, stages: { 1: H, 4: H, 5: 2 * H, 6: 2 * H }, count: 2 });
   assert.deepEqual(day("exercise", [s(8, 9), s(8.5, 10), s(10, 11)]), { kind: "session", ms: 2.5 * H, count: 2 });
 });
 

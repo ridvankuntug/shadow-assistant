@@ -67,6 +67,7 @@ or calls a model is missing here.
 | `weather` | `weather-tool.ts` | none: conditions are mapped to the Core's words, the rest is numbers | - | not wrapped |
 | `vacuum` | `vacuum-tool.ts` | the names of the exposed vacuums, only in "which one?" | `home-assistant` | wrapped |
 | Series list | `series-tool.ts`, `pc/sites.ts` | the names in the user's list (`pc_watch`: in the done text, wrapped by `pc/tools.ts`) | `dizi listesi` | wrapped |
+| `health` | `health/tool.ts` | exercise titles, names in medical records | nothing | the whole data part wrapped, `telefon`; the Core's notes (last sync, types that are off) outside |
 | Tier-0 records | `turn-envelope.ts` | the user's words and Shadow's answers (can name devices) | `<bilgi>`, reserved tags inert | unchanged; `system.md` says a record is no new request |
 | Conversation summary: input | `memory/lifecycle.ts` | conversation log (answers can quote external text) | nothing | wrapped, `konuşma`; rule in its prompt |
 | Conversation summary: result in the new conversation | `device-registry.ts` | the summary | a bare note when stored at once | always in `<bilgi>` |

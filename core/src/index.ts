@@ -34,6 +34,8 @@ import { buildHealthTargets, followPcState, HealthMonitor, publicServiceHealth }
 import { learnPolicy, learnTargetFilter } from "./learn/extract.js";
 import { HealthRoute } from "./health/route.js";
 import { HEALTH_DIR, HealthStore } from "./health/store.js";
+import { healthService } from "./health/tool.js";
+import { HealthVault } from "./health/vault.js";
 import { eveningCheck } from "./jobs/evening.js";
 import { runModelJob } from "./jobs/model.js";
 import { askModel, withLoginLine } from "./jobs/login-line.js";
@@ -321,6 +323,13 @@ export async function main(): Promise<void> {
   const seriesStore = new SeriesStore({ dir: join(layout.stateDir, SERIES_DIR), log: (m) => logger.warn(m) });
   await seriesStore.load();
   const seriesToolService = seriesService(seriesStore);
+  // Health data from the phone (T101, docs/21). Not in role dev: the live Core's phone sends to the live Core.
+  // load() finishes a delete that a crash cut, before the route opens.
+  const healthData =
+    cfg.role === "dev" ? undefined : new HealthStore({ dir: join(layout.stateDir, HEALTH_DIR), managers: cfg.devDevices, log: (m) => logger.warn(m) });
+  await healthData?.load();
+  // Its read-only `health` tool: summaries for the model (docs/21 D9).
+  const healthToolService = healthData ? healthService(healthData, (m) => logger.warn(m)) : undefined;
   const songs =
     youtubeKey.key !== undefined
       ? new YoutubeSearch({ key: youtubeKey.key, log: (level, m) => (level === "warn" ? logger.warn(m) : logger.info(m)) })
@@ -443,6 +452,7 @@ export async function main(): Promise<void> {
     ...(weatherToolService ? [weatherToolService.def] : []),
     ...(vacuumToolService ? [vacuumToolService.def] : []),
     seriesToolService.def,
+    ...(healthToolService ? [healthToolService.def] : []),
     ...(webToolService ? [webToolService.def] : []),
   ];
   const policy = new PermissionPolicy(gatedServices, { readOnly: cfg.readOnly });
@@ -479,6 +489,7 @@ export async function main(): Promise<void> {
       ...(weatherToolService ? [weatherToolService.source] : []),
       ...(vacuumToolService ? [vacuumToolService.source] : []),
       seriesToolService.source,
+      ...(healthToolService ? [healthToolService.source] : []),
       ...(webToolService ? [webToolService.source] : []),
     ],
     classifier: policy,
@@ -994,12 +1005,6 @@ export async function main(): Promise<void> {
     cfg.role === "dev" ? undefined : new WakewordStore({ dir: join(layout.stateDir, WAKEWORD_DIR), log: (m) => logger.warn(m), info: (m) => logger.info(m) });
   await wakeword?.load();
 
-  // Health data from the phone (T101, docs/21). Not in role dev: the live Core's phone sends to the live Core.
-  // load() finishes a delete that a crash cut, before the route opens.
-  const healthData =
-    cfg.role === "dev" ? undefined : new HealthStore({ dir: join(layout.stateDir, HEALTH_DIR), managers: cfg.devDevices, log: (m) => logger.warn(m) });
-  await healthData?.load();
-
   const server = createCoreServer({
     tokens,
     ...(devRole ? { devRole } : {}),
@@ -1228,6 +1233,10 @@ export async function main(): Promise<void> {
     : undefined;
   assistantContent?.start();
   logger.info(`[shadow-core] assistant content: ${assistantContent ? `on, every ${assistantContent.intervalMs / 60_000} min` : "off (vault sync off)"}`);
+  // The health notes (docs/21 D8), likewise only where the sync runs; elsewhere the changed months just stay marked.
+  const healthVault = vaultSync && healthData ? new HealthVault({ store: healthData, sink: vaultSync, logger }) : undefined;
+  if (healthVault && healthData) healthData.onDeleted = () => void healthVault.run(true);
+  healthVault?.start();
   // CORE_REHEARSAL (T11.5): none started; one warn line says what is off. The Claude login check
   // (T20) starts in both modes: the Pi's own login is not something the live PC Core reports.
   startNotificationProducers(cfg.rehearsal, [backupProducer, serviceProducer, haAlerts, decisions, speechContainers], logger, [claudeLogin]);
@@ -1271,6 +1280,7 @@ export async function main(): Promise<void> {
           { name: "ha alerts", run: () => haAlerts?.close() },
           // Before the sync: a run in progress may still queue a write.
           { name: "assistant content", run: () => assistantContent?.close() },
+          { name: "health notes", run: () => healthVault?.close() },
           // Waits for a write or sync cycle in progress (each git call has its own time limit).
           { name: "vault sync", run: () => vaultSync?.close() },
           // Closes every socket; each session flushes its conversation log lines.

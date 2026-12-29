@@ -61,7 +61,7 @@ export const MAX_DAILY_NOTIFICATIONS = 50;
 /** Most rows per dev-notes table (the files hold at most 500 notes each). */
 export const MAX_DEV_NOTE_ROWS = 200;
 
-const GENERATED =
+export const GENERATED =
   "> Shadow Assistant çekirdeği bu dosyayı kendi verisinden üretir. Elle yapılan değişiklik bir sonraki güncellemede üzerine yazılır.";
 
 // ------------------------------------------------------------------ format

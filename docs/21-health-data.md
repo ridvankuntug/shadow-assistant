@@ -389,7 +389,12 @@ the notice line of `assistant-content.ts`, a title, one line per day that has da
   `state.dirty`; only days before today. A change to any day, today too, marks its month before the data file is
   written (not for types with `Day` `-`), so late data goes in with the next day's run. The run keeps today's month
   marked: a day with no data after 10:00 would else never get its line. The sync commits all files of a run together.
-  After "geçmişi sil" the run is at once.
+  After "geçmişi sil" the run is at once, at any hour; the delete also clears `vaultDay`, so a run that did not
+  happen is made up for by the next daily one.
+- **Nothing is lost:** a month is unmarked only when its file is in place and it did not change meanwhile. A failed
+  run is tried again after 30 minutes, with one log line per reason. Where the vault sync does not run, the months
+  just stay marked (at most one entry per month with data).
+- This month has no file before its second day.
 - A month without data left keeps the file with "Bu ay için kayıt yok." (the write gate cannot delete).
 - Switching a type off changes no old line.
 
@@ -403,7 +408,10 @@ Service `shadow-health`, tool `health`, level `read`, `readOnlyHint`, built like
   month, then mean, lowest, highest and the change between the first and second half. Today is marked "şu
   ana kadar", with the time of the last sync. Exercise: up to 20 sessions with kind, duration, title. Symptoms:
   kind and severity in Turkish. Medical: up to 20 entries, date and `code.text` / first `display`.
-  Routes: number and dates only, no coordinates.
+  Routes: number and dates only, no coordinates. Planned exercise: kind, length, title.
+- What does not fit gets coarser (day, week, month, only the averages; 20, 10, 5, 3 entries) and a note says so. A
+  total of today is not in the averages. Types with `Day` `-`: without a range the newest 20 of all time, as they
+  are rare, undated or still to come. Undated medical records are not in the list of types with data; a note says so.
 - Never raw records. A type that is off still answers from what is stored and says it is off.
 - The whole data part is wrapped with `externalText("telefon", …)`; the Core's notes stay outside. Row in
   docs/18 and in `external-text.test.ts`. Errors: "Sağlık verisi okunamadı."
@@ -413,11 +421,17 @@ Service `shadow-health`, tool `health`, level `read`, `readOnlyHint`, built like
 
 - Logs, `/health`, errors and notifications: type ids, counts, status codes, error class names. Never a
   value, time of a measurement, title, app name or record id. The same in Android's `Log`.
+- The vault notes are not readable by the model (`shadow-vault` allows `knowledge/**` only) and nothing reads them back.
+  Shadow's answer in a turn that used the `health` tool is not given to the memory extraction (as with
+  `shadow-vault`).
 - Tests and examples use invented numbers. The conversation log stores a tool result as done / error only.
 
 Limits:
 
 - An answer spoken or shown is part of the conversation record like any other answer.
+- The model session's own transcript (kept by the Claude CLI for a restart) holds the tool's answer, like that of every tool,
+  and a conversation summary can repeat a value that was said.
+- A health note edited by hand in the vault can leave a conflict copy (docs/13 §7.3); "geçmişi sil" does not touch it.
 - A record that spans a switch or delete moment is lost as a whole (at most one night).
 - After "geçmişi sil" on a medical type, a record dated a day or more ahead (a real appointment) is refused, also one
   made after the delete: it cannot be told from an old one.
@@ -472,7 +486,7 @@ Files: `core/src/protocol.ts`, `session.ts`, `index.ts` (feature), `core/test/pr
 - [x] Tests: `canManage`, `not_allowed`, unknown type, unavailable store, set and delete reach the store; no
   tool or router rule names them. The UI contract test may fail until task 4: run it, report it
 
-### 3. Core: vault line and model tool - Status: [ ]
+### 3. Core: vault line and model tool - Status: [~]
 
 Files: `core/src/health/{vault,tool,names}.ts`, `index.ts` (timer, shutdown order before the sync), `core/prompts/system.md`
 only if needed, docs/18, `external-text.test.ts`, `core/test/health-{vault,tool}.test.ts`.

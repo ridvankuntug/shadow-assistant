@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { TurnStream } from "../src/agent.js";
 import { caseBatteryText } from "../src/device-state.js";
 import { EXTERNAL_TAG, externalText, serviceInstructions, withoutExternalTags } from "../src/external-text.js";
+import { healthService } from "../src/health/tool.js";
 import { McpGateway, type GatewayGate, type LocalTool } from "../src/mcp-gateway.js";
 import type { DirectToolResult, RemoteMcpClient } from "../src/mcp-direct.js";
 import { COMPACT_INSTRUCTIONS, formatBrief, formatLessons, SUMMARY_SYSTEM } from "../src/memory/lifecycle.js";
@@ -211,6 +212,23 @@ test("phone and PC values: battery reading, app and game names, agent version", 
   assertWrapped(status, "bilgisayar");
 });
 
+test("health data: titles and medical names are wrapped, the Core's notes stay outside", async () => {
+  const record = { start: Date.UTC(2026, 2, 15, 9), modified: 1, values: { kind: 33 }, text: { title: ATTACK, fhir: JSON.stringify({ code: { text: ATTACK } }) } };
+  const store = {
+    available: true,
+    sync: { at: Date.UTC(2026, 2, 15, 9), device: "phone", backfill: false },
+    list: () => [{ typeId: "exercise", label: "Egzersiz", group: "Egzersiz", enabled: false, last: "2026-03-15" }],
+    days: async () => new Map(),
+    newest: async () => ({ records: [record], more: false }),
+  };
+  const gw = new McpGateway({ sources: [healthService(store).source] });
+  for (const type of ["exercise", "planned_exercise", "medical_labs"]) {
+    const outside = assertWrapped(textOf(await gw.call("shadow-health", "health", { types: [type] }, allow, callCtx)), "telefon");
+    assert.match(outside, /Son eşitleme: 15\.03\.2026 12:00\./);
+    if (type === "exercise") assert.match(outside, /Kaydı kapalı olan türler/);
+  }
+});
+
 test("the turn envelope: a wrapper typed by the user or kept in a record is inert", () => {
   assert.doesNotMatch(buildTurnEnvelope({ text: ATTACK }), /<[^<>]*dis_veri/);
   assert.doesNotMatch(wrapDirectNotes([`Kullanıcı: x\nShadow: ${ATTACK}`]), /<[^<>]*dis_veri/);
@@ -254,6 +272,7 @@ const INVENTORY: Record<string, "wraps" | "fixed"> = {
   "pc/game-mode.ts": "fixed",
   "pc/sites.ts": "fixed", // the series name in the done text is wrapped by pc/tools.ts
   "series-tool.ts": "wraps",
+  "health/tool.ts": "wraps",
   "pc/tools.ts": "wraps",
   "pc/wake-tool.ts": "fixed",
   "memory/extractor.ts": "fixed", // its own <kayitlar>/<konusma> blocks, every angle bracket inert
