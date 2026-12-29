@@ -21,8 +21,9 @@ public abstract class VaultClaudeRepos : VaultRepos
         return Task.FromResult(_answer(question));
     }, Data, _done.Add));
 
-    protected static ClaudeReply Answer(string text, bool risk = false, string reason = "") =>
-        new(ClaudeOutcome.Answered, JsonSerializer.Serialize(new { files = new[] { new { id = 1, text } }, risk, reason }));
+    /// <summary>For one file with one region.</summary>
+    protected static ClaudeReply Answer(string text, bool risk = false, string reason = "", string kept = "both") =>
+        new(ClaudeOutcome.Answered, JsonSerializer.Serialize(new { files = new[] { new { id = 1, regions = new[] { new { region = 1, kept, text, reason = "neden" } } } }, risk, reason }));
 
     /// <summary>The same place of the note changed on both sides.</summary>
     protected void Diverge(string here = "one\nhere\n", string there = "one\nthere\n", string path = Note)
@@ -54,7 +55,7 @@ public sealed class VaultClaudeConflictTests : VaultClaudeRepos
         Write(Vault, "loose.md", "untracked\n");
         Write(Vault, "staged.md", "staged\n");
         Git(Vault, "add", "staged.md");
-        _answer = _ => Answer("one\nhere\nthere\n");
+        _answer = _ => Answer("here\nthere\n");
         Assert.Equal(VaultPullResult.Merged, await _pull.RoundAsync());
         Assert.Equal("one\nhere\nthere\n", Read(Note));
         Assert.Equal($"{mine} {pi}", Git(Vault, "log", "-1", "--format=%P"));
@@ -70,10 +71,10 @@ public sealed class VaultClaudeConflictTests : VaultClaudeRepos
     }
 
     [Theory]
-    [InlineData("one\nthere\n", false, "denetimden geçmedi")] // the local line dropped
-    [InlineData("one\nhere\nthere\nmore\n", false, "denetimden geçmedi")] // a line invented
-    [InlineData("one\n<<<<<<< a\nhere\n=======\nthere\n>>>>>>> b\n", false, "denetimden geçmedi")]
-    [InlineData("one\nhere\nthere\n", true, "Claude: İki tarih çelişiyor. ")]
+    [InlineData("there\n", false, "denetimden geçmedi")] // the local line dropped
+    [InlineData("here\nthere\nmore\n", false, "denetimden geçmedi")] // a line invented
+    [InlineData("<<<<<<< a\nhere\n=======\nthere\n>>>>>>> b\n", false, "denetimden geçmedi")]
+    [InlineData("here\nthere\n", true, "Claude: İki tarih çelişiyor. ")]
     [InlineData(null, false, "denetimden geçmedi")]
     public async Task An_answer_that_is_a_risk_or_fails_a_check_changes_nothing(string? text, bool risk, string says)
     {
@@ -88,9 +89,56 @@ public sealed class VaultClaudeConflictTests : VaultClaudeRepos
         // A new commit is a new question.
         Write(Pi, Note, "one\nthere\nthere 2\n");
         Push("pi 2");
-        _answer = _ => Answer("one\nhere\nthere\nthere 2\n");
+        _answer = _ => Answer("here\nthere\nthere 2\n");
         Assert.Equal(VaultPullResult.Merged, await _pull.RoundAsync());
         Assert.Equal(2, _asked.Count);
+    }
+
+    [Theory]
+    [InlineData("local", "here", "here", "1 yerde yerel satır seçildi")]
+    [InlineData("remote", "there", "there", "1 yerde uzaktaki satır seçildi")]
+    [InlineData("combined", "here there", "here there", null)]
+    public async Task A_line_both_sides_changed_is_decided_told_and_written_down(string kept, string text, string expected, string? says)
+    {
+        Diverge("here\n", "there\n");
+        _answer = _ => Answer(text, kept: kept);
+        Assert.Equal(VaultPullResult.Merged, await _pull.RoundAsync());
+        Assert.Equal(expected + "\n", Read(Note));
+        Assert.Equal($"Vault güncellendi: Claude 1 notu birleştirdi (ığüşöç notu.md){(says is null ? "" : ", " + says)}.", Assert.Single(_done));
+        var report = File.ReadAllText(Path.Combine(Assert.Single(Backups), "claude-kararlar.md"));
+        foreach (var part in new[] { Note, "    here\n", "    there\n", "neden" }) Assert.Contains(part, report);
+        Assert.DoesNotContain(_log, l => l.Contains("neden", StringComparison.Ordinal) || l.Contains(".md", StringComparison.Ordinal));
+        Assert.Equal(("here", "there"), (Git(Vault, "show", "HEAD^1:" + Note), Git(Vault, "show", "HEAD^2:" + Note)));
+    }
+
+    [Fact]
+    public async Task Without_a_place_for_the_decisions_nothing_is_dropped()
+    {
+        Diverge("here\n", "there\n");
+        File.WriteAllText(Data, "a file where the folder goes");
+        _answer = _ => Answer("there", kept: "remote");
+        await Leaves(VaultPullResult.Problem);
+        Assert.Contains("Yedek alınamadı", Assert.Single(_told));
+    }
+
+    [Fact]
+    public async Task The_history_goes_along_without_a_subject_that_may_tell_about_Private()
+    {
+        Write(Pi, "other.md", "other 2\n");
+        Push("subject of another file");
+        Write(Pi, Note, "one\nfirst\n");
+        Write(Pi, "private/diary.md", "secret text\n");
+        Push("about the diary");
+        Diverge();
+        _answer = _ => Answer("here\nthere\n");
+        Assert.Equal(VaultPullResult.Merged, await _pull.RoundAsync());
+        var question = Assert.Single(_asked);
+        var asked = question[question.LastIndexOf("\n{", StringComparison.Ordinal)..];
+        using var json = JsonDocument.Parse(asked);
+        var history = json.RootElement.GetProperty("files")[0].GetProperty("history").EnumerateArray()
+            .Select(h => (h.GetProperty("side").GetString(), h.GetProperty("subject").GetString(), h.GetProperty("diff").GetString()!.Split('\n')[^1])).ToHashSet();
+        Assert.Equal([("local", "here", "+here"), ("remote", "pi", "+there"), ("remote", null, "+first")], history);
+        foreach (var hidden in new[] { "diary", "secret", "another file", "example.invalid" }) Assert.DoesNotContain(hidden, asked);
     }
 
     [Fact]
@@ -166,7 +214,7 @@ public sealed class VaultClaudeConflictTests : VaultClaudeRepos
         _answer = _ =>
         {
             Write(Vault, ".git/HEAD", "ref: refs/heads/side\n");
-            return Answer("one\nhere\nthere\n");
+            return Answer("here\nthere\n");
         };
         var main = Head;
         Assert.Equal(VaultPullResult.Skipped, await _pull.RoundAsync());
@@ -188,7 +236,7 @@ public sealed class VaultClaudeConflictTests : VaultClaudeRepos
             Write(Vault, "mine.md", "mine\n");
             Git(Vault, "add", "mine.md");
             Git(Vault, "commit", "-q", "-m", "meanwhile");
-            return Answer("one\nhere\nthere\n");
+            return Answer("here\nthere\n");
         };
         Assert.Equal(VaultPullResult.Skipped, await _pull.RoundAsync());
         Assert.Equal(("one\nhere\n", "meanwhile"), (Read(Note), Git(Vault, "log", "-1", "--format=%s")));
@@ -197,7 +245,7 @@ public sealed class VaultClaudeConflictTests : VaultClaudeRepos
         {
             Write(Vault, Note, "one\nhere\ntyping\n");
             _time.Now = DateTimeOffset.UtcNow;
-            return Answer("one\nhere\nthere\n");
+            return Answer("here\nthere\n");
         };
         Assert.Equal(VaultPullResult.Skipped, await _pull.RoundAsync());
         Assert.Equal(("one\nhere\ntyping\n", "meanwhile"), (Read(Note), Git(Vault, "log", "-1", "--format=%s")));
@@ -250,7 +298,7 @@ public sealed class VaultClaudeLocalTests : VaultClaudeRepos
     {
         Diverge();
         Write(Vault, Note, "one\nhere\nhere 2\n");
-        _answer = q => Answer(q.Contains("here 2", StringComparison.Ordinal) ? "one\nhere\nhere 2\nthere\n" : "");
+        _answer = q => Answer(q.Contains("here 2", StringComparison.Ordinal) ? "here\nhere 2\nthere\n" : "");
         Assert.Equal(VaultPullResult.Merged, await _pull.RoundAsync());
         Assert.Equal("one\nhere\nhere 2\nthere\n", Read(Note));
         Assert.Single(_asked);

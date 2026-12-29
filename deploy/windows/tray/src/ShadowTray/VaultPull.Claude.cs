@@ -27,7 +27,9 @@ public sealed partial class VaultPull
     private const string BackupName = "'vault-'yyyyMMdd-HHmmss-fff";
 
     /// <summary>The commit that merges <see cref="_trial"/> with Claude's texts: kept, so a skipped round does not ask again.</summary>
-    private (string Commit, IReadOnlyList<string> Paths)? _solved;
+    /// <param name="Local">In how many places only the local version was kept, and in <paramref name="Remote"/> only the remote one.</param>
+    private sealed record Solved(string Commit, IReadOnlyList<string> Paths, int Local, int Remote);
+    private Solved? _solved;
     /// <summary>Questions about <see cref="_trial"/> without an answer, and those in a row whatever they were about.</summary>
     private int _asks, _unanswered;
     /// <summary>Local files committed since the last merge, for the notice.</summary>
@@ -239,7 +241,7 @@ public sealed partial class VaultPull
         if (await BlobsAsync(names, cancel).ConfigureAwait(false) is not { } blobs) return ToUser();
         byte[] Blob(string? name) => name is null ? [] : blobs[names.IndexOf(name)];
         var files = conflicts.Select(c => VaultMerge.Merge.Of(c.Path, Blob(c.Base), Blob(c.Local), Blob(c.Remote))).OfType<VaultMerge.Merge>().ToList();
-        if (files.Count != conflicts.Count || VaultMerge.Question(files) is not { } question) return ToUser();
+        if (files.Count != conflicts.Count || VaultMerge.Question(files) is null) return ToUser();
 
         // What would keep the result out is cleared up first: a commit for it makes this another question.
         var (after, failed) = await ChangesAsync(trial with { Tree = parts[0] }, cancel).ConfigureAwait(false);
@@ -247,6 +249,7 @@ public sealed partial class VaultPull
         var (clear, result) = await LookAsync(after, gitDir, branch, cancel).ConfigureAwait(false);
         if (clear is null) return result;
 
+        var question = VaultMerge.Question(files, await HistoryAsync(trial, paths, cancel).ConfigureAwait(false))!;
         log($"vault pull: asking Claude to merge {paths.Count} file(s)");
         var reply = await claude!.Ask(question, cancel).ConfigureAwait(false);
         if (reply is not { Outcome: ClaudeOutcome.Answered, Json: { } json }) return NoAnswer(reply.Outcome, paths);
@@ -259,11 +262,16 @@ public sealed partial class VaultPull
             log($"vault pull: Claude's merge is not used ({(verdict.Reason.Length > 0 ? "it saw a risk" : "it did not pass the checks")})");
             return ToUser(verdict.Reason.Length > 0 ? "Claude: " + verdict.Reason : "Claude'un birleştirmesi denetimden geçmedi");
         }
+        // A version that is dropped stays in the history of both sides; here the user finds it without looking there.
+        if (VaultMerge.Report(paths, verdict.Decisions) is { } report && !BackUp([("claude-kararlar.md", Encoding.UTF8.GetBytes(report))])) return ToUser("Yedek alınamadı");
         if (await WriteTreeAsync(parts[0], conflicts, verdict.Files, cancel).ConfigureAwait(false) is not { } merged
             || await CommitTreeAsync(trial, merged, cancel).ConfigureAwait(false) is not { } commit) return ToUser();
-        (_solved, _stopped) = ((commit, paths), null);
+        (_solved, _stopped) = (new Solved(commit, paths, Chosen("local"), Chosen("remote")), null);
+        log($"vault pull: Claude merged {paths.Count} file(s), chose the local version {_solved.Local} time(s) and the remote one {_solved.Remote} time(s)");
         if (paused?.Invoke() == true) return Skip("the development switch is on");
         return await MoveToAsync(trial.Head, commit, gitDir, branch, cancel).ConfigureAwait(false);
+
+        int Chosen(string side) => verdict.Decisions.Sum(f => f.Count(d => d.Kept == side));
 
         // The same for as long as neither side has a new commit.
         VaultPullResult ToUser(string? why = null)
@@ -271,6 +279,19 @@ public sealed partial class VaultPull
             _stopped = () => Conflict(trial.Conflicts!, why);
             return _stopped();
         }
+    }
+
+    /// <summary>What the last commits of each side did to the files, for a better answer; null when git does not say.</summary>
+    private async Task<IReadOnlyList<IReadOnlyList<VaultMerge.PastChange>>?> HistoryAsync(Trial trial, IReadOnlyList<string> paths, CancellationToken cancel)
+    {
+        var sides = $"{trial.Head}...{trial.Upstream}";
+        var touchPrivate = await git.RunAsync(LocalLimit, cancel, "log", "--format=%H", "--no-show-signature", sides, "--", ":(top,icase)Private").ConfigureAwait(false);
+        if (!touchPrivate.Ok) return null;
+        // Never along a rename: that could lead into another folder's text.
+        var log = await git.RunAsync(LocalLimit, cancel, ["--literal-pathspecs", "-c", "log.follow=false", "-c", "core.quotePath=false", "log", "--left-right", "--format=" + VaultMerge.HistoryFormat,
+            "--encoding=UTF-8", "--no-show-signature", "--patch", "--unified=1", "--no-color", "--no-renames", "--no-diff-merges", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
+            sides, "--", .. paths]).ConfigureAwait(false);
+        return log.Ok ? VaultMerge.History(log.Output, paths, touchPrivate.Output.Split('\n').ToHashSet()) : null;
     }
 
     private VaultPullResult NoAnswer(ClaudeOutcome outcome, IReadOnlyList<string> paths)
@@ -366,10 +387,16 @@ public sealed partial class VaultPull
     private void TellMerged(string commit)
     {
         var did = new List<string>();
-        if (_solved is { } solved && solved.Commit == commit) did.Add($"Claude {solved.Paths.Count} notu birleştirdi ({Names(solved.Paths)})");
+        if (_solved is { } solved && solved.Commit == commit) 
+        {
+            var chosen = new[] { (solved.Local, "yerel"), (solved.Remote, "uzaktaki") }.Where(c => c.Item1 > 0).Select(c => $", {c.Item1} yerde {c.Item2} satır seçildi");
+            did.Add($"Claude {solved.Paths.Count} notu birleştirdi ({Names(solved.Paths)})" + string.Concat(chosen));
+        }
         if (_committed.Count > 0) did.Add($"{_committed.Count} yerel değişiklik commit edildi ({Names(_committed)})");
         _committed.Clear();
-        if (did.Count > 0) claude!.Done($"Vault güncellendi: {string.Join(", ", did)}.");
+        if (did.Count == 0) return;
+        var text = $"Vault güncellendi: {string.Join(", ", did)}.";
+        claude!.Done(text.Length <= BalloonLength ? text : text[..(BalloonLength - 1)] + "…");
     }
 
     /// <summary>One left by a git that was ended stops every round; it is only named, since a running git may hold it.</summary>

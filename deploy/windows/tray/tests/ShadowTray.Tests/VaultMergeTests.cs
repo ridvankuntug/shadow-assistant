@@ -10,12 +10,18 @@ public sealed class VaultMergeTests
     private static VaultMerge.Merge? Of(string common, string local, string remote, string path = "a.md") =>
         VaultMerge.Merge.Of(path, Encoding.UTF8.GetBytes(common), Encoding.UTF8.GetBytes(local), Encoding.UTF8.GetBytes(remote));
 
-    /// <summary>The merged file, or null when the answer is refused.</summary>
-    private static string? Merged(string common, string local, string remote, string answer, string path = "a.md")
+    private static string Json(params (string Kept, string Text)[] regions) => JsonSerializer.Serialize(new
     {
-        var json = JsonSerializer.Serialize(new { files = new[] { new { id = 1, text = answer } }, risk = false, reason = "" });
-        return VaultMerge.Answer([Of(common, local, remote, path)!], json).Files is [var bytes] ? Encoding.UTF8.GetString(bytes) : null;
-    }
+        files = new[] { new { id = 1, regions = regions.Select((r, i) => new { region = i + 1, kept = r.Kept, text = r.Text, reason = "neden" }) } }, risk = false, reason = "",
+    });
+
+    /// <summary>The merged file with these texts for its regions, or null when the answer is refused.</summary>
+    private static string? Decided(string common, string local, string remote, params (string Kept, string Text)[] regions) =>
+        VaultMerge.Answer([Of(common, local, remote)!], Json(regions)).Files is [var bytes] ? Encoding.UTF8.GetString(bytes) : null;
+
+    /// <summary>The same for one region of which all lines stay.</summary>
+    private static string? Merged(string common, string local, string remote, string text, string path = "a.md") =>
+        VaultMerge.Answer([Of(common, local, remote, path)!], Json(("both", text))).Files is [var bytes] ? Encoding.UTF8.GetString(bytes) : null;
 
     [Theory]
     [InlineData("a.md", true)]
@@ -30,62 +36,142 @@ public sealed class VaultMergeTests
     public void Only_text_files_outside_Private(string path, bool allowed) => Assert.Equal(allowed, VaultMerge.Allowed(path));
 
     [Theory]
-    [InlineData("a\nx\ny\nb\n", "a\nx\ny\nb\n")]
-    [InlineData("a\ny\nx\nb", "a\ny\nx\nb\n")]
-    [InlineData("a\r\nx\r\n\r\ny\r\nb", "a\nx\n\ny\nb\n")]
-    [InlineData("a\nx\nb\n", null)] // a remote line lost
-    [InlineData("a\ny\nb\n", null)] // a local line lost
-    [InlineData("a\nx\ny\n", null)] // a line of both lost
-    [InlineData("a\nx\ny\nb\nnew\n", null)] // invented
-    [InlineData("a\nx \ny\nb\n", null)] // changed
-    [InlineData("b\nx\ny\na\n", null)] // moved
-    [InlineData("a\n<<<<<<< here\nx\n=======\ny\n>>>>>>> there\nb\n", null)]
-    public void An_answer_keeps_every_line_and_adds_none(string answer, string? expected) =>
+    [InlineData("x\ny\n", "a\nx\ny\nb\n")]
+    [InlineData("y\nx", "a\ny\nx\nb\n")]
+    [InlineData("x\r\n\r\ny", "a\nx\n\ny\nb\n")]
+    [InlineData("x\n", null)] // a remote line lost
+    [InlineData("y\n", null)] // a local line lost
+    [InlineData("", null)]
+    [InlineData("x\ny\nnew\n", null)] // invented
+    [InlineData("x \ny\n", null)] // changed
+    [InlineData("a\nx\ny\n", null)] // a line of another place repeated
+    [InlineData("<<<<<<< here\nx\n=======\ny\n>>>>>>> there\n", null)]
+    public void What_both_sides_added_stays_line_by_line(string answer, string? expected) =>
         Assert.Equal(expected, Merged("a\nb\n", "a\nx\nb\n", "a\ny\nb\n", answer));
+
+    [Theory]
+    [InlineData("local")]
+    [InlineData("remote")]
+    [InlineData("combined")]
+    public void What_both_sides_added_or_a_file_both_added_has_no_choice(string kept)
+    {
+        var text = kept == "remote" ? "y" : "x";
+        Assert.Null(Decided("a\nb\n", "a\nx\nb\n", "a\ny\nb\n", (kept, text)));
+        Assert.Null(Decided("", "x\n", "y\n", (kept, text)));
+        Assert.Null(Decided("", "x\n", "y\n", (kept, "x\ny")));
+    }
 
     [Fact]
     public void Lines_are_counted_and_deletions_of_either_side_stay_possible()
     {
-        Assert.Null(Merged("a\n", "a\n- x\n- x\n", "a\ny\n", "a\n- x\ny\n"));
-        Assert.Equal("a\n- x\n- x\ny\n", Merged("a\n", "a\n- x\n- x\n", "a\ny\n", "a\n- x\n- x\ny\n"));
-        Assert.Equal("a\nnew\n", Merged("a\nold\n", "a\n", "a\nold\nnew\n", "a\nnew\n"));
-        Assert.Equal("new\nx\n", Merged("a\nold\n", "a\nnew\n", "old\nx\n", "new\nx\n"));
-        // Repeated, and back although both took it out.
-        Assert.Null(Merged("a\n", "a\nx\n", "a\ny\n", "a\nx\ny\na\n"));
-        Assert.Null(Merged("a\nold\n", "a\nx\n", "a\ny\n", "a\nold\nx\ny\n"));
+        Assert.Null(Merged("a\n", "a\n- x\n- x\n", "a\ny\n", "- x\ny\n"));
+        Assert.Equal("a\n- x\n- x\ny\n", Merged("a\n", "a\n- x\n- x\n", "a\ny\n", "- x\n- x\ny\n"));
+        Assert.Equal("a\nnew\n", Merged("a\nold\n", "a\n", "a\nold\nnew\n", "new\n"));
+        Assert.Null(Merged("a\n", "a\nx\n", "a\ny\n", "x\ny\na\n"));
         // Both added the file.
         Assert.Equal("x\ny\n", Merged("", "x\n", "y\n", "x\ny\n"));
         Assert.Null(Merged("", "x\n", "y\n", ""));
     }
 
+    // ------------------------------------------------------------------ the same line changed on both sides
+
+    private const string Before = "# Plan\n- [ ] Ali'yi ara\nson\n", Here = "# Plan\n- [ ] Ali'yi 5 Mart ara\nson\n", There = "# Plan\n- [ ] Ali'yi 10:30'da ara\nson\nek\n";
+
+    [Theory]
+    [InlineData("local", "- [ ] Ali'yi 5 Mart ara", true)]
+    [InlineData("remote", "- [ ] Ali'yi 10:30'da ara", true)]
+    [InlineData("both", "- [ ] Ali'yi 5 Mart ara\n- [ ] Ali'yi 10:30'da ara", true)]
+    [InlineData("combined", "- [ ] Ali'yi 5 Mart 10:30'da ara", true)]
+    [InlineData("combined", "- [ ] Ali'yi 6 Mart 10:30'da ara", false)] // another number
+    [InlineData("combined", "- [ ] Ali'yi 5 Mart 11:30'da ara", false)]
+    [InlineData("combined", "- [x] Ali'yi 5 Mart 10:30'da ara", false)] // another mark
+    [InlineData("combined", "- [ ] Ali'yi 5 Mart 10:30'da mutlaka ara", false)] // a foreign word
+    [InlineData("combined", "- [ ] Ali'yi 5 Mart ara", false)] // lost without saying so
+    [InlineData("combined", "- [ ] Ali'yi 5 Mart 10:30'da", false)] // a word of all three lost
+    [InlineData("combined", "- [ ] ara 5 Mart Ali'yi 10:30'da", false)] // moved
+    [InlineData("combined", "  - [ ] Ali'yi 5 Mart 10:30'da ara", false)] // below another item
+    [InlineData("both", "- [ ] Ali'yi 5 Mart ara", false)]
+    [InlineData("local", "- [ ] Ali'yi 10:30'da ara", false)] // says the wrong side
+    [InlineData("remote", "- [ ] Ali'yi 5 Mart ara", false)]
+    [InlineData("local", "", false)]
+    [InlineData("neither", "", false)]
+    public void Of_a_line_both_sides_changed_only_what_the_decision_says_may_go(string kept, string text, bool holds) =>
+        Assert.Equal(holds ? $"# Plan\n{text}\nson\nek\n" : null, Decided(Before, Here, There, (kept, text)));
+
     [Fact]
-    public void A_property_both_sides_set_stays_once_with_the_local_value()
+    public void Every_region_needs_its_answer_and_nothing_outside_can_change()
     {
-        const string common = "---\nupdated: 1\n---\na\n", local = "---\nupdated: 2\n---\na\nupdated: here\n", remote = "---\nupdated: 3\n---\na\ny\n";
-        Assert.Equal("---\nupdated: 2\n---\na\nupdated: here\ny\n", Merged(common, local, remote, "---\nupdated: 2\n---\na\nupdated: here\ny\n"));
-        Assert.Null(Merged(common, local, remote, "---\nupdated: 3\n---\na\nupdated: here\ny\n"));
-        Assert.Null(Merged(common, local, remote, "---\nupdated: 2\nupdated: 3\n---\na\nupdated: here\ny\n"));
-        // Any other property is text.
-        Assert.Null(Merged("---\ntags: a\n---\n", "---\ntags: b\n---\n", "---\ntags: c\n---\n", "---\ntags: b\n---\n"));
-        // Only there: below, the remote's line is text.
-        Assert.Null(Merged("a\n", "a\nPlan: x\n", "a\nPlan: y\n", "a\nPlan: x\n"));
+        const string common = "a\nb\nc\nd\n", local = "a1\nb\nc1\nd\nl\n", remote = "a2\nb\nc2\nd2\nr\n";
+        // d2 stands for itself: only the remote changed that line.
+        Assert.Equal("a1\nb\nc2\nd2\nl\nr\n", Decided("a\nb\nc\ne\nd\nz\n", "a1\nb\nc1\ne\nd\nz\nl\n", "a2\nb\nc2\ne\nd2\nz\nr\n", ("local", "a1"), ("remote", "c2"), ("both", "l\nr"))?.Replace("e\n", "").Replace("z\n", ""));
+        Assert.Null(Decided(common, local, remote, ("local", "a1")));
+        Assert.Null(Decided(common, local, remote, ("local", "a1"), ("local", "c1"), ("both", "l\nr"), ("both", "")));
+    }
+
+    [Fact]
+    public void Neighbouring_lines_changed_by_one_side_each_need_no_decision()
+    {
+        Assert.Equal("a1\nb2\n", Decided("a\nb\n", "a1\nb\n", "a\nb2\n"));
+        // What only one side changed next to it is not for sale with the region.
+        Assert.Equal("---\ntags: x\nupdated: 3\n---\n", Decided("---\ntags: a\nupdated: 1\n---\n", "---\ntags: x\nupdated: 2\n---\n", "---\ntags: a\nupdated: 3\n---\n", ("remote", "updated: 3")));
+    }
+
+    [Fact]
+    public void A_version_that_holds_much_more_is_not_dropped()
+    {
+        // More lines than were replaced.
+        Assert.Null(Decided("a\nold\nb\n", "a\nx\ny\nb\n", "a\nnew\nb\n", ("remote", "new")));
+        Assert.Equal("a\nx\ny\nb\n", Decided("a\nold\nb\n", "a\nx\ny\nb\n", "a\nnew\nb\n", ("local", "x\ny")));
+        // Many more words: 13 against 1.
+        var much = string.Join(' ', Enumerable.Range(0, 13).Select(i => $"w{i}"));
+        Assert.Null(Decided("a\nold\nb\n", $"a\n{much}\nb\n", "a\nnew\nb\n", ("remote", "new")));
+        Assert.NotNull(Decided("a\nold\nb\n", $"a\n{much}\nb\n", "a\nnew\nb\n", ("local", much)));
+    }
+
+    [Fact]
+    public void A_line_both_sides_still_have_does_not_go_with_a_region()
+    {
+        // The local side moved "x" to where both changed the line; dropping its version would drop "x" altogether.
+        Assert.Null(Decided("x\na\nold\nb\n", "a\nx\nb\n", "x\na\nnew\nb\n", ("remote", "new")));
+    }
+
+    [Fact]
+    public void Decisions_come_with_both_versions_and_are_reported()
+    {
+        var verdict = VaultMerge.Answer([Of(Before, Here, There)!], Json(("remote", "- [ ] Ali'yi 10:30'da ara")));
+        var decision = Assert.Single(Assert.Single(verdict.Decisions));
+        Assert.Equal(("remote", "neden"), (decision.Kept, decision.Reason));
+        var report = VaultMerge.Report(["x/a.md"], verdict.Decisions)!;
+        foreach (var part in new[] { "x/a.md", "uzaktaki satır seçildi", "neden", "    - [ ] Ali'yi 5 Mart ara\n", "    - [ ] Ali'yi 10:30'da ara\n" }) Assert.Contains(part, report);
+        Assert.Null(VaultMerge.Report(["a.md"], VaultMerge.Answer([Of("a", "a\nx", "a\ny")!], Json(("both", "x\ny"))).Decisions));
+    }
+
+    [Fact]
+    public void A_property_is_there_once()
+    {
+        const string common = "---\nupdated: 1\n---\na\n", local = "---\nupdated: 2\n---\na\n", remote = "---\nupdated: 3\n---\na\ny\n";
+        Assert.Equal("---\nupdated: 3\n---\na\ny\n", Decided(common, local, remote, ("remote", "updated: 3")));
+        Assert.Null(Decided(common, local, remote, ("both", "updated: 2\nupdated: 3")));
+        // Both added one: the local time of change is enough, any other property is text.
+        Assert.Equal("---\nupdated: 2\nt: 1\n---\n", Decided("---\n---\n", "---\nupdated: 2\n---\n", "---\nupdated: 3\nt: 1\n---\n", ("both", "updated: 2\nt: 1")));
+        Assert.Null(Decided("---\n---\n", "---\ntags: 2\n---\n", "---\ntags: 3\n---\n", ("both", "tags: 2")));
     }
 
     [Fact]
     public void Line_ends_mark_and_end_of_the_local_file_stay()
     {
-        Assert.Equal("\uFEFFa\r\nx\r\ny", Merged("a\n", "\uFEFFa\r\nx", "a\ny\n", "a\nx\ny\n"));
-        Assert.Equal("a\nx\ny\n\n", Merged("a\r\n", "a\nx\n\n", "a\r\ny\r\n", "a\nx\ny"));
+        Assert.Equal("\uFEFFa\r\nx\r\ny", Merged("a\n", "\uFEFFa\r\nx", "a\ny\n", "x\ny\n"));
+        Assert.Equal("a\n\nx\ny\n\n", Merged("a\r\n", "a\n\nx\n\n", "a\r\ny\r\n", "x\ny"));
     }
 
     [Fact]
     public void Json_must_still_be_json()
     {
         const string common = "{\n\"a\": 1\n}\n", local = "{\n\"b\": 1,\n\"a\": 1\n}\n", remote = "{\n\"c\": 1,\n\"a\": 1\n}\n";
-        Assert.NotNull(Merged(common, local, remote, "{\n\"b\": 1,\n\"c\": 1,\n\"a\": 1\n}\n", "a.json"));
-        Assert.Null(Merged(common, local, remote, "{\n\"b\": 1,\n\"c\": 1,\n\"a\": 1\n}\n}\n", "a.json"));
-        Assert.Null(Merged(common, common.Replace("1", "2"), common.Replace("1", "3"), "{\n\"a\": 2\n\"a\": 3\n}\n", "a.json"));
-        Assert.Null(Merged(common, "{\n\"b\": 1,\n\"a\": 1\n}\n", "{\n\"b\": 2,\n\"a\": 1\n}\n", "{\n\"b\": 1,\n\"b\": 2,\n\"a\": 1\n}\n", "a.json"));
+        Assert.NotNull(Merged(common, local, remote, "\"b\": 1,\n\"c\": 1,", "a.json"));
+        Assert.Null(Merged(common, local, remote.Replace("1,", "1"), "\"b\": 1,\n\"c\": 1", "a.json"));
+        Assert.Null(Merged(common, common.Replace("1", "2"), common.Replace("1", "3"), "\"a\": 2\n\"a\": 3", "a.json"));
+        Assert.Null(Merged(common, local, "{\n\"b\": 2,\n\"a\": 1\n}\n", "\"b\": 1,\n\"b\": 2,", "a.json"));
     }
 
     [Fact]
@@ -100,36 +186,57 @@ public sealed class VaultMergeTests
     }
 
     [Fact]
-    public void Only_the_part_that_differs_is_asked_and_the_rest_is_put_back()
+    public void The_whole_texts_are_sent_when_they_fit_else_the_part_that_differs()
     {
-        var start = string.Concat(Enumerable.Range(0, 500).Select(i => $"start {i}\n"));
-        var end = string.Concat(Enumerable.Range(0, 500).Select(i => $"end {i}\n"));
-        var file = Of(start + end, start + "x\n" + end, start + "y\n" + end)!;
-        var question = VaultMerge.Question([file])!;
-        Assert.Contains("start 490\\n", question);
-        Assert.DoesNotContain("start 489\\n", question);
+        static string Lines(string name, int count) => string.Concat(Enumerable.Range(0, count).Select(i => $"{name} {i}\n"));
+        Assert.Contains("start 0\\n", VaultMerge.Question([Of(Lines("start", 50), Lines("start", 50) + "x\n", Lines("start", 50) + "y\n")!]));
+
+        string start = Lines("start", 4000), end = Lines("end", 4000);
+        var question = VaultMerge.Question([Of(start + end, start + "x\n" + end, start + "y\n" + end)!])!;
+        Assert.Contains("start 3990\\n", question);
+        Assert.DoesNotContain("start 3989\\n", question);
         Assert.DoesNotContain("end 10\\n", question);
-        string Part(string middle) => string.Concat(Enumerable.Range(490, 10).Select(i => $"start {i}\n")) + middle + string.Concat(Enumerable.Range(0, 10).Select(i => $"end {i}\n"));
-        Assert.Equal(start + "x\ny\n" + end, Merged(start + end, start + "x\n" + end, start + "y\n" + end, Part("x\ny\n")));
-        Assert.Null(Merged(start + end, start + "x\n" + end, start + "y\n" + end, "x\ny\n"));
+        Assert.Equal(start + "x\ny\n" + end, Merged(start + end, start + "x\n" + end, start + "y\n" + end, "x\ny\n"));
+    }
+
+    [Fact]
+    public void History_is_the_last_three_commits_of_each_side_for_that_file_only()
+    {
+        static string Commit(char side, string id, int time, string subject, params string[] files) =>
+            $"\u0001{side}\0{id}\0{time}\0{subject}\n\n" + string.Concat(files.Select(f => $"diff --git a/{f} b/{f}\nindex 1..2 100644\n--- a/{f}\n+++ b/{f}\n@@ -1 +1 @@\n-old\n+{id} in {f}\n"));
+        var log = Commit('<', "l1", 0, "here\u001b[31m", "a.md", "secret-name.md") + Commit('>', "r1", 3600, "there", "a.md") + Commit('>', "r2", 60, "pRİvate/x", "a.md") + Commit('>', "r3", 60, "about the diary", "a.md", "ş b.md")
+            + Commit('>', "r4", 60, "too many", "a.md") + Commit('<', "l2", 0, "long", "a.md").Replace("-old", "-" + new string('o', 3000));
+        var found = VaultMerge.History(log, ["a.md", "ş b.md"], new HashSet<string> { "r3" });
+        Assert.Equal([(true, "1970-01-01 00:00 UTC", "here [31m"), (false, "1970-01-01 01:00 UTC", "there"), (false, "1970-01-01 00:01 UTC", null), (false, "1970-01-01 00:01 UTC", null), (true, "1970-01-01 00:00 UTC", "long")],
+            found[0].Select(c => (c.Local, c.Time, c.Subject)));
+        Assert.Equal("@@ -1 +1 @@\n-old\n+l1 in a.md", found[0][0].Diff);
+        Assert.Null(found[0][4].Diff);
+        Assert.Equal("@@ -1 +1 @@\n-old\n+r3 in ş b.md", Assert.Single(found[1]).Diff);
+        Assert.Contains("r1 in a.md", VaultMerge.Question([Of("a", "a\nx", "a\ny")!, Of("a", "a\nx", "a\ny")!], found));
     }
 
     [Theory]
     [InlineData("""{"files":[],"risk":false,"reason":""}""")]
-    [InlineData("""{"files":[{"id":2,"text":"a\nx\ny"}],"risk":false,"reason":""}""")]
-    [InlineData("""{"files":[{"id":1,"text":"a\nx\ny"},{"id":1,"text":"a\nx\ny"}],"risk":false,"reason":""}""")]
-    [InlineData("""{"files":[{"id":1,"text":null}],"risk":false,"reason":""}""")]
-    [InlineData("""{"files":[{"id":1,"text":"a\nx\ny"}],"reason":""}""")]
-    [InlineData("""{"files":[{"id":1,"text":"a\nx\ny"}],"risk":"no","reason":""}""")]
+    [InlineData("""{"files":[{"id":2,"regions":[{"region":1,"kept":"both","text":"x\ny","reason":""}]}],"risk":false,"reason":""}""")]
+    [InlineData("""{"files":[{"id":1,"regions":[{"region":1,"kept":"both","text":"x\ny","reason":""},{"region":1,"kept":"both","text":"x\ny","reason":""}]}],"risk":false,"reason":""}""")]
+    [InlineData("""{"files":[{"id":1,"regions":[{"region":2,"kept":"both","text":"x\ny","reason":""}]}],"risk":false,"reason":""}""")]
+    [InlineData("""{"files":[{"id":1,"regions":[{"region":1,"kept":"both","text":null,"reason":""}]}],"risk":false,"reason":""}""")]
+    [InlineData("""{"files":[{"id":1,"regions":[{"region":1,"text":"x\ny","reason":""}]}],"risk":false,"reason":""}""")]
+    [InlineData("""{"files":[{"id":1,"regions":[{"region":1,"kept":"both","text":"x\ny","reason":""}]}],"reason":""}""")]
+    [InlineData("""{"files":[{"id":1,"regions":[{"region":1,"kept":"both","text":"x\ny","reason":""}]}],"risk":"no","reason":""}""")]
     [InlineData("[]")]
     [InlineData("I merged it for you")]
-    public void An_answer_of_another_shape_is_none(string json) => Assert.Equal(new VaultMerge.Verdict(null, ""), VaultMerge.Answer([Of("a", "a\nx", "a\ny")!], json));
+    public void An_answer_of_another_shape_is_none(string json)
+    {
+        var verdict = VaultMerge.Answer([Of("a", "a\nx", "a\ny")!], json);
+        Assert.Equal((null, ""), (verdict.Files, verdict.Reason));
+    }
 
     [Fact]
     public void A_risk_comes_with_a_short_plain_reason()
     {
         var json = JsonSerializer.Serialize(new { files = Array.Empty<object>(), risk = true, reason = "Tarih\r\n\u001b[31m\u202E çelişiyor " + new string('x', 500) });
-        var (files, reason) = VaultMerge.Answer([Of("a", "a\nx", "a\ny")!], json);
+        var (files, reason, _) = VaultMerge.Answer([Of("a", "a\nx", "a\ny")!], json);
         Assert.Null(files);
         Assert.StartsWith("Tarih [31m çelişiyor xxx", reason);
         Assert.Equal(100, reason.Length);

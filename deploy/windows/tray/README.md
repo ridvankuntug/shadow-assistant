@@ -43,23 +43,33 @@ own to a production Core** and carries no chat:
   base, the local and the remote text to the Claude Code CLI of this PC (`claude.exe`,
   your own sign-in, model `sonnet`, no tools, no API key, text over stdin only). It
   makes a merge commit from the answer beside the vault and moves to it with the checks
-  above. **Those note texts go to Anthropic**, except the parts of a file that are the
-  same on both sides.
+  above. **The conflicting notes go to Anthropic**: the whole three texts when they fit in
+  96 KB, else the part that differs, and up to 3 commits a side that changed the note
+  (time, subject, a small diff of that note; no names or addresses, and no subject that
+  says "Private" or belongs to a commit that also changed something there).
   - Yours alone, as before: anything below a top folder `Private` (never opened, backed
     up, committed or sent), files other than UTF-8 `.md .txt .json .csv .yml .yaml`,
     more than 200 KB a file, 400 KB in all or 96 KB to send, a file deleted or renamed
     on one side, ignored files, and a file staged and then changed again.
-  - The answer is used only if every line a side added and every line both still have is
-    there, in order, no line is new, there are no conflict markers and JSON parses. One
-    exception: of a change time like `updated:` (between the `---` lines) that both sides
-    set, the local line is enough. If Claude sees a risk or a check fails, nothing changes and you are
-    told once. A pair of commits is asked about once, three times if there is no answer.
+  - The tray compares the texts line by line and takes over what only one side changed;
+    Claude answers only for the regions both sides changed. Where both added something,
+    every line of both must stay. Where both replaced the same lines, Claude may also
+    combine them (only words, numbers, dates and links of the two sides, none lost) or
+    choose one side, and must say which. A version with more lines than it replaced, or
+    more than twice the words of the other plus 10, is never dropped.
+  - An answer that breaks a rule, leaves conflict markers or invalid JSON, or that Claude
+    calls a risk changes nothing, and you are told once. Of a change time like `updated:`
+    that both sides added, the local line is enough. A pair of commits is asked about
+    once, three times if there is no answer.
+  - The balloon says how often one side was chosen. What was chosen or combined is in
+    `claude-kararlar.md` in the backup folder, with both versions.
   - Backups: `%LOCALAPPDATA%\ShadowAssistant\vault-claude\backup`, the newest 20.
   - A merge commit made this way runs no commit hooks; `commit.gpgSign` is followed.
   - Conflicts need git 2.43 or newer; with an older one they are only told.
   - A file a stopped merge left is committed only when it is whole, else told.
   - An `index.lock` older than an hour is told once and never deleted.
-  - Code: `VaultPull.Claude.cs`, `VaultMerge.cs` (the rules), `ClaudeCli.cs`.
+  - Code: `VaultPull.Claude.cs`, `VaultMerge.cs` and `VaultMergeFile.cs` (the
+    rules), `ClaudeCli.cs`.
 - **O5**: without the service or without the Pi link the tray sends nothing and only
   shows the state; the PC functions (desktop commands, mirror, PC speech, development
   switch on) are unavailable. The UI in the browser talks to the Pi directly and is
