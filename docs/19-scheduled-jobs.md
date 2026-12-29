@@ -157,6 +157,13 @@ Two reads, each part on its own line; a part that fails says so, both failed = f
 > **Sabah özeti** — Bugün parçalı bulutlu, en yüksek 14 derece. Açık kalanlar: Atölye
 > Penceresi, Hol Lambası.
 
+**Claude login (both jobs, `jobs/login-line.ts`; user decision 2026-12-29).** While the card is
+made, one tiny Haiku call asks whether the login still works. Rejected: the card's body and
+`spoken` begin with "Claude oturumu kapanmış, Pi'de yeniden giriş yapman gerekiyor.", every
+day until it is back, also when there is nothing else to say (no `clear`). The card of a job
+that could not read its data has it in the body only; one that ran out of time has not. A login that works is not mentioned. No answer (network, usage limit, 25 s) says
+nothing new: the last known state counts.
+
 Titles never name devices: titles go into the daily summary in the vault
 (`assistant-content.ts`). No calendar, memory, vault text or message content, because
 the inbox is the same on every device in the home.
@@ -187,7 +194,8 @@ One read of the live context, sorted by a pure function (`jobs/open-things.ts`):
   sensör ya da kapılar". An entry without a usable name or domain gives "tanınmayan
   cihaz kayıtları". So a home that exposes a sensor without a kind gets a card every
   evening until that sensor gets a kind or is hidden from Assist ([user decision 10](#user-decisions)).
-- Something open or unreadable → card. All closed → `clear`: no card, the old one goes.
+- Something open or unreadable → card. All closed → `clear`: no card, the old one goes
+  (unless the Claude login is closed, D8).
 - No light and no door in the context → failed card ("Home Assistant'ta görebildiğim
   ışık ya da kapı yok"). Only exposed entities are visible, so the note counts both
   groups ("12 ışık, 0 kapı/pencere"): 0 doors must be visible to the user.

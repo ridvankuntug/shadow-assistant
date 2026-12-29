@@ -3,7 +3,7 @@
  * renewed. The warning is an inbox item (so also a push, push/push.ts) and, on a
  * failed turn, a chat error.
  *
- * Two signals, neither spends model tokens:
+ * Two signals, neither spends model tokens by itself:
  *
  * - **Turn errors.** The CLI reports a rejected login (not logged in, expired
  *   or revoked token, invalid credentials) as a synthetic assistant message
@@ -24,6 +24,9 @@
  *   was rewritten since the error (its mtime changed: a new `/login`, or a
  *   successful token refresh by the CLI).
  *
+ * `probe()` (the two daily cards, jobs/login-line.ts) makes one tiny model call, so a login
+ * that was revoked while nobody used the model is found too.
+ *
  * The file check is off where the file is not the login: `ANTHROPIC_API_KEY`
  * or `CLAUDE_CODE_OAUTH_TOKEN` set, or macOS (Keychain). Turn errors still count.
  *
@@ -42,6 +45,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { untilAborted } from "./mcp-direct.js";
 import type { NotificationItem, RaiseInput, RaiseResult } from "./notifications.js";
 import type { ProducerTimers } from "./service-producer.js";
 import type { Logger } from "./session.js";
@@ -50,6 +54,8 @@ export const CLAUDE_LOGIN_SOURCE = "claude-login";
 export const CLAUDE_LOGIN_KEY = "login";
 /** The file check reads one small local file; minutes are enough (a turn error marks it down at once). */
 export const CLAUDE_LOGIN_INTERVAL_MS = 5 * 60_000;
+/** How long `probe` waits for the model's answer: well under the time limit of the job that asks. */
+export const CLAUDE_LOGIN_PROBE_MS = 25_000;
 /** Retry delay after a failed store call or an unreadable inbox at startup. */
 const RETRY_MS = 60_000;
 
@@ -248,6 +254,29 @@ export class ClaudeLoginMonitor implements ModelLoginWatch {
       this.running = null;
     })();
     return this.running;
+  }
+
+  /**
+   * Whether the login is down, after one model call made by `ask`. The call reports its own outcome
+   * (`turnFailed` / `turnSucceeded`); one that fails otherwise (network, usage limit, no answer in
+   * time) changes nothing, so the answer is then what was known before. Never rejects.
+   */
+  async probe(ask: (signal: AbortSignal) => Promise<unknown>, signal: AbortSignal, limitMs = CLAUDE_LOGIN_PROBE_MS): Promise<boolean> {
+    const limit = new AbortController();
+    const onAbort = () => limit.abort();
+    const timer = setTimeout(onAbort, limitMs);
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) limit.abort();
+    try {
+      if (!limit.signal.aborted) await untilAborted(ask(limit.signal), limit.signal);
+    } catch {
+      // Not answered: the state stays as it was.
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+    }
+    await this.checkNow();
+    return this.down;
   }
 
   /** Resolves when no check is running (test hook). */

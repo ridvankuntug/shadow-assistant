@@ -411,3 +411,29 @@ test("close stops the timer; checks after close do nothing", async () => {
   await m.checkNow();
   assert.equal(center.raises.length, 0);
 });
+
+test("probe: a rejected call is down, a good one is up; no answer, a limit or an abort keeps the last known state", async () => {
+  const f = join(credDir(), ".credentials.json");
+  writeLogin(f);
+  const { m, center } = monitor(f);
+  m.start();
+  await m.idle();
+  const signal = new AbortController().signal;
+  const hangs = () => new Promise<never>(() => {});
+  const fails = () => Promise.reject(new Error("network"));
+  const rejected = async () => m.turnFailed();
+  assert.equal(await m.probe(fails, signal), false);
+  assert.equal(await m.probe(hangs, signal, 5), false);
+  assert.equal(await m.probe(rejected, signal), true);
+  assert.equal(await m.probe(rejected, signal), true, "still down the next day");
+  assert.equal(center.raises.length, 1, "the login item itself is told once");
+  assert.equal(await m.probe(hangs, signal, 5), true);
+  let asked = false;
+  assert.equal(await m.probe(async () => (asked = true), AbortSignal.abort()), true);
+  assert.equal(asked, false, "an aborted run asks nothing");
+  assert.equal(await m.probe(async () => m.turnSucceeded(), signal), false);
+  assert.deepEqual(center.resolves, [ITEM]);
+  // The refresh failed and the CLI emptied the file (27 Dec 2026).
+  assert.equal(await m.probe(async () => writeLogin(f, ""), signal), true);
+  await m.close();
+});

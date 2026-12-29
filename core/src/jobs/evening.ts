@@ -8,7 +8,7 @@ export function eveningCheck(o: { lightWords: readonly string[] }): ReadJobDef {
     kind: "read",
     id: "evening-check",
     title: "Akşam kontrolü",
-    hint: "Açık kalan ışık, kapı ve pencereleri bildirimlere yazar. Hepsi kapalıysa bildirim gelmez.",
+    hint: "Açık kalan ışık, kapı ve pencereleri bildirimlere yazar. Hepsi kapalıysa bildirim gelmez; Claude oturumu kapalıysa onu söyler.",
     defaultTime: "23:00",
     timeoutMs: 60_000,
     reads: { home: LIVE_CONTEXT_READ },

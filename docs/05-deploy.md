@@ -1728,7 +1728,8 @@ turns for a rejected login. While it is down the inbox holds one item
 the chat with that reason (`model_login`) instead of a generic error. Only
 apps that are open see it; there is no push (decision K6). Repeat the T11.3
 step above; the item closes by itself once the login works (the file is
-rewritten, or the next turn succeeds). The journal shows
+rewritten, or the next turn succeeds). The morning summary and the evening check (when
+switched on) ask Haiku once and repeat the warning daily (docs/19 D8). The journal shows
 `claude login: down (…)` / `claude login: ok`. The check runs in rehearsal
 too.
 

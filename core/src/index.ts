@@ -34,6 +34,7 @@ import { buildHealthTargets, followPcState, HealthMonitor, publicServiceHealth }
 import { learnPolicy, learnTargetFilter } from "./learn/extract.js";
 import { eveningCheck } from "./jobs/evening.js";
 import { runModelJob } from "./jobs/model.js";
+import { askModel, withLoginLine } from "./jobs/login-line.js";
 import { morningSummary } from "./jobs/morning.js";
 import { createJobReader } from "./jobs/reader.js";
 import { JobRunner } from "./jobs/runner.js";
@@ -950,7 +951,9 @@ export async function main(): Promise<void> {
   // Scheduled jobs (T72, docs/19): read only, every one off until a device of CORE_DEV_DEVICES switches it on.
   // Not in role dev or rehearsal: they would double the cards of the live Core.
   const lightWords = cfg.router?.learning.keywords.light ?? [];
-  const jobDefs: JobDef[] = [morningSummary({ lightWords }), eveningCheck({ lightWords })];
+  // One tiny Haiku call per card finds a login that was revoked while nobody used the model.
+  const loginDown = (signal: AbortSignal) => claudeLogin.probe(askModel(provider), signal);
+  const jobDefs: JobDef[] = [morningSummary({ lightWords }), eveningCheck({ lightWords })].map((def) => withLoginLine(def, loginDown));
   const jobs =
     cfg.role === "dev" || cfg.rehearsal
       ? undefined

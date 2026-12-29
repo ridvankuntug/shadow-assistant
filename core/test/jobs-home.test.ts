@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { eveningCheck } from "../src/jobs/evening.js";
+import { LOGIN_LINE, withLoginLine } from "../src/jobs/login-line.js";
 import { morningSummary } from "../src/jobs/morning.js";
 import { cleanName, HOME_EMPTY, HOME_UNREAD, nameList, readOpenThings, UNKNOWN_ENTRIES, UNTYPED } from "../src/jobs/open-things.js";
 import { JobReadError } from "../src/jobs/reader.js";
@@ -188,11 +189,34 @@ test("morning: the spoken sentence has counts and what failed, no device name", 
   assert.equal(await spoken({ weather: "Bugün açık.", home: failed }), "Sabah özeti hazır: ev durumu okunamadı.");
 });
 
+test("the Claude login: closed is said first in both cards, open or unknown is never mentioned", async () => {
+  const failed = new JobReadError("failed");
+  const closed = home("B|light|off");
+  const defs = { morning: morningSummary({ lightWords: WORDS }), evening: eveningCheck({ lightWords: WORDS }) };
+  const down = (job: keyof typeof defs, reads: Reads) => run(withLoginLine(defs[job], async () => true), reads);
+  for (const [job, reads] of [["morning", { weather: "Bugün açık.", home: closed }], ["evening", { home: closed }], ["evening", { home: home("A|light|on") }]] as const) {
+    const plain = await run(defs[job], reads);
+    assert.deepEqual(await run(withLoginLine(defs[job], async () => false), reads), plain, "open");
+    assert.deepEqual(await run(withLoginLine(defs[job], () => Promise.reject(new Error("x"))), reads), plain, "unknown");
+  }
+  const m = await down("morning", { weather: "Bugün açık.", home: closed });
+  assert.ok(m.kind === "card");
+  assert.deepEqual([m.title, m.body, m.spoken], ["Sabah özeti", `${LOGIN_LINE}\nBugün açık.`, `${LOGIN_LINE} Sabah özeti hazır.`]);
+  assert.deepEqual(await down("evening", { home: closed }), {
+    kind: "card",
+    title: "Akşam kontrolü: Claude oturumu kapalı",
+    body: LOGIN_LINE,
+    spoken: LOGIN_LINE,
+    note: "Claude oturumu kapalı; 1 ışık, 0 kapı/pencere; hepsi kapalı",
+  });
+  await assert.rejects(down("evening", { home: failed }), (e: Error) => e instanceof JobFailure && e.message === `${LOGIN_LINE} ${HOME_UNREAD}`);
+});
+
 test("the jobs only read, with constants, and import no session, gateway, wake or PC module", () => {
   for (const def of [morningSummary({ lightWords: [] }), eveningCheck({ lightWords: [] })]) {
     for (const r of Object.values(def.reads)) assert.ok(["homeassistant__GetLiveContext", "weather"].includes(r.tool));
   }
-  for (const f of ["morning", "evening", "open-things"]) {
+  for (const f of ["morning", "evening", "open-things", "login-line"]) {
     const imports = [...readFileSync(new URL(`../src/jobs/${f}.ts`, import.meta.url), "utf8").matchAll(/from "([^"]+)"/g)].map((m) => m[1] as string);
     assert.deepEqual(imports.filter((i) => /session|gateway|wake|\/pc\/|notifications|mcp-direct/.test(i)), [], f);
   }

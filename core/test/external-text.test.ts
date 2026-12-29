@@ -257,6 +257,7 @@ const INVENTORY: Record<string, "wraps" | "fixed"> = {
   "pc/tools.ts": "wraps",
   "pc/wake-tool.ts": "fixed",
   "memory/extractor.ts": "fixed", // its own <kayitlar>/<konusma> blocks, every angle bracket inert
+  "jobs/login-line.ts": "fixed", // a constant prompt, the answer is dropped
   "agent.ts": "fixed", // sends the finished envelope
   "device-agent.ts": "fixed", // the same, and `oneShot` for the callers above
 };
