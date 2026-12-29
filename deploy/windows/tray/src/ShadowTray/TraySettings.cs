@@ -92,6 +92,13 @@ public sealed record TraySettings
     public bool WakeWord { get; init; } = true;
     /// <summary>Setting of <see cref="WakeWord"/> (environment, then <c>.env</c>).</summary>
     public const string WakeWordKey = "SHADOW_WAKE_WORD";
+    /// <summary>
+    /// The vault that is kept up to date with its remote (<see cref="VaultPull"/>, T102): the mirror's live vault; null when
+    /// the mirror has none, or <c>SHADOW_VAULT_PULL</c> is <c>off</c> or a value that is not usable.
+    /// </summary>
+    public string? VaultPullDir { get; init; }
+    /// <summary>Setting of <see cref="VaultPullDir"/> (environment, then <c>.env</c>).</summary>
+    public const string VaultPullKey = "SHADOW_VAULT_PULL";
     /// <summary>The menu switch and the personal head (<see cref="WakeStore"/>).</summary>
     public required string WakeFile { get; init; }
     /// <summary>The volumes of the programs that are turned down now (<see cref="OtherSounds"/>).</summary>
@@ -168,6 +175,8 @@ public sealed record TraySettings
         if (hotkeyProblem is not null) warnings.Add($"{TalkHotkeyKey}: {hotkeyProblem}; no talk hotkey");
         var wakeWord = Setting(WakeWordKey)?.ToLowerInvariant();
         if (wakeWord is not (null or "on" or "off")) warnings.Add($"{WakeWordKey} is not on or off; not listening for the wake word");
+        var vaultPull = Setting(VaultPullKey)?.ToLowerInvariant();
+        if (vaultPull is not (null or "on" or "off")) warnings.Add($"{VaultPullKey} is not on or off; the vault is not pulled");
         // The mirror target reads its settings the same way (environment, then .env; docs/13 §7.5).
         var mirror = MirrorTarget.Resolve(Setting, Path.Combine(localAppData, "ShadowAssistant"));
 
@@ -183,6 +192,8 @@ public sealed record TraySettings
             PiUiProblem = piUiProblem,
             TalkHotkey = talkHotkey,
             WakeWord = wakeWord is null or "on",
+            // The live vault, already checked to be there.
+            VaultPullDir = vaultPull is null or "on" && mirror.Kind == MirrorTargetKind.Live ? mirror.DataAnchor : null,
             WakeFile = Path.Combine(localAppData, "ShadowAssistant", "wake.json"),
             LoweredSoundsFile = Path.Combine(localAppData, "ShadowAssistant", "lowered-sounds.json"),
             WakeModelDir = Path.Combine(localAppData, "ShadowAssistant", "wakeword"),

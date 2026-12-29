@@ -51,6 +51,8 @@ public sealed class TrayApp : ApplicationContext
     private readonly PcRequestDispatcher _dispatcher;
     private readonly TrayStateReporter _reporter;
     private readonly MirrorCoordinator _mirror;
+    private readonly CancellationTokenSource _vaultPullStop = new();
+    private readonly Task _vaultPull;
     private readonly DevSwitch _dev = new();
     private readonly SemaphoreSlim _devUiGate = new(1, 1);
     private readonly SynchronizationContext _sync;
@@ -79,7 +81,7 @@ public sealed class TrayApp : ApplicationContext
     /// <summary>The pipe connection the development switch's requests and answers belong to.</summary>
     private long? _devConnection;
     /// <summary>The last frame's development mark, and the core_status seen when it changed (see <see cref="Refresh"/>).</summary>
-    private bool _lastDevelopment;
+    private volatile bool _lastDevelopment;
     private PipeCoreStatus? _coreAtModeChange;
     private bool _piConnected;
     private TrayStatus? _shown;
@@ -256,6 +258,7 @@ public sealed class TrayApp : ApplicationContext
                     ToolTipIcon.Warning);
         }
 
+        _vaultPull = StartVaultPull();
         SystemEvents.SessionEnded += OnSessionEnded;
     }
 
@@ -282,6 +285,20 @@ public sealed class TrayApp : ApplicationContext
         {
             // The UI thread is gone (exit in progress): nothing left to update.
         }
+    }
+
+    /// <summary>Keeps the vault clone up to date with its remote (T102); like the mirror not while the development switch is on.</summary>
+    private Task StartVaultPull()
+    {
+        var git = GitRunner.Find(Environment.GetEnvironmentVariable);
+        if (_settings.VaultPullDir is not { } vault || git is null)
+        {
+            _log.Info("vault pull: off, " + (git is null ? "git.exe not found" : "no live vault folder or switched off"));
+            return Task.CompletedTask;
+        }
+        var pull = new VaultPull(new GitRunner(git, vault), vault,
+            text => Post(() => _notify.ShowBalloonTip(5000, "Shadow Assistant", text, ToolTipIcon.Warning)), _log.Info, () => _lastDevelopment);
+        return Task.Run(() => pull.RunAsync(_vaultPullStop.Token));
     }
 
     // ------------------------------------------------------------------ development switch
@@ -894,6 +911,7 @@ public sealed class TrayApp : ApplicationContext
         {
             _disposed = true;
             SystemEvents.SessionEnded -= OnSessionEnded;
+            _vaultPullStop.Cancel();
             _timer.Dispose();
             _talkHotkey?.Dispose();
             _talk.Dispose();
@@ -907,6 +925,7 @@ public sealed class TrayApp : ApplicationContext
             // The pipe first (no more events or requests), then what hangs on it.
             WaitQuietly(_pipe.DisposeAsync().AsTask(), "agent pipe");
             WaitQuietly(_mirror.DisposeAsync().AsTask(), "mirror");
+            WaitQuietly(_vaultPull, "vault pull");
             _dispatcher.Dispose();
             _reporter.Dispose();
             _pcState.Dispose();

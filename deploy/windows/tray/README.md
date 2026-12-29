@@ -19,6 +19,21 @@ own to a production Core** and carries no chat:
   (`tray_state`: locked, full screen, game mode) and the **mirror** (T16.3) run over
   that pipe. The mirror target is logged at every start (`mirror target: rehearsal
   (...)`, docs/13 §7.5; setting `SHADOW_MIRROR_TARGET`).
+- **Vault pull** (T102): the Pi pushes its notes to the vault's remote, and the tray
+  brings the vault clone on this PC up to date: one minute after the start, then every
+  hour, not while the development switch is on. Only with the mirror target `live`, and
+  only if `SHADOW_VAULT_DIR` is the top folder of a git clone whose branch has an
+  upstream; otherwise one log line says why it is off. A round fetches, tries the merge
+  in memory (`git merge-tree`) and, when that is clean, merges exactly that commit
+  (fast-forward where possible). It is skipped while another git operation is in progress
+  or a file to update is open in another program. It never stashes, rebases, resets,
+  checks out, cleans or pushes, and git never asks for a sign-in. A conflict,
+  uncommitted changes in a file that comes in, or a file git does not track in its place
+  (ignored ones too): nothing is changed and one balloon "Vault güncellenemedi: ..."
+  names the files, again only after the problem was solved or changed. Network and
+  sign-in failures are only logged, with one balloon when every round failed for 24
+  hours. Needs git 2.41 or newer. Off with `SHADOW_VAULT_PULL=off`. Code: `VaultPull.cs`,
+  `GitRunner.cs`.
 - **O5**: without the service or without the Pi link the tray sends nothing and only
   shows the state; the PC functions (desktop commands, mirror, PC speech, development
   switch on) are unavailable. The UI in the browser talks to the Pi directly and is
@@ -257,6 +272,7 @@ Read the same way (environment, else `.env`):
 | `SHADOW_TALK_HOTKEY` | Global key of "Shadow'a konuş", default `Alt+Shift+Space`; `off` = none. Ctrl, Alt, Shift, Win and one key: a letter, a digit, F1-F24, Space, Pause, Insert, Delete, Home, End, PageUp, PageDown or an arrow. Only F keys and Pause work without Ctrl, Alt or Win. AltGr counts as Ctrl+Alt, so avoid Ctrl+Alt with a key that types a character. An invalid value gives a warning in the log and no hotkey; a key another program has gives a balloon. The menu item always works. Read at start. |
 | `SHADOW_WAKE_WORD` | `off`: never listen for "Hey Shadow", whatever the menu says. Default `on`: the menu switch decides. Anything else counts as `off`, with a warning in the log. Read at start. |
 | `SHADOW_MIRROR_TARGET` | Mirror target `rehearsal` (default) or `live` (docs/13 §7.5, changed by hand in T23.2). |
+| `SHADOW_VAULT_PULL` | `off`: the vault clone is not pulled (see "Vault pull" above). Default `on`. Anything else counts as `off`, with a warning in the log. Read at start. |
 
 The tray starts the development Core with `SHADOW_ROLE=dev`, `CORE_HOST=127.0.0.1`,
 `CORE_PORT=<SHADOW_DEV_CORE_PORT>` and `SHADOW_DATA_DIR=<mirror data root>` in its
