@@ -296,8 +296,10 @@ public sealed class TrayApp : ApplicationContext
             _log.Info("vault pull: off, " + (git is null ? "git.exe not found" : "no live vault folder or switched off"));
             return Task.CompletedTask;
         }
-        var pull = new VaultPull(new GitRunner(git, vault), vault,
-            text => Post(() => _notify.ShowBalloonTip(5000, "Shadow Assistant", text, ToolTipIcon.Warning)), _log.Info, () => _lastDevelopment);
+        void Say(string text, ToolTipIcon icon) => Post(() => _notify.ShowBalloonTip(5000, "Shadow Assistant", text, icon));
+        var claude = _settings.VaultClaudeDir is { } data
+            ? new VaultClaude(new ClaudeCli(Environment.GetEnvironmentVariable, Path.Combine(data, "empty")).AskAsync, data, text => Say(text, ToolTipIcon.Info)) : null;
+        var pull = new VaultPull(new GitRunner(git, vault), vault, text => Say(text, ToolTipIcon.Warning), _log.Info, () => _lastDevelopment, claude: claude);
         return Task.Run(() => pull.RunAsync(_vaultPullStop.Token));
     }
 

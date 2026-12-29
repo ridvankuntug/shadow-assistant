@@ -1,98 +1,14 @@
 using System.Diagnostics;
-using System.Security.Cryptography;
 using ShadowTray;
 
 namespace ShadowTray.Tests;
 
-/// <summary>With real git repositories in a temp folder: a bare remote, the PC's vault and another clone that pushes (the Pi).</summary>
-public sealed class VaultPullTests : IDisposable
+/// <summary>The pull without Claude (T102): every problem goes to the user.</summary>
+public sealed class VaultPullTests : VaultRepos
 {
-    private const string Note = "🔮 Şadov/ığüşöç notu.md";
-
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "vault-pull-" + Guid.NewGuid().ToString("N"));
-    private readonly string _git = GitRunner.Find(Environment.GetEnvironmentVariable) ?? throw new InvalidOperationException("git.exe is needed");
-    private readonly List<string> _told = [], _log = [];
-    private readonly SetTime _time = new();
     private readonly VaultPull _pull;
-    private bool _paused;
 
-    private sealed class SetTime : TimeProvider
-    {
-        public DateTimeOffset Now { get; set; } = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
-        public override DateTimeOffset GetUtcNow() => Now;
-    }
-
-    private string Vault => Path.Combine(_root, "vault");
-    private string Pi => Path.Combine(_root, "pi");
-    private string Remote => Path.Combine(_root, "remote.git");
-
-    public VaultPullTests()
-    {
-        Directory.CreateDirectory(_root);
-        Git(_root, "init", "-q", "--bare", "-b", "main", Remote);
-        Clone(Pi);
-        Write(Pi, Note, "one\n");
-        Write(Pi, "other.md", "other\n");
-        Write(Pi, ".gitignore", "*.local\n");
-        Push("start");
-        Clone(Vault);
-        _pull = new VaultPull(new GitRunner(_git, Vault), Vault, _told.Add, _log.Add, () => _paused, _time);
-    }
-
-    public void Dispose()
-    {
-        foreach (var f in Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories)) File.SetAttributes(f, FileAttributes.Normal);
-        Directory.Delete(_root, recursive: true);
-    }
-
-    /// <summary>With its own settings, so the ones of the PC the tests run on do not matter.</summary>
-    private void Clone(string dir) => Git(_root, "clone", "-q", "-c", "user.name=test", "-c", "user.email=test@example.invalid",
-        "-c", "commit.gpgSign=false", "-c", "core.autocrlf=false", "-c", "core.hooksPath=.git/hooks", Remote, dir);
-
-    private static string Git(string dir, params string[] args)
-    {
-        var psi = new ProcessStartInfo("git") { WorkingDirectory = dir, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
-        foreach (var a in args) psi.ArgumentList.Add(a);
-        using var p = Process.Start(psi)!;
-        var error = p.StandardError.ReadToEndAsync();
-        var output = p.StandardOutput.ReadToEnd();
-        p.WaitForExit();
-        Assert.True(p.ExitCode == 0, $"git {string.Join(' ', args)}: {error.Result}");
-        return output.Trim();
-    }
-
-    private static void Write(string dir, string path, string text)
-    {
-        var full = Path.Combine(dir, path);
-        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-        File.WriteAllText(full, text);
-    }
-
-    private static void Commit(string dir, string message)
-    {
-        Git(dir, "add", "-A");
-        Git(dir, "commit", "-q", "-m", message);
-    }
-
-    private void Push(string message)
-    {
-        Commit(Pi, message);
-        Git(Pi, "push", "-q", "-u", "origin", "main");
-    }
-
-    private string Read(string path) => File.ReadAllText(Path.Combine(Vault, path));
-
-    private string Head => Git(Vault, "rev-parse", "HEAD");
-
-    /// <summary>Everything a refused round must leave alone: HEAD, the branch, the index and every file, byte for byte.</summary>
-    private string Snapshot()
-    {
-        var git = Path.Combine(Vault, ".git");
-        var files = Directory.EnumerateFiles(Vault, "*", SearchOption.AllDirectories).Where(f => !f.StartsWith(git + "\\", StringComparison.Ordinal))
-            .Concat([Path.Combine(git, "HEAD"), Path.Combine(git, "index"), Path.Combine(git, "config"), Path.Combine(git, "refs", "heads", "main")]).Order(StringComparer.Ordinal);
-        return string.Join('\n', files.Select(f => f + " " + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(f)))))
-            + $"\nstash {File.Exists(Path.Combine(git, "refs", "stash"))} merge {File.Exists(Path.Combine(git, "MERGE_HEAD"))}";
-    }
+    public VaultPullTests() => _pull = new VaultPull(new GitRunner(GitExe, Vault), Vault, _told.Add, _log.Add, () => _paused, _time);
 
     private async Task Refused(VaultPullResult expected)
     {
@@ -374,7 +290,7 @@ public sealed class VaultPullTests : IDisposable
         Assert.Contains("no upstream", Assert.Single(_log));
 
         var below = Path.Combine(Vault, "🔮 Şadov");
-        Assert.Equal(VaultPullResult.Off, await new VaultPull(new GitRunner(_git, below), below, _told.Add, _log.Add).RoundAsync());
+        Assert.Equal(VaultPullResult.Off, await new VaultPull(new GitRunner(GitExe, below), below, _told.Add, _log.Add).RoundAsync());
         Assert.Empty(_told);
     }
 

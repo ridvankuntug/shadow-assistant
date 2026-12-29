@@ -6,7 +6,8 @@ namespace ShadowTray;
 /// <summary>What one git command did.</summary>
 /// <param name="ExitCode">Null: it did not start, or it was ended at its time limit.</param>
 /// <param name="Error">May name the remote or a file: read it, never log it.</param>
-public sealed record GitResult(int? ExitCode, string Output, string Error)
+/// <param name="Bytes"><paramref name="Output"/> before it was decoded.</param>
+public sealed record GitResult(int? ExitCode, string Output, string Error, byte[] Bytes)
 {
     public bool Ok => ExitCode == 0;
 }
@@ -17,9 +18,6 @@ public sealed record GitResult(int? ExitCode, string Output, string Error)
 /// </summary>
 public sealed class GitRunner(string gitExe, string folder)
 {
-    /// <summary>How long an ended git may take to be gone, and its output to be read.</summary>
-    private static readonly TimeSpan EndWait = TimeSpan.FromSeconds(5);
-
     /// <summary>
     /// No housekeeping after a fetch or merge (the user's own git commands do it) and no file watcher left behind:
     /// both are more processes, and housekeeping could run into the time limit.
@@ -36,18 +34,14 @@ public sealed class GitRunner(string gitExe, string folder)
     }
 
     /// <exception cref="OperationCanceledException"><paramref name="cancel"/>; git is ended.</exception>
-    public async Task<GitResult> RunAsync(TimeSpan limit, CancellationToken cancel, params string[] args)
+    public Task<GitResult> RunAsync(TimeSpan limit, CancellationToken cancel, params string[] args) => RunWithAsync(limit, cancel, args);
+
+    /// <param name="input">What git reads from its standard input.</param>
+    /// <param name="indexFile">An index of its own instead of the clone's.</param>
+    /// <exception cref="OperationCanceledException"><paramref name="cancel"/>; git is ended.</exception>
+    public async Task<GitResult> RunWithAsync(TimeSpan limit, CancellationToken cancel, string[] args, byte[]? input = null, string? indexFile = null)
     {
-        cancel.ThrowIfCancellationRequested();
-        var psi = new ProcessStartInfo(gitExe)
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            WorkingDirectory = folder,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
+        var psi = new ProcessStartInfo(gitExe) { WorkingDirectory = folder };
         foreach (var a in Always.Concat(args)) psi.ArgumentList.Add(a);
         var env = psi.Environment;
         env["GIT_TERMINAL_PROMPT"] = "0";
@@ -57,59 +51,9 @@ public sealed class GitRunner(string gitExe, string folder)
         env["GIT_OPTIONAL_LOCKS"] = "0"; // looking never takes the index lock from the user's git
         env["LANGUAGE"] = "en"; // for telling sign-in from network failures
         foreach (var other in new[] { "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE" }) env.Remove(other);
+        if (indexFile is not null) env["GIT_INDEX_FILE"] = indexFile;
 
-        using var p = new Process { StartInfo = psi };
-        try
-        {
-            p.Start();
-        }
-        catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException)
-        {
-            return new GitResult(null, "", "");
-        }
-        using MemoryStream output = new(), error = new();
-        var read = Task.WhenAll(p.StandardOutput.BaseStream.CopyToAsync(output, CancellationToken.None),
-            p.StandardError.BaseStream.CopyToAsync(error, CancellationToken.None));
-        p.StandardInput.Close();
-
-        using var ended = CancellationTokenSource.CreateLinkedTokenSource(cancel);
-        ended.CancelAfter(limit);
-        var inTime = true;
-        try
-        {
-            await p.WaitForExitAsync(ended.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (!p.HasExited)
-        {
-            inTime = false;
-            await EndAsync(p).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            // Ended at the last moment: its exit code is the outcome.
-        }
-        try
-        {
-            await read.WaitAsync(EndWait, CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (Exception e) when (e is TimeoutException or IOException)
-        {
-            // Something a hook left running holds the output open; git's own part is there.
-        }
-        if (!inTime) cancel.ThrowIfCancellationRequested();
-        return new GitResult(inTime ? p.ExitCode : null, Encoding.UTF8.GetString(output.ToArray()), Encoding.UTF8.GetString(error.ToArray()));
-    }
-
-    private static async Task EndAsync(Process p)
-    {
-        try
-        {
-            p.Kill(entireProcessTree: true);
-            await p.WaitForExitAsync(CancellationToken.None).WaitAsync(EndWait).ConfigureAwait(false);
-        }
-        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or AggregateException or TimeoutException)
-        {
-            // Gone already, or Windows does not let it go: nothing more to do.
-        }
+        var (exitCode, output, error) = await ProcessRunner.RunAsync(psi, input, limit, cancel).ConfigureAwait(false);
+        return new GitResult(exitCode, Encoding.UTF8.GetString(output), Encoding.UTF8.GetString(error), output);
     }
 }

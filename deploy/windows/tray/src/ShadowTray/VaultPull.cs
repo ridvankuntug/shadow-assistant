@@ -18,12 +18,15 @@ public enum VaultPullResult
 /// <summary>
 /// Brings the PC's vault clone up to date with its remote, where the Pi pushes its notes (T102): fetch, try the merge in
 /// memory, and only when that is clean merge exactly the commit that was tried. It never stashes, rebases, resets,
-/// checks out, cleans or pushes; what does not go in cleanly stays as it is and the user is told.
+/// checks out, cleans or pushes; what does not go in cleanly stays as it is and the user is told. With <paramref name="claude"/>
+/// (T103, VaultPull.Claude.cs) it first tries to get that out of the way itself.
 /// </summary>
 /// <param name="vault">The mirror's live vault folder.</param>
 /// <param name="tell">Shows a text to the user.</param>
 /// <param name="paused">True while no round may run (the development switch, like the mirror).</param>
-public sealed class VaultPull(GitRunner git, string vault, Action<string> tell, Action<string> log, Func<bool>? paused = null, TimeProvider? time = null)
+/// <param name="claude">Null: every problem goes to the user.</param>
+public sealed partial class VaultPull(GitRunner git, string vault, Action<string> tell, Action<string> log, Func<bool>? paused = null, TimeProvider? time = null,
+    VaultClaude? claude = null)
 {
     public static readonly TimeSpan FirstWait = TimeSpan.FromMinutes(1), Every = TimeSpan.FromHours(1);
     /// <summary>Rounds that fail this long without a good one between them are told.</summary>
@@ -40,8 +43,9 @@ public sealed class VaultPull(GitRunner git, string vault, Action<string> tell, 
     /// <param name="Conflicts">Paths, for <see cref="TrialKind.Conflict"/>.</param>
     /// <param name="Written">Paths a clean merge adds or changes, and whether it adds them.</param>
     /// <param name="Deleted">Paths a clean merge deletes.</param>
+    /// <param name="Tree">What a clean merge ends in.</param>
     private sealed record Trial(string Head, string Upstream, TrialKind Kind, bool FastForward = false, IReadOnlyList<string>? Conflicts = null,
-        IReadOnlyDictionary<string, bool>? Written = null, IReadOnlySet<string>? Deleted = null);
+        IReadOnlyDictionary<string, bool>? Written = null, IReadOnlySet<string>? Deleted = null, string? Tree = null);
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private Trial? _trial;
@@ -109,7 +113,11 @@ public sealed class VaultPull(GitRunner git, string vault, Action<string> tell, 
         var lines = where.Output.Split('\n');
         if (lines.Length < 3 || lines[0].Length > 0) return Off("the vault is not the top folder of a git clone");
         var gitDir = lines[1];
-        if (Busy(gitDir) is { } busy) return Skip(busy);
+        if (Busy(gitDir) is { } busy)
+        {
+            if (claude is not null) TellOldLock(gitDir);
+            return Skip(busy);
+        }
         if (!where.Ok || lines.Length < 6 || !lines[4].StartsWith("refs/remotes/", StringComparison.Ordinal)) return Off("the vault's branch has no upstream");
         var (head, upstream, upstreamRef, branch) = (lines[2], lines[3], lines[4], lines[5]);
 
@@ -121,9 +129,23 @@ public sealed class VaultPull(GitRunner git, string vault, Action<string> tell, 
             if (line.Length > 2 && line[0] is not ('!' or '-') && line[2..].Split(' ') is [_, var moved, var name] && name == upstreamRef) upstream = moved;
         }
 
+        // Again after each local commit that got something out of the way.
+        for (var commits = 0; commits < 3; commits++)
+        {
+            if (await StepAsync(head, upstream, gitDir, branch, cancel).ConfigureAwait(false) is { } result) return result;
+            if (await StatusAsync(cancel).ConfigureAwait(false) is not { } now) return VaultPullResult.Failed;
+            if ("refs/heads/" + now.Branch != branch) return Skip(BranchMoved);
+            head = now.Head;
+        }
+        return Skip("the vault keeps changing");
+    }
+
+    /// <summary>Tries the merge and carries it out; null when a local commit was made for it, so there is another one to try.</summary>
+    private async Task<VaultPullResult?> StepAsync(string head, string upstream, string gitDir, string branch, CancellationToken cancel)
+    {
         if (_trial?.Head != head || _trial.Upstream != upstream)
         {
-            (_trial, _stopped) = (null, null);
+            (_trial, _stopped, _solved, _asks) = (null, null, null, 0);
             var (tried, failed) = await TryAsync(head, upstream, cancel).ConfigureAwait(false);
             if (tried is null) return failed;
             _trial = tried;
@@ -131,15 +153,20 @@ public sealed class VaultPull(GitRunner git, string vault, Action<string> tell, 
         switch (_trial.Kind)
         {
             case TrialKind.UpToDate:
+                _committed.Clear();
                 return VaultPullResult.UpToDate;
-            case TrialKind.Conflict:
-                return Problem("conflict", "aynı yer hem burada hem uzakta değişmiş", _trial.Conflicts!, "Vault'ta elle birleştirin.");
+            case TrialKind.Conflict when claude is null:
+                return Conflict(_trial.Conflicts!);
             case TrialKind.Unrelated:
                 return Problem("unrelated", "yerel ve uzak geçmişin ortak noktası yok", [], "Vault'a elle bakın.");
         }
         if (_stopped is not null) return _stopped();
+        if (_trial.Kind == TrialKind.Conflict) return await SolveAsync(_trial, gitDir, branch, cancel).ConfigureAwait(false);
         return await MergeAsync(_trial, gitDir, branch, cancel).ConfigureAwait(false);
     }
+
+    private VaultPullResult Conflict(IReadOnlyList<string> paths, string? why = null) =>
+        Problem("conflict", "aynı yer hem burada hem uzakta değişmiş", paths, "Vault'ta elle birleştirin.", why);
 
     /// <summary>Works out the merge without touching the index or a file.</summary>
     private async Task<(Trial? Trial, VaultPullResult Failed)> TryAsync(string head, string upstream, CancellationToken cancel)
@@ -163,7 +190,13 @@ public sealed class VaultPull(GitRunner git, string vault, Action<string> tell, 
             after = parts[0];
         }
 
-        var diff = await git.RunAsync(LocalLimit, cancel, "diff-tree", "-r", "-z", "--no-renames", "--name-status", head, after).ConfigureAwait(false);
+        return await ChangesAsync(new Trial(head, upstream, TrialKind.Clean, forward, Tree: after), cancel).ConfigureAwait(false);
+    }
+
+    /// <summary>Adds which files change on the way from the trial's head to its tree.</summary>
+    private async Task<(Trial? Trial, VaultPullResult Failed)> ChangesAsync(Trial trial, CancellationToken cancel)
+    {
+        var diff = await git.RunAsync(LocalLimit, cancel, "diff-tree", "-r", "-z", "--no-renames", "--name-status", trial.Head, trial.Tree!).ConfigureAwait(false);
         if (!diff.Ok) return (null, Failed("diff-tree", diff));
         var fields = diff.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries);
         var written = new Dictionary<string, bool>();
@@ -173,25 +206,51 @@ public sealed class VaultPull(GitRunner git, string vault, Action<string> tell, 
             if (fields[i] == "D") deleted.Add(fields[i + 1]);
             else written[fields[i + 1]] = fields[i] == "A";
         }
-        return (new Trial(head, upstream, TrialKind.Clean, forward, Written: written, Deleted: deleted), default);
+        return (trial with { Written = written, Deleted = deleted }, default);
     }
 
-    private async Task<VaultPullResult> MergeAsync(Trial trial, string gitDir, string branch, CancellationToken cancel)
+    /// <summary>
+    /// Looks for what a merge would run into. The status when there is nothing; else how the round ends, or null when a
+    /// local commit took it out of the way.
+    /// </summary>
+    private async Task<(Status? Clear, VaultPullResult? Result)> LookAsync(Trial trial, string gitDir, string branch, CancellationToken cancel)
     {
         // git refuses to write over an untracked file, but not over an ignored one: that one would be lost.
         var inTheWay = trial.Written!.Where(w => w.Value).Select(w => InTheWay(w.Key, trial.Deleted!)).OfType<string>().Distinct().ToList();
-        if (inTheWay.Count > 0)
-            return Problem("untracked", "gelen dosyanın yerinde git'te olmayan bir dosya var", inTheWay, "Taşıyın ya da adını değiştirin.");
+        if (claude is null && inTheWay.Count > 0) return (null, Untracked(inTheWay));
         // git cannot replace a file another program holds; it would stop with the other files already written.
-        if (trial.Written!.Where(w => !w.Value).Select(w => w.Key).Concat(trial.Deleted!).Any(InUse)) return Skip("a file to update is in use");
+        if (trial.Written!.Where(w => !w.Value).Select(w => w.Key).Concat(trial.Deleted!).Any(InUse)) return (null, Skip("a file to update is in use"));
 
         // git would refuse these itself, but outside a fast-forward it then puts the local changes back with a hard reset
         // and a stash of its own. So it is not even asked. A merge commit also needs an index without changes.
-        if (await StatusAsync(cancel).ConfigureAwait(false) is not { } now) return VaultPullResult.Failed;
+        if (await StatusAsync(cancel).ConfigureAwait(false) is not { } now) return (null, VaultPullResult.Failed);
         // The fetch may have taken minutes: a commit or another branch since then was not tried.
-        if (now.Head != trial.Head || "refs/heads/" + now.Branch != branch) return Skip(BranchMoved);
-        var dirty = now.Changed.Where(c => Incoming(trial, c.Path) || (!trial.FastForward && c.Staged)).Select(c => c.Path).ToList();
-        if (dirty.Count > 0) return Problem("dirty", "commit edilmemiş yerel değişiklik var", dirty, "Önce onları commit edin.");
+        if (now.Head != trial.Head || "refs/heads/" + now.Branch != branch) return (null, Skip(BranchMoved));
+        // With Claude, another staged file is not in the way: see MergeAsync.
+        var dirty = now.Changed.Where(c => Incoming(trial, c.Path) || (claude is null && !trial.FastForward && c.Staged)).Select(c => c.Path).ToList();
+        if (claude is not null && inTheWay.Count + dirty.Count > 0) return (null, await CommitLocalAsync(trial, now, inTheWay, dirty, gitDir, cancel).ConfigureAwait(false));
+        return dirty.Count > 0 ? (null, Dirty(dirty)) : (now, null);
+    }
+
+    private VaultPullResult Untracked(IReadOnlyList<string> paths, string? why = null) =>
+        Problem("untracked", "gelen dosyanın yerinde git'te olmayan bir dosya var", paths, "Taşıyın ya da adını değiştirin.", why);
+
+    private VaultPullResult Dirty(IReadOnlyList<string> paths, string? why = null) =>
+        Problem("dirty", "commit edilmemiş yerel değişiklik var", paths, "Önce onları commit edin.", why);
+
+    /// <returns>Null: see <see cref="StepAsync"/>.</returns>
+    private async Task<VaultPullResult?> MergeAsync(Trial trial, string gitDir, string branch, CancellationToken cancel)
+    {
+        var (now, result) = await LookAsync(trial, gitDir, branch, cancel).ConfigureAwait(false);
+        if (now is null) return result;
+        if (!trial.FastForward && now.Changed.Any(c => c.Staged))
+        {
+            // git makes no merge commit while something is staged, but it does move to one that is there already.
+            if (await CommitTreeAsync(trial, trial.Tree!, cancel).ConfigureAwait(false) is { } commit)
+                return await MoveToAsync(trial.Head, commit, gitDir, branch, cancel).ConfigureAwait(false);
+            _stopped = Refused;
+            return Refused();
+        }
 
         cancel.ThrowIfCancellationRequested();
         if (Busy(gitDir) is { } busy) return Skip(busy);
@@ -201,6 +260,7 @@ public sealed class VaultPull(GitRunner git, string vault, Action<string> tell, 
         if (merge.Ok)
         {
             log($"vault pull: {trial.Written!.Count + trial.Deleted!.Count} file(s) updated ({(trial.FastForward ? "fast-forward" : "merge")})");
+            if (claude is not null) TellMerged(trial.Upstream);
             return VaultPullResult.Merged;
         }
         log($"warning: vault pull: merge did not go through ({Outcome(merge)})");
@@ -229,9 +289,10 @@ public sealed class VaultPull(GitRunner git, string vault, Action<string> tell, 
         // No local change was in the way before: what is there now, git wrote before it stopped.
         var left = (now?.Changed.Select(c => c.Path).Where(p => Incoming(trial, p)) ?? [])
             .Concat(trial.Written!.Where(w => w.Value && InTheWay(w.Key, trial.Deleted!) is not null).Select(w => w.Key)).Distinct().ToList();
+        if (left.Count > 0 && claude is not null) return Skip("a merge stopped half-way; the next round looks at the files it left");
         if (left.Count > 0) return Stop("half", "git yarıda kaldı, gelen bazı dosyalar değişti", left, "Vault'ta \"git status\" ile bakın.");
         return undone ? Stop("undone", "birleştirme tamamlanamadı ve geri alındı", [], "Vault'ta elle birleştirin.")
-            : Stop("refused", "git birleştirmeyi yapmadı", [], "Vault'ta elle birleştirin.");
+            : (_stopped = Refused)();
 
         // Left by a git that was ended. It is the user's to delete: another git may hold it by now.
         bool Locked() => File.Exists(Path.Combine(gitDir, "index.lock"));
@@ -243,12 +304,17 @@ public sealed class VaultPull(GitRunner git, string vault, Action<string> tell, 
         }
     }
 
+    private VaultPullResult Refused() => Problem("refused", "git birleştirmeyi yapmadı", [], "Vault'ta elle birleştirin.");
+
     private const string BranchMoved = "the branch moved during the round";
 
     private static bool Incoming(Trial trial, string path) =>
         trial.Deleted!.Contains(path) || trial.Written!.Keys.Contains(path, StringComparer.OrdinalIgnoreCase);
 
-    private sealed record Status(string Head, string Branch, IReadOnlyList<(string Path, bool Staged)> Changed);
+    private sealed record Status(string Head, string Branch, IReadOnlyList<Change> Changed);
+
+    /// <param name="Plain">One changed version of a regular file: not staged and then changed again, deleted, a link or unmerged.</param>
+    private sealed record Change(string Path, bool Staged, bool Plain);
 
     /// <summary>The branch and the tracked files with changes; null (logged) when git does not say.</summary>
     private async Task<Status?> StatusAsync(CancellationToken cancel)
@@ -260,14 +326,15 @@ public sealed class VaultPull(GitRunner git, string vault, Action<string> tell, 
             return null;
         }
         string head = "", branch = "";
-        var changed = new List<(string, bool)>();
+        var changed = new List<Change>();
         foreach (var entry in status.Output.Split('\0'))
         {
             if (entry.StartsWith("# branch.oid ", StringComparison.Ordinal)) head = entry[13..];
             else if (entry.StartsWith("# branch.head ", StringComparison.Ordinal)) branch = entry[14..];
             // "1 <XY> <6 fields> <path>", unmerged "u <XY> <8 fields> <path>"; X is the index, "." is unchanged.
-            else if (entry.StartsWith("1 ", StringComparison.Ordinal)) changed.Add((entry.Split(' ', 9)[8], entry[2] != '.'));
-            else if (entry.StartsWith("u ", StringComparison.Ordinal)) changed.Add((entry.Split(' ', 11)[10], true));
+            else if (entry.StartsWith("1 ", StringComparison.Ordinal)) 
+                changed.Add(new Change(entry.Split(' ', 9)[8], entry[2] != '.', (entry[2] == '.' || entry[3] == '.') && entry[5] == 'N' && entry.Split(' ')[5] is "100644" or "100755"));
+            else if (entry.StartsWith("u ", StringComparison.Ordinal)) changed.Add(new Change(entry.Split(' ', 11)[10], true, false));
         }
         return new Status(head, branch, changed);
     }
@@ -356,14 +423,27 @@ public sealed class VaultPull(GitRunner git, string vault, Action<string> tell, 
         return $"exit code {code}{kind}";
     }
 
-    private VaultPullResult Problem(string kind, string reason, IReadOnlyList<string> paths, string advice)
+    /// <param name="why">What else there is to say: not for the log, it can be Claude's.</param>
+    private VaultPullResult Problem(string kind, string reason, IReadOnlyList<string> paths, string advice, string? why = null)
+    {
+        var which = paths.Count == 0 ? "" : $" ({Names(paths)})";
+        var text = $"Vault güncellenemedi: {reason}{which}. ";
+        if (!string.IsNullOrEmpty(why))
+        {
+            var room = BalloonLength - text.Length - advice.Length - 2;
+            text += (why.Length <= room ? why.TrimEnd('.') : why[..Math.Max(0, room - 1)] + "…") + ". ";
+        }
+        text += advice;
+        if (Tell(kind + "\0" + string.Join('\0', paths.Order(StringComparer.Ordinal)), text))
+            log($"warning: vault pull: {kind}, {paths.Count} file(s); the user was told");
+        return VaultPullResult.Problem;
+    }
+
+    private static string Names(IReadOnlyList<string> paths)
     {
         var names = paths.Take(NamesShown).Select(p => p[(p.LastIndexOf('/') + 1)..]).Select(n => n.Length <= NameLength ? n : n[..(NameLength - 1)] + "…").ToList();
         if (paths.Count > NamesShown) names.Add($"+{paths.Count - NamesShown}");
-        var which = names.Count == 0 ? "" : $" ({string.Join(", ", names)})";
-        if (Tell(kind + "\0" + string.Join('\0', paths.Order(StringComparer.Ordinal)), $"Vault güncellenemedi: {reason}{which}. {advice}"))
-            log($"warning: vault pull: {kind}, {paths.Count} file(s); the user was told");
-        return VaultPullResult.Problem;
+        return string.Join(", ", names);
     }
 
     /// <summary>Tells a problem once; again only after it was solved or became another one.</summary>

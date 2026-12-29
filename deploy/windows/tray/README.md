@@ -36,6 +36,28 @@ own to a production Core** and carries no chat:
   told, and not run again until there is a new commit on either side or the tray
   restarts. A leftover `.git\index.lock` makes every round wait (one log line). Needs git 2.41 or newer. Off with `SHADOW_VAULT_PULL=off`. Code: `VaultPull.cs`,
   `GitRunner.cs`.
+- **Vault problems solved with Claude** (T103): with `SHADOW_VAULT_CLAUDE` on (default) a
+  round first tries to solve what the vault pull above would tell. Local changes in the
+  way are backed up and committed, only those files, with your hooks and signing; not
+  while one was changed in the last 10 minutes. For a conflict the tray gives the merge
+  base, the local and the remote text to the Claude Code CLI of this PC (`claude.exe`,
+  your own sign-in, model `sonnet`, no tools, no API key, text over stdin only). It
+  makes a merge commit from the answer beside the vault and moves to it with the checks
+  above. **Those note texts go to Anthropic**, except the parts of a file that are the
+  same on both sides.
+  - Yours alone, as before: anything below a top folder `Private` (never opened, backed
+    up, committed or sent), files other than UTF-8 `.md .txt .json .csv .yml .yaml`,
+    more than 200 KB a file, 400 KB in all or 96 KB to send, a file deleted or renamed
+    on one side, ignored files, and a file staged and then changed again.
+  - The answer is used only if every line a side added and every line both still have is
+    there, in order, no line is new, there are no conflict markers and JSON parses. One
+    exception: of a note property (between the `---` lines) both sides set, the local
+    line is enough. If Claude sees a risk or a check fails, nothing changes and you are
+    told once. A pair of commits is asked about once, three times if there is no answer.
+  - Backups: `%LOCALAPPDATA%\ShadowAssistant\vault-claude\backup`, the newest 20.
+  - A merge commit made this way runs no commit hooks; `commit.gpgSign` is followed.
+  - An `index.lock` older than an hour is told once and never deleted.
+  - Code: `VaultPull.Claude.cs`, `VaultMerge.cs` (the rules), `ClaudeCli.cs`.
 - **O5**: without the service or without the Pi link the tray sends nothing and only
   shows the state; the PC functions (desktop commands, mirror, PC speech, development
   switch on) are unavailable. The UI in the browser talks to the Pi directly and is
@@ -275,6 +297,7 @@ Read the same way (environment, else `.env`):
 | `SHADOW_WAKE_WORD` | `off`: never listen for "Hey Shadow", whatever the menu says. Default `on`: the menu switch decides. Anything else counts as `off`, with a warning in the log. Read at start. |
 | `SHADOW_MIRROR_TARGET` | Mirror target `rehearsal` (default) or `live` (docs/13 §7.5, changed by hand in T23.2). |
 | `SHADOW_VAULT_PULL` | `off`: the vault clone is not pulled (see "Vault pull" above). Default `on`. Anything else counts as `off`, with a warning in the log. Read at start. |
+| `SHADOW_VAULT_CLAUDE` | `off`: problems of the vault pull are only told, nothing is committed or sent to Claude (see "Vault problems solved with Claude" above). Default `on`. Anything else counts as `off`, with a warning in the log. Read at start. |
 
 The tray starts the development Core with `SHADOW_ROLE=dev`, `CORE_HOST=127.0.0.1`,
 `CORE_PORT=<SHADOW_DEV_CORE_PORT>` and `SHADOW_DATA_DIR=<mirror data root>` in its
