@@ -100,7 +100,7 @@ class HealthReader private constructor(private val manager: HealthConnectManager
                 manager.aggregateGroupByPeriod(request.build(), Period.ofDays(1), DIRECT, it)
             }
             for (group in groups) for (v in values) {
-                val n = HealthJson.number(group.get(anyType(v.type))?.let(v.unit)) ?: continue
+                val n = HealthJson.number(group.get(anyType(v.type))?.let(v.unit), v.decimals) ?: continue
                 out.getOrPut(group.startTime.toLocalDate()) { LinkedHashMap() }[v.key] = n
             }
         }

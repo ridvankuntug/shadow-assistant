@@ -22,8 +22,8 @@ class HealthFields(private val start: Long) {
     var absent = false
 
     /** Null and not finite = left out. */
-    fun value(key: String, value: Number?) {
-        HealthJson.number(value?.toDouble())?.let { values.put(key, it) }
+    fun value(key: String, value: Number?, decimals: Int = HealthJson.DECIMALS) {
+        HealthJson.number(value?.toDouble(), decimals)?.let { values.put(key, it) }
     }
 
     fun text(key: String, value: CharSequence?) {
@@ -69,8 +69,13 @@ object HealthJson {
     /** Per series. The Core takes 1000 rows a record; only an exercise has two series, which share them. */
     const val MAX_ROWS = 1_000
 
+    const val DECIMALS = 4
+
+    /** For nutrients, which travel in grams: a microgram is the sixth decimal (docs/21 D1). */
+    const val GRAM_DECIMALS = 9
+
     /** Rounded, so 80.1 does not travel as 80.10000000000001. */
-    fun number(value: Double?, decimals: Int = 4): Double? {
+    fun number(value: Double?, decimals: Int = DECIMALS): Double? {
         if (value == null || !value.isFinite()) return null
         var factor = 1.0
         repeat(decimals) { factor *= 10 }

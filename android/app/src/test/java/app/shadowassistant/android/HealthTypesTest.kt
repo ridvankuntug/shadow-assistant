@@ -180,6 +180,21 @@ class HealthTypesTest {
     }
 
     @Test
+    fun `nutrients in grams keep microgram amounts`() {
+        val amounts = mapOf("vitaminB12" to 2.4e-6, "selenium" to 55e-6, "iodine" to 150e-6, "protein" to 31.5)
+        val values = record { amounts.forEach { (k, v) -> value(k, v, HealthJson.GRAM_DECIMALS) } }.getJSONObject("values")
+        // A day total as HealthReader rounds it and HealthSync writes it.
+        val day = JSONObject(JSONObject(amounts.mapValues { HealthJson.number(it.value, HealthJson.GRAM_DECIMALS)!! }).toString())
+        for ((key, amount) in amounts) {
+            assertEquals(key, amount, values.getDouble(key), 0.0)
+            assertEquals(key, amount, day.getDouble(key), 0.0)
+        }
+        // A sum's float noise is rounded away.
+        assertEquals(150e-6, HealthJson.number(List(3) { 50e-6 }.sum(), HealthJson.GRAM_DECIMALS)!!, 0.0)
+        assertEquals(0.3, HealthJson.number(0.1 + 0.2, HealthJson.GRAM_DECIMALS)!!, 0.0)
+    }
+
+    @Test
     fun `long series, routes and documents are cut`() {
         val o = record { rows("stages", List(1_500) { listOf(it, null) }) }
         val rows: JSONArray = o.getJSONObject("series").getJSONArray("stages")

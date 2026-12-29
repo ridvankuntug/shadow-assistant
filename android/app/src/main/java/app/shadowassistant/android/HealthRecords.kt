@@ -65,7 +65,12 @@ import java.time.Duration
 
 /** One key of a day's aggregate (docs/21 D4). [unit] turns Health Connect's result into the number of D1. */
 @RequiresApi(UPSIDE_DOWN_CAKE)
-class DayValue(val key: String, val type: AggregationType<*>, val unit: (Any) -> Double)
+class DayValue(
+    val key: String,
+    val type: AggregationType<*>,
+    val unit: (Any) -> Double,
+    val decimals: Int = HealthJson.DECIMALS,
+)
 
 /** How one type is read: its record classes, its daily aggregates and what goes into D2's `values`, `series` and `text`. */
 @RequiresApi(UPSIDE_DOWN_CAKE)
@@ -307,16 +312,16 @@ object HealthRecords {
         "nutrition" to source<NutritionRecord>(
             DayValue("energy", NutritionRecord.ENERGY_TOTAL, kcal),
             DayValue("energyFromFat", NutritionRecord.ENERGY_FROM_FAT_TOTAL, kcal),
-            *NUTRIENTS.mapNotNull { n -> n.total?.let { DayValue(n.key, it, grams) } }.toTypedArray(),
+            *NUTRIENTS.mapNotNull { n -> n.total?.let { DayValue(n.key, it, grams, HealthJson.GRAM_DECIMALS) } }.toTypedArray(),
         ) { r ->
             value("energy", r.energy?.let(kcal))
             value("energyFromFat", r.energyFromFat?.let(kcal))
-            for (n in NUTRIENTS) value(n.key, n.get(r)?.inGrams)
+            for (n in NUTRIENTS) value(n.key, n.get(r)?.inGrams, HealthJson.GRAM_DECIMALS)
             value("meal", r.mealType)
             text("meal", r.mealName)
         },
         "hydration" to source<HydrationRecord>(
-            DayValue("l", HydrationRecord.VOLUME_TOTAL) { (it as Volume).inLiters },
+            DayValue("l", HydrationRecord.VOLUME_TOTAL, { (it as Volume).inLiters }),
         ) { value("l", it.volume.inLiters) },
         "menstruation" to HealthSource(listOf(MenstruationPeriodRecord::class.java, MenstruationFlowRecord::class.java), emptyList()) {
             if (it is MenstruationFlowRecord) value("flow", it.flow)
@@ -413,7 +418,7 @@ object HealthRecords {
     @RequiresExtension(UPSIDE_DOWN_CAKE, 16)
     private fun ext16(): Map<String, HealthSource> = mapOf(
         "activity_intensity" to source<ActivityIntensityRecord>(
-            DayValue("min", ActivityIntensityRecord.DURATION_TOTAL) { (it as Duration).toMinutes().toDouble() },
+            DayValue("min", ActivityIntensityRecord.DURATION_TOTAL, { (it as Duration).toMinutes().toDouble() }),
         ) { value("kind", it.activityIntensityType) },
     )
 

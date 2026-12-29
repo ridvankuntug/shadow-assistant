@@ -97,7 +97,7 @@ bilgiler) PERSONAL_DETAILS · `medical_practitioners` (Doktorlar) PRACTITIONER_D
 57 types: all 45 record classes and all 12 medical types. The medical API exists from ext 16; its
 change tokens (`addMedicalResourceType`) only from 19, so 19 is required and there is one sync path.
 Nutrient keys = the getter in camelCase without `get` (`protein`, `totalFat`, `vitaminB12`, …), plus
-`energyFromFat` (kcal). The day keys of `nutrition` are the same.
+`energyFromFat` (kcal). The day keys of `nutrition` are the same; nutrient grams travel with 9 decimals, so microgram amounts stay.
 
 ## D2 - Record on the wire
 
