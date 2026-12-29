@@ -45,8 +45,9 @@ object HealthPermissions {
 
     /** The types that can be read now; empty on a phone without Health Connect. */
     fun readable(context: Context): List<HealthType> {
+        val extension = extension()
         val granted = granted(context)
-        return types(extension(), known(context)).filter { allowed(it, granted) }
+        return HealthTypes.ALL.filter { extension >= it.ext && allowed(it, granted) }
     }
 
     /** The next permission screen after batch [after] (-1 = the first one): its number and what is missing. Null = done. */

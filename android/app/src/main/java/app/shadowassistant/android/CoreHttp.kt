@@ -3,7 +3,7 @@ package app.shadowassistant.android
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** Background requests to the Core's HTTP routes with the device token (`/device/state`, `/device/push`). */
+/** Background requests to the Core's HTTP routes with the device token (`/device/state`, `/device/push`, `/device/health`). */
 object CoreHttp {
     data class Answer(val code: Int, val body: String)
 
@@ -12,15 +12,15 @@ object CoreHttp {
 
     /**
      * GET, or POST with a JSON [body]. Redirects are not followed, so the bearer token only ever goes to
-     * the configured Core. Throws [java.io.IOException] on a network error.
+     * the configured Core. Throws [java.io.IOException] on a network error, also after [readTimeoutMs] without an answer.
      */
-    fun request(url: String, token: String, body: String?): Answer {
+    fun request(url: String, token: String, body: String?, readTimeoutMs: Int = TIMEOUT_MS): Answer {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
             conn.instanceFollowRedirects = false
             conn.useCaches = false
             conn.connectTimeout = TIMEOUT_MS
-            conn.readTimeout = TIMEOUT_MS
+            conn.readTimeout = readTimeoutMs
             conn.setRequestProperty("Authorization", "Bearer $token")
             if (body != null) {
                 val bytes = body.toByteArray(Charsets.UTF_8)

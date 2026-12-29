@@ -110,6 +110,12 @@ object HealthRecords {
     private val kcal: (Any) -> Double = { (it as Energy).inCalories / 1000 }
     private val grams: (Any) -> Double = { (it as Mass).inGrams }
 
+    fun start(r: Record): Long? = when (r) {
+        is IntervalRecord -> r.startTime.toEpochMilli()
+        is InstantRecord -> r.time.toEpochMilli()
+        else -> null
+    }
+
     private inline fun <reified T : Record> source(
         vararg days: DayValue,
         crossinline fill: HealthFields.(T) -> Unit,

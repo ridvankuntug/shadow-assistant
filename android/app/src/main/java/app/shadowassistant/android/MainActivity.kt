@@ -132,6 +132,11 @@ class MainActivity : Activity() {
     /** The open health permission screen ([HealthTypes.BATCHES], T101), -1 = none. */
     private var healthBatch = -1
 
+    /** A health sync began or ended (called on its thread). A page still loading asks by itself when it starts. */
+    private val healthChanged: () -> Unit = {
+        main.post { if (pageLoad.loaded) sendEvent(BridgeJs.HEALTH_CHANGED, JSONObject()) }
+    }
+
     /** Health Connect's settings were opened: a type may be allowed on the return. */
     private var healthSettingsOpen = false
 
@@ -185,6 +190,7 @@ class MainActivity : Activity() {
         notifier = Notifier(this)
         probe = CoreProbe(main)
         gemini = GeminiLauncher(this)
+        HealthWorker.onChange = healthChanged
 
         // The update screen (T64.6): drawn by the page; its state waits until the page has loaded.
         update = UpdateController(this, main) { sendUpdateState() }
@@ -407,9 +413,9 @@ class MainActivity : Activity() {
         extension = HealthPermissions.extension(),
         known = HealthPermissions.known(this),
         granted = HealthPermissions.granted(this),
-        syncing = false,
-        lastOk = null,
-        error = null,
+        syncing = HealthWorker.running,
+        lastOk = AppStorage.health(this).lastOk,
+        error = AppStorage.health(this).error,
     ).toString()
 
     /**
@@ -422,12 +428,11 @@ class MainActivity : Activity() {
         if (next != null) requestPermissions(next.second.toTypedArray(), REQ_HEALTH) else healthAccessChanged()
     }
 
+    /** Types may be readable that were not before. */
     private fun healthAccessChanged() {
+        HealthWorker.syncNow(this, again = true)
         sendEvent(BridgeJs.HEALTH_CHANGED, JSONObject())
     }
-
-    /** The sync comes with docs/21 task 6. */
-    private fun startHealthSync() = Unit
 
     private fun openHealthSettings() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
@@ -623,7 +628,7 @@ class MainActivity : Activity() {
             healthInfo = ::healthStatus,
             askHealth = { if (!destroyed && healthBatch < 0) askHealth(after = -1) },
             showHealthSettings = { if (!destroyed) openHealthSettings() },
-            startHealthSync = { if (!destroyed) startHealthSync() },
+            startHealthSync = { if (!destroyed) HealthWorker.syncNow(this) },
         )
         // Injected before the first load so selectAdapter() finds it (docs/03 §2).
         webView.addJavascriptInterface(bridge, "ShadowAndroid")
@@ -822,6 +827,8 @@ class MainActivity : Activity() {
         if (healthSettingsOpen) {
             healthSettingsOpen = false
             healthAccessChanged()
+        } else if (healthBatch < 0) {
+            HealthWorker.onAppOpen(this)
         }
     }
 
@@ -844,6 +851,8 @@ class MainActivity : Activity() {
         speaker.shutdown()
         recorder.shutdown()
         probe.shutdown()
+        // A new activity may have taken it over already.
+        if (HealthWorker.onChange === healthChanged) HealthWorker.onChange = null
         update.release()
         syncBackCallback()
         focus.releaseAll()

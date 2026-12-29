@@ -12,6 +12,7 @@ object AppStorage {
     internal const val PREFS_PLAIN = "shadow_storage"
     internal const val PREFS_SECRET = "shadow_secure"
     internal const val PREFS_FLAGS = "shadow_native"
+    internal const val PREFS_HEALTH = "shadow_health"
     internal const val KEY_ALIAS = "shadow.deviceToken.v1"
 
     /** Before T65.2: the phone's own wake settings (file and Keystore key); only deleted now ([forgetLegacyWake]). */
@@ -39,6 +40,10 @@ object AppStorage {
     /** Which inbox items and answers this phone already has (T60). */
     fun shownItems(context: Context): ShownItems =
         ShownItems(SharedPrefsStore(context.applicationContext.getSharedPreferences(PREFS_SECRET, Context.MODE_PRIVATE)))
+
+    /** How far the health sync is (T101): change tokens and times, no health value. */
+    fun health(context: Context): HealthStore =
+        HealthStore(SharedPrefsStore(context.applicationContext.getSharedPreferences(PREFS_HEALTH, Context.MODE_PRIVATE)))
 
     /**
      * T65.2: deletes the old wake settings (wake-svc addresses and the encrypted wake token) once,

@@ -263,11 +263,13 @@ answers after the files are on disk. Log line: device, type id and the four coun
 ### Phone algorithm
 
 State per type (SharedPreferences, `commit()`): `token`, `tokenAt`, `cursor` (back-fill goes on below
-it; absent = done), `history` (permission at the start of the back-fill). One run at a time (lock).
+it; absent = done), `history` (permission at the start of the back-fill), `daysFrom` (earliest day whose aggregate is
+still to send for changes already sent). One run at a time (lock).
 
 1. GET. For each type that is known, `on` and has its permission(s); others are left as they are:
 2. **No usable state** (none, other `epoch`, `tokenAt` older than 29 days, HC refuses the token, or the
-   history permission is new): take a change token **first**, store it with `cursor = now`.
+   history permission is new): take a change token **first**, store it with an open `cursor`:
+   the first window has `to: null`, so it holds records planned for the future too.
 3. **Changes:** `getChangeLogs` page by page -> POST `records` + `deleted`; after 200 store
    `nextChangesToken`. For an `-hc` type with changes send `days` of the last 31 days (from the earliest
    changed day if older, at most 400) **before** the last token is stored: one `aggregateGroupByPeriod` (1 day,
@@ -290,7 +292,11 @@ it; absent = done), `history` (permission at the start of the back-fill). One ru
 - **`menstruation`** uses one token and one window for both classes.
 - **Reinstall:** no state -> back-fill; HC keeps its ids, so nothing doubles. **New phone:** its windows replace
   what the old one sent for the time its HC covers. Two phones at the same time are not supported.
-- **HC rate limit** (`ERROR_RATE_LIMIT_EXCEEDED`): end the run; the next hour goes on.
+- **HC rate limit** (`ERROR_RATE_LIMIT_EXCEEDED`, also `ERROR_DATA_SYNC_IN_PROGRESS`): nothing more is read; the next
+  hour goes on. While changes are read the run ends with `error: hc`; in the back-fill it ends well, with `done`.
+- **One type cannot be read** (any other HC error): it is left out of this run, the others go on, `done` is sent and
+  `lastOk` set, but `error` is `hc`. One odd record that cannot be mapped is left out and logged by type.
+- **Rate:** the phone sends at most 100 requests a minute, so a back-fill does not run into the Core's 120.
 - **When:** unique periodic work every hour (network needed) and a one-time run when the app opens, if the
   last good run is more than 10 minutes old, or "Şimdi eşitle". A run stops after 8 minutes and enqueues its
   continuation while the back-fill is not done. Without the background permission only runs with the app
@@ -448,13 +454,13 @@ docs/02 ("Device health"), docs/05 (`CORE_DEV_DEVICES`), `deploy/linux/core.env.
   phone + watch steps not doubled; day with a blocked part; night over a month's end; crash after each delete
   step; corrupt or missing settings = all off; every status code; no value in any log line
 
-### 2. Core: frames - Status: [ ]
+### 2. Core: frames - Status: [~]
 
 Files: `core/src/protocol.ts`, `session.ts`, `index.ts` (feature), `core/test/protocol-examples.ts`,
 `protocol/examples.json` (generated), docs/02 ("Health").
 
-- [ ] `health_list` / `health_set` / `health_delete` / `health`, feature `health`
-- [ ] Tests: `canManage`, `not_allowed`, unknown type, unavailable store, set and delete reach the store; no
+- [~] `health_list` / `health_set` / `health_delete` / `health`, feature `health`
+- [~] Tests: `canManage`, `not_allowed`, unknown type, unavailable store, set and delete reach the store; no
   tool or router rule names them. The UI contract test may fail until task 4: run it, report it
 
 ### 3. Core: vault line and model tool - Status: [ ]
@@ -485,16 +491,16 @@ only), `HealthJson.kt` (D2 and its limits), `HealthPermissions.kt`, `ShadowBridg
   calls an empty hook until task 6
 - [x] Tests: ids and permissions equal D1 and the manifest; ext filter; batches; status JSON; down-sampling limits
 
-### 6. Android: sync, trial removed - Status: [ ]
+### 6. Android: sync, trial removed - Status: [x]
 
-Files: `HealthSync.kt` (decisions, no Android classes), `HealthReader.kt`, `HealthWorker.kt`, `AppStorage.kt`, `CoreHttp.kt`
+Files: `HealthSync.kt` (decisions, no Android classes), `HealthStore.kt` (state), `HealthReader.kt`, `HealthWorker.kt`, `AppStorage.kt`, `CoreHttp.kt`
 (timeout as a parameter, 30 s here), `MainActivity.kt`; removed: `src/debug/.../t101/`, `strings_t101.xml`, the T101
 parts of the debug manifest (`git checkout -- android/app/src/debug/AndroidManifest.xml`).
 
-- [ ] Algorithm D5, hourly and on-open work, limits, `lastOk` / `error`, event
-- [ ] Tests with a fake HC and Core: token stored only after 200; crash between any two steps; expired token; new
+- [x] Algorithm D5, hourly and on-open work, limits, `lastOk` / `error`, event
+- [x] Tests with a fake HC and Core: token stored only after 200; crash between any two steps; expired token; new
   epoch; type off and on; permission revoked; halving; 404 / 403 / 409 / 429; two classes in one window; route removed
-- [ ] `testDebugUnitTest lintDebug assembleDebug`; nothing of T101 left in `src/debug`
+- [x] `testDebugUnitTest lintDebug assembleDebug`; nothing of T101 left in `src/debug`
 
 ### 7. Live check by the user - Status: [ ]
 
