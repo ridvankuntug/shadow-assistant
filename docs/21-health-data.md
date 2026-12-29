@@ -448,25 +448,25 @@ Limits:
 
 `[ ]` open, `[~]` in progress, `[x]` done. One commit each. 1 -> 2 -> 3; then 4 and 5 -> 6 in parallel.
 
-### 1. Core: types, store, route - Status: [~]
+### 1. Core: types, store, route - Status: [x]
 
 Files: `core/src/health/{types,record,settings,store,days,route}.ts`, `server.ts`, `index.ts`, `core/test/health-*.test.ts`,
 docs/02 ("Device health"), docs/05 (`CORE_DEV_DEVICES`), `deploy/linux/core.env.example` (comment).
 
-- [~] Table D1; envelope and record validation D2; files, id map, merge, blocked time, purge, fail closed D3
-- [~] Day summary D4; GET / POST with limits, rate and counts D5; wired in role prod only
-- [~] Tests: repeat = no change; update that moves a file; delete by id after a restart; window removes, empty
+- [x] Table D1; envelope and record validation D2; files, id map, merge, blocked time, purge, fail closed D3
+- [x] Day summary D4; GET / POST with limits, rate and counts D5; wired in role prod only
+- [x] Tests: repeat = no change; update that moves a file; delete by id after a restart; window removes, empty
   window too; refused by switch, by cut, across the edge, future plan, undated medical; bad record counted;
   phone + watch steps not doubled; day with a blocked part; night over a month's end; crash after each delete
   step; corrupt or missing settings = all off; every status code; no value in any log line
 
-### 2. Core: frames - Status: [~]
+### 2. Core: frames - Status: [x]
 
 Files: `core/src/protocol.ts`, `session.ts`, `index.ts` (feature), `core/test/protocol-examples.ts`,
 `protocol/examples.json` (generated), docs/02 ("Health").
 
-- [~] `health_list` / `health_set` / `health_delete` / `health`, feature `health`
-- [~] Tests: `canManage`, `not_allowed`, unknown type, unavailable store, set and delete reach the store; no
+- [x] `health_list` / `health_set` / `health_delete` / `health`, feature `health`
+- [x] Tests: `canManage`, `not_allowed`, unknown type, unavailable store, set and delete reach the store; no
   tool or router rule names them. The UI contract test may fail until task 4: run it, report it
 
 ### 3. Core: vault line and model tool - Status: [ ]
