@@ -189,6 +189,17 @@ public sealed class VaultMergeTests
     }
 
     [Fact]
+    public void Where_only_both_can_be_chosen_no_line_goes_unsaid()
+    {
+        const string common = "a\n5 kg\n\nz\n", local = "a\n\n5 kg\n6 l\nz\n", remote = "a\n7 kg\n8 l\nz\n";
+        Assert.Null(Decided(common, local, remote, ("both", "6 l\n7 kg\n8 l")));
+        Assert.Contains("5 kg\n6 l\n7 kg\n8 l\n", Decided(common, local, remote, ("both", "5 kg\n6 l\n7 kg\n8 l")));
+        // Nor a time of change that both replaced: a note cannot have two, so this one is the user's.
+        const string times = "---\nupdated: 1\n---\n", here = "---\nupdated: 2\na: 1\n---\n", there = "---\nupdated: 3\nb: 2\n---\n";
+        Assert.Null(Decided(times, here, there, ("both", "updated: 2\na: 1\nb: 2")));
+    }
+
+    [Fact]
     public void Decisions_come_with_both_versions_and_are_reported()
     {
         var verdict = VaultMerge.Answer([Of(Before, Here, There)!], Json(("remote", "- [ ] Ali'yi akşam ara")));

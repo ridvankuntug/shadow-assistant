@@ -25,11 +25,11 @@ public static partial class VaultMerge
         private static readonly string[] AllLinesStay = ["both"];
 
         /// <summary>A piece of the file. <paramref name="Clean"/> null: Claude's to merge, in one of the ways in <paramref name="Choices"/>.</summary>
-        private sealed record Part(string[] Base, string[] Local, string[] Remote, string[]? Clean, string[] Choices)
-        {
-            /// <summary>Both sides replaced the same lines: the one place where a line may go although a side wrote it.</summary>
-            public bool Replaced => Choices.Length > 1;
-        }
+        /// <param name="Replaced">
+        /// Both sides replaced the same lines: the one place where a line may go although a side wrote it, and only when the answer
+        /// says so. Also when "both" is all that can be chosen.
+        /// </param>
+        private sealed record Part(string[] Base, string[] Local, string[] Remote, string[]? Clean, string[] Choices, bool Replaced);
 
         private readonly string _type, _lineEnd, _end;
         private readonly bool _bom;
@@ -68,7 +68,7 @@ public static partial class VaultMerge
                 var (atLocal, atRemote) = i == b.Length ? (l.Length, r.Length) : (inLocal[i], inRemote[i]);
                 if (atLocal < 0 || atRemote < 0) continue;
                 AddChanged(b0, i, l0, atLocal, r0, atRemote);
-                if (i < b.Length) parts.Add(new Part([b[i]], [b[i]], [b[i]], [b[i]], []));
+                if (i < b.Length) parts.Add(new Part([b[i]], [b[i]], [b[i]], [b[i]], [], false));
                 (b0, l0, r0) = (i + 1, atLocal + 1, atRemote + 1);
             }
             return parts;
@@ -96,11 +96,12 @@ public static partial class VaultMerge
             {
                 var clean = local.SequenceEqual(remote) || remote.SequenceEqual(inBase) ? local : local.SequenceEqual(inBase) ? remote : null;
                 var choices = AllLinesStay;
-                if (clean is null && replaced && new[] { inBase, local, remote }.All(x => !x.All(Blank)))
+                replaced = clean is null && replaced && new[] { inBase, local, remote }.All(x => !x.All(Blank));
+                if (replaced)
                 {
                     choices = ["both", .. ValuesOfBoth(inBase, local, remote) ? new string[0] : ["combined"], .. MayGo(remote, local, inBase) ? new[] { "local" } : [], .. MayGo(local, remote, inBase) ? new[] { "remote" } : []];
                 }
-                if (inBase.Length + local.Length + remote.Length > 0) parts.Add(new Part(inBase, local, remote, clean, choices));
+                if (inBase.Length + local.Length + remote.Length > 0) parts.Add(new Part(inBase, local, remote, clean, choices, replaced));
             }
         }
 
