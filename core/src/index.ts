@@ -1084,6 +1084,7 @@ export async function main(): Promise<void> {
               }
             : {}),
           ...(jobs ? { jobs } : {}),
+          ...(healthData ? { health: healthData } : {}),
           ...(wakeword ? { wakeword } : {}),
           names: confirmedNames,
           gateWords,
@@ -1124,6 +1125,7 @@ export async function main(): Promise<void> {
       "conversation",
       "conversation_new",
       ...(jobs ? (["jobs"] as ProtocolFeature[]) : []),
+      ...(healthData ? (["health"] as ProtocolFeature[]) : []),
       ...rehearsalFeatures(cfg.rehearsal),
       // Role dev (T21.1): clients show the "GELİŞTİRME" band.
       ...roleFeatures(cfg.role),

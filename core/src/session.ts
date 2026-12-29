@@ -32,6 +32,7 @@ import {
   type TurnNotes,
 } from "./dev-notes.js";
 import type { DeviceRegistry } from "./device-registry.js";
+import type { HealthChangeCode, HealthStore } from "./health/store.js";
 import type { JobRunner } from "./jobs/runner.js";
 import { isPhantomText } from "./phantom-text.js";
 import { withoutPhrase, WakewordError, type WakewordStore } from "./wakeword.js";
@@ -281,6 +282,13 @@ const JOB_SET_MESSAGES: Record<JobSetCode, string> = {
   internal: "the scheduled jobs could not be read or stored",
 };
 
+/** Error messages of a refused `health_set` / `health_delete`. */
+const HEALTH_MESSAGES: Record<HealthChangeCode, string> = {
+  not_allowed: "this device may not change the health data (CORE_DEV_DEVICES)",
+  unknown_item: "unknown health data type",
+  internal: "the health data could not be read or stored",
+};
+
 /** What the model is told when the gate denies one of its tool calls. */
 const DENY_MESSAGES: Record<GateDeny, string> = {
   tier_service: "This tool is not available in this mode.",
@@ -387,6 +395,12 @@ export interface SessionDeps {
    * `bad_request`. Only handleJobs() uses it: no turn, router rule or tool changes a job.
    */
   jobs?: Pick<JobRunner, "available" | "canManage" | "list" | "set">;
+  /**
+   * The health data types (T101, feature `health`, docs/21 D6): `health_list` / `health_set` /
+   * `health_delete`; absent = `bad_request`. Only handleHealth() uses it: no turn, router rule or tool
+   * switches or deletes anything.
+   */
+  health?: Pick<HealthStore, "available" | "canManage" | "list" | "sync" | "set" | "remove">;
   /** T42 (feature `wakeword`): the "Hey Shadow" recordings and the personal head; absent = `wakeword_*` is `bad_request`. */
   wakeword?: Pick<WakewordStore, "head" | "model" | "list" | "add" | "get" | "delete" | "clear" | "setHead" | "setWhileSpeaking">;
   /**
@@ -1359,6 +1373,15 @@ export class Session {
       case "job_set":
         await this.handleJobs(frame.id, { jobId: frame.jobId, enabled: frame.enabled, time: frame.time, ...(frame.office ? { office: frame.office } : {}) });
         return;
+      case "health_list":
+        await this.handleHealth(frame.id);
+        return;
+      case "health_set":
+        await this.handleHealth(frame.id, { typeId: frame.typeId, to: frame.enabled ? "on" : "off" });
+        return;
+      case "health_delete":
+        await this.handleHealth(frame.id, { typeId: frame.typeId, to: "deleted" });
+        return;
       case "names_list":
         await this.handleNames(frame.id);
         return;
@@ -1704,6 +1727,37 @@ export class Session {
     } catch (err) {
       this.deps.logger.warn(`[shadow-core] jobs request failed: ${(err as Error)?.name ?? "error"}`);
       this.error("internal", "the scheduled jobs are unavailable", id);
+    }
+  }
+
+  // ------------------------------------------------------------ health data (T101)
+
+  /** `health_list` (no `change`), `health_set` and `health_delete`: as handleJobs(); the store checks the device itself. */
+  private async handleHealth(id: string, change?: { typeId: string; to: "on" | "off" | "deleted" }): Promise<void> {
+    const { health } = this.deps;
+    if (!health) {
+      this.error("bad_request", "health data is disabled", id);
+      return;
+    }
+    const { device } = this.info;
+    try {
+      if (change) {
+        const r = change.to === "deleted" ? await health.remove(device, change.typeId) : await health.set(device, change.typeId, change.to === "on");
+        if (!r.ok) {
+          this.error(r.code, HEALTH_MESSAGES[r.code], id);
+          return;
+        }
+        if (r.changed) this.deps.logger.info(`[shadow-core] health ${change.typeId}: ${change.to}, by device ${device}`);
+      }
+      if (!health.available) {
+        this.error("internal", HEALTH_MESSAGES.internal, id);
+        return;
+      }
+      const { sync } = health;
+      this.emit({ type: "health", id, canManage: health.canManage(device), items: health.list(), ...(sync ? { sync } : {}) });
+    } catch (err) {
+      this.deps.logger.warn(`[shadow-core] health request failed: ${(err as Error)?.name ?? "error"}`);
+      this.error("internal", HEALTH_MESSAGES.internal, id);
     }
   }
 

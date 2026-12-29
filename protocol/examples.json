@@ -370,6 +370,27 @@
         ]
       }
     },
+    "health_list": {
+      "type": "health_list",
+      "id": "h1"
+    },
+    "health_set: on": {
+      "type": "health_set",
+      "id": "h2",
+      "typeId": "sleep",
+      "enabled": true
+    },
+    "health_set: off": {
+      "type": "health_set",
+      "id": "h2",
+      "typeId": "sleep",
+      "enabled": false
+    },
+    "health_delete": {
+      "type": "health_delete",
+      "id": "h3",
+      "typeId": "sleep"
+    },
     "names_list": {
       "type": "names_list",
       "id": "n1"
@@ -529,6 +550,7 @@
         "pc_game_mode",
         "dev_misunderstood",
         "jobs",
+        "health",
         "speech_tuning",
         "conversation",
         "conversation_new",
@@ -1568,6 +1590,62 @@
             "day": "2026-01-02",
             "outcome": "interrupted"
           }
+        }
+      ]
+    },
+    "health: synced": {
+      "type": "health",
+      "id": "h1",
+      "canManage": true,
+      "items": [
+        {
+          "typeId": "steps",
+          "label": "Adım",
+          "group": "Hareket",
+          "enabled": true,
+          "last": "2026-01-02"
+        },
+        {
+          "typeId": "sleep",
+          "label": "Uyku",
+          "group": "Uyku ve zihin",
+          "enabled": false
+        }
+      ],
+      "sync": {
+        "at": 1760000000000,
+        "device": "phone",
+        "backfill": true
+      }
+    },
+    "health: history read": {
+      "type": "health",
+      "id": "h1",
+      "canManage": true,
+      "items": [
+        {
+          "typeId": "steps",
+          "label": "Adım",
+          "group": "Hareket",
+          "enabled": true
+        }
+      ],
+      "sync": {
+        "at": 1760000000000,
+        "device": "phone",
+        "backfill": false
+      }
+    },
+    "health: never synced": {
+      "type": "health",
+      "id": "h1",
+      "canManage": false,
+      "items": [
+        {
+          "typeId": "steps",
+          "label": "Adım",
+          "group": "Hareket",
+          "enabled": true
         }
       ]
     },

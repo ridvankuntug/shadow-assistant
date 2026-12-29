@@ -329,6 +329,31 @@ export interface JobSetFrame {
   office?: JobOfficeDays;
 }
 
+/** Asks for the health data types (feature `health`, docs/21 D6); answered by `health` or `error`. */
+export interface HealthListFrame {
+  type: "health_list";
+  id: string;
+}
+
+/**
+ * Whether later data of one health data type is stored; answered by a fresh `health` frame or `error`.
+ * Only from a device in CORE_DEV_DEVICES (else `not_allowed`). The value is explicit, so a repeat is harmless.
+ */
+export interface HealthSetFrame {
+  type: "health_set";
+  id: string;
+  /** `items[].typeId` of a `health` frame. */
+  typeId: string;
+  enabled: boolean;
+}
+
+/** Deletes everything stored of one health data type; who and the answer as `health_set`. Clients send it only after a confirmation by touch. */
+export interface HealthDeleteFrame {
+  type: "health_delete";
+  id: string;
+  typeId: string;
+}
+
 /** The second time of a job, for the marked weekdays (T84.1). `days`: 1 = Monday ... 7 = Sunday, each at most once; none = `time` every day. */
 export interface JobOfficeDays {
   time: string;
@@ -494,6 +519,9 @@ export type ClientFrame =
   | PcPermissionGrantFrame
   | JobsListFrame
   | JobSetFrame
+  | HealthListFrame
+  | HealthSetFrame
+  | HealthDeleteFrame
   | NamesListFrame
   | NamesDeleteFrame
   | PcWakeFrame
@@ -628,6 +656,8 @@ export type ProtocolFeature =
   | "speech_tuning"
   /** T72.3: scheduled jobs (`jobs_list` / `job_set` -> `jobs`; docs/19); not listed in role dev and rehearsal, where none runs. */
   | "jobs"
+  /** T101: health data from the phone (`health_list` / `health_set` / `health_delete` -> `health`; docs/21); not listed in role dev. */
+  | "health"
   /** T88: the device's own last conversation and single turns (`conversation_request` -> `conversation`, `turn_request` -> `turn`). */
   | "conversation"
   /** T88.6: `conversation_new` starts a new conversation of the device (an older Core answers it `bad_request`). */
@@ -993,6 +1023,31 @@ export interface JobsFrame {
   items: JobInfo[];
 }
 
+/** One health data type as the settings page shows it (docs/21 D6). */
+export interface HealthTypeInfo {
+  /** Send it back in `health_set.typeId` / `health_delete.typeId`. */
+  typeId: string;
+  /** Turkish, from the Core: a new type needs no new client. */
+  label: string;
+  /** Turkish heading; items come in table order, a new value starts a group. */
+  group: string;
+  enabled: boolean;
+  /** Last local day with data, `YYYY-MM-DD`; absent = none. */
+  last?: string;
+}
+
+/** Reply to `health_list` / `health_set` / `health_delete` (feature `health`), to the requesting socket only. No health value in it. */
+export interface HealthFrame {
+  type: "health";
+  /** The request id. */
+  id: string;
+  /** Whether this device may send `health_set` / `health_delete` (CORE_DEV_DEVICES). */
+  canManage: boolean;
+  items: HealthTypeInfo[];
+  /** The phone's last complete sync (`at`: epoch ms); absent = never. `backfill`: history is still being read. */
+  sync?: { at: number; device: string; backfill: boolean };
+}
+
 /** One confirmed device name (docs/14 Decision 6) as the "Cihaz adları" panel shows it. */
 export interface ConfirmedNameInfo {
   /** `n-` + 6 hex digits; send it back in `names_delete.ids`. */
@@ -1214,6 +1269,7 @@ export type ServerFrame =
   | PcGameModeResultFrame
   | DevLinkFrame
   | JobsFrame
+  | HealthFrame
   | NamesFrame
   | WakewordFrame
   | WakewordRecordingFrame
@@ -1260,6 +1316,9 @@ export function isWakewordHead(v: unknown): v is WakewordHead {
 /** `job_set.jobId`, and `job_set.time` (as core/src/jobs/schedule.ts isJobTime; this file imports nothing). */
 const JOB_ID_RE = /^[a-z][a-z0-9-]{0,63}$/;
 const JOB_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** `health_set.typeId` / `health_delete.typeId` (core/src/health/types.ts). */
+const HEALTH_TYPE_ID_RE = /^[a-z][a-z0-9_]{0,63}$/;
 
 /** `job_set.office` (as core/src/jobs/schedule.ts isOfficeDays). */
 function isOfficeDays(v: unknown): v is JobOfficeDays {
@@ -1477,6 +1536,18 @@ export function parseClientFrame(raw: string): ParseResult {
           ...(data.office ? { office: { time: data.office.time, days: data.office.days } } : {}),
         },
       };
+    case "health_list":
+      if (!isId(data.id)) return bad("health_list.id must be a non-empty string");
+      return { ok: true, frame: { type: "health_list", id: data.id } };
+    case "health_set":
+      if (!isId(data.id)) return bad("health_set.id must be a non-empty string");
+      if (typeof data.typeId !== "string" || !HEALTH_TYPE_ID_RE.test(data.typeId)) return bad("health_set.typeId must be a health data type id");
+      if (typeof data.enabled !== "boolean") return bad("health_set.enabled must be a boolean");
+      return { ok: true, frame: { type: "health_set", id: data.id, typeId: data.typeId, enabled: data.enabled } };
+    case "health_delete":
+      if (!isId(data.id)) return bad("health_delete.id must be a non-empty string");
+      if (typeof data.typeId !== "string" || !HEALTH_TYPE_ID_RE.test(data.typeId)) return bad("health_delete.typeId must be a health data type id");
+      return { ok: true, frame: { type: "health_delete", id: data.id, typeId: data.typeId } };
     case "names_list":
       if (!isId(data.id)) return bad("names_list.id must be a non-empty string");
       return { ok: true, frame: { type: "names_list", id: data.id } };

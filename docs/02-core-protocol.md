@@ -561,6 +561,9 @@ variants of one message type (variants are counted together; today only
 | `{"type":"pc_permission_grant","id":"t2","offerId":"…","scope":"once"\|"always"}` | A button of a `pc_permission_offer` was pressed (feature `pc_permission_offer`; only devices in `CORE_PC_PERMISSION_DEVICES`); answered by a turn under `id`. See *Permission buttons*. |
 | `{"type":"jobs_list","id":"j1"}` | Ask for the scheduled jobs (feature `jobs`). See *Scheduled jobs*. |
 | `{"type":"job_set","id":"j2","jobId":"evening-check","enabled":true,"time":"23:00"}` | Set one job's switch and time (feature `jobs`; only `CORE_DEV_DEVICES`); optional `office` for its office days. See *Scheduled jobs*. |
+| `{"type":"health_list","id":"h1"}` | Ask for the health data types (feature `health`). See *Health*. |
+| `{"type":"health_set","id":"h2","typeId":"sleep","enabled":false}` | Whether later data of one type is stored (feature `health`; only `CORE_DEV_DEVICES`). See *Health*. |
+| `{"type":"health_delete","id":"h3","typeId":"sleep"}` | Delete everything stored of one type (feature `health`; only `CORE_DEV_DEVICES`). See *Health*. |
 | `{"type":"names_list","id":"n1"}` | Ask for the confirmed device names (feature `names`). See *Device names*. |
 | `{"type":"names_delete","id":"n2","ids":["n-3f9a1c"]}` | Delete confirmed device names (feature `names`). See *Device names*. |
 | `{"type":"pc_game_mode_off","id":"g1"}` | Turn game mode on the PC off (feature `pc_game_mode`); answered by `pc_game_mode_result`. See *PC state*. |
@@ -597,6 +600,7 @@ variants of one message type (variants are counted together; today only
 | `{"type":"pc_wake_result","id":"w1","result":"sent"\|"locked"\|"rate_limited"\|"unreachable"\|"not_configured"\|"rejected"\|"failed"\|"read_only","message":"…","retryAfterS"?:30,"waitS"?:240}` | Reply to `pc_wake`, to the requesting socket only. See *Waking the PC*. |
 | `{"type":"dev_link","connected":false}` | Only from the development Core (feature `dev_core`): whether its link to the Pi is up; after `welcome` + `state` (+ `services`, `pc`) and to every authenticated socket on change. `false`: the UI shows "[dev] Pi'ye ulaşılamıyor, yazmalar yerelde kaydediliyor". See *Development Core link*. |
 | `{"type":"jobs","id":"j1","canManage":true,"items":[…]}` | Reply to `jobs_list` / `job_set`. See *Scheduled jobs*. |
+| `{"type":"health","id":"h1","canManage":true,"items":[…],"sync"?:{…}}` | Reply to `health_list` / `health_set` / `health_delete`. See *Health*. |
 | `{"type":"wakeword","id":"w1","recordings":[…],"head":{…}\|null}` | Reply to every `wakeword_*` but `wakeword_get` and `wakeword_model_get`. See *Hey Shadow*. |
 | `{"type":"wakeword_recording","id":"w2","recordingId":"…","mime":"audio/wav","data":"<base64>"}` | Reply to `wakeword_get`. See *Hey Shadow*. |
 | `{"type":"wakeword_model","id":"w3","model":{…},"onnx":"<base64>","negatives":"<base64>"}` | Reply to `wakeword_model_get`. See *Hey Shadow*. |
@@ -637,6 +641,7 @@ The protocol number stays 1.
 | `pc_permission_offer` | Permission buttons on a refused PC command (T93): `pc_permission_offer` / `pc_permission_offer_closed` are sent and `pc_permission_grant` is taken. Listed only while PC commands can run without a model. An older client ignores the frames; without the feature no offer ever comes. See *Permission buttons*. |
 | `names` | Confirmed device names (T4.4b, docs/14 Decisions 6-8): `names_list` / `names_delete` are answered with `names`. Without it clients hide the "Cihaz adları" panel. (`confirm_request.remember` needs no feature: it is optional and old clients ignore it.) |
 | `jobs` | Scheduled jobs (T72.3, docs/19): `jobs_list` / `job_set` are answered with `jobs`. Without it clients hide "Zamanlanmış işler". Not listed in role dev and rehearsal, where no job runs. |
+| `health` | Health data from the phone (T101, docs/21): `health_list` / `health_set` / `health_delete` are answered with `health`. Without it clients hide "Sağlık". Not listed in role dev. |
 | `conversation` | The device's own conversation can be read back (T88): `conversation_request` / `turn_request` are answered with `conversation` / `turn`. Without it a reloaded page starts empty and a cut message stays as it is. See *Conversation restore*. |
 | `conversation_new` | The device can start a new conversation (T88.6): `conversation_new` is answered with an empty `conversation`. Without it clients show no "Yeni sohbet" (an older Core answers the frame with `bad_request`). See *New conversation*. |
 | `rehearsal` | The Core runs in rehearsal mode (T11.5, CORE_REHEARSAL on): its notification producers are not started (except the Claude login check, T20) and urgent notifications are not spoken; the inbox still works. Clients show a "prova" band while it is listed. Old clients ignore it. |
@@ -668,7 +673,7 @@ Agent SDK's `mcp__<service>__` prefix.
 | `busy` | A turn is already running (one turn per session at a time). On the development Core link: too many frames (see *Development Core link*). |
 | `usage_limit` | The subscription's usage limit is reached. Optional `retryAt` (epoch ms) is when it resets. The turn is not retried or escalated. When the Core itself will try the request once more after the reset (T73.2, docs/04 *Waiting for the usage limit*), the turn ends with a normal `assistant_done` that says so instead of this error. The client should show the reset time when it is known. |
 | `unknown_item` | `dev_action` names an `itemId` that is not (or no longer) listed; `notification_action` names a `notificationId` that does not exist (or was deleted); `pc_permission_set` / `pc_permission_delete` names a `rowId` that is not in the list. |
-| `not_allowed` | `dev_action`: the action is not valid for the item (e.g. `fixed` on a rule), or this device may not do it (`add_rule` / `remove_rule` outside `CORE_DEV_DEVICES`). Any frame other than `dev_write` / `dev_notify` on the development Core link. `notification_action` `urgent_yes` / `urgent_no`: the item's Home Assistant alert type is not known yet (a repair the Core has not listed from HA since it started; try again later). `pc_permission_set` / `pc_permission_delete` from a device not in `CORE_PC_PERMISSION_DEVICES` (unset = nobody). `job_set` from a device not in `CORE_DEV_DEVICES` (unset = nobody). |
+| `not_allowed` | `dev_action`: the action is not valid for the item (e.g. `fixed` on a rule), or this device may not do it (`add_rule` / `remove_rule` outside `CORE_DEV_DEVICES`). Any frame other than `dev_write` / `dev_notify` on the development Core link. `notification_action` `urgent_yes` / `urgent_no`: the item's Home Assistant alert type is not known yet (a repair the Core has not listed from HA since it started; try again later). `pc_permission_set` / `pc_permission_delete` from a device not in `CORE_PC_PERMISSION_DEVICES` (unset = nobody). `job_set`, `health_set`, `health_delete` from a device not in `CORE_DEV_DEVICES` (unset = nobody). |
 | `notifications_unavailable` | `notifications_list` / `notification_action` while the Core cannot read its notifications file (see *Notifications*): the inbox is unknown, not empty. |
 | `pc_permissions_unavailable` | `pc_permission_set` / `pc_permission_delete` / `pc_permissions_seen` while the PC permission list could not be loaded (see *PC permissions*); nothing is changed. Added in protocol 1 (T17.2). |
 | `internal` | Unexpected server error. |
@@ -1345,6 +1350,38 @@ and put one card into the inbox (source `job`). Every job is off by default.
   `bad_request`; the file cannot be read or written → `internal` (nothing changed).
 - Only `job_set` changes a job: no turn, router rule, tool or learned rule does.
 - Store: `<SHADOW_DATA_DIR>/jobs/jobs.json`, written on every change.
+
+## Health
+
+With the feature `health` (T101). Design: [`docs/21-health-data.md`](21-health-data.md) (D3, D6).
+The data itself comes over *Device health*; these frames only switch and delete, and carry no health value.
+
+```json
+{"type":"health","id":"h1","canManage":true,
+ "items":[{"typeId":"steps","label":"Adım","group":"Hareket","enabled":true,"last"?:"2026-12-28"}],
+ "sync"?:{"at":1798525300000,"device":"phone","backfill":true}}
+```
+
+| Field | Meaning |
+|---|---|
+| `canManage` | Whether this device may send `health_set` / `health_delete` (`CORE_DEV_DEVICES`). |
+| `typeId` | Send it back in `health_set` / `health_delete`. |
+| `label`, `group` | Turkish texts of the Core. Items come in table order; a new `group` value starts a group. |
+| `enabled` | Whether data measured from now on is stored. Every type is on by default. |
+| `last` | Last local day with data; absent = none. |
+| `sync` | The phone's last complete run (`backfill`: history is still being read); absent = never. |
+
+- `health_list` is open to every authenticated device. All three are answered with a fresh `health`
+  frame to the requesting socket only; each change is logged with the device and the type.
+- `health_set` is explicit, a repeat changes nothing. What was measured while a type was off is not
+  stored later either.
+- `health_delete` removes the type's stored data up to now, and older data that arrives later stays out.
+  Clients send it only after a confirmation by touch, never by voice.
+- Errors (with `id`): device not in `CORE_DEV_DEVICES` → `not_allowed`, checked first; unknown `typeId`
+  → `unknown_item`; malformed frame → `bad_request`; the files cannot be read or written → `internal`. After an
+  `internal` on `health_delete` the delete may have begun: the Core finishes it at its next start or before it
+  stores the type again; sending it again is harmless.
+- Only these frames switch or delete: no turn, router rule, tool or learned rule does.
 
 ## Hey Shadow
 
