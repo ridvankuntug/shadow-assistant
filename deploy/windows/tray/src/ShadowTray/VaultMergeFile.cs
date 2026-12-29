@@ -98,7 +98,7 @@ public static partial class VaultMerge
                 var choices = AllLinesStay;
                 if (clean is null && replaced && new[] { inBase, local, remote }.All(x => !x.All(Blank)))
                 {
-                    choices = ["both", "combined", .. MayGo(remote, local, inBase) ? new[] { "local" } : [], .. MayGo(local, remote, inBase) ? new[] { "remote" } : []];
+                    choices = ["both", .. ValuesOfBoth(inBase, local, remote) ? new string[0] : ["combined"], .. MayGo(remote, local, inBase) ? new[] { "local" } : [], .. MayGo(local, remote, inBase) ? new[] { "remote" } : []];
                 }
                 if (inBase.Length + local.Length + remote.Length > 0) parts.Add(new Part(inBase, local, remote, clean, choices));
             }
@@ -110,6 +110,41 @@ public static partial class VaultMerge
         /// </summary>
         private static bool MayGo(string[] dropped, string[] kept, string[] replaced) =>
             dropped.Count(l => !Blank(l)) <= replaced.Count(l => !Blank(l)) && Words(dropped).Length <= 2 * Words(kept).Length + 10;
+
+        /// <summary>
+        /// Whether both sides changed a number (so also a date or an amount), or both a link: a combined line could then hold
+        /// one that neither side wrote, however it is spelled.
+        /// </summary>
+        private static bool ValuesOfBoth(string[] common, string[] local, string[] remote)
+        {
+            return Changed(Digits()) || Changed(Links());
+
+            bool Changed(Regex value)
+            {
+                string[] Values(string[] lines) => lines.SelectMany(l => value.Matches(l)).Select(m => m.Value).ToArray();
+                string[] before = Values(common), here = Values(local), there = Values(remote);
+                return !here.SequenceEqual(before) && !there.SequenceEqual(before) && !here.SequenceEqual(there);
+            }
+        }
+
+        /// <summary>
+        /// Whether what stands next to each number is what a side with that number has there: "6 Nisan" is not made of
+        /// "6 Mart" and "5 Nisan". Where the number was the first or last in its line, anything may follow.
+        /// </summary>
+        private static bool NumbersKeepNeighbours(string[] result, IEnumerable<string> sides)
+        {
+            var known = sides.SelectMany(Numbers).ToHashSet();
+            return result.SelectMany(Numbers).All(r => known.Any(k => k.Number == r.Number && (k.Before.Length == 0 || k.Before == r.Before) && (k.After.Length == 0 || k.After == r.After)));
+
+            static IEnumerable<(string Before, string Number, string After)> Numbers(string line)
+            {
+                string[] words = ["", .. line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Select(w => w.TrimEnd('.', ',', ';', ':', '!', '?')), ""];
+                for (var i = 1; i < words.Length - 1; i++)
+                {
+                    if (words[i].Any(char.IsDigit)) yield return (words[i - 1], words[i], words[i + 1]);
+                }
+            }
+        }
 
         /// <summary>For each line of <paramref name="a"/> its place in <paramref name="b"/> (longest common subsequence) or -1.</summary>
         private static int[]? Matches(string[] a, string[] b)
@@ -216,6 +251,7 @@ public static partial class VaultMerge
                     static string Indent(string line) => line[..^line.TrimStart().Length];
                     var indents = part.Local.Concat(part.Remote).Where(l => !Blank(l)).Select(Indent).ToHashSet();
                     if (body.Any(l => !Blank(l) && !indents.Contains(Indent(l))) || !Holds(Words(part.Base), Words(part.Local), Words(part.Remote), Words(body), [])) return null;
+                    if (!NumbersKeepNeighbours(body, part.Local.Concat(part.Remote))) return null;
                     break;
                 default:
                     return null;
@@ -309,6 +345,13 @@ public static partial class VaultMerge
 
     [GeneratedRegex(@"^[\w-]+(?=:(\s|$))")]
     private static partial Regex Property();
+
+    [GeneratedRegex(@"\d+")]
+    private static partial Regex Digits();
+
+    /// <summary>From the first bracket of a line that is no checkbox to its last one.</summary>
+    [GeneratedRegex(@"(?!\[[ xX]\](?:\s|$))\[.*[\])]")]
+    private static partial Regex Links();
 
     /// <summary>The end of a word, before the punctuation at its end; and of a group of digits, so "2026-05-01" is not cut after its year.</summary>
     private const string End = @"(?=[.,;:!?]*(?:\s|$))", DigitsEnd = @"(?=[^\w:.,/-]|[.,;:!?]*(?:\s|$))";

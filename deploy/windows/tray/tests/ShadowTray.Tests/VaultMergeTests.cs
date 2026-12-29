@@ -75,23 +75,23 @@ public sealed class VaultMergeTests
 
     // ------------------------------------------------------------------ the same line changed on both sides
 
-    private const string Before = "# Plan\n- [ ] Ali'yi ara\nson\n", Here = "# Plan\n- [ ] Ali'yi 5 Mart ara\nson\n", There = "# Plan\n- [ ] Ali'yi 10:30'da ara\nson\nek\n";
+    private const string Before = "# Plan\n- [ ] Ali'yi ara\nson\n", Here = "# Plan\n- [ ] Ali'yi 5 Mart ara\nson\n", There = "# Plan\n- [ ] Ali'yi akşam ara\nson\nek\n";
 
     [Theory]
     [InlineData("local", "- [ ] Ali'yi 5 Mart ara", true)]
-    [InlineData("remote", "- [ ] Ali'yi 10:30'da ara", true)]
-    [InlineData("both", "- [ ] Ali'yi 5 Mart ara\n- [ ] Ali'yi 10:30'da ara", true)]
-    [InlineData("combined", "- [ ] Ali'yi 5 Mart 10:30'da ara", true)]
-    [InlineData("combined", "- [ ] Ali'yi 6 Mart 10:30'da ara", false)] // another number
-    [InlineData("combined", "- [ ] Ali'yi 5 Mart 11:30'da ara", false)]
-    [InlineData("combined", "- [x] Ali'yi 5 Mart 10:30'da ara", false)] // another mark
-    [InlineData("combined", "- [ ] Ali'yi 5 Mart 10:30'da mutlaka ara", false)] // a foreign word
+    [InlineData("remote", "- [ ] Ali'yi akşam ara", true)]
+    [InlineData("both", "- [ ] Ali'yi 5 Mart ara\n- [ ] Ali'yi akşam ara", true)]
+    [InlineData("combined", "- [ ] Ali'yi 5 Mart akşam ara", true)]
+    [InlineData("combined", "- [ ] Ali'yi 6 Mart akşam ara", false)] // another number
+    [InlineData("combined", "- [ ] Ali'yi 5 Nisan akşam ara", false)]
+    [InlineData("combined", "- [x] Ali'yi 5 Mart akşam ara", false)] // another mark
+    [InlineData("combined", "- [ ] Ali'yi 5 Mart akşam mutlaka ara", false)] // a foreign word
     [InlineData("combined", "- [ ] Ali'yi 5 Mart ara", false)] // lost without saying so
-    [InlineData("combined", "- [ ] Ali'yi 5 Mart 10:30'da", false)] // a word of all three lost
-    [InlineData("combined", "- [ ] ara 5 Mart Ali'yi 10:30'da", false)] // moved
-    [InlineData("combined", "  - [ ] Ali'yi 5 Mart 10:30'da ara", false)] // below another item
+    [InlineData("combined", "- [ ] Ali'yi 5 Mart akşam", false)] // a word of all three lost
+    [InlineData("combined", "- [ ] ara 5 Mart Ali'yi akşam", false)] // moved
+    [InlineData("combined", "  - [ ] Ali'yi 5 Mart akşam ara", false)] // below another item
     [InlineData("both", "- [ ] Ali'yi 5 Mart ara", false)]
-    [InlineData("local", "- [ ] Ali'yi 10:30'da ara", false)] // says the wrong side
+    [InlineData("local", "- [ ] Ali'yi akşam ara", false)] // says the wrong side
     [InlineData("remote", "- [ ] Ali'yi 5 Mart ara", false)]
     [InlineData("local", "", false)]
     [InlineData("neither", "", false)]
@@ -161,6 +161,18 @@ public sealed class VaultMergeTests
     [InlineData("**5 Mart 2026**", "**6 Mart 2026**", "**5 Nisan 2026**", "**6 Nisan 2026**")]
     [InlineData("₺1 250", "₺2 250", "₺1 350", "₺2 350")]
     [InlineData("[[A b]][[C d]]", "[[A x]][[C d]]", "[[A b]][[C y]]", "[[A x]][[C y]]")]
+    [InlineData("Ali 0532 123 45 67", "Ali 0533 123 45 67", "Ali 0532 123 45 68", "Ali 0533 123 45 68")]
+    [InlineData("Tutar 1 250,50 TL", "Tutar 2 250,50 TL", "Tutar 1 350,50 TL", "Tutar 2 350,50 TL")]
+    [InlineData("Not", "Not 1", "Not 250,50 TL", "Not 1 250,50 TL")]
+    [InlineData("Tutar 1\u00A0250 TL", "Tutar 2\u00A0250 TL", "Tutar 1\u00A0350 TL", "Tutar 2\u00A0350 TL")]
+    [InlineData("__5 Mart 2026__", "__6 Mart 2026__", "__5 Nisan 2026__", "__6 Nisan 2026__")]
+    [InlineData("Tarih:5 Mart 2026", "Tarih:6 Mart 2026", "Tarih:5 Nisan 2026", "Tarih:6 Nisan 2026")]
+    [InlineData("|a|5 Mart|", "|a|6 Mart|", "|a|5 Nisan|", "|a|6 Nisan|")]
+    [InlineData("March 5, 2026", "April 5, 2026", "March 6, 2026", "April 6, 2026")]
+    [InlineData("**1 250** TL", "**1 350** TL", "**1 250** USD", "**1 350** USD")]
+    [InlineData("2 saat 30 dakika", "3 saat 30 dakika", "2 saat 45 dakika", "3 saat 45 dakika")]
+    [InlineData("[a [b] c](url)", "[a [b] d](url)", "[a [b] c](other)", "[a [b] d](other)")]
+    [InlineData("[Ev planı][ev]", "[Ev takvimi][ev]", "[Ev planı][iş]", "[Ev takvimi][iş]")]
     [InlineData("**5 Mart 2026** ara", "**5 Mart 2026** Ali'yi ara", "**5 Mart 2026** ara 10:30", "**5 Mart 2026** Ali'yi ara 10:30", true)]
     [InlineData("2,5 kg elma", "3,5 kg elma", "2,5 kg armut", "3,5 kg armut", true)]
     [InlineData("Ali gel", "Ali gel, 5 Mart 2026", "Ali gel. [[Ev Planı]]", "Ali gel, 5 Mart 2026. [[Ev Planı]]", true)]
@@ -168,13 +180,22 @@ public sealed class VaultMergeTests
         Assert.Equal(holds ? combined : null, Decided(common, local, remote, ("combined", combined)));
 
     [Fact]
+    public void Combining_is_not_offered_when_both_changed_a_number_or_a_link()
+    {
+        Assert.DoesNotContain("\"combined\"", Asked("5 kg", "6 kg", "7 kg"));
+        Assert.DoesNotContain("\"combined\"", Asked("[[a]]", "[[b]]", "[[c]]"));
+        Assert.Contains("\"combined\"", Asked("5 kg", "6 kg", "5 kg elma"));
+        static string Asked(string common, string local, string remote) => VaultMerge.Question([Of(common, local, remote)!])!.Split("\n{")[^1];
+    }
+
+    [Fact]
     public void Decisions_come_with_both_versions_and_are_reported()
     {
-        var verdict = VaultMerge.Answer([Of(Before, Here, There)!], Json(("remote", "- [ ] Ali'yi 10:30'da ara")));
+        var verdict = VaultMerge.Answer([Of(Before, Here, There)!], Json(("remote", "- [ ] Ali'yi akşam ara")));
         var decision = Assert.Single(Assert.Single(verdict.Decisions));
         Assert.Equal(("remote", "neden"), (decision.Kept, decision.Reason));
         var report = VaultMerge.Report(["x/a.md"], verdict.Decisions)!;
-        foreach (var part in new[] { "x/a.md", "uzaktaki satır seçildi", "neden", "    - [ ] Ali'yi 5 Mart ara\n", "    - [ ] Ali'yi 10:30'da ara\n" }) Assert.Contains(part, report);
+        foreach (var part in new[] { "x/a.md", "uzaktaki satır seçildi", "neden", "    - [ ] Ali'yi 5 Mart ara\n", "    - [ ] Ali'yi akşam ara\n" }) Assert.Contains(part, report);
         Assert.Null(VaultMerge.Report(["a.md"], VaultMerge.Answer([Of("a", "a\nx", "a\ny")!], Json(("both", "x\ny"))).Decisions));
     }
 
@@ -238,7 +259,7 @@ public sealed class VaultMergeTests
             $"\u0001{side}\0{id}\0{time}\0{subject}\n\n" + string.Concat(files.Select(f => $"diff --git a/{f} b/{f}\nindex 1..2 100644\n--- a/{f}\n+++ b/{f}\n@@ -1 +1 @@\n-old\n+{id} in {f}\n"));
         var log = Commit('<', "l1", 0, "here\u001b[31m", "a.md", "secret-name.md") + Commit('>', "r1", 3600, "there", "a.md") + Commit('>', "r2", 60, "pRİvate/x", "a.md") + Commit('>', "r3", 60, "about the diary", "a.md", "ş b.md")
             + Commit('>', "r4", 60, "too many", "a.md") + Commit('<', "l2", 0, "long", "a.md").Replace("-old", "-" + new string('o', 3000));
-        var found = VaultMerge.History(log, ["a.md", "ş b.md"], new HashSet<string>());
+        var found = VaultMerge.History(log, ["a.md", "ş b.md"], new HashSet<string> { "" }); // as from an empty output
         Assert.Equal([(true, "1970-01-01 00:00 UTC", "here [31m"), (false, "1970-01-01 01:00 UTC", "there"), (false, "1970-01-01 00:01 UTC", null), (false, "1970-01-01 00:01 UTC", "about the diary"), (true, "1970-01-01 00:00 UTC", "long")],
             found[0].Select(c => (c.Local, c.Time, c.Subject)));
         Assert.Equal("@@ -1 +1 @@\n-old\n+l1 in a.md", found[0][0].Diff);
@@ -246,11 +267,10 @@ public sealed class VaultMergeTests
         Assert.Equal("@@ -1 +1 @@\n-old\n+r3 in ş b.md", Assert.Single(found[1]).Diff);
         Assert.Contains("r1 in a.md", VaultMerge.Question([Of("a", "a\nx", "a\ny")!, Of("a", "a\nx", "a\ny")!], found));
 
-        // A commit that touched Private: no subject of it, and no diff of a file it changed, also not of the other commits.
+        // With a commit that touched Private: no subject of it and no diff at all, also when it changed none of the files.
         found = VaultMerge.History(log, ["a.md", "ş b.md"], new HashSet<string> { "r4" });
-        Assert.All(found[0], c => Assert.Null(c.Diff));
-        Assert.NotNull(Assert.Single(found[1]).Diff);
-        found = VaultMerge.History(log + Commit('<', "m", 60, "merge"), ["a.md", "ş b.md"], new HashSet<string> { "m" });
+        Assert.All(found.SelectMany(f => f), c => Assert.Null(c.Diff));
+        found = VaultMerge.History(log, ["a.md", "ş b.md"], new HashSet<string> { "elsewhere", "" });
         Assert.All(found.SelectMany(f => f), c => Assert.Null(c.Diff));
     }
 

@@ -86,7 +86,7 @@ public static partial class VaultMerge
         - "both": every line of both sides, exactly as written, each side in its order.
         - "combined": the changes of both sides in the same line or lines. Use only words, numbers, dates and links of the two
           sides, unaltered and in their order; keep every word a side added and every word both have; leave out what a side
-          took out.
+          took out. A number stays next to the words it stands next to on its side.
         - "local" or "remote": exactly that side's text; the other version is dropped.
         Prefer "combined" or "both", so nothing is lost. Choose one side only when it clearly replaces the other: a corrected
         value, a newer status, a later time of change. The other texts and the history are there to tell. A property at the
@@ -127,33 +127,30 @@ public static partial class VaultMerge
 
     /// <summary>The last commits of each side for each of <paramref name="paths"/>, from git's output in <see cref="HistoryFormat"/>.</summary>
     /// <param name="touchPrivate">
-    /// Commits that also changed something in <c>Private</c>: their subject may tell about it. Text may have come from there into
-    /// a file they changed and be gone from it since, so of such a file no diff is given at all.
+    /// Commits that also changed something in <c>Private</c>: their subject may tell about it. Text may have come from there,
+    /// also through a renamed file, and be gone since, so with such a commit no diff is given at all.
     /// </param>
     public static IReadOnlyList<IReadOnlyList<PastChange>> History(string log, IReadOnlyList<string> paths, IReadOnlySet<string> touchPrivate)
     {
         var found = paths.Select(_ => new List<PastChange>()).ToList();
-        var withPrivate = new HashSet<int>();
+        var withPrivate = touchPrivate.Any(id => id.Length > 0);
         foreach (var commit in ("\n" + log).Split("\n\u0001").Skip(1))
         {
             var files = commit.Split("\ndiff --git ");
             if (files[0].Split('\0') is not [var side, var id, var seconds, var subject] || !long.TryParse(seconds, out var unix)) continue;
             var time = DateTimeOffset.FromUnixTimeSeconds(unix).ToString("yyyy-MM-dd HH:mm 'UTC'", System.Globalization.CultureInfo.InvariantCulture);
             var names = subject.Replace('İ', 'I').Replace('ı', 'i').Contains("Private", StringComparison.OrdinalIgnoreCase) || touchPrivate.Contains(id);
-            // A merge, which comes without a diff: it may have brought text from there into any of them.
-            if (files.Length == 1 && touchPrivate.Contains(id)) withPrivate.UnionWith(Enumerable.Range(0, paths.Count));
             foreach (var file in files.Skip(1))
             {
                 var header = file.Split('\n', 2)[0];
                 var i = paths.ToList().FindIndex(p => header == $"a/{p} b/{p}");
-                if (i >= 0 && touchPrivate.Contains(id)) withPrivate.Add(i);
                 if (i < 0 || found[i].Count(c => c.Local == (side == "<")) >= HistoryPerSide) continue;
                 var start = file.IndexOf("\n@@", StringComparison.Ordinal);
-                var diff = start < 0 || file.Length - start > MaxDiffLength ? null : file[(start + 1)..].TrimEnd('\n');
+                var diff = start < 0 || file.Length - start > MaxDiffLength || withPrivate ? null : file[(start + 1)..].TrimEnd('\n');
                 found[i].Add(new PastChange(side == "<", time, names ? null : OneLine(subject), diff));
             }
         }
-        return found.Select((f, i) => withPrivate.Contains(i) ? f.Select(c => c with { Diff = null }).ToList() : f).ToList();
+        return found;
     }
 
     // ------------------------------------------------------------------ answer

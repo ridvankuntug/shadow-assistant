@@ -50,7 +50,7 @@ public sealed class GitRunner(string gitExe, string folder)
         env["SSH_ASKPASS_REQUIRE"] = "never";
         env["GIT_OPTIONAL_LOCKS"] = "0"; // looking never takes the index lock from the user's git
         env["LANGUAGE"] = "en"; // for telling sign-in from network failures
-        foreach (var other in new[] { "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE" }) env.Remove(other);
+        foreach (var other in new[] { "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_LITERAL_PATHSPECS" }) env.Remove(other);
         if (indexFile is not null) env["GIT_INDEX_FILE"] = indexFile;
 
         var (exitCode, output, error) = await ProcessRunner.RunAsync(psi, input, limit, cancel).ConfigureAwait(false);
