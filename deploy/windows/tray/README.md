@@ -32,7 +32,9 @@ own to a production Core** and carries no chat:
   (ignored ones too): nothing is changed and one balloon "Vault güncellenemedi: ..."
   names the files, again only after the problem was solved or changed. Network and
   sign-in failures are only logged, with one balloon when every round failed for 24
-  hours. Needs git 2.41 or newer. Off with `SHADOW_VAULT_PULL=off`. Code: `VaultPull.cs`,
+  hours. A merge that git started and could not finish is undone (`git merge --abort`),
+  told, and not run again until there is a new commit on either side or the tray
+  restarts. A leftover `.git\index.lock` makes every round wait (one log line). Needs git 2.41 or newer. Off with `SHADOW_VAULT_PULL=off`. Code: `VaultPull.cs`,
   `GitRunner.cs`.
 - **O5**: without the service or without the Pi link the tray sends nothing and only
   shows the state; the PC functions (desktop commands, mirror, PC speech, development

@@ -319,6 +319,50 @@ public sealed class VaultPullTests : IDisposable
         Assert.False(File.Exists(Path.Combine(Vault, ".git", "MERGE_HEAD")));
         Assert.Equal("M other.md", Git(Vault, "status", "--porcelain"));
         Assert.Contains("geri alındı", Assert.Single(_told));
+
+        // Not run again every hour, only when there is something new to try.
+        File.Delete(Path.Combine(Vault, ".git", "hooks", "commit-msg"));
+        await Refused(VaultPullResult.Problem);
+        Assert.Single(_told);
+        Write(Pi, Note, "one\ntwo\nthree\n");
+        Push("pi 2");
+        Assert.Equal(VaultPullResult.Merged, await _pull.RoundAsync());
+    }
+
+    [Fact]
+    public async Task A_branch_changed_during_the_fetch_is_not_merged_into()
+    {
+        Git(Vault, "branch", "side");
+        Write(Pi, Note, "one\ntwo\n");
+        Push("pi");
+        // Runs in the vault during the fetch, as a checkout by the user would.
+        Write(Vault, ".git/hooks/reference-transaction", "#!/bin/sh\n[ \"$1\" = committed ] && echo 'ref: refs/heads/side' > .git/HEAD\nexit 0\n");
+        var side = Git(Vault, "rev-parse", "side");
+        Assert.Equal(VaultPullResult.Skipped, await _pull.RoundAsync());
+        Assert.Equal("ref: refs/heads/side", Read(".git/HEAD").Trim());
+        Assert.Equal((side, side), (Git(Vault, "rev-parse", "side"), Git(Vault, "rev-parse", "main")));
+        Assert.Equal("one\n", Read(Note));
+        Assert.Empty(_told);
+    }
+
+    [Fact]
+    public async Task A_merge_that_stops_half_way_says_what_it_changed()
+    {
+        Write(Pi, "a-new.md", "new\n");
+        Write(Pi, Note, "one\ntwo\n");
+        Push("pi");
+        // git cannot write the note, after it wrote the new file.
+        Write(Vault, ".git/info/attributes", "*otu.md filter=broken\n");
+        Git(Vault, "config", "filter.broken.clean", "cat");
+        Git(Vault, "config", "filter.broken.smudge", "false");
+        Git(Vault, "config", "filter.broken.required", "true");
+        var head = Head;
+        Assert.Equal(VaultPullResult.Problem, await _pull.RoundAsync());
+        Assert.Equal(head, Head);
+        await Refused(VaultPullResult.Problem);
+        var told = Assert.Single(_told);
+        Assert.Contains("yarıda kaldı, gelen bazı dosyalar değişti", told);
+        Assert.Contains("a-new.md", told);
     }
 
     [Fact]
@@ -349,6 +393,11 @@ public sealed class VaultPullTests : IDisposable
         Assert.Contains("24 saattir", Assert.Single(_told));
         Assert.DoesNotContain(_log, l => l.Contains("gone.git", StringComparison.Ordinal));
 
+        // A skipped round is no failure, but the network is not back either.
+        _paused = true;
+        Assert.Equal(VaultPullResult.Skipped, await _pull.RoundAsync());
+        _paused = false;
+
         // A good round starts the day again; so does a night's sleep between two failures not count as one.
         Git(Vault, "remote", "set-url", "origin", Remote);
         Assert.Equal(VaultPullResult.UpToDate, await _pull.RoundAsync());
@@ -356,6 +405,51 @@ public sealed class VaultPullTests : IDisposable
         await _pull.RoundAsync();
         _time.Now += TimeSpan.FromHours(30);
         await _pull.RoundAsync();
+        Assert.Single(_told);
+    }
+
+    [Fact]
+    public async Task Skipped_rounds_are_no_failures_and_an_outage_does_not_repeat_an_older_notice()
+    {
+        Write(Vault, Note, "here\n");
+        Commit(Vault, "here");
+        Write(Pi, Note, "there\n");
+        Push("pi");
+        await Refused(VaultPullResult.Problem);
+        Assert.Single(_told);
+
+        var gone = Path.Combine(_root, "gone.git");
+        Git(Vault, "remote", "set-url", "origin", gone);
+        await _pull.RoundAsync();
+        await _pull.RoundAsync();
+        _paused = true;
+        _time.Now += TimeSpan.FromHours(30);
+        await _pull.RoundAsync();
+        _paused = false;
+        await _pull.RoundAsync();
+        Assert.Single(_told); // not every round of the day failed
+
+        await _pull.RoundAsync();
+        _time.Now += TimeSpan.FromHours(24);
+        await _pull.RoundAsync();
+        Assert.Equal(2, _told.Count);
+        Git(Vault, "remote", "set-url", "origin", Remote);
+        await Refused(VaultPullResult.Problem);
+        Assert.Equal(2, _told.Count); // the conflict is the one told before
+    }
+
+    [Fact]
+    public async Task A_lock_left_by_the_failed_merge_is_named_and_not_deleted()
+    {
+        Write(Vault, "mine.md", "mine\n");
+        Commit(Vault, "here");
+        Write(Pi, Note, "one\ntwo\n");
+        Push("pi");
+        Write(Vault, ".git/hooks/commit-msg", "#!/bin/sh\n: > .git/index.lock\nexit 1\n");
+        Assert.Equal(VaultPullResult.Problem, await _pull.RoundAsync());
+        Assert.True(File.Exists(Path.Combine(Vault, ".git", "index.lock")));
+        Assert.Contains("index.lock", Assert.Single(_told));
+        await Refused(VaultPullResult.Skipped);
         Assert.Single(_told);
     }
 

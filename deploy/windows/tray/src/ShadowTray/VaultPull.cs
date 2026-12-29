@@ -45,7 +45,10 @@ public sealed class VaultPull(GitRunner git, string vault, Action<string> tell, 
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private Trial? _trial;
+    /// <summary>Set when merging <see cref="_trial"/> failed: says so again instead of merging again.</summary>
+    private Func<VaultPullResult>? _stopped;
     private string? _told, _lastNote;
+    private bool _toldOffline;
     private DateTimeOffset _failingSince;
     private int _failures;
 
@@ -78,12 +81,17 @@ public sealed class VaultPull(GitRunner git, string vault, Action<string> tell, 
         if (result == VaultPullResult.Failed)
         {
             if (_failures++ == 0) _failingSince = _time.GetUtcNow();
-            if (_failures >= TellAfterRounds && _time.GetUtcNow() - _failingSince >= TellAfter)
-                Tell("offline", "Vault 24 saattir güncellenemiyor: uzak depoya ulaşılamıyor ya da giriş gerekiyor. Ayrıntı core.log'da.");
+            if (!_toldOffline && _failures >= TellAfterRounds && _time.GetUtcNow() - _failingSince >= TellAfter)
+            {
+                _toldOffline = true;
+                tell("Vault 24 saattir güncellenemiyor: uzak depoya ulaşılamıyor ya da giriş gerekiyor. Ayrıntı core.log'da.");
+            }
+            return result;
         }
-        else if (result != VaultPullResult.Skipped)
+        _failures = 0;
+        if (result != VaultPullResult.Skipped)
         {
-            _failures = 0;
+            _toldOffline = false;
             if (result != VaultPullResult.Problem) _told = null;
         }
         if (result is not (VaultPullResult.Skipped or VaultPullResult.Off)) _lastNote = null;
@@ -96,14 +104,14 @@ public sealed class VaultPull(GitRunner git, string vault, Action<string> tell, 
 
         // One command for all of it. An error ends the list early, so what is missing says what is wrong.
         var where = await git.RunAsync(LocalLimit, cancel, "rev-parse", "--path-format=absolute", "--show-prefix", "--git-dir",
-            "HEAD", "@{upstream}", "--symbolic-full-name", "@{upstream}").ConfigureAwait(false);
+            "HEAD", "@{upstream}", "--symbolic-full-name", "@{upstream}", "HEAD").ConfigureAwait(false);
         if (where.ExitCode is null) return Failed("rev-parse", where);
         var lines = where.Output.Split('\n');
         if (lines.Length < 3 || lines[0].Length > 0) return Off("the vault is not the top folder of a git clone");
         var gitDir = lines[1];
         if (Busy(gitDir) is { } busy) return Skip(busy);
-        if (!where.Ok || lines.Length < 5 || !lines[4].StartsWith("refs/remotes/", StringComparison.Ordinal)) return Off("the vault's branch has no upstream");
-        var (head, upstream, upstreamRef) = (lines[2], lines[3], lines[4]);
+        if (!where.Ok || lines.Length < 6 || !lines[4].StartsWith("refs/remotes/", StringComparison.Ordinal)) return Off("the vault's branch has no upstream");
+        var (head, upstream, upstreamRef, branch) = (lines[2], lines[3], lines[4], lines[5]);
 
         var fetch = await git.RunAsync(NetworkLimit, cancel, "fetch", "--porcelain", "--no-recurse-submodules", "--no-write-fetch-head").ConfigureAwait(false);
         if (!fetch.Ok) return Failed("fetch", fetch);
@@ -115,7 +123,7 @@ public sealed class VaultPull(GitRunner git, string vault, Action<string> tell, 
 
         if (_trial?.Head != head || _trial.Upstream != upstream)
         {
-            _trial = null;
+            (_trial, _stopped) = (null, null);
             var (tried, failed) = await TryAsync(head, upstream, cancel).ConfigureAwait(false);
             if (tried is null) return failed;
             _trial = tried;
@@ -129,7 +137,8 @@ public sealed class VaultPull(GitRunner git, string vault, Action<string> tell, 
             case TrialKind.Unrelated:
                 return Problem("unrelated", "yerel ve uzak geçmişin ortak noktası yok", [], "Vault'a elle bakın.");
         }
-        return await MergeAsync(_trial, gitDir, cancel).ConfigureAwait(false);
+        if (_stopped is not null) return _stopped();
+        return await MergeAsync(_trial, gitDir, branch, cancel).ConfigureAwait(false);
     }
 
     /// <summary>Works out the merge without touching the index or a file.</summary>
@@ -167,7 +176,7 @@ public sealed class VaultPull(GitRunner git, string vault, Action<string> tell, 
         return (new Trial(head, upstream, TrialKind.Clean, forward, Written: written, Deleted: deleted), default);
     }
 
-    private async Task<VaultPullResult> MergeAsync(Trial trial, string gitDir, CancellationToken cancel)
+    private async Task<VaultPullResult> MergeAsync(Trial trial, string gitDir, string branch, CancellationToken cancel)
     {
         // git refuses to write over an untracked file, but not over an ignored one: that one would be lost.
         var inTheWay = trial.Written!.Where(w => w.Value).Select(w => InTheWay(w.Key, trial.Deleted!)).OfType<string>().Distinct().ToList();
@@ -178,10 +187,10 @@ public sealed class VaultPull(GitRunner git, string vault, Action<string> tell, 
 
         // git would refuse these itself, but outside a fast-forward it then puts the local changes back with a hard reset
         // and a stash of its own. So it is not even asked. A merge commit also needs an index without changes.
-        var status = await git.RunAsync(LocalLimit, cancel, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=no").ConfigureAwait(false);
-        if (!status.Ok) return Failed("status", status);
-        var incoming = new HashSet<string>(trial.Written!.Keys.Concat(trial.Deleted!), StringComparer.OrdinalIgnoreCase);
-        var dirty = status.Output.Split('\0').Where(e => e.Length > 3 && (incoming.Contains(e[3..]) || (!trial.FastForward && e[0] != ' '))).Select(e => e[3..]).ToList();
+        if (await StatusAsync(cancel).ConfigureAwait(false) is not { } now) return VaultPullResult.Failed;
+        // The fetch may have taken minutes: a commit or another branch since then was not tried.
+        if (now.Head != trial.Head || "refs/heads/" + now.Branch != branch) return Skip(BranchMoved);
+        var dirty = now.Changed.Where(c => Incoming(trial, c.Path) || (!trial.FastForward && c.Staged)).Select(c => c.Path).ToList();
         if (dirty.Count > 0) return Problem("dirty", "commit edilmemiş yerel değişiklik var", dirty, "Önce onları commit edin.");
 
         cancel.ThrowIfCancellationRequested();
@@ -194,27 +203,74 @@ public sealed class VaultPull(GitRunner git, string vault, Action<string> tell, 
             log($"vault pull: {trial.Written!.Count + trial.Deleted!.Count} file(s) updated ({(trial.FastForward ? "fast-forward" : "merge")})");
             return VaultPullResult.Merged;
         }
-
         log($"warning: vault pull: merge did not go through ({Outcome(merge)})");
-        // None was there just before, so one with the tried commit is from the merge above.
+        return await AfterFailedMergeAsync(trial, gitDir).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Undoes what can be undone and says what is left. The same merge is not run again: it would write the files into the
+    /// vault every hour. A new commit on either side, or a new start of the tray, tries again.
+    /// </summary>
+    private async Task<VaultPullResult> AfterFailedMergeAsync(Trial trial, string gitDir)
+    {
+        // None was there just before, so one with the tried commit is from this round's merge.
+        var undone = false;
         if (ReadGitFile(gitDir, "MERGE_HEAD") == trial.Upstream)
         {
-            var abort = await git.RunAsync(LocalLimit, CancellationToken.None, "merge", "--abort").ConfigureAwait(false);
-            if (!abort.Ok) return Problem("stuck", "birleştirme yarıda kaldı", [], "Vault'ta \"git merge --abort\" çalıştırın.");
-            return await MovedAsync(trial, cancel).ConfigureAwait(false) ? Skip(BranchMoved)
-                : Problem("undone", "birleştirme tamamlanamadı ve geri alındı", [], "Vault'ta elle birleştirin.");
+            undone = (await git.RunAsync(LocalLimit, CancellationToken.None, "merge", "--abort").ConfigureAwait(false)).Ok;
+            if (!undone)
+                return Stop("stuck", "birleştirme yarıda kaldı", [], (Locked() ? "Çalışan git yoksa .git içindeki index.lock'u silin, sonra " : "") + "Vault'ta \"git merge --abort\" çalıştırın.");
         }
-        if (merge.ExitCode is null) return Problem("stuck", "git zamanında bitmedi ve durduruldu", [], "Vault'ta \"git status\" ile bakın.");
+        if (Locked())
+            return Stop("locked", "git yarıda kaldı", [], "Çalışan git yoksa .git içindeki index.lock'u silin, \"git status\" ile bakın.");
 
-        return await MovedAsync(trial, cancel).ConfigureAwait(false) ? Skip(BranchMoved)
-            : Problem("refused", "git birleştirmeyi yapmadı", [], "Vault'ta elle birleştirin.");
+        var now = await StatusAsync(CancellationToken.None).ConfigureAwait(false);
+        if (now is not null && now.Head != trial.Head) return Skip(BranchMoved);
+        // No local change was in the way before: what is there now, git wrote before it stopped.
+        var left = (now?.Changed.Select(c => c.Path).Where(p => Incoming(trial, p)) ?? [])
+            .Concat(trial.Written!.Where(w => w.Value && InTheWay(w.Key, trial.Deleted!) is not null).Select(w => w.Key)).Distinct().ToList();
+        if (left.Count > 0) return Stop("half", "git yarıda kaldı, gelen bazı dosyalar değişti", left, "Vault'ta \"git status\" ile bakın.");
+        return undone ? Stop("undone", "birleştirme tamamlanamadı ve geri alındı", [], "Vault'ta elle birleştirin.")
+            : Stop("refused", "git birleştirmeyi yapmadı", [], "Vault'ta elle birleştirin.");
+
+        // Left by a git that was ended. It is the user's to delete: another git may hold it by now.
+        bool Locked() => File.Exists(Path.Combine(gitDir, "index.lock"));
+
+        VaultPullResult Stop(string kind, string reason, IReadOnlyList<string> paths, string advice)
+        {
+            _stopped = () => Problem(kind, reason, paths, advice);
+            return _stopped();
+        }
     }
 
     private const string BranchMoved = "the branch moved during the round";
 
-    /// <summary>Whether a commit came in between the trial and the merge: the next round tries that one.</summary>
-    private async Task<bool> MovedAsync(Trial trial, CancellationToken cancel) =>
-        await git.RunAsync(LocalLimit, cancel, "rev-parse", "HEAD").ConfigureAwait(false) is { Ok: true } now && now.Output.Trim() != trial.Head;
+    private static bool Incoming(Trial trial, string path) =>
+        trial.Deleted!.Contains(path) || trial.Written!.Keys.Contains(path, StringComparer.OrdinalIgnoreCase);
+
+    private sealed record Status(string Head, string Branch, IReadOnlyList<(string Path, bool Staged)> Changed);
+
+    /// <summary>The branch and the tracked files with changes; null (logged) when git does not say.</summary>
+    private async Task<Status?> StatusAsync(CancellationToken cancel)
+    {
+        var status = await git.RunAsync(LocalLimit, cancel, "status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=no").ConfigureAwait(false);
+        if (!status.Ok)
+        {
+            Failed("status", status);
+            return null;
+        }
+        string head = "", branch = "";
+        var changed = new List<(string, bool)>();
+        foreach (var entry in status.Output.Split('\0'))
+        {
+            if (entry.StartsWith("# branch.oid ", StringComparison.Ordinal)) head = entry[13..];
+            else if (entry.StartsWith("# branch.head ", StringComparison.Ordinal)) branch = entry[14..];
+            // "1 <XY> <6 fields> <path>", unmerged "u <XY> <8 fields> <path>"; X is the index, "." is unchanged.
+            else if (entry.StartsWith("1 ", StringComparison.Ordinal)) changed.Add((entry.Split(' ', 9)[8], entry[2] != '.'));
+            else if (entry.StartsWith("u ", StringComparison.Ordinal)) changed.Add((entry.Split(' ', 11)[10], true));
+        }
+        return new Status(head, branch, changed);
+    }
 
     /// <summary>The path that would be lost if git wrote the new file <paramref name="path"/>, or null.</summary>
     private string? InTheWay(string path, IReadOnlySet<string> deleted)
