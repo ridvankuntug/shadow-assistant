@@ -22,6 +22,7 @@ export interface HealthSettings {
 }
 
 const MAX_INTERVALS = 100;
+const DAY_MS = 24 * 3_600_000;
 
 export const isOff = (b: Blocked): boolean => b.at(-1)?.[1] === null;
 /** Whether `[from, to]` touches a blocked time. */
@@ -29,10 +30,11 @@ export const isBlocked = (b: Blocked, from: number, to: number): boolean => b.so
 
 /**
  * A record planned for the future counts as measured when it was written. A medical one does not say when that
- * was (`modified` is the time of reading, new with every read), so it counts as undated.
+ * was (`modified` is the time of reading, new with every read), so it counts as undated. A medical date without a
+ * time is midnight UTC, which is still to come in the first hours of a local day: less than a day ahead is no plan.
  */
 export function isRefused(type: HealthType, b: Blocked, r: HealthRecord): boolean {
-  if (r.start <= r.modified) return isBlocked(b, r.start, r.end ?? r.start);
+  if (r.start <= r.modified || (type.medical && r.start - r.modified < DAY_MS)) return isBlocked(b, r.start, r.end ?? r.start);
   const written = type.medical ? 0 : r.modified;
   return isBlocked(b, written, written);
 }

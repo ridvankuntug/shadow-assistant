@@ -221,6 +221,11 @@ test("geçmişi sil: the folder goes, its months are dirty, late old data stays 
   assert.deepEqual(await send(s2, "medical_visits", { records: [visit("v")] }), counts(1));
   await s2.remove("phone", "medical_visits");
   assert.deepEqual(await send(s2, "medical_visits", { records: [visit("v")] }), counts(0, 0, 1));
+  // Read at 01:00: today's date without a time is 03:00 in Istanbul, still to come but no plan. A visit in two days is one.
+  t.clock.now = Date.UTC(2026, 2, 19, 21, 30);
+  await s2.remove("phone", "medical_labs");
+  const dated = (id: string, day: string) => ({ id, modified: Date.UTC(2026, 2, 19, 22), text: { fhir: JSON.stringify({ effectiveDateTime: day }) } });
+  assert.deepEqual(await send(s2, "medical_labs", { records: [dated("today", "2026-03-20"), dated("before", "2026-03-19"), dated("visit", "2026-03-21")] }), counts(1, 0, 2));
   // Off stays off.
   await s2.set("phone", "steps", false);
   await s2.remove("phone", "steps");

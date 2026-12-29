@@ -171,7 +171,8 @@ more than 240 rows; `values` avg/min/max/n come from all raw samples. Routes: ev
 
 `blocked` lists the times whose data is not taken. A record is **refused** when `[start, end]`
 overlaps a blocked interval. (A record planned for the future counts as measured at `modified`; a
-medical one, whose `modified` is only the time of reading, as undated: `start` 0.)
+medical one, whose `modified` is only the time of reading, as undated: `start` 0. For a medical record only a start
+a day or more after `modified` is the future: a date without a time is midnight UTC, 03:00 in Istanbul.)
 
 - Off: append `[now, null]`. On: close it with `now`. Off = the last interval is open. No entry = on.
 - "Geçmişi sil": `blocked = [[0, now]]` (type off: `[[0, null]]`), so it is by **measurement time**:
@@ -418,6 +419,8 @@ Limits:
 
 - An answer spoken or shown is part of the conversation record like any other answer.
 - A record that spans a switch or delete moment is lost as a whole (at most one night).
+- After "geçmişi sil" on a medical type, a record dated a day or more ahead (a real appointment) is refused, also one
+  made after the delete: it cannot be told from an old one.
 - Copies in the vault's git history and encrypted backups stay after a delete; a restored backup brings them back.
 - A delete that could not be finished **and** a `settings.json` lost before the next try: every type is off, but the
   type's old data is still there until "geçmişi sil" is pressed again.
