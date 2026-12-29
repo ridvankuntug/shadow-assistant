@@ -140,6 +140,8 @@ public static partial class VaultMerge
             if (files[0].Split('\0') is not [var side, var id, var seconds, var subject] || !long.TryParse(seconds, out var unix)) continue;
             var time = DateTimeOffset.FromUnixTimeSeconds(unix).ToString("yyyy-MM-dd HH:mm 'UTC'", System.Globalization.CultureInfo.InvariantCulture);
             var names = subject.Replace('İ', 'I').Replace('ı', 'i').Contains("Private", StringComparison.OrdinalIgnoreCase) || touchPrivate.Contains(id);
+            // A merge, which comes without a diff: it may have brought text from there into any of them.
+            if (files.Length == 1 && touchPrivate.Contains(id)) withPrivate.UnionWith(Enumerable.Range(0, paths.Count));
             foreach (var file in files.Skip(1))
             {
                 var header = file.Split('\n', 2)[0];

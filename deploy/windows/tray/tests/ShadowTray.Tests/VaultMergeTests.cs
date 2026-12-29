@@ -155,6 +155,13 @@ public sealed class VaultMergeTests
     [InlineData("0532 123 45 67", "0532 124 45 67", "0532 123 45 68.", "0532 124 45 68.")]
     [InlineData("[[Proje Planı]]", "[[Proje Takvimi]]", "[[Ev Planı]]", "[[Ev Takvimi]]")]
     [InlineData("([a b](http://x/1))", "([a c](http://x/1))", "([a b](http://x/2))", "([a c](http://x/2))")]
+    [InlineData("Toplantı 2026-12-30", "Toplantı 2027-12-30", "Toplantı 2026-11-15", "Toplantı 2027-11-15")]
+    [InlineData("3 not 2026-12-30", "3 not 2027-12-30", "3 not 2026-11-15", "3 not 2027-11-15")]
+    [InlineData("Tutar 1250,50", "Tutar 1350,50", "Tutar 1250,75", "Tutar 1350,75")]
+    [InlineData("**5 Mart 2026**", "**6 Mart 2026**", "**5 Nisan 2026**", "**6 Nisan 2026**")]
+    [InlineData("₺1 250", "₺2 250", "₺1 350", "₺2 350")]
+    [InlineData("[[A b]][[C d]]", "[[A x]][[C d]]", "[[A b]][[C y]]", "[[A x]][[C y]]")]
+    [InlineData("**5 Mart 2026** ara", "**5 Mart 2026** Ali'yi ara", "**5 Mart 2026** ara 10:30", "**5 Mart 2026** Ali'yi ara 10:30", true)]
     [InlineData("2,5 kg elma", "3,5 kg elma", "2,5 kg armut", "3,5 kg armut", true)]
     [InlineData("Ali gel", "Ali gel, 5 Mart 2026", "Ali gel. [[Ev Planı]]", "Ali gel, 5 Mart 2026. [[Ev Planı]]", true)]
     public void No_date_number_or_link_is_made_out_of_two(string common, string local, string remote, string combined, bool holds = false) =>
@@ -243,6 +250,8 @@ public sealed class VaultMergeTests
         found = VaultMerge.History(log, ["a.md", "ş b.md"], new HashSet<string> { "r4" });
         Assert.All(found[0], c => Assert.Null(c.Diff));
         Assert.NotNull(Assert.Single(found[1]).Diff);
+        found = VaultMerge.History(log + Commit('<', "m", 60, "merge"), ["a.md", "ş b.md"], new HashSet<string> { "m" });
+        Assert.All(found.SelectMany(f => f), c => Assert.Null(c.Diff));
     }
 
     [Theory]

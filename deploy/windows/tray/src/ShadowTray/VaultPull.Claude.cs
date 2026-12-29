@@ -73,7 +73,7 @@ public sealed partial class VaultPull
         if (paths.Any(JustChanged))
         {
             // A program that writes it all the time would keep the vault back without a word.
-            if (_time.GetUtcNow() - _writingSeen > TellAfter / 2) _writingSince = null; // not every round since then
+            if (_time.GetUtcNow() - _writingSeen > TellAfter) _writingSince = null; // not every round since then
             _writingSeen = _time.GetUtcNow();
             _writingSince ??= _writingSeen;
             return _time.GetUtcNow() - _writingSince >= TellAfter ? ToUser("Dosya sürekli değişiyor") : Skip("a file in the way was changed minutes ago");

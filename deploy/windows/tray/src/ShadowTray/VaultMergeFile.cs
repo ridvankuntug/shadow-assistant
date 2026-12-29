@@ -310,12 +310,15 @@ public static partial class VaultMerge
     [GeneratedRegex(@"^[\w-]+(?=:(\s|$))")]
     private static partial Regex Property();
 
-    // In this order: a checkbox; a link with what sticks to it; a number, its groups, one word, a year ("1 250 TL", "5 Mart
+    /// <summary>The end of a word, before the punctuation at its end; and of a group of digits, so "2026-05-01" is not cut after its year.</summary>
+    private const string End = @"(?=[.,;:!?]*(?:\s|$))", DigitsEnd = @"(?=[^\w:.,/-]|[.,;:!?]*(?:\s|$))";
+
+    // In this order: a checkbox; links with what sticks to them; a number, its groups, one word, a year ("1 250 TL", "**5 Mart
     // 2026"); a word and a year; any other word; punctuation at a word's end.
     [GeneratedRegex(@"\[[ xX]\](?=\s|$)"
-        + @"|[^\s\[]*(\[\[[^\]]*\]\]|\[[^\]]*\]\([^)]*\))\S*?(?=[.,;:!?]*(\s|$))"
-        + @"|[+(-]*\d\S*?(?=[.,;:!?]*(\s|$))([ \t]+\d+(?=[^\w:.,/-]|[.,;:!?]*(\s|$)))*([ \t]+\p{L}[\p{L}'’]*([ \t]+\d{4}(?!\w))?)?"
-        + @"|\p{L}+[ \t]+\d{4}(?!\w)"
-        + @"|\S+?(?=[.,;:!?]*(\s|$))|[.,;:!?]")]
+        + @"|(?:[^\s\[]*(?:\[\[[^\]]*\]\]|\[[^\]]*\]\([^)]*\)))+[^\s\[]*?(?:" + End + @"|(?=\[))"
+        + @"|[^\s\w\[]*\d\S*?" + End + @"(?:[ \t]+\d+" + DigitsEnd + @")*(?:[ \t]+\p{L}[\p{L}'’]*(?:[ \t]+\d{4}" + DigitsEnd + ")?)?"
+        + @"|[^\s\w\[]*\p{L}+[ \t]+\d{4}" + DigitsEnd
+        + @"|\S+?" + End + "|[.,;:!?]")]
     private static partial Regex Word();
 }
