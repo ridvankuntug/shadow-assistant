@@ -348,7 +348,8 @@ All optional, set in `.env` (defaults in `.env.example`; details in
   urgent notifications are shown but not spoken in this window (docs/09).
 - `CORE_DEV_DEVICES` (default unset = no device): comma-separated device names
   that may add or remove learned rules in the "Geliştirme" tab (docs/08) **and**
-  switch the scheduled jobs and set their times in the settings (docs/19). The
+  switch the scheduled jobs and set their times in the settings (docs/19) **and**
+  send health data and switch or delete its types (docs/21; the phone must be listed). The
   jobs themselves have no setting in `.env`: all are off until such a device
   switches one on; the choice is kept in `<data folder>/jobs/jobs.json`. A listed
   device can make the names of open doors and lights appear on every device.
@@ -1300,7 +1301,7 @@ On the TLS listener:
   case and default port) or no `Origin` (non-browser clients); anything else gets
   `403` before the WebSocket handshake. Device tokens, sessions and shutdown
   are the same as on the plain listener.
-- Not served: `POST /device/state` and (from T13) `/agent`, which stay on the
+- Not served: the `/device/…` routes and (from T13) `/agent`, which stay on the
   plain listener.
 - TLS 1.2 or newer.
 

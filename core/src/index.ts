@@ -32,6 +32,8 @@ import { createHaAlerts } from "./ha-producer.js";
 import { coreStatusServices, CoreStatusSource } from "./core-status.js";
 import { buildHealthTargets, followPcState, HealthMonitor, publicServiceHealth } from "./health.js";
 import { learnPolicy, learnTargetFilter } from "./learn/extract.js";
+import { HealthRoute } from "./health/route.js";
+import { HEALTH_DIR, HealthStore } from "./health/store.js";
 import { eveningCheck } from "./jobs/evening.js";
 import { runModelJob } from "./jobs/model.js";
 import { askModel, withLoginLine } from "./jobs/login-line.js";
@@ -992,6 +994,12 @@ export async function main(): Promise<void> {
     cfg.role === "dev" ? undefined : new WakewordStore({ dir: join(layout.stateDir, WAKEWORD_DIR), log: (m) => logger.warn(m), info: (m) => logger.info(m) });
   await wakeword?.load();
 
+  // Health data from the phone (T101, docs/21). Not in role dev: the live Core's phone sends to the live Core.
+  // load() finishes a delete that a crash cut, before the route opens.
+  const healthData =
+    cfg.role === "dev" ? undefined : new HealthStore({ dir: join(layout.stateDir, HEALTH_DIR), managers: cfg.devDevices, log: (m) => logger.warn(m) });
+  await healthData?.load();
+
   const server = createCoreServer({
     tokens,
     ...(devRole ? { devRole } : {}),
@@ -1135,6 +1143,7 @@ export async function main(): Promise<void> {
     deviceState,
     ...(wakeword ? { wakeword } : {}),
     ...(push ? { push } : {}),
+    ...(healthData ? { healthData: new HealthRoute({ store: healthData, logger }) } : {}),
   });
   const { port } = await server.listen(cfg.port, cfg.host);
   for (const host of listeners.extraHosts) await server.listenPlain(cfg.port, host);
@@ -1226,6 +1235,9 @@ export async function main(): Promise<void> {
   jobs?.start();
   logger.info(
     `[shadow-core] scheduled jobs: ${jobs ? (jobs.available ? jobs.list().map((j) => `${j.jobId} ${j.enabled ? jobTimesText(j) : "off"}`).join(", ") : "off (file could not be read)") : "not run in role dev or rehearsal"}`,
+  );
+  logger.info(
+    `[shadow-core] health data: ${healthData ? (healthData.available ? `on, ${healthData.list().filter((i) => i.enabled).length} of ${healthData.list().length} types` : "off (files could not be read)") : "off (role dev)"}`,
   );
   // List the remote services once now, so the first session gets their tools and instructions.
   void gateway.warm();

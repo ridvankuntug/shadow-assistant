@@ -30,6 +30,7 @@ shell) uses. TypeScript types for all frames live in a single module:
   service forwards it to the tray over its pipe, marked `stale` while the channel is down
   (docs/13 §3.2). Not a `/ws` frame; clients never see it.
 - Device state: `POST http://<core-host>:<CORE_PORT>/device/state` (bearer token; see *Device state*).
+- Device health: `GET` / `POST http://<core-host>:<CORE_PORT>/device/health` (bearer token; see *Device health*).
 - Push registration: `GET` / `POST http://<core-host>:<CORE_PORT>/device/push` (bearer token; see *Push notifications*).
 - Every frame is a JSON **text** frame with a `type` field. Binary frames are rejected.
 - `id` is a client-generated turn id (string, 1–128 chars). The Core echoes it on
@@ -1858,6 +1859,48 @@ and line-break characters are replaced, so it cannot add lines to the answer), w
 and a note that this is the value from the last time the case was opened and
 does not show whether the case is charging. Without any reading it says
 "Henüz kılıf bataryası okuması yok".
+
+## Device health (T101)
+
+The phone sends the user's Health Connect data over HTTP on the same port. Design, fields of a record and the
+phone's algorithm: [`docs/21-health-data.md`](21-health-data.md) (D2, D3, D5).
+
+`GET` / `POST http://<core-host>:<CORE_PORT>/device/health`
+([`core/src/health/route.ts`](../core/src/health/route.ts),
+[`core/src/health/store.ts`](../core/src/health/store.ts)). Not on the TLS listener; `404` in role dev.
+
+- **Auth:** as *Device state*; in addition the device must be in `CORE_DEV_DEVICES`.
+- **GET** says what to send: `on` = the ids of the types that are on, `since` = older data of the type is not taken.
+  Another `epoch` than last time = the phone starts its sync from nothing.
+
+  ```json
+  {"version":1,"epoch":"<random>","on":["steps","sleep"],"since":{"sleep":1798500000000}}
+  ```
+- **POST** brings one type, or the end of a run. `records` (at most 2000), `deleted` (2000), `days` (400) and `window`
+  are optional; at most **512 KiB**, 30 s to arrive.
+
+  ```json
+  {"type":"steps","window":{"from":1798400000000,"to":1798486400000},
+   "records":[],"deleted":["<id>"],"days":{"2026-12-28":{"count":8240}}}
+  {"done":true,"backfill":false}
+  ```
+- **Responses**, checked in this order:
+
+  | Status | Body | When |
+  |---|---|---|
+  | `405` | `{"error":"method_not_allowed"}`, `Allow: GET, POST` | another method |
+  | `401` | `{"error":"unauthorized"}` | missing, malformed or unknown token |
+  | `403` | `{"error":"not_allowed"}` | the device is not in `CORE_DEV_DEVICES` (unset = nobody) |
+  | `429` | `{"error":"rate_limited"}`, `Retry-After` (seconds) | more than 120 requests in a minute, or a second POST of the device while one is running |
+  | `415`, `413` | as *Device state* | |
+  | `400` | `{"error":"bad_request","message":"…"}` | the request itself is malformed; a bad record never causes it |
+  | `409` | `{"error":"type_off"}` | the type is off or unknown |
+  | `503` | `{"error":"unavailable"}` | the Core could not read its health files at startup |
+  | `500` | `{"error":"internal"}` | not (completely) stored; the same request can be sent again |
+  | `200` | GET: above. POST: `{"stored":n,"removed":n,"refused":n,"invalid":n}` | on disk. `refused`: measured while the type was off or before a delete; `invalid`: malformed, left out |
+
+- A repeated request changes nothing. The log has the device, the type id and the counts, never a value.
+- Storage: `<SHADOW_DATA_DIR>/health/`, small files per type and month (docs/21 D3).
 
 ## Model and services
 

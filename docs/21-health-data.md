@@ -110,16 +110,17 @@ Nutrient keys = the getter in camelCase without `get` (`protein`, `totalFat`, `v
 | Field | Rule (Core) |
 |---|---|
 | `id` | required, 1-300 characters. Medical: `<dataSourceId>/<fhirType>/<fhirId>` |
-| `start` | epoch ms, required, >= 0. Medical: absent, the Core finds it (below) |
+| `start` | epoch ms, required, >= 0 and before the year 2100 (as every time here). Medical: absent, the Core finds it (below) |
 | `end` | optional (instant records), >= `start` |
 | `offset` | optional, minutes from UTC, -1080..1080 (start's offset); absent = Europe/Istanbul |
 | `app` | optional, package name, at most 200 characters |
 | `modified` | required, epoch ms (`Metadata.lastModifiedTime`); medical: the time of reading |
 | `values` | optional, at most 60 keys `[a-z][A-Za-z0-9]{0,31}`, finite numbers |
 | `series` | optional, names below, at most 1000 rows in all, a row = at most 8 finite numbers or `null` |
-| `text` | optional, keys `title`, `notes`, `meal`, `fhir`; 2,000 characters each, `fhir` 64 KiB |
+| `text` | optional, keys `title`, `notes`, `meal`, `fhir`; 2,000 characters each, `fhir` 65,536 |
 
-The phone cuts longer texts (a longer `fhir` is left out whole); an unknown field is dropped. A **bad record is left out and counted** (`invalid`), it never fails the
+The phone cuts longer texts (a longer `fhir` is left out whole); an unknown field, and a series name of another type, is dropped; `null` in
+an optional field counts as absent. A **bad record is left out and counted** (`invalid`), it never fails the
 request: one odd record must not block the sync for good.
 
 Series (first column = seconds from `start`):
@@ -138,7 +139,7 @@ more than 240 rows; `values` avg/min/max/n come from all raw samples. Routes: ev
 
 **Medical start:** the Core takes the first valid date of `effectiveDateTime`, `effectivePeriod.start`,
 `occurrenceDateTime`, `performedDateTime`, `performedPeriod.start`, `onsetDateTime`, `authoredOn`,
-`dateAsserted`, `period.start`, `recordedDate`, `issued`. None, or bad JSON: `start` = 0.
+`dateAsserted`, `period.start`, `recordedDate`, `issued`. None, a date before 1970, or bad JSON: `start` = 0.
 
 ## D3 - Storage
 
@@ -178,11 +179,12 @@ overlaps a blocked interval. (A record planned for the future counts as measured
 - More than 100 intervals: the two oldest become one.
 
 **Delete, in this order:** (1) `settings.json` with the new interval and `purge: true`; (2) months of
-the type into `state.dirty`; (3) remove the folder `<type>/`; (4) clear `purge`, `last`; (5) answer the
-UI; (6) vault run now (D7). At startup every `purge: true` is finished before the route opens.
+the type into `state.dirty`, `last` cleared; (3) remove the folder `<type>/`; (4) clear `purge`; (5) answer the
+UI; (6) vault run now (D8). At startup every `purge: true` is finished before the route opens; one that could not be
+is finished before the next upload of the type, and until then the type reads as empty.
 
 **Lost settings must not switch anything on.** `settings.json` corrupt, or missing although `health/`
-has type folders: a new file with a new `epoch` and every type blocked `[[0, null]]` (all off), one
+holds anything else (`state.json` is written at the first start): a new file with a new `epoch` and every type blocked `[[0, null]]` (all off), one
 warning in the log. No `health/` folder: new `epoch`, all on. Unreadable (I/O): the store is not
 available, the route answers 503 and `health_*` `internal`, nothing is written.
 
@@ -236,6 +238,8 @@ back-fill stops there. The phone keeps `epoch`; another value = drop all sync st
   in the list but refused or invalid is not removed. Used by the back-fill only.
   The Core searches the files from one day before `from` to one day after `to` (session types are filed by `end`).
 - Order in one request: `records`, `window` removal, `deleted`, then `days` (a removal drops the day's aggregate).
+- `days` of a type that is not `-hc` are ignored. The four counts are records and day entries together (`removed`:
+  records). `stored` = new or changed, so a repeat answers 0.
 - `done` ends every successful run, also one without changes: "last sync" for the UI. `backfill`: history
   is still being read.
 
@@ -247,8 +251,11 @@ back-fill stops there. The phone keeps `epoch`; another value = drop all sync st
 | `404` | | older Core: end the run quietly; state `no_core` |
 | `405`, `415`, `413` | as `/device/state` | halve the slice on 413, else as 400 |
 | `409` | `type_off` (off or unknown) | skip the type in this run |
-| `429` | `Retry-After` | end the run, WorkManager backoff |
-| `500`, `503`, no answer | | end the run, WorkManager backoff |
+| `429` | `rate_limited`, `Retry-After` | end the run, WorkManager backoff |
+| `500`, `503`, no answer | `internal`, `unavailable` | end the run, WorkManager backoff |
+
+The Core answers `413` without reading on, so the phone can lose that answer while it still sends: it checks the
+size before sending and does not wait for a 413.
 
 Rate: 120 requests per minute and device, one POST at a time per device (a second one: 429). The Core
 answers after the files are on disk. Log line: device, type id and the four counts, nothing else.
@@ -369,8 +376,9 @@ the notice line of `assistant-content.ts`, a title, one line per day that has da
 - Parts in table order, only types with a day value and a `Vault` text. Numbers `tr-TR`. Never coordinates, texts
   of other apps, or anything medical, not even a count.
 - **When:** once a day at the first check (every 5 minutes) after 10:00 Europe/Istanbul, for the months in
-  `state.dirty`; only days before today. A change to a past day marks its month before the data file is
-  written, so late data goes in with the next day's run. The sync commits all files of a run together.
+  `state.dirty`; only days before today. A change to any day, today too, marks its month before the data file is
+  written (not for types with `Day` `-`), so late data goes in with the next day's run. The run keeps today's month
+  marked: a day with no data after 10:00 would else never get its line. The sync commits all files of a run together.
   After "geçmişi sil" the run is at once.
 - A month without data left keeps the file with "Bu ay için kayıt yok." (the write gate cannot delete).
 - Switching a type off changes no old line.
@@ -430,7 +438,7 @@ Limits:
 
 ### 1. Core: types, store, route - Status: [~]
 
-Files: `core/src/health/{types,settings,store,days,route}.ts`, `server.ts`, `index.ts`, `core/test/health-*.test.ts`,
+Files: `core/src/health/{types,record,settings,store,days,route}.ts`, `server.ts`, `index.ts`, `core/test/health-*.test.ts`,
 docs/02 ("Device health"), docs/05 (`CORE_DEV_DEVICES`), `deploy/linux/core.env.example` (comment).
 
 - [~] Table D1; envelope and record validation D2; files, id map, merge, blocked time, purge, fail closed D3

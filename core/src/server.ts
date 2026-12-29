@@ -1,12 +1,13 @@
 /**
  * HTTP + WebSocket server: `GET /health`, `POST /device/state` (T11, see
- * `handleDeviceState`), `GET` / `POST /device/push` (T60, `handleDevicePush`), the `/ws` endpoint and, when configured, the agent
+ * `handleDeviceState`), `GET` / `POST /device/push` (T60, `handleDevicePush`) and `/device/health` (T101, `handleDeviceHealth`),
+ * the `/ws` endpoint and, when configured, the agent
  * channel `/agent` (T13.1, agent-channel.ts) on the plain listeners only.
  *
  * Listeners (docs/13 §4.2, T11.6): `listen` binds the first plain listener
  * (`http`), `listenPlain` further plain addresses with the same routes, and
  * `listenTls` the optional TLS listener: `/ws`, `GET /health` and the UI's
- * static files only (no `/device/state` or `/device/push`, never `/agent`), with the Origin
+ * static files only (no `/device/…` route, never `/agent`), with the Origin
  * rule on `/ws` (`originAllowed`). Every listener shares the same sessions,
  * auth and shutdown.
  *
@@ -57,6 +58,7 @@ import {
   type ServerFrame,
   type ServiceHealth,
 } from "./protocol.js";
+import { HEALTH_BODY_TIMEOUT_MS, MAX_HEALTH_BYTES, type HealthAnswer, type HealthEndpoint } from "./health/route.js";
 import { originAllowed, tlsOrigins, TLS_MIN_VERSION } from "./listeners.js";
 import type { PcSnapshot } from "./pc-state.js";
 import type { Logger, Session, SessionInfo } from "./session.js";
@@ -127,7 +129,9 @@ export interface CoreServerOptions {
   wakeword?: Pick<WakewordStore, "head" | "model" | "whileSpeaking" | "subscribe">;
   /** Registration of phones for push notifications (T60); absent (not configured) = `/device/push` answers 404. */
   push?: PushEndpoint;
-  /** Body timeout of `POST /device/state` and `/device/push`; default DEVICE_STATE_BODY_TIMEOUT_MS. */
+  /** Health data of the phone (T101, docs/21 D5); absent (role dev) = `/device/health` answers 404. */
+  healthData?: HealthEndpoint;
+  /** Body timeout of the device routes; default DEVICE_STATE_BODY_TIMEOUT_MS, for health data HEALTH_BODY_TIMEOUT_MS. */
   deviceStateBodyTimeoutMs?: number;
   /** Clock for the reading time checks of `POST /device/state`. */
   now?: () => number;
@@ -198,6 +202,8 @@ export interface PushEndpoint {
 export const DEVICE_PUSH_PATH = "/device/push";
 /** Largest accepted `POST /device/push` body. */
 export const MAX_DEVICE_PUSH_BYTES = 4096;
+
+export const DEVICE_HEALTH_PATH = "/device/health";
 
 export interface DevCountSource {
   subscribe(listener: (open: number) => void): () => void;
@@ -430,7 +436,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
   }
 
   /** A JSON body of at most `limit` bytes (415, 413, 400); undefined when it answered or dropped the connection. */
-  async function readJsonBody(req: IncomingMessage, res: ServerResponse, limit: number): Promise<{ value: unknown } | undefined> {
+  async function readJsonBody(req: IncomingMessage, res: ServerResponse, limit: number, timeoutMs = DEVICE_STATE_BODY_TIMEOUT_MS): Promise<{ value: unknown } | undefined> {
     if (!isJsonContentType(req.headers["content-type"])) {
       refuse(res, 415, { error: "unsupported_media_type" });
       return undefined;
@@ -440,7 +446,7 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
       refuse(res, 413, { error: "payload_too_large" });
       return undefined;
     }
-    const read = await readBodyLimited(req, limit, opts.deviceStateBodyTimeoutMs ?? DEVICE_STATE_BODY_TIMEOUT_MS);
+    const read = await readBodyLimited(req, limit, opts.deviceStateBodyTimeoutMs ?? timeoutMs);
     if (!read.ok) {
       if (read.reason === "too_large") refuse(res, 413, { error: "payload_too_large" });
       // Client gone, broken or too slow: no answer, drop the connection.
@@ -486,11 +492,46 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
     res.end();
   }
 
+  /**
+   * `/device/health` (T101, docs/21 D5): GET = what to send, POST = one type's records. Method and token
+   * as `/device/state`, then who may (403) and the rate (429), both before the body is read.
+   */
+  async function handleDeviceHealth(req: IncomingMessage, res: ServerResponse, health: HealthEndpoint): Promise<void> {
+    if (req.method !== "GET" && req.method !== "POST") {
+      refuse(res, 405, { error: "method_not_allowed" }, { Allow: "GET, POST" });
+      return;
+    }
+    const device = deviceOf(req);
+    if (!device) {
+      opts.logger.warn("[shadow-core] rejected health data: invalid device token");
+      refuse(res, 401, { error: "unauthorized" });
+      return;
+    }
+    const entered = health.enter(device, req.method === "POST");
+    if ("status" in entered) {
+      refuse(res, entered.status, entered.body, entered.retryAfter === undefined ? {} : { "Retry-After": String(entered.retryAfter) });
+      return;
+    }
+    try {
+      let answer: HealthAnswer;
+      if (req.method === "GET") answer = health.status();
+      else {
+        const body = await readJsonBody(req, res, MAX_HEALTH_BYTES, HEALTH_BODY_TIMEOUT_MS);
+        if (!body) return;
+        answer = await health.upload(device, body.value);
+      }
+      sendJson(res, answer.status, answer.body, { "Cache-Control": "no-store" });
+    } finally {
+      entered.release();
+    }
+  }
+
   /** The device route of `path`, when it is served. */
   const deviceRoute = (path: string | undefined): ((req: IncomingMessage, res: ServerResponse) => Promise<void>) | undefined => {
-    const { deviceState, push } = opts;
+    const { deviceState, push, healthData } = opts;
     if (path === DEVICE_STATE_PATH && deviceState) return (req, res) => handleDeviceState(req, res, deviceState);
     if (path === DEVICE_PUSH_PATH && push) return (req, res) => handleDevicePush(req, res, push);
+    if (path === DEVICE_HEALTH_PATH && healthData) return (req, res) => handleDeviceHealth(req, res, healthData);
     return undefined;
   };
 
