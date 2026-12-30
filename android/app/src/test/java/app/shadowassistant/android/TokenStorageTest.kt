@@ -402,4 +402,31 @@ class TokenStorageTest {
         s.remove(BridgeStorage.TOKEN_KEY)
         assertNull(s.connection())
     }
+
+    @Test
+    fun aBackgroundRunUsesTheAddressThatAnswersNow() {
+        val away = "wss://box.example.ts.net/ws"
+        val home = "ws://10.0.0.2:8700/ws"
+        val asked = mutableListOf<String>()
+        fun http(up: Boolean) = HealthHttp {
+            asked += it
+            if (!up) throw java.io.IOException("timeout")
+            HttpAnswer(200, """{"service":"core"}""")
+        }
+        val s = BridgeStorage(MapStore(), MapStore(), cipher) {}
+        s.set(BridgeStorage.CORE_URL_KEY, away)
+        s.set(BridgeStorage.TOKEN_KEY, token)
+        // No home address: nothing to choose, no extra request.
+        assertEquals(away, CoreProbe.reach(s, http(false), http(false))?.coreUrl)
+        assertEquals(emptyList<String>(), asked)
+        s.setHomeCoreUrl(home)
+        for (selected in listOf(false, true)) {
+            s.selectHome(selected)
+            assertEquals(home, CoreProbe.reach(s, http(false), http(true))?.coreUrl)
+            assertEquals(away, CoreProbe.reach(s, http(true), http(false))?.coreUrl)
+            assertNull(CoreProbe.reach(s, http(false), http(false)))
+            // The app's own choice is not touched.
+            assertEquals(if (selected) home else away, s.connection()?.coreUrl)
+        }
+    }
 }

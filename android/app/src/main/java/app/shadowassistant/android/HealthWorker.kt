@@ -66,13 +66,15 @@ class HealthWorker(context: Context, params: WorkerParameters) : Worker(context,
         if (stopped()) return HealthSync.Result.END
         val localNetwork = ctx.checkSelfPermission(LocalNetworkPermission.PERMISSION) == PackageManager.PERMISSION_GRANTED
         if (LocalNetworkPermission.missing(Build.VERSION.SDK_INT, localNetwork)) return HealthSync.Result.END
-        val connection = AppStorage.bridge(ctx) { Log.w(TAG, it) }.connection() ?: return HealthSync.Result.END
-        val url = CaseBattery.deviceUrl(connection.coreUrl, HealthSync.PATH) ?: return HealthSync.Result.END
-        if (!CaseBattery.headerSafeToken(connection.token)) return HealthSync.Result.END
-        if (!reachable(ctx)) {
+        val storage = AppStorage.bridge(ctx) { Log.w(TAG, it) }
+        if (storage.connection() == null) return HealthSync.Result.END // not set up
+        val connection = if (reachable(ctx)) CoreProbe.reach(storage) else null
+        if (connection == null) {
             AppStorage.health(ctx).failed(HealthSync.NETWORK)
             return HealthSync.Result.END
         }
+        val url = CaseBattery.deviceUrl(connection.coreUrl, HealthSync.PATH) ?: return HealthSync.Result.END
+        if (!CaseBattery.headerSafeToken(connection.token)) return HealthSync.Result.END
         val data = HealthReader.open(ctx) ?: return HealthSync.Result.END
         return HealthSync(
             store = AppStorage.health(ctx),

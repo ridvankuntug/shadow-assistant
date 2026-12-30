@@ -115,5 +115,20 @@ class CoreProbe(
             val awayAnswered = awayStatus == CoreStatus.Fine && precheck(awayUrl, cleartextHost) is Precheck.Ask
             return CoreSelection(if (awayAnswered) false else null, awayStatus)
         }
+
+        /**
+         * Blocking, for a background run: the connection by the address that answers now; null = none does. The
+         * app's own choice may be from another place (it is made while the app is open) and is left as it is: an open
+         * page belongs to it. Without a home address there is nothing to choose and nothing is asked.
+         */
+        fun reach(
+            storage: BridgeStorage,
+            http: HealthHttp = UrlConnectionHealthHttp(),
+            homeHttp: HealthHttp = UrlConnectionHealthHttp(HOME_TIMEOUT_MS),
+        ): BridgeStorage.Connection? {
+            val home = storage.homeCoreUrl() ?: return storage.connection()
+            val useHome = select(home, storage.awayCoreUrl(), http, homeHttp).useHome ?: return null
+            return storage.connection(useHome)
+        }
     }
 }
