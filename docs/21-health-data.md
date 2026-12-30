@@ -257,7 +257,8 @@ back-fill stops there. The phone keeps `epoch`; another value = drop all sync st
 | `405`, `415`, `413` | as `/device/state` | halve the slice on 413, else as 400 |
 | `409` | `type_off` (off or unknown) | skip the type in this run |
 | `429` | `rate_limited`, `Retry-After` | end the run, WorkManager backoff |
-| `500`, `503`, no answer | `internal`, `unavailable` | end the run, WorkManager backoff |
+| `500`, `503` | `internal`, `unavailable` | end the run, WorkManager backoff |
+| no answer | | end the run, no retry before the next hour or app start; state `network` |
 
 The Core answers `413` without reading on, so the phone can lose that answer while it still sends: it checks the
 size before sending and does not wait for a 413.
@@ -304,6 +305,8 @@ still to send for changes already sent). One run at a time (lock).
 - **One type cannot be read** (any other HC error): it is left out of this run, the others go on, `done` is sent and
   `lastOk` set, but `error` is `hc`. One odd record that cannot be mapped is left out and logged by type.
 - **Rate:** the phone sends at most 100 requests a minute, so a back-fill does not run into the Core's 120.
+- **Core out of reach** (away, Tailscale off): on mobile data without a VPN the run ends before any request; on Wi-Fi
+  or with a VPN it asks the Core once. Health Connect is not read before the Core answered.
 - **When:** unique periodic work every hour (network needed) and a one-time run when the app opens, if the
   last good run is more than 10 minutes old, or "Şimdi eşitle". A run stops after 8 minutes and enqueues its
   continuation while the back-fill is not done. Without the background permission only runs with the app

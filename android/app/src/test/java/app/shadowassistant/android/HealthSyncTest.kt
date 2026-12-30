@@ -424,7 +424,7 @@ class HealthSyncTest {
         ends(429, HealthSync.Result.RETRY, "network")
         ends(500, HealthSync.Result.RETRY, "network")
         ends(503, HealthSync.Result.RETRY, "network")
-        ends(-1, HealthSync.Result.RETRY, "network")
+        ends(-1, HealthSync.Result.END, "network") // no answer: not again before the next hour
         for (code in listOf(400, 409, 415)) {
             prefs.map.clear()
             core.records.clear()
@@ -435,6 +435,27 @@ class HealthSyncTest {
             assertNotNull(store.type("sleep")!!.cursor) // nothing is taken as sent
             assertEquals(code != 409, logged.any { "sleep" in it })
         }
+    }
+
+    @Test
+    fun `without the Core nothing is read from Health Connect and one request is all`() {
+        fill()
+        var asked = 0
+        core.answer = { asked++; -1 }
+        assertEquals(HealthSync.Result.END, run())
+        assertEquals(1, asked)
+        assertEquals(emptyList<String>(), hc.calls)
+        core.answer = { null }
+        assertEquals(HealthSync.Result.DONE, run())
+        assertSame()
+    }
+
+    @Test
+    fun `mobile data alone cannot reach the Core, Wi-Fi and a VPN can`() {
+        assertFalse(HealthSync.reachable(cellular = true, vpn = false))
+        assertTrue(HealthSync.reachable(cellular = true, vpn = true))
+        assertTrue(HealthSync.reachable(cellular = false, vpn = true))
+        assertTrue(HealthSync.reachable(cellular = false, vpn = false))
     }
 
     @Test

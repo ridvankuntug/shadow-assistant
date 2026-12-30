@@ -2,6 +2,8 @@ package app.shadowassistant.android
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -67,6 +69,10 @@ class HealthWorker(context: Context, params: WorkerParameters) : Worker(context,
         val connection = AppStorage.bridge(ctx) { Log.w(TAG, it) }.connection() ?: return HealthSync.Result.END
         val url = CaseBattery.deviceUrl(connection.coreUrl, HealthSync.PATH) ?: return HealthSync.Result.END
         if (!CaseBattery.headerSafeToken(connection.token)) return HealthSync.Result.END
+        if (!reachable(ctx)) {
+            AppStorage.health(ctx).failed(HealthSync.NETWORK)
+            return HealthSync.Result.END
+        }
         val data = HealthReader.open(ctx) ?: return HealthSync.Result.END
         return HealthSync(
             store = AppStorage.health(ctx),
@@ -86,6 +92,16 @@ class HealthWorker(context: Context, params: WorkerParameters) : Worker(context,
             stopped = stopped,
             log = { Log.w(TAG, it) },
         ).run()
+    }
+
+    /** Asks the phone only, no request goes out. Unknown = try. ACCESS_NETWORK_STATE comes with WorkManager's manifest. */
+    private fun reachable(ctx: Context): Boolean {
+        val connectivity = ctx.getSystemService(ConnectivityManager::class.java) ?: return true
+        val network = connectivity.getNetworkCapabilities(connectivity.activeNetwork) ?: return true
+        return HealthSync.reachable(
+            cellular = network.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+            vpn = network.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+        )
     }
 
     companion object {

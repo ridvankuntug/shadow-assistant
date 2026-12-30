@@ -91,10 +91,10 @@ class HealthSync(
         /** The time was up; go on in a new run. */
         MORE,
 
-        /** Core not reached or busy: again with WorkManager's backoff. */
+        /** The Core answered but is busy or failing: again with WorkManager's backoff. */
         RETRY,
 
-        /** Ended early, and trying again soon would not help. */
+        /** Ended early, and trying again soon would not help: the next hour or app start does. */
         END,
     }
 
@@ -342,7 +342,8 @@ class HealthSync(
         checkStopped()
         pace.waitForTurn()
         checkStopped()
-        val answer = http(body) ?: throw End(Result.RETRY, NETWORK)
+        // Not reached: away without Tailscale this lasts for hours, and every attempt costs battery.
+        val answer = http(body) ?: throw End(Result.END, NETWORK)
         when (answer.code) {
             401, 403 -> throw End(Result.END, FORBIDDEN)
             404 -> throw End(Result.END, NO_CORE)
@@ -364,6 +365,13 @@ class HealthSync(
 
     companion object {
         const val PATH = "/device/health"
+
+        /**
+         * Whether the phone's network can lead to the Core at all: it is at home (Wi-Fi) or behind a VPN (Tailscale),
+         * never on mobile data alone. Which Wi-Fi or VPN it is stays unknown (the Wi-Fi's name needs the location
+         * permission), so on those one attempt tells. A VPN over mobile data has both flags.
+         */
+        fun reachable(cellular: Boolean, vpn: Boolean): Boolean = vpn || !cellular
 
         /** The Core takes 512 KiB; [ENVELOPE_BYTES] of this stay free for the type and the window. */
         const val MAX_BYTES = 480 * 1024
