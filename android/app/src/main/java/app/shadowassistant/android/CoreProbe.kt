@@ -120,6 +120,9 @@ class CoreProbe(
          * Blocking, for a background run: the connection by the address that answers now; null = none does. The
          * app's own choice may be from another place (it is made while the app is open) and is left as it is: an open
          * page belongs to it. Without a home address there is nothing to choose and nothing is asked.
+         *
+         * Away first, unlike [select]: it is TLS, while the home address is plain HTTP to a private IP that on a
+         * foreign Wi-Fi may be somebody else's, and nobody is looking at this run. Home only when away does not answer.
          */
         fun reach(
             storage: BridgeStorage,
@@ -127,8 +130,16 @@ class CoreProbe(
             homeHttp: HealthHttp = UrlConnectionHealthHttp(HOME_TIMEOUT_MS),
         ): BridgeStorage.Connection? {
             val home = storage.homeCoreUrl() ?: return storage.connection()
-            val useHome = select(home, storage.awayCoreUrl(), http, homeHttp).useHome ?: return null
-            return storage.connection(useHome)
+            return when {
+                answers(storage.awayCoreUrl(), http) -> storage.connection(useHome = false)
+                answers(home, homeHttp) -> storage.connection(useHome = true)
+                else -> null
+            }
+        }
+
+        private fun answers(url: String?, http: HealthHttp): Boolean {
+            val ask = precheck(url) as? Precheck.Ask ?: return false
+            return statusOf(ask, http) == CoreStatus.Fine
         }
     }
 }

@@ -423,7 +423,10 @@ class TokenStorageTest {
         for (selected in listOf(false, true)) {
             s.selectHome(selected)
             assertEquals(home, CoreProbe.reach(s, http(false), http(true))?.coreUrl)
-            assertEquals(away, CoreProbe.reach(s, http(true), http(false))?.coreUrl)
+            // The TLS address first: when it answers, the plain one is not even asked.
+            asked.clear()
+            assertEquals(away, CoreProbe.reach(s, http(true), http(true))?.coreUrl)
+            assertEquals(listOf("https://box.example.ts.net:443/health"), asked)
             assertNull(CoreProbe.reach(s, http(false), http(false)))
             // The app's own choice is not touched.
             assertEquals(if (selected) home else away, s.connection()?.coreUrl)

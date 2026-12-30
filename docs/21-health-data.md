@@ -306,9 +306,9 @@ still to send for changes already sent). One run at a time (lock).
   `lastOk` set, but `error` is `hc`. One odd record that cannot be mapped is left out and logged by type.
 - **Rate:** the phone sends at most 100 requests a minute, so a back-fill does not run into the Core's 120.
 - **Core out of reach** (away, Tailscale off): on mobile data without a VPN the run ends before any request; on Wi-Fi
-  or with a VPN it asks the Core once. Health Connect is not read before the Core answered.
-- **Address:** with a home address set, every run asks its `/health` first (1.5 s, no token), then the away one's, and
-  uses the one that answers. The address the app chose when it was last open may be from another place.
+  or with a VPN it asks each address of the Core once. Health Connect is not read before the Core answered.
+- **Address:** with a home address set, every run asks the away one's `/health` first (3 s, no token; TLS), then the home
+  one's (1.5 s; plain HTTP, so only when it is needed), and uses the one that answers. The address the app chose when it was last open may be from another place.
 - **When:** unique periodic work every hour (network needed) and a one-time run when the app opens, if the
   last good run is more than 10 minutes old, or "Şimdi eşitle". A run stops after 8 minutes and enqueues its
   continuation while the back-fill is not done. Without the background permission only runs with the app

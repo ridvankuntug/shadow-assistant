@@ -21,8 +21,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Runs [HealthSync] with the app's current connection settings, as [CaseBatteryWorker] does for the case battery: every
- * hour, when the app opens and from the page's button. Nothing is enqueued before the user allowed a health type.
+ * Runs [HealthSync] with the app's token and the Core address that answers now ([CoreProbe.reach]): every hour, when
+ * the app opens and from the page's button. Nothing is enqueued before the user allowed a health type.
  */
 class HealthWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result {
