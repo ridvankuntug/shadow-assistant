@@ -762,8 +762,8 @@ Costs of this path:
 
 ### Home addresses (no Tailscale at home)
 
-The app tries a **home** address first (Core: `/health` with a 1.5 s
-timeout; wake: first `POST`) and falls back to the away address above
+The app tries a **home** address first (Core: its proof that it knows the
+device token, docs/22, with a 1.5 s timeout; so update the Core before the app; wake: first `POST`) and falls back to the away address above
 (T21.3.3). Plain `ws://` / `http://` is accepted only to a private IPv4
 address (10.0.0.0/8, 172.16.0.0/12, 192.168/16), never to a name.
 

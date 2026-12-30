@@ -6,6 +6,7 @@
  *
  * Contract and the Android bridge mapping: docs/03-platform-adapter.md.
  */
+import type { CoreProof } from "../protocol/client.ts";
 import type { ClientKind, PageStart } from "../protocol/types.ts";
 
 export type DeviceClass = "phone" | "tablet" | "desktop";
@@ -164,6 +165,11 @@ export interface PlatformAdapter {
   readonly gemini?: GeminiHandoff;
   /** T101: Health Connect on this phone (Android shells that offer it); absent = no phone part in "Sağlık". */
   readonly health?: HealthAccess;
+  /**
+   * T104 (docs/22): whether the Core at a plain `ws://` address proved that it knows the token; asked before every
+   * socket to one. No answer or an error of the shell is `unreachable`; never rejects. Absent = not asked.
+   */
+  proveCore?(url: string): Promise<CoreProof>;
   /** The installed app (Android shell); absent in the browser (T16.2). */
   readonly app?: AppInfo;
 }

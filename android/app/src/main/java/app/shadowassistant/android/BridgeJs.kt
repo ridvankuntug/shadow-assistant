@@ -55,6 +55,16 @@ object BridgeJs {
         is CaptureFailed -> error(result.code)
     }
 
+    /** The answer to `proveCore` (T104): only `proven` may be connected to. */
+    fun proven(status: CoreStatus?): JSONObject = ok().put(
+        "state",
+        when (status) {
+            CoreStatus.Fine -> "proven"
+            CoreStatus.WrongToken -> "unauthorized"
+            else -> "unreachable"
+        },
+    )
+
     /** Event `speechEnded` (T97.1): the recognizer of the capture `id` has finished by itself; `stopCapture` answers at once. */
     const val SPEECH_ENDED = "speechEnded"
 

@@ -470,6 +470,7 @@ export class AssistantController {
       client: this.adapter.clientKind,
       clientVersion: this.deps.clientVersion,
       ...(this.pageStart ? { pageStart: this.pageStart } : {}),
+      ...(this.adapter.proveCore ? { prove: this.adapter.proveCore } : {}),
       onMessage: (msg) => {
         if (this.client === client) this.handleServer(msg);
       },

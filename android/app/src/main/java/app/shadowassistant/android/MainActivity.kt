@@ -588,10 +588,10 @@ class MainActivity : Activity() {
                     // The page already uses the address it just saved: no reload just for that.
                     loadedCoreUrl = url
                 }
-                if (key == BridgeStorage.CORE_URL_KEY || key == BridgeStorage.TOKEN_KEY) checkCore()
                 // Connecting: the UI writes the address first and the token last, so trigger on the
-                // token only (the job then finds a matching address/token pair).
+                // token only (the check and the jobs then find a matching address/token pair).
                 if (key == BridgeStorage.TOKEN_KEY) {
+                    checkCore()
                     CaseBatterySync.syncIfAllowed(this)
                     PushWorker.enqueue(this)
                 }
@@ -628,6 +628,7 @@ class MainActivity : Activity() {
             askHealth = { if (!destroyed && healthBatch < 0) askHealth(after = -1) },
             showHealthSettings = { if (!destroyed) openHealthSettings() },
             startHealthSync = { if (!destroyed) HealthWorker.syncNow(this) },
+            proveAddress = { id, url -> if (!destroyed) probe.prove(storage, url) { reply(id, BridgeJs.proven(it)) } },
         )
         // Injected before the first load so selectAdapter() finds it (docs/03 §2).
         webView.addJavascriptInterface(bridge, "ShadowAndroid")
@@ -702,14 +703,15 @@ class MainActivity : Activity() {
             return
         }
         val generation = pageLoad.generation
-        probe.check(storage.homeCoreUrl(), storage.awayCoreUrl()) { selection ->
+        probe.check(storage) { selection ->
             // A load started meanwhile (or failed): the result is for a page that is gone, and
             // would close the native LOAD_FAILED / MISSING_UI panel ([PageLoad.generation]).
             if (destroyed || !pageLoad.loaded || generation != pageLoad.generation) return@check
             selection.useHome?.let(storage::selectHome)
             if (reloadIfStale()) return@check // onPageFinished checks again with the new page
             when (val status = selection.status) {
-                CoreStatus.Fine -> sendEvent(BridgeJs.CORE_STATUS, BridgeJs.coreOk())
+                // A wrong token is not the network's fault: the page asks for it on its connect screen.
+                CoreStatus.Fine, CoreStatus.WrongToken -> sendEvent(BridgeJs.CORE_STATUS, BridgeJs.coreOk())
                 is CoreStatus.Unreachable -> sendEvent(BridgeJs.CORE_STATUS, BridgeJs.coreUnreachable(status.endpoint.toString()))
                 is CoreStatus.CleartextBlocked -> showCoreScreen(BridgeJs.coreCleartext(status.endpoint.host))
             }

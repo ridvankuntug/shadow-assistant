@@ -10,6 +10,7 @@ import {
   backoffDelay,
   normalizeCoreUrl,
   type CoreClientOptions,
+  type CoreProof,
   type SocketLike,
   type StatusEvent,
   type Timers,
@@ -919,6 +920,103 @@ describe("CoreClient", () => {
     t.client.reconnectNow();
     first.receive({ type: "state", state: "thinking" });
     expect(t.messages).toHaveLength(0);
+  });
+});
+
+describe("CoreClient: the Core's proof before a plain address (T104, docs/22)", () => {
+  const LAN = "ws://10.0.0.2:8700/ws";
+  function proving(url = LAN) {
+    const asked: string[] = [];
+    const answers: { resolve: (p: CoreProof) => void; reject: (e: Error) => void }[] = [];
+    const prove = (u: string) => {
+      asked.push(u);
+      return new Promise<CoreProof>((resolve, reject) => answers.push({ resolve, reject }));
+    };
+    const t = setup({ url, prove });
+    const settled = () => new Promise<void>((r) => setTimeout(r, 0));
+    return {
+      ...t,
+      asked,
+      answer: async (proof: CoreProof, n = answers.length - 1) => {
+        answers[n].resolve(proof);
+        await settled();
+      },
+      fail: async () => {
+        answers[answers.length - 1].reject(new Error("bridge"));
+        await settled();
+      },
+    };
+  }
+
+  it("opens the socket only once proven, and asks again before every reconnect", async () => {
+    const t = proving();
+    t.client.start();
+    expect([t.status(), t.asked, t.sockets.length]).toEqual(["connecting", [LAN], 0]);
+    await t.answer("proven");
+    expect(t.sockets).toHaveLength(1);
+    t.last().open();
+    t.last().receive({ type: "welcome", protocol: 1, sessionId: "s", device: "phone" });
+    expect(t.status()).toBe("connected");
+    t.last().serverClose(1006);
+    t.timers.advance(BACKOFF_MAX_MS);
+    expect([t.asked.length, t.sockets.length]).toEqual([2, 1]);
+    await t.answer("proven");
+    expect(t.sockets).toHaveLength(2);
+  });
+
+  it("unauthorized stops like a refused hello; no socket", async () => {
+    const t = proving();
+    t.client.start();
+    await t.answer("unauthorized");
+    expect(t.status()).toBe("unauthorized");
+    t.timers.advance(BACKOFF_MAX_MS);
+    t.client.reconnectNow(true);
+    expect([t.asked.length, t.sockets.length, t.timers.pending]).toEqual([1, 0, 0]);
+  });
+
+  it("unreachable and a failed check wait like a failed connect; no socket", async () => {
+    const t = proving();
+    t.client.start();
+    await t.answer("unreachable");
+    expect(t.statuses[t.statuses.length - 1]).toMatchObject({ status: "reconnecting", attempt: 1 });
+    t.timers.advance(BACKOFF_MAX_MS);
+    await t.fail();
+    expect(t.statuses[t.statuses.length - 1]).toMatchObject({ status: "reconnecting", attempt: 2 });
+    expect([t.asked.length, t.sockets.length]).toEqual([2, 0]);
+  });
+
+  it("stop() during the check: a late answer opens nothing, also after a new start()", async () => {
+    const t = proving();
+    t.client.start();
+    t.client.stop();
+    await t.answer("proven");
+    expect([t.status(), t.sockets.length]).toEqual(["closed", 0]);
+    t.client.start();
+    t.client.stop();
+    t.client.start();
+    await t.answer("proven", 1);
+    expect(t.sockets).toHaveLength(0);
+    await t.answer("proven", 2);
+    expect(t.sockets).toHaveLength(1);
+  });
+
+  it("reconnectNow during the check: only restartOpening asks anew, and there is one socket", async () => {
+    const t = proving();
+    t.client.start();
+    t.client.reconnectNow();
+    expect(t.asked).toHaveLength(1);
+    t.client.reconnectNow(true);
+    expect(t.asked).toHaveLength(2);
+    await t.answer("unreachable", 0);
+    expect(t.status()).toBe("connecting");
+    await t.answer("proven", 1);
+    expect(t.sockets).toHaveLength(1);
+  });
+
+  it("TLS is not asked", () => {
+    const t = proving("wss://box.example.ts.net/ws");
+    t.client.start();
+    expect([t.asked.length, t.sockets.length]).toEqual([0, 1]);
   });
 });
 

@@ -97,7 +97,7 @@ class ShadowMessagingService : FirebaseMessagingService() {
     override fun onNewToken(token: String) = PushWorker.enqueue(this)
 }
 
-/** Runs [PushSync] with the app's current connection settings, as [CaseBatteryWorker] does for the case battery. */
+/** Runs [PushSync] with the Core address that answers now ([CoreProbe.reach]), as [CaseBatteryWorker] does for the case battery. */
 class PushWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result = try {
         when (sync()) {
@@ -118,9 +118,10 @@ class PushWorker(context: Context, params: WorkerParameters) : Worker(context, p
         val ctx = applicationContext
         val localNetwork = ctx.checkSelfPermission(LocalNetworkPermission.PERMISSION) == PackageManager.PERMISSION_GRANTED
         if (LocalNetworkPermission.missing(Build.VERSION.SDK_INT, localNetwork)) return PushSync.Result.DONE
-        val connection = AppStorage.bridge(ctx) { Log.w(TAG, it) }.connection() ?: return PushSync.Result.DONE
+        val storage = AppStorage.bridge(ctx) { Log.w(TAG, it) }
+        if (!CaseBattery.headerSafeToken(storage.connection()?.token)) return PushSync.Result.DONE
+        val connection = CoreProbe.reach(storage) ?: return PushSync.Result.RETRY
         val url = CaseBattery.deviceUrl(connection.coreUrl, PushSync.PATH) ?: return PushSync.Result.DONE
-        if (!CaseBattery.headerSafeToken(connection.token)) return PushSync.Result.DONE
         return PushSync(
             store = AppStorage.push(ctx) { Log.w(TAG, it) },
             http = { body ->

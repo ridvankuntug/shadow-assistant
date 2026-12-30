@@ -125,6 +125,49 @@ describe("Android adapter", () => {
     }
   });
 
+  it("proveCore (T104): the shell's word; no answer, an error or anything else is unreachable; absent on an older shell", async () => {
+    expect(createAndroidAdapter({ ShadowAndroid: fakeBridge() }).proveCore).toBeUndefined();
+    const url = "ws://10.0.0.2:8700/ws";
+    const proveCore = vi.fn();
+    const win: AndroidWindow = { ShadowAndroid: fakeBridge({ proveCore }) };
+    const adapter = createAndroidAdapter(win);
+    const ask = async (payload: object) => {
+      const proof = adapter.proveCore!(url);
+      const [id, asked] = proveCore.mock.lastCall as [string, string];
+      expect(asked).toBe(url);
+      win.__shadowAndroidCallback!(id, payload);
+      return proof;
+    };
+    expect(await ask({ ok: true, state: "proven" })).toBe("proven");
+    expect(await ask({ ok: true, state: "unauthorized" })).toBe("unauthorized");
+    for (const p of [{ ok: true, state: "unreachable" }, { ok: true }, { ok: true, state: "PROVEN" }, { ok: false, state: "proven" }]) {
+      expect(await ask(p)).toBe("unreachable");
+    }
+    proveCore.mockImplementationOnce(() => {
+      throw new Error("bridge");
+    });
+    expect(await adapter.proveCore!(url)).toBe("unreachable");
+    vi.useFakeTimers();
+    try {
+      const silent = createAndroidAdapter(win).proveCore!(url);
+      await vi.advanceTimersByTimeAsync(BRIDGE_CALL_TIMEOUT_MS);
+      expect(await silent).toBe("unreachable");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("an answer to a request of the page before a reload fits none of this page's", async () => {
+    const proveCore = vi.fn();
+    const win: AndroidWindow = { ShadowAndroid: fakeBridge({ proveCore }) };
+    void createAndroidAdapter(win).proveCore!("ws://10.0.0.2:8700/ws");
+    const proof = createAndroidAdapter(win).proveCore!("ws://10.0.0.3:8700/ws");
+    const [[before], [now]] = proveCore.mock.calls as [string, string][];
+    win.__shadowAndroidCallback!(before, { ok: true, state: "proven" });
+    win.__shadowAndroidCallback!(now, { ok: true, state: "unreachable" });
+    expect(await proof).toBe("unreachable");
+  });
+
   it("passes playback and TTS through and resolves when the shell reports the end", async () => {
     const win: AndroidWindow = { ShadowAndroid: fakeBridge() };
     const adapter = createAndroidAdapter(win);

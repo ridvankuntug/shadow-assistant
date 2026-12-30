@@ -47,6 +47,12 @@ export type Timers = {
   clearInterval: (handle: unknown) => void;
 };
 
+/**
+ * What the shell found at a plain address (T104, docs/22): the Core proved that it knows the token, a Core that does
+ * not know this token, or nothing that can prove it.
+ */
+export type CoreProof = "proven" | "unauthorized" | "unreachable";
+
 export type CoreClientOptions = {
   url: string;
   token: string;
@@ -57,6 +63,8 @@ export type CoreClientOptions = {
   onMessage: (msg: ServerMessage) => void;
   onStatus: (ev: StatusEvent) => void;
   createSocket?: (url: string) => SocketLike;
+  /** T104: asked before every socket to an address without TLS, which opens only when `proven`. Absent = not asked. */
+  prove?: (url: string) => Promise<CoreProof>;
   timers?: Timers;
   random?: () => number;
 };
@@ -94,6 +102,8 @@ export class CoreClient {
   private readonly timers: Timers;
   private readonly random: () => number;
   private socket: SocketLike | null = null;
+  /** The running `prove`; an answer to another one is late and ignored. */
+  private proving: symbol | null = null;
   private status: ConnectionStatus = "closed";
   private attempt = 0;
   private stopped = true;
@@ -124,6 +134,7 @@ export class CoreClient {
   /** Stops for good (until `start`); no reconnection. */
   stop(): void {
     this.stopped = true;
+    this.proving = null;
     this.clearAllTimers();
     const s = this.socket;
     this.socket = null;
@@ -137,16 +148,19 @@ export class CoreClient {
   /**
    * Skips the remaining backoff delay (e.g. the app came back to the foreground). With
    * `restartOpening` (the Core was just reached, so an attempt begun before that may hang until the
-   * network gives up) an attempt whose socket is not open yet is dropped for a new one. Never two
+   * network gives up) an attempt whose socket is not open yet, or not proven, is dropped for a new one. Never two
    * sockets; a socket that is open, and one that must not retry, are left alone.
    */
   reconnectNow(restartOpening = false): void {
     if (this.stopped) return;
-    if (restartOpening && this.status === "connecting" && this.socket) {
+    if (restartOpening && this.status === "connecting" && (this.socket || this.proving)) {
       const s = this.socket;
       this.socket = null;
-      this.detach(s);
-      s.close(1000, "restart");
+      this.proving = null;
+      if (s) {
+        this.detach(s);
+        s.close(1000, "restart");
+      }
     } else if (this.status !== "reconnecting") return;
     this.timers.clearTimeout(this.retryTimer);
     this.retryTimer = null;
@@ -164,6 +178,24 @@ export class CoreClient {
 
   private open(): void {
     this.setStatus("connecting");
+    const { prove, url } = this.opts;
+    // Anything but TLS: without a certificate the host may be a stranger, and `hello` carries the token.
+    if (!prove || /^\s*wss:/i.test(url)) {
+      this.openSocket();
+      return;
+    }
+    const proving = (this.proving = Symbol());
+    const settle = (proof: CoreProof) => {
+      if (proving !== this.proving) return;
+      this.proving = null;
+      if (proof === "proven") this.openSocket();
+      else if (proof === "unauthorized") this.refused();
+      else this.scheduleReconnect();
+    };
+    prove(url).then(settle, () => settle("unreachable"));
+  }
+
+  private openSocket(): void {
     let socket: SocketLike;
     try {
       socket = (this.opts.createSocket ?? defaultSocket)(this.opts.url);
@@ -205,8 +237,7 @@ export class CoreClient {
       if (this.stopped) {
         this.setStatus("closed");
       } else if (ev.code === CLOSE_UNAUTHORIZED || this.status === "unauthorized") {
-        this.stopped = true;
-        this.setStatus("unauthorized");
+        this.refused();
       } else if (ev.code === CLOSE_PROTOCOL) {
         // Retrying cannot help until one side is updated.
         this.stopped = true;
@@ -215,6 +246,12 @@ export class CoreClient {
         this.scheduleReconnect();
       }
     };
+  }
+
+  /** The Core does not know the token: retrying cannot help until the user enters another one. */
+  private refused(): void {
+    this.stopped = true;
+    this.setStatus("unauthorized");
   }
 
   private handle(msg: ServerMessage): void {

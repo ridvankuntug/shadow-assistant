@@ -110,7 +110,7 @@ class CaseBatteryReceiver : BroadcastReceiver() {
 
 /**
  * Reads the case value from the provider and posts it to the Core with the app's
- * current connection settings (address and device token as the UI stored them).
+ * device token to the Core address that answers now ([CoreProbe.reach]).
  * Gives up quietly when anything needed is missing (permission, token, address,
  * local network permission); retries only network errors and 5xx, a bounded number
  * of times. The token never appears in a log line or exception message.
@@ -136,21 +136,22 @@ class CaseBatteryWorker(context: Context, params: WorkerParameters) : Worker(con
             return Result.success()
         }
         val storage = AppStorage.bridge(ctx) { Log.w(TAG, it) }
-        // One atomic snapshot; null while the UI is between writing the address and the token
-        // (a new address must never go out with the old token). The token write re-triggers this job.
-        val connection = storage.connection() ?: return Result.success()
-        val url = CaseBattery.deviceStateUrl(connection.coreUrl) ?: return Result.success()
-        val token = connection.token
-        if (!CaseBattery.headerSafeToken(token)) return Result.success()
+        // Null while the UI is between writing the address and the token (a new address must never go
+        // out with the old token). The token write re-triggers this job.
+        if (!CaseBattery.headerSafeToken(storage.connection()?.token)) return Result.success()
         val reading = CaseBatterySync.readProvider(ctx, System.currentTimeMillis()) ?: return Result.success()
         // Replaced (REPLACE) or stopped while reading: the newer job sends instead.
         if (isStopped) return Result.success()
 
-        val code = try {
-            CoreHttp.request(url, token, CaseBattery.body(reading)).code
-        } catch (e: IOException) {
-            Log.w(TAG, "case battery: send failed (${e.javaClass.simpleName})")
-            null
+        // Asked last, only with something to send; its address and token are one snapshot.
+        val code = CoreProbe.reach(storage)?.let { connection ->
+            val url = CaseBattery.deviceStateUrl(connection.coreUrl) ?: return Result.success()
+            try {
+                CoreHttp.request(url, connection.token, CaseBattery.body(reading)).code
+            } catch (e: IOException) {
+                Log.w(TAG, "case battery: send failed (${e.javaClass.simpleName})")
+                null
+            }
         }
         return when (CaseBattery.outcome(code, runAttemptCount)) {
             CaseBattery.Outcome.SENT -> Result.success()

@@ -29,6 +29,7 @@ import {
   type UpdateFlow,
   type Utterance,
 } from "./types.ts";
+import type { CoreProof } from "../protocol/client.ts";
 import { PAGE_STARTS, type PageStart } from "../protocol/types.ts";
 
 export const ANDROID_BRIDGE_VERSION = 1;
@@ -109,6 +110,11 @@ export interface ShadowAndroidBridge {
   healthRequest?(): void;
   healthOpenSettings?(): void;
   healthSync?(): void;
+  /**
+   * Optional (T104, docs/22): asks the Core at `url`, one of the stored addresses, for the proof that it knows the
+   * token. Answers with `state`: `proven`, `unauthorized` or `unreachable`.
+   */
+  proveCore?(requestId: string, url: string): void;
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
@@ -308,6 +314,8 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
   const info = parseAndroidInfo(bridge.getInfo());
 
   // --- async request/response plumbing ------------------------------------
+  // The shell may answer a request of the page before a reload: its ids must not fit this page's.
+  const page = Math.random().toString(36).slice(2);
   let seq = 0;
   const pending = new Map<string, { resolve: (p: CallbackPayload) => void; timer: ReturnType<typeof setTimeout> | null }>();
 
@@ -328,7 +336,7 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
   /** Calls a bridge method with a fresh requestId and waits for its callback. */
   const request = (invoke: (requestId: string) => void, timeoutMs: number | null): Promise<CallbackPayload> =>
     new Promise((resolve) => {
-      const requestId = `a${++seq}`;
+      const requestId = `${page}-${++seq}`;
       const timer =
         timeoutMs === null
           ? null
@@ -748,6 +756,14 @@ export function createAndroidAdapter(win: AndroidWindow, timers: { setTimeout: t
     },
     ...(gemini ? { gemini } : {}),
     ...(health ? { health } : {}),
+    ...(typeof bridge.proveCore === "function"
+      ? {
+          async proveCore(url: string): Promise<CoreProof> {
+            const res = await request((id) => bridge.proveCore?.(id, url), BRIDGE_CALL_TIMEOUT_MS);
+            return res.ok && (res.state === "proven" || res.state === "unauthorized") ? res.state : "unreachable";
+          },
+        }
+      : {}),
     app,
   };
 }

@@ -53,6 +53,7 @@ class ShadowBridgeTest {
             "checkUpdate" in callbacks && "installUpdate" in callbacks &&
                 "openInstallAccess" in callbacks && "closeUpdate" in callbacks,
         )
+        assertTrue("proveCore" in jsMethods && "proveAddress" in callbacks) // T104
         // T64.7: Back.
         assertTrue("setBackLayers" in jsMethods && "onBackLayers" in callbacks)
         // T88: the page's start reason and the tapped notification.

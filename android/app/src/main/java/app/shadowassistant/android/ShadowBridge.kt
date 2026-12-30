@@ -65,6 +65,8 @@ class ShadowBridge(
     private val askHealth: () -> Unit,
     private val showHealthSettings: () -> Unit,
     private val startHealthSync: () -> Unit,
+    // T104; named unlike the bridge method.
+    private val proveAddress: (String, String?) -> Unit,
 ) {
     @JavascriptInterface
     fun getInfo(): String = if (trusted()) info else "{}"
@@ -333,6 +335,14 @@ class ShadowBridge(
     fun healthSync() {
         if (trusted()) main.post { startHealthSync() }
     }
+
+    /**
+     * Whether the Core at [url] proved that it knows the device token (T104, docs/22; optional for the page, which
+     * asks before every plain `ws://` connection). Only a stored address is asked, with the stored token
+     * ([CoreProbe.proofOf]). The answer is [BridgeJs.proven].
+     */
+    @JavascriptInterface
+    fun proveCore(requestId: String?, url: String?) = onMain(requestId) { proveAddress(it, url) }
 
     @JavascriptInterface
     fun getItem(key: String?): String? = if (trusted() && key != null) storage.get(key) else null

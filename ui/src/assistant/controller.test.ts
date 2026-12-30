@@ -125,6 +125,7 @@ function fakeClient() {
       opts = o;
       return client;
     },
+    options: () => opts,
     /** `features`: the Core's `welcome.features` (absent = an older Core). */
     connect(features?: string[]) {
       connected = true;
@@ -177,6 +178,16 @@ function setup(tts?: TtsCapability, features?: string[]) {
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe("AssistantController", () => {
+  it("the client asks the platform for the Core's proof (T104), where it has one", () => {
+    const proveCore = vi.fn(async () => "proven" as const);
+    for (const extra of [{ proveCore }, {}]) {
+      const c = fakeClient();
+      const adapter = { ...fakeAdapter().adapter, ...extra };
+      new AssistantController({ adapter, clientVersion: "x", createClient: c.create }).connect("ws://10.0.0.2:8700/ws", "tok");
+      expect(c.options().prove).toBe(adapter.proveCore);
+    }
+  });
+
   it("requests recent history right after welcome", () => {
     const a = fakeAdapter();
     const c = fakeClient();

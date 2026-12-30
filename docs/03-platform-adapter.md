@@ -70,6 +70,7 @@ interface PlatformAdapter {
     sync(): void;                            // healthSync()
     onChange(listener: () => void): () => void; // the `healthChanged` event: ask status() again
   };
+  proveCore?(url: string): Promise<"proven" | "unauthorized" | "unreachable">; // Android (T104): asked before each plain ws:// socket; never rejects
   readonly app?: {                           // Android only (T16.2): the installed app, for "Güncelleme ve sürüm"
     versionName?: string;                    // e.g. "0.1.57"
     versionCode?: number;                    // e.g. 57
@@ -296,6 +297,7 @@ never block the bridge thread for long.
 | `healthRequest()` | void | sync | "İzin ver": Android's permission screens for what is missing, up to four one after the other; ignored while one is open. The only place that asks (§4.4). `healthChanged` follows. Optional (see `healthStatus`). |
 | `healthOpenSettings()` | void | sync | Health Connect's own page for this app (a fixed target; else the app's settings page). The permission for exercise routes can only be given there. Optional (see `healthStatus`). |
 | `healthSync()` | void | sync | "Şimdi eşitle": a run now, unless one is running. `healthChanged` says when it begins and ends. Optional (see `healthStatus`). |
+| `proveCore(requestId: String, url: String)` | void | async | Asks the Core at `url` to prove that it knows the device token (T104, [docs/22](22-core-proof.md)). The page calls it before every WebSocket to an address without TLS. Only a stored address (home or away) is asked, with the stored token. Callback `{"ok":true,"state":"proven"}`, `"unauthorized"` (a Core that does not know the token) or `"unreachable"` (anything else, also an address that is not stored). Only `proven` opens the socket. No answer within 15 s counts as `unreachable`. Optional. |
 | `getItem(key: String): String?` | string or null | sync | Persistent storage (see storage keys). Store `shadow.deviceToken` encrypted (e.g. Android Keystore-backed). |
 | `setItem(key: String, value: String)` | void | sync | |
 | `removeItem(key: String)` | void | sync | |
@@ -327,6 +329,8 @@ fun reply(requestId: String, json: JSONObject) {
     webView.post { webView.evaluateJavascript(js, null) }
 }
 ```
+
+A request id fits one page load only: an answer that comes after a reload is ignored.
 
 `startCapture` and `stopCapture` time out after 15 s on the JS side (the
 adapter reports `timeout`; a later callback for that id is ignored). After such

@@ -403,33 +403,67 @@ class TokenStorageTest {
         assertNull(s.connection())
     }
 
+    /** All three workers (health, push, case battery) choose their connection with [CoreProbe.reach]. */
     @Test
     fun aBackgroundRunUsesTheAddressThatAnswersNow() {
         val away = "wss://box.example.ts.net/ws"
         val home = "ws://10.0.0.2:8700/ws"
-        val asked = mutableListOf<String>()
-        fun http(up: Boolean) = HealthHttp {
-            asked += it
-            if (!up) throw java.io.IOException("timeout")
-            HttpAnswer(200, """{"service":"core"}""")
-        }
+        fun up() = FakeCore(token)
+        fun down() = FakeCore(token, up = false)
         val s = BridgeStorage(MapStore(), MapStore(), cipher) {}
         s.set(BridgeStorage.CORE_URL_KEY, away)
         s.set(BridgeStorage.TOKEN_KEY, token)
-        // No home address: nothing to choose, no extra request.
-        assertEquals(away, CoreProbe.reach(s, http(false), http(false))?.coreUrl)
-        assertEquals(emptyList<String>(), asked)
+        // TLS and no home address: nothing to choose, no extra request.
+        val alone = down()
+        assertEquals(BridgeStorage.Connection(away, token), CoreProbe.reach(s, alone, down()))
+        assertEquals(emptyList<String>(), alone.asked)
         s.setHomeCoreUrl(home)
         for (selected in listOf(false, true)) {
             s.selectHome(selected)
-            assertEquals(home, CoreProbe.reach(s, http(false), http(true))?.coreUrl)
-            // The TLS address first: when it answers, the plain one is not even asked.
-            asked.clear()
-            assertEquals(away, CoreProbe.reach(s, http(true), http(true))?.coreUrl)
-            assertEquals(listOf("https://box.example.ts.net:443/health"), asked)
-            assertNull(CoreProbe.reach(s, http(false), http(false)))
+            assertEquals(away, CoreProbe.reach(s, up(), down())?.coreUrl)
+            // Home first: when it answers, the away one is not even asked.
+            val notAsked = up()
+            assertEquals(BridgeStorage.Connection(home, token), CoreProbe.reach(s, notAsked, up()))
+            assertEquals(emptyList<String>(), notAsked.asked)
+            assertNull(CoreProbe.reach(s, down(), down()))
+            // A stranger or an older Core at the home address, and a Core that does not know the token: never home.
+            for (other in listOf(null, "another-token-0123456789")) {
+                assertEquals(away, CoreProbe.reach(s, up(), FakeCore(other))?.coreUrl)
+                assertNull(CoreProbe.reach(s, down(), FakeCore(other)))
+            }
             // The app's own choice is not touched.
             assertEquals(if (selected) home else away, s.connection()?.coreUrl)
         }
+    }
+
+    @Test
+    fun aPlainAddressAloneNeedsTheProofToo() {
+        val s = BridgeStorage(MapStore(), MapStore(), cipher) {}
+        s.set(BridgeStorage.CORE_URL_KEY, "ws://10.0.0.3:8700/ws")
+        s.set(BridgeStorage.TOKEN_KEY, token)
+        assertEquals("ws://10.0.0.3:8700/ws", CoreProbe.reach(s, FakeCore(token), FakeCore(token))?.coreUrl)
+        assertNull(CoreProbe.reach(s, FakeCore(null), FakeCore(token)))
+        // Between address and token nothing is asked.
+        s.set(BridgeStorage.CORE_URL_KEY, "ws://10.0.0.4:8700/ws")
+        val core = FakeCore(token)
+        assertNull(CoreProbe.reach(s, core, core))
+        assertEquals(emptyList<String>(), core.asked)
+        assertFalse(s.addresses().toString().contains(token))
+    }
+
+    @Test
+    fun anAddressStoredWhileTheOldOneIsAskedDoesNotGetTheToken() {
+        val s = BridgeStorage(MapStore(), MapStore(), cipher) {}
+        s.set(BridgeStorage.CORE_URL_KEY, "ws://10.0.0.3:8700/ws")
+        s.set(BridgeStorage.TOKEN_KEY, token)
+        val core = FakeCore(token)
+        val slow = object : HealthHttp by core {
+            override fun postProof(proveUrl: String, body: String): HttpAnswer {
+                s.set(BridgeStorage.CORE_URL_KEY, "ws://10.0.0.4:8700/ws")
+                s.set(BridgeStorage.TOKEN_KEY, "a-new-token-0123456789abcdef")
+                return core.postProof(proveUrl, body)
+            }
+        }
+        assertEquals(BridgeStorage.Connection("ws://10.0.0.3:8700/ws", token), CoreProbe.reach(s, slow, core))
     }
 }

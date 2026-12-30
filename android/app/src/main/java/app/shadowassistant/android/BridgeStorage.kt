@@ -69,11 +69,11 @@ class BridgeStorage(
         else -> plain.get(key)
     }
 
-    /** The home address if it is usable and selected ([useHome]; or there is no away address), else the away address. */
-    private fun activeCoreUrl(useHome: Boolean = secret.get(USE_HOME_KEY) != null): String? {
+    /** The home address if it is usable and selected (or there is no away address), else the away address. */
+    private fun activeCoreUrl(): String? {
         val away = plain.get(CORE_URL_KEY)?.takeIf { it.isNotBlank() }
         val home = homeCoreUrl()?.takeIf { CoreAddress.usable(it) }
-        return if (home != null && (away == null || useHome)) home else away
+        return if (home != null && (away == null || secret.get(USE_HOME_KEY) != null)) home else away
     }
 
     /** The Core's away address as the UI stored it. */
@@ -167,13 +167,22 @@ class BridgeStorage(
     /**
      * The address and token as one consistent snapshot, or null if either is
      * missing or the UI is between writing the address and the token (dirty pair).
-     * [useHome]: that address for this one use; null = the one the app has selected.
      */
-    fun connection(useHome: Boolean? = null): Connection? = synchronized(PAIR_LOCK) {
+    fun connection(): Connection? = synchronized(PAIR_LOCK) {
         if (secret.get(PAIR_DIRTY_KEY) != null) return@synchronized null
-        val url = (if (useHome == null) activeCoreUrl() else activeCoreUrl(useHome)) ?: return@synchronized null
+        val url = activeCoreUrl() ?: return@synchronized null
         val token = readToken() ?: return@synchronized null
         Connection(url, token)
+    }
+
+    /** Both stored addresses and the token. [paired] false: the token may be another Core's (see [connection]). */
+    data class Addresses(val home: String?, val away: String?, val token: String?, val paired: Boolean) {
+        override fun toString() = "Addresses(home=$home, away=$away, token=<redacted>, paired=$paired)"
+    }
+
+    /** One consistent snapshot, for asking which address the Core answers on ([CoreProbe]). */
+    fun addresses(): Addresses = synchronized(PAIR_LOCK) {
+        Addresses(homeCoreUrl(), awayCoreUrl(), readToken(), paired = secret.get(PAIR_DIRTY_KEY) == null)
     }
 
     fun hasToken(): Boolean = secret.get(TOKEN_KEY) != null
