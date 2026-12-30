@@ -1,6 +1,7 @@
 /**
  * HTTP + WebSocket server: `GET /health`, `POST /device/state` (T11, see
  * `handleDeviceState`), `GET` / `POST /device/push` (T60, `handleDevicePush`) and `/device/health` (T101, `handleDeviceHealth`),
+ * `POST /device/prove` (T104, `handleDeviceProve`; no auth),
  * the `/ws` endpoint and, when configured, the agent
  * channel `/agent` (T13.1, agent-channel.ts) on the plain listeners only.
  *
@@ -39,7 +40,7 @@ import { createServer as createHttpsServer } from "node:https";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import { AGENT_PATH, MAX_AGENT_FRAME_BYTES, type AgentChannel } from "./agent-channel.js";
-import { authenticate, type DeviceTokens } from "./auth.js";
+import { authenticate, parseProofRequest, prove, type DeviceTokens } from "./auth.js";
 import { DEV_ROLE, devRoleRefusalText, type DevLinkSession, type DevRole, type ListenerKind } from "./dev-role.js";
 import {
   MAX_DEVICE_STATE_BYTES,
@@ -204,6 +205,10 @@ export const DEVICE_PUSH_PATH = "/device/push";
 export const MAX_DEVICE_PUSH_BYTES = 4096;
 
 export const DEVICE_HEALTH_PATH = "/device/health";
+
+export const DEVICE_PROVE_PATH = "/device/prove";
+/** Largest accepted `POST /device/prove` body; anybody may send one. */
+export const MAX_DEVICE_PROVE_BYTES = 1024;
 
 export interface DevCountSource {
   subscribe(listener: (open: number) => void): () => void;
@@ -526,9 +531,36 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
     }
   }
 
+  /**
+   * `POST /device/prove` (T104, docs/22): shows a phone that this Core knows its token, before the phone sends
+   * it. No bearer token: the phone does not trust the address yet. Only who knows a token gets a signature.
+   */
+  async function handleDeviceProve(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method !== "POST") {
+      refuse(res, 405, { error: "method_not_allowed" }, { Allow: "POST" });
+      return;
+    }
+    const body = await readJsonBody(req, res, MAX_DEVICE_PROVE_BYTES);
+    if (!body) return;
+    const asked = parseProofRequest(body.value);
+    if (!asked) {
+      sendJson(res, 400, { error: "bad_request", message: "nonce and mac must be 64 lower-case hex digits" });
+      return;
+    }
+    const proof = prove(opts.tokens, asked);
+    if (!proof || opts.devRole?.isDevDevice(proof.device)) {
+      opts.logger.warn("[shadow-core] rejected proof request: no device token matches");
+      // `service` tells the phone that a Core answered and its token is wrong, not that something else is here.
+      sendJson(res, 401, { error: "unauthorized", service: "core" }, { "Cache-Control": "no-store" });
+      return;
+    }
+    sendJson(res, 200, { service: "core", mac: proof.mac }, { "Cache-Control": "no-store" });
+  }
+
   /** The device route of `path`, when it is served. */
   const deviceRoute = (path: string | undefined): ((req: IncomingMessage, res: ServerResponse) => Promise<void>) | undefined => {
     const { deviceState, push, healthData } = opts;
+    if (path === DEVICE_PROVE_PATH) return handleDeviceProve;
     if (path === DEVICE_STATE_PATH && deviceState) return (req, res) => handleDeviceState(req, res, deviceState);
     if (path === DEVICE_PUSH_PATH && push) return (req, res) => handleDevicePush(req, res, push);
     if (path === DEVICE_HEALTH_PATH && healthData) return (req, res) => handleDeviceHealth(req, res, healthData);
@@ -564,10 +596,11 @@ export function createCoreServer(opts: CoreServerOptions): CoreServer {
     const server = createServer(onRequest);
     // `Expect: 100-continue`: Node would ask for the body at once; for the
     // device paths the token is checked first, so an unauthenticated
-    // client is answered 401 without being invited to send its body.
+    // client is answered 401 without being invited to send its body
+    // (DEVICE_PROVE_PATH has no token, its body is the question).
     server.on("checkContinue", (req: IncomingMessage, res: ServerResponse) => {
       const path = (req.url ?? "/").split("?")[0];
-      const refuseFirst = deviceRoute(path) !== undefined && (req.method !== "POST" || !deviceOf(req));
+      const refuseFirst = deviceRoute(path) !== undefined && (req.method !== "POST" || (path !== DEVICE_PROVE_PATH && !deviceOf(req)));
       if (!refuseFirst) res.writeContinue();
       onRequest(req, res);
     });

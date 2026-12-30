@@ -32,6 +32,8 @@ shell) uses. TypeScript types for all frames live in a single module:
 - Device state: `POST http://<core-host>:<CORE_PORT>/device/state` (bearer token; see *Device state*).
 - Device health: `GET` / `POST http://<core-host>:<CORE_PORT>/device/health` (bearer token; see *Device health*).
 - Push registration: `GET` / `POST http://<core-host>:<CORE_PORT>/device/push` (bearer token; see *Push notifications*).
+- Core proof: `POST http://<core-host>:<CORE_PORT>/device/prove` (no token): the Core shows that it knows the
+  phone's token before the phone sends it over a connection without TLS (T104, [docs/22](22-core-proof.md)).
 - Every frame is a JSON **text** frame with a `type` field. Binary frames are rejected.
 - `id` is a client-generated turn id (string, 1–128 chars). The Core echoes it on
   every frame that belongs to that turn.

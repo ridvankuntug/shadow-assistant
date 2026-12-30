@@ -7,7 +7,7 @@
  * every configured token is compared on every attempt.
  * Tokens are never logged; only the device name is.
  */
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 const PREFIX = "DEVICE_TOKEN_";
 /** Shortest token we accept; shorter values are treated as misconfiguration. */
@@ -50,4 +50,38 @@ export function authenticate(tokens: DeviceTokens, presented: unknown): string |
     if (timingSafeEqual(candidate, expected) && match === null) match = device;
   }
   return match;
+}
+
+/** 32 bytes as lower-case hex: a nonce or a MAC of `POST /device/prove`. */
+const HEX_32 = /^[0-9a-f]{64}$/;
+
+export interface ProofRequest {
+  readonly nonce: string;
+  readonly mac: string;
+}
+
+/** The body of `POST /device/prove` (docs/22), or null when it is malformed. */
+export function parseProofRequest(value: unknown): ProofRequest | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { nonce, mac } = value as Record<string, unknown>;
+  return typeof nonce === "string" && HEX_32.test(nonce) && typeof mac === "string" && HEX_32.test(mac) ? { nonce, mac } : null;
+}
+
+/** The side is part of the signed text, so neither side's MAC can be sent back as the other's. */
+function proofMac(key: Buffer, side: "phone" | "core", nonce: string): Buffer {
+  return createHmac("sha256", key).update(`shadow-prove-1 ${side}\n${nonce}`, "utf8").digest();
+}
+
+/**
+ * The device whose token made `mac`, with the Core's own MAC over the same nonce (hex), or null. The key is the
+ * token's digest, so the Core needs no raw token. Signed only for a match: nobody without a token gets a MAC.
+ */
+export function prove(tokens: DeviceTokens, { nonce, mac }: ProofRequest): { device: string; mac: string } | null {
+  const presented = Buffer.from(mac, "hex");
+  let match: { device: string; key: Buffer } | null = null;
+  for (const [device, key] of tokens.digests) {
+    // No early exit, as in `authenticate`.
+    if (timingSafeEqual(presented, proofMac(key, "phone", nonce)) && match === null) match = { device, key };
+  }
+  return match && { device: match.device, mac: proofMac(match.key, "core", nonce).toString("hex") };
 }
