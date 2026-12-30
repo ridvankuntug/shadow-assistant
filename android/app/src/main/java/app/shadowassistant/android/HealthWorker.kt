@@ -80,7 +80,7 @@ class HealthWorker(context: Context, params: WorkerParameters) : Worker(context,
             store = AppStorage.health(ctx),
             http = { body ->
                 try {
-                    CoreHttp.request(url, connection.token, body, READ_TIMEOUT_MS)
+                    CoreProbe.proven(connection) { CoreHttp.request(url, connection.token, body, READ_TIMEOUT_MS) }
                 } catch (e: IOException) {
                     Log.w(TAG, "health: Core not reached (${e.javaClass.simpleName})")
                     null

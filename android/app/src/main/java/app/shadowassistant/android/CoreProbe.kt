@@ -173,6 +173,16 @@ class CoreProbe(
         }
 
         /**
+         * Blocking: [send] with [connection], over a plain address only after a new proof; null = none, nothing was sent.
+         * For a run of many requests: it can last minutes, and the phone may be in another network by then.
+         */
+        fun <T> proven(connection: BridgeStorage.Connection, http: HealthHttp = UrlConnectionHealthHttp(), send: () -> T): T? {
+            val ask = precheck(connection.coreUrl) as? Precheck.Ask ?: return null
+            if (!ask.endpoint.secure && statusOf(ask, connection.token, http) != CoreStatus.Fine) return null
+            return send()
+        }
+
+        /**
          * Blocking: the status of [url] if it is one of the stored addresses, else null and nothing is asked: the page
          * must not send this phone anywhere else. Also while address and token are not [BridgeStorage.Addresses.paired]:
          * a proof shows that they belong together, and it does not give the token away.

@@ -146,8 +146,9 @@ not ([docs/05 section 7](../docs/05-deploy.md#phone-addresses-through-the-pi-t22
   before, the native **Adresler** dialog). The home address may be empty.
 - **Selection.** On every Core check (page loaded, return to the
   foreground, **Tekrar dene**, address/token change) the app
-  asks the home address's `/health` first with a 1.5 s timeout and uses it if
-  the Core answers; otherwise it asks the away address. The page reads the
+  asks the home address first with a 1.5 s timeout and uses it if the Core
+  answers; otherwise it asks the away address. Over a plain address only the
+  Core's proof that it knows the token counts (docs/22-core-proof.md). The page reads the
   address in use through the bridge key `shadow.coreUrl` (the home address
   while it is selected); a change reloads the page. If neither answers, the
   current choice is kept. The UI's reconnect logic is unchanged.
@@ -173,8 +174,9 @@ screen asks again.
 When the Core cannot be reached (or the address is not allowed, see below),
 the app shows a native error screen with **Tekrar dene** and **Adresi
 değiştir** (back to the UI's settings to edit the address). The check asks
-the Core's own `GET /health` (same host and port, `wss`→`https`; only a `200`
-whose body says `"service":"core"` counts), run when the page has loaded, on
+the Core itself (same host and port): with TLS its `GET /health` (only a `200`
+whose body says `"service":"core"` counts), over a plain address
+`POST /device/prove` (docs/22-core-proof.md). It is run when the page has loaded, on
 every return to the foreground and after the address or token changes. A
 bare TCP connect would not do: the box's proxy accepts the connection even
 while the PC is off (and answers `502`).

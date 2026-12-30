@@ -466,4 +466,21 @@ class TokenStorageTest {
         }
         assertEquals(BridgeStorage.Connection("ws://10.0.0.3:8700/ws", token), CoreProbe.reach(s, slow, core))
     }
+
+    @Test
+    fun everyRequestOfARunNeedsItsOwnProofOnAPlainAddress() {
+        val plain = BridgeStorage.Connection("ws://10.0.0.2:8700/ws", token)
+        val core = FakeCore(token)
+        var sent = 0
+        repeat(2) { assertEquals("ok", CoreProbe.proven(plain, core) { sent++; "ok" }) }
+        assertEquals(2, core.bodies.toSet().size)
+        // The phone moved: another host has the address now, or nobody.
+        for (other in listOf(FakeCore(null), FakeCore("another-token-0123456789"), FakeCore(token, up = false))) {
+            assertNull(CoreProbe.proven(plain, other) { sent++; "ok" })
+        }
+        assertEquals(2, sent)
+        val tls = FakeCore(null, up = false)
+        assertEquals("ok", CoreProbe.proven(BridgeStorage.Connection("wss://box.example.ts.net/ws", token), tls) { "ok" })
+        assertEquals(emptyList<String>(), tls.asked)
+    }
 }

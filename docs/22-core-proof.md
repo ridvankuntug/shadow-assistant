@@ -52,7 +52,9 @@ that does not know this token. Anything else (also `404` of an older Core) = not
 - **App open** (`CoreProbe.select`): home first, then away. A wrong token counts only when neither address answers;
   then the page shows its connect screen instead of "Çekirdeğe ulaşılamıyor".
 - **Background** (`CoreProbe.reach`: health data, push registration, case battery): the same selection, without changing
-  the app's choice. The request goes to the address, and with the token, that were asked. A TLS address without a
+  the app's choice. The request goes to the address, and with the token, that were asked. The health
+  upload and the push registration send more than one request: they ask for a new proof before each one
+  (`CoreProbe.proven`), because the phone may be in another network by then. A TLS address without a
   home address is not asked first.
 - **Page:** before every WebSocket to an address without TLS, also at page load and at every reconnect, the page asks the
   shell (`proveCore`, docs/03 §4.1). Only `proven` opens the socket. `unauthorized` is the same as a refused `hello`;
@@ -69,6 +71,8 @@ address, or shows the Core as unreachable when there is none with TLS.
 - A host that can itself reach the real Core can pass the question on and relay the connection after it.
 - The proof and the connection after it are two connections: a host that takes the address over in between is not noticed.
 - Traffic at home stays unencrypted: who can read the LAN can read the token and the data.
+- The question goes to whoever has the address, and its MAC allows guessing the token offline. That is hopeless for a
+  random token; do not choose one by hand.
 - A stranger can answer `401`: the phone then shows its connect screen, but sends nothing.
 
 ## Files

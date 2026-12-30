@@ -126,7 +126,7 @@ class PushWorker(context: Context, params: WorkerParameters) : Worker(context, p
             store = AppStorage.push(ctx) { Log.w(TAG, it) },
             http = { body ->
                 try {
-                    CoreHttp.request(url, connection.token, body)
+                    CoreProbe.proven(connection) { CoreHttp.request(url, connection.token, body) }
                 } catch (e: IOException) {
                     Log.w(TAG, "push: Core not reached (${e.javaClass.simpleName})")
                     null
