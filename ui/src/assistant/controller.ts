@@ -969,8 +969,13 @@ export class AssistantController {
    */
   setQuiet(quiet: boolean): void {
     this.quiet = quiet;
-    if (quiet && this.speech && !this.speech.started) this.speech.silent = true;
+    if (quiet && this.speech && !this.speech.started && !this.speech.closed) this.silence(this.speech);
     this.syncSpeechPrefs();
+  }
+
+  private silence(q: SpeechQueue): void {
+    q.silent = true;
+    this.dispatch({ type: "answer_silent", id: q.turnId });
   }
 
   /** Voice id sent with every `speak` and in `speech_prefs`; null or "" = the Core's default. */
@@ -1785,8 +1790,9 @@ export class AssistantController {
           this.speechTurnEnded(msg.id, msg.text);
           break;
         }
-        if (this.voiceReplies && !this.quiet && !isCancelled(this.state, msg.id) && !this.droppedSpeech.has(msg.id) && msg.text.trim()) {
-          this.speakReply(msg.id, msg.text);
+        if (this.voiceReplies && !isCancelled(this.state, msg.id) && !this.droppedSpeech.has(msg.id) && msg.text.trim()) {
+          if (this.quiet) this.dispatch({ type: "answer_silent", id: msg.id });
+          else this.speakReply(msg.id, msg.text);
         }
         break;
       case "speech_chunk":
@@ -1846,8 +1852,11 @@ export class AssistantController {
         break;
       case "speech":
         // A whole clip cannot wait: the text stays.
-        if (this.speechHeld() || (this.quiet && this.state.announcement?.id !== msg.id)) this.dispatch({ type: "speech_stopped" });
-        else if (shouldPlaySpeech(this.state, msg.id)) this.play(msg.id, { mime: msg.mime, data: msg.data });
+        if (this.speechHeld()) this.dispatch({ type: "speech_stopped" });
+        else if (this.quiet && this.state.awaitingSpeech === msg.id && this.state.announcement?.id !== msg.id) {
+          this.dispatch({ type: "answer_silent", id: msg.id });
+          this.dispatch({ type: "speech_stopped" });
+        } else if (shouldPlaySpeech(this.state, msg.id)) this.play(msg.id, { mime: msg.mime, data: msg.data });
         break;
       case "confirm_request":
         if (isCancelled(this.state, msg.id)) break; // dropped by the reducer too
@@ -2099,6 +2108,8 @@ export class AssistantController {
     if (q.closed || msg.seq < q.nextSeq) return; // stopped, or a repeated frame
     q.nextSeq = msg.seq + 1;
     if (q.muted && !confirmPending(this.state)) q.muted = false;
+    // Asked for as text while quiet; that may have ended since.
+    if (msg.text && !msg.data && !q.silent) this.silence(q);
     // Only audio is playable (mode `audio`); a `text` payload is ignored.
     if (msg.data && msg.mime && !q.muted) {
       q.items.push({ clip: { mime: msg.mime, data: msg.data } });
@@ -2131,9 +2142,10 @@ export class AssistantController {
       closed: false,
       audio: false,
       awaitingText: false,
-      silent: this.quiet,
+      silent: false,
     };
     this.speech = next;
+    if (this.quiet) this.silence(next);
     return next;
   }
 

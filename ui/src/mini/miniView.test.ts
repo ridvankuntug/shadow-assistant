@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { initialState, reducer, type Action, type AssistantState } from "../assistant/state.ts";
 import type { ServerMessage } from "../protocol/types.ts";
 import { MINI_JOINED_TEXT, miniOfflineText } from "../ui/strings.ts";
-import { keptTurn, miniContent, offersFalseWake, shownTurn, wakeBusy, type MiniInput } from "./miniView.ts";
+import { keptTurn, LINGER_MS, MAX_LINGER_MS, miniContent, offersFalseWake, shownTurn, wakeBusy, type MiniInput } from "./miniView.ts";
 
 const srv = (msg: ServerMessage): Action => ({ type: "server", msg });
 const connected: Action = { type: "status", ev: { status: "connected", attempt: 0 } };
@@ -51,6 +51,21 @@ describe("mini window view", () => {
     const end = run([...done, { type: "playback_started", id: "t1" }, { type: "playback_ended", id: "t1" }]);
     expect(end).toMatchObject({ view: "panel", finished: true });
     expect(end.messages.map((m) => m.text)).toEqual(["ışığı aç", "Açtım."]);
+  });
+
+  it("an answer that a call kept silent stays as long as it takes to read, within bounds; others as before (T105)", () => {
+    const answer = (chars: number, silent: string | null) =>
+      run([
+        ...asked,
+        srv({ type: "assistant_done", id: "t1", text: "a".repeat(chars) }),
+        srv({ type: "state", state: "idle" }),
+        ...(silent ? [{ type: "answer_silent", id: silent } as const] : []),
+      ]);
+    expect(answer(500, "t1")).toMatchObject({ finished: true, linger: 30_000 });
+    expect(answer(10, "t1").linger).toBe(LINGER_MS);
+    expect(answer(5_000, "t1").linger).toBe(MAX_LINGER_MS);
+    expect(answer(500, null).linger).toBe(LINGER_MS);
+    expect(answer(500, "t0").linger).toBe(LINGER_MS);
   });
 
   it("a new recording shrinks it; a cancelled one leaves nothing", () => {

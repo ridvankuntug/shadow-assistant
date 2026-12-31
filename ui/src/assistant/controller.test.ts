@@ -1190,8 +1190,20 @@ describe("streamed speech (speech_stream)", () => {
       await flush();
       expect(playedData(t)).toEqual([]);
       expect(t.phase()).toBe("idle");
+      expect(t.controller.getState().silentAnswer).toBe("t1");
       t.controller.setQuiet(false);
       expect(t.sent[t.sent.length - 1]).toEqual(prefs("audio"));
+    });
+
+    it("an answer asked for as text counts as silent also when the call ends before its first chunk", () => {
+      const t = setup(undefined, STREAM);
+      t.controller.setQuiet(true);
+      t.controller.sendText("anlat");
+      t.controller.setQuiet(false);
+      expect(t.controller.getState().silentAnswer).toBeNull();
+      t.receive({ type: "speech_chunk", id: "t1", seq: 0, final: true, text: "Bir." });
+      expect(playedData(t)).toEqual([]);
+      expect(t.controller.getState().silentAnswer).toBe("t1");
     });
 
     it("a turn that already ran is silent to its end, also when the call ends before; the next one is spoken", () => {
@@ -1218,6 +1230,7 @@ describe("streamed speech (speech_stream)", () => {
       t.finishPlayback();
       await flush();
       expect(playedData(t)).toEqual(["A", "B"]);
+      expect(t.controller.getState().silentAnswer).toBeNull();
     });
 
     it("an older Core is not asked to speak the answer, and a clip still on its way is not played", () => {
@@ -1228,10 +1241,11 @@ describe("streamed speech (speech_stream)", () => {
       t.controller.setQuiet(true);
       t.receive({ type: "speech", id: "t1", mime: "audio/wav", data: "AAAA" });
       expect(playedData(t)).toEqual([]);
-      expect(t.controller.getState().awaitingSpeech).toBeNull();
+      expect(t.controller.getState()).toMatchObject({ awaitingSpeech: null, silentAnswer: "t1" });
       t.receive({ type: "state", state: "idle" });
       t.controller.sendText("yine");
       t.receive({ type: "assistant_done", id: "t2", text: "Merhaba" });
+      expect(t.controller.getState().silentAnswer).toBe("t2");
       expect(t.sentTypes()).toEqual(["user_text", "speak", "user_text"]);
     });
   });

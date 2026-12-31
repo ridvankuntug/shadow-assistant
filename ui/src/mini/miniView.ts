@@ -7,6 +7,10 @@ import type { MiniView } from "./trayHost.ts";
 
 /** An answer that is finished (speech included) stays this long, longer while the pointer is over the window. */
 export const LINGER_MS = 8_000;
+/** T105: one that was not spoken because of a call stays as long as it takes to read, within LINGER_MS and this. */
+export const MAX_LINGER_MS = 60_000;
+/** Unhurried reading, about 17 characters a second. */
+const READ_MS_PER_CHAR = 60;
 
 export type MiniInput = {
   state: AssistantState;
@@ -30,8 +34,9 @@ export type MiniContent = {
   text: string | null;
   /** Offer "Bağlantı ayarları" (the Core was not reached). */
   offline: boolean;
-  /** Nothing goes on any more: the window closes after LINGER_MS. */
+  /** Nothing goes on any more: the window closes after `linger` (ms). */
   finished: boolean;
+  linger: number;
 };
 
 /** T42: what the tray's own listener is told (trayHost.ts `wakeBusy`). `trayRecords`: the running recording is the tray's. */
@@ -69,7 +74,7 @@ export function offersFalseWake(s: AssistantState, report: WakeReport | null, tu
 
 export function miniContent({ state: s, talk, turn, setup, joining }: MiniInput): MiniContent {
   const status = s.connection.status;
-  const none: MiniContent = { view: "hidden", listening: false, label: "", messages: [], confirm: null, text: null, offline: false, finished: false };
+  const none: MiniContent = { view: "hidden", listening: false, label: "", messages: [], confirm: null, text: null, offline: false, finished: false, linger: LINGER_MS };
   const recording = s.capture === "starting" || s.capture === "recording";
   // Never over an open microphone: the form shows no sign of it and Esc would not stop it.
   if (!recording && (setup || (status === "unauthorized" && (joining || talk !== "none")))) return { ...none, view: "setup" };
@@ -95,8 +100,13 @@ export function miniContent({ state: s, talk, turn, setup, joining }: MiniInput)
           : joining
             ? MINI_JOINED_TEXT
             : null;
-  if (text !== null || messages.some(readable)) return { ...none, view: "panel", messages, text, offline, finished: !busy };
+  if (text !== null || messages.some(readable)) return { ...none, view: "panel", messages, text, offline, finished: !busy, linger: turn !== null && s.silentAnswer === turn ? readingMs(messages) : LINGER_MS };
   return busy ? { ...none, view: "bubble", label: PHASE_LABEL.thinking } : none;
+}
+
+function readingMs(messages: ChatMessage[]): number {
+  const chars = messages.reduce((n, m) => n + (m.role === "assistant" ? m.text.length : 0), 0);
+  return Math.min(MAX_LINGER_MS, Math.max(LINGER_MS, chars * READ_MS_PER_CHAR));
 }
 
 /** An answer with something to read; one that only runs a tool so far is still "thinking". */

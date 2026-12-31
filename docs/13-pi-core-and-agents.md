@@ -616,7 +616,7 @@ a small window of its own. After the move it shows:
     program in front keeps the keyboard; only the connection form can be clicked
     into). One line while it listens and thinks; it grows for the answer, a
     confirmation card (answered as in the full UI) or a message. It closes 8 s after
-    the answer and its speech ended, later while the pointer is over it, never
+    the answer and its speech ended, later for a long answer that a call kept silent and while the pointer is over it, never
     while a card waits. "Büyüt" opens the full UI in the browser.
   - *Esc* cancels; the tray holds that global key only from the press until the
     recording is sent.

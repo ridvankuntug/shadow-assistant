@@ -403,6 +403,8 @@ export type AssistantState = {
   wakewordWhileSpeaking: boolean | undefined;
   /** T42: the turn whose cut clip is said again after a "Hey Shadow" without a command, until that clip is over. */
   clipAgain: string | null;
+  /** T105: the last turn whose answer was not spoken because the user was in a call. */
+  silentAnswer: string | null;
   /** The open `conversation_request` of this page (T88.1). */
   restoreId: string | null;
   answer: AnswerView | null;
@@ -423,6 +425,8 @@ export type Action =
   | { type: "speech_stopped" }
   /** The cut clip of this turn will be said again; null: that is over. */
   | { type: "clip_again"; id: string | null }
+  /** This turn's answer is only shown, because of `setQuiet`. */
+  | { type: "answer_silent"; id: string }
   | { type: "barge_in"; turnId: string }
   | { type: "confirm_sent"; requestId: string }
   | { type: "notice"; notice: Notice }
@@ -546,6 +550,7 @@ export const initialState: AssistantState = {
   wakewordModel: undefined,
   wakewordWhileSpeaking: undefined,
   clipAgain: null,
+  silentAnswer: null,
   restoreId: null,
   answer: null,
 };
@@ -1181,6 +1186,9 @@ export function reducer(s: AssistantState, a: Action): AssistantState {
 
     case "clip_again":
       return { ...s, clipAgain: a.id };
+
+    case "answer_silent":
+      return { ...s, silentAnswer: a.id };
 
     case "speech_stopped":
       return { ...s, playing: null, awaitingSpeech: null };

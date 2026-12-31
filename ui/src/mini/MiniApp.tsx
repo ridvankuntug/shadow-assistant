@@ -8,7 +8,7 @@ import { Conversation } from "../ui/Conversation.tsx";
 import { defaultCoreUrl } from "../ui/coreAddress.ts";
 import { MESSAGE_CLOSE_LABEL, MINI_CONNECTION_LABEL, MINI_ENLARGE_LABEL, MINI_FALSE_WAKE_LABEL, noticeText } from "../ui/strings.ts";
 import { MiniTalk } from "./miniTalk.ts";
-import { LINGER_MS, keptTurn, miniContent, offersFalseWake, shownTurn, wakeBusy } from "./miniView.ts";
+import { keptTurn, miniContent, offersFalseWake, shownTurn, wakeBusy } from "./miniView.ts";
 import type { TrayHost } from "./trayHost.ts";
 import "./mini.css";
 
@@ -41,7 +41,7 @@ export function MiniApp({ adapter, controller, host }: Props) {
     () => miniContent({ state, talk: talkStatus, turn, setup, joining }),
     [state, talkStatus, turn, setup, joining],
   );
-  const { view, listening, finished } = content;
+  const { view, listening, finished, linger } = content;
   const shown = view !== "hidden";
   // The tray forgets the pointer too when the window closes.
   if (!shown && hover) setHover(false);
@@ -128,9 +128,9 @@ export function MiniApp({ adapter, controller, host }: Props) {
     const timer = setTimeout(() => {
       talk.cancel();
       forget();
-    }, LINGER_MS);
+    }, linger);
     return () => clearTimeout(timer);
-  }, [finished, hover, talk, forget]);
+  }, [finished, linger, hover, talk, forget]);
 
   // The card's own height, whatever the window's is now; again when it grows with the answer.
   const card = useRef<HTMLDivElement>(null);
