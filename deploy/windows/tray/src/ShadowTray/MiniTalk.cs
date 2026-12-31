@@ -146,6 +146,7 @@ public sealed class MiniTalk : IDisposable
     private bool _lookDue;
     /// <summary>The page says that its recording gets neither audio nor an error.</summary>
     private bool _microphoneWaiting;
+    private bool _quiet;
     private (bool Busy, bool Speaking) _was;
     private bool _wasListening;
     /// <summary>What woke it last, until the window hides, the user talks by other means or it is reported (<see cref="KeepFalseWake"/>).</summary>
@@ -177,6 +178,21 @@ public sealed class MiniTalk : IDisposable
 
     /// <summary>Shadow speaks and the wake word is listened for all the same (<see cref="WakeListener.Speaking"/>).</summary>
     public bool Speaking => _speaking;
+
+    /// <summary>
+    /// Another program has the microphone (T105): the page shows its answers and does not speak them. An older page ignores
+    /// it.
+    /// </summary>
+    public bool Quiet
+    {
+        get => _quiet;
+        set
+        {
+            if (_quiet == value) return;
+            _quiet = value;
+            PostQuiet();
+        }
+    }
 
     /// <summary>The user is being recorded, by the tray or by the page.</summary>
     public bool Listening => _waking || _listening;
@@ -405,6 +421,8 @@ public sealed class MiniTalk : IDisposable
                 _knowsWake = true;
                 _busy = m.Busy && !m.Speaking;
                 _speaking = m.Speaking;
+                // Every page says this when it is loaded, also again, and then knows nothing of a call yet.
+                if (_quiet) PostQuiet();
                 break;
             case MiniMessage.FalseWake:
                 OnFalseWake();
@@ -492,6 +510,8 @@ public sealed class MiniTalk : IDisposable
 
     private void PostAudio(byte[] wav) =>
         _window?.Post(JsonSerializer.Serialize(new { type = "wake", state = "audio", mime = "audio/wav", data = Convert.ToBase64String(wav) }));
+
+    private void PostQuiet() => _window?.Post(JsonSerializer.Serialize(new { type = "quiet", on = _quiet }));
 
     /// <summary>Stops the tray's recording of a wake word turn.</summary>
     private void DropWake()

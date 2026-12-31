@@ -104,6 +104,24 @@ nobody listens while Shadow speaks, as before.
   urgent notification is one single clip: it is not said again, its text stays.
 - Never while a confirmation is open, while the user records, or in game mode.
 
+## In a call
+
+On the PC (T105), while another program records from a microphone, nobody listens and the tray's
+microphone is closed: a call would wake it falsely, and the spoken answer would go to the other
+side. `MicrophoneUse.cs` looks once a second at Windows' audio sessions on all microphones: an active one
+counts unless it belongs to the tray, to the WebView2 of its mini window or to a program the user
+ignores. `CallPause` waits about 2 s before the pause and 3 s before the end.
+
+- **A command that is being recorded** ends first. The key works as always.
+- **Answers are shown, not spoken:** the tray tells the page `quiet` (`setQuiet` in
+  `ui/src/assistant/controller.ts`). The page then asks the Core for `speech_prefs` mode `text`, so no
+  speech is made, and plays nothing of an answer that begins meanwhile, also when the call ends before
+  the answer does. What is being spoken when the call starts goes on. A confirmation is only
+  shown as well.
+- **Urgent notifications** are spoken as always: speech stays `enabled` for the Core.
+- An older page ignores `quiet` and speaks; an older tray never says it.
+- Menu, switch and ignored programs: [tray README](../deploy/windows/tray/README.md).
+
 ## False wakes
 
 On the PC, a wrong wake can be reported with one click: the small red dot in the top right corner of

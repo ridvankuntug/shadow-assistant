@@ -163,6 +163,7 @@ Menu (right click):
     sign, and an open microphone can keep the PC from going to sleep by itself. A
     Bluetooth headset that is the default microphone stays in its call mode (poorer
     sound). It is closed when the item is off, in game mode and while the session is locked.
+  - **In a call it pauses** ("duraklatıldı: Discord mikrofonu kullanıyor"), see the next item.
   - **The model is not part of the tray.** It is installed on the Core
     ([docs/20](../../../docs/20-wake-word.md#the-model)); the tray gets it through the mini
     window's page, checks its sha256 and keeps it in
@@ -182,6 +183,18 @@ Menu (right click):
     hours; so it also notices that a Pi whose UI was too old has been updated, or that a
     model was installed). It keeps them in
     `%LOCALAPPDATA%\ShadowAssistant\wake.json` with the switch.
+- **Mikrofonu başka program kullanırken** (T105): while another program records from any
+  microphone (Discord, a meeting), "Hey Shadow" is paused with the tray's microphone closed,
+  and the mini window shows its answers without speaking them. The hotkey works as always, a
+  command that is being recorded and an answer that is being spoken end first, and urgent notifications are
+  still spoken. It starts after about 2 s and ends about 3 s after the program stops.
+  - "Dinlemeyi duraklat, yanıtları seslendirme" switches it off (on by default).
+  - "… programını yok say" is there for the program that has the microphone now: for one that
+    always keeps it open. Ignored programs stay in the list with a check mark; a click takes
+    them off again. The switch and the list (`pauseInCall`, `ignoredPrograms`) are in `wake.json` too.
+  - Windows' audio sessions say who records; looking opens no microphone. If they cannot be
+    read, or give no answer for 10 s, the log says so and it goes on as without a call.
+  - Without speech needs a UI on the Pi that knows it; an older one goes on speaking.
 - **Geliştirme (N)** / **Bildirimler (M)** / **İzinler (K)**: open the Pi's UI at
   `#dev` / `#notifications` / `#permissions`. N, M, K are the `core_status` counts
   the service forwards (docs/13 §1.8: numbers only, no titles or contents). When M

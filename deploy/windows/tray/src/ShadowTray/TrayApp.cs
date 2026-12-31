@@ -69,8 +69,11 @@ public sealed class TrayApp : ApplicationContext
     private readonly SpeakerSound _speakerSound = new();
     private readonly OtherSounds _otherSounds;
     private readonly WakeStore _wakeStore;
+    /// <summary>Another program uses the microphone (T105).</summary>
+    private readonly MicrophoneUse _microphoneUse;
+    private readonly CallPause _call;
     private readonly WakeModelStore _wakeModels;
-    private readonly ToolStripMenuItem _uiItem, _talkItem, _wakeItem, _devUiItem, _devItem, _notificationsItem, _permissionsItem, _devSwitchItem,
+    private readonly ToolStripMenuItem _uiItem, _talkItem, _wakeItem, _callItem, _devUiItem, _devItem, _notificationsItem, _permissionsItem, _devSwitchItem,
         _dockerItem, _dockerUpItem, _dockerDownItem, _gameModeItem;
     private readonly ToolStripSeparator _statusEnd;
     private readonly System.Windows.Forms.Timer _timer;
@@ -119,6 +122,7 @@ public sealed class TrayApp : ApplicationContext
         _uiItem = new ToolStripMenuItem("Arayüzü aç", null, (_, _) => OpenPiUi()) { Font = new Font(_menu.Font, FontStyle.Bold) };
         _talkItem = new ToolStripMenuItem("Shadow'a konuş", null, (_, _) => Talk(TalkSource.Menu));
         _wakeItem = new ToolStripMenuItem("", null, (_, _) => ToggleWake());
+        _callItem = new ToolStripMenuItem("Mikrofonu başka program kullanırken"); // filled when the menu opens
         _devUiItem = new ToolStripMenuItem("Geliştirme arayüzü", null, (_, _) => OpenDevUi()) { Visible = false };
         // Counts from the service's core_status (docs/13 §3.3); the actions happen in the Pi's
         // UI, which has a device token. The tray has none.
@@ -138,6 +142,7 @@ public sealed class TrayApp : ApplicationContext
             _uiItem,
             _talkItem,
             _wakeItem,
+            _callItem,
             _devItem,
             _notificationsItem,
             _permissionsItem,
@@ -152,7 +157,11 @@ public sealed class TrayApp : ApplicationContext
             new ToolStripSeparator(),
             new ToolStripMenuItem("Çıkış", null, async (_, _) => await ExitAsync()),
         ]);
-        _menu.Opening += (_, _) => Refresh(force: true);
+        _menu.Opening += (_, _) =>
+        {
+            Refresh(force: true);
+            FillCallMenu();
+        };
 
         _notify = new NotifyIcon
         {
@@ -207,6 +216,9 @@ public sealed class TrayApp : ApplicationContext
             () => new SwitchingMicrophone(EchoFreeMicrophone.Open, WasapiMicrophone.Open, _speakerSound.Now, () => _speakerSound.Id, () => _wake is { Recording: true }, _log.Info),
             sound => Post(() => OnWoke(sound)), wav => Post(() => _talk.WakeEnded(wav)), _log.Info);
         _otherSounds = new OtherSounds(new WindowsSoundSessions(), settings.LoweredSoundsFile, _log.Info);
+        _microphoneUse = new MicrophoneUse(
+            () => MicrophoneUse.Others(WindowsSoundSessions.Capturing(), (uint)Environment.ProcessId, ProcessTable.Read), _log.Info);
+        _call = new CallPause(_log.Info);
         _talk.WakeProfile += _wakeStore.SetHead;
         _talk.BusyChanged += () =>
         {
@@ -350,6 +362,7 @@ public sealed class TrayApp : ApplicationContext
             _log.Info($"warning: no audio and no error from the microphone for {MicrophoneNotice.Ticks} s; an antivirus may be asking about it");
             _notify.ShowBalloonTip(10000, "Shadow Assistant", MicrophoneNotice.Text(MicrophoneNotice.NortonRuns()), ToolTipIcon.Warning);
         }
+        if (_wakeStore.PauseInCall) _call.Tick(_microphoneUse.Last, _wakeStore.Ignored);
         _talk.Tick();
         if (WakeWanted && _settings.PiUiUrl is { } ui) _talk.LoadProfile(ui);
         Refresh(force: false);
@@ -679,6 +692,26 @@ public sealed class TrayApp : ApplicationContext
         Refresh(force: true);
     }
 
+    private void TogglePauseInCall()
+    {
+        _wakeStore.SetPauseInCall(!_wakeStore.PauseInCall);
+        if (!_wakeStore.PauseInCall) _call.Clear();
+        _log.Info($"pause while another program uses the microphone switched {(_wakeStore.PauseInCall ? "on" : "off")}");
+        Refresh(force: true);
+    }
+
+    /// <summary>The switch, the program that has the microphone now, and the ignored ones.</summary>
+    private void FillCallMenu()
+    {
+        foreach (var old in _callItem.DropDownItems.Cast<ToolStripItem>().ToArray()) old.Dispose(); // also takes it out
+        _callItem.DropDownItems.Add(new ToolStripMenuItem("Dinlemeyi duraklat, yanıtları seslendirme", null, (_, _) => TogglePauseInCall()) { Checked = _wakeStore.PauseInCall });
+        if (_call.By is { Length: > 0 } by && !_wakeStore.Ignored.Contains(by, StringComparer.OrdinalIgnoreCase)) AddProgram(by, ignored: false);
+        foreach (var program in _wakeStore.Ignored) AddProgram(program, ignored: true);
+
+        void AddProgram(string program, bool ignored) => _callItem.DropDownItems.Add(new ToolStripMenuItem(
+            $"{program.Replace("&", "&&", StringComparison.Ordinal)} programını yok say", null, (_, _) => _wakeStore.SetIgnored(program, !ignored)) { Checked = ignored });
+    }
+
     /// <summary>
     /// Whether to listen for the wake word now, if the page knows it. Not on a locked session: the window could not be
     /// seen, and anyone in the room could talk to it. The microphone is closed whenever this is off.
@@ -690,10 +723,13 @@ public sealed class TrayApp : ApplicationContext
     private void RefreshWake()
     {
         var wanted = WakePossible && _wakeStore.Enabled;
-        _wake.On = WakeWanted && _talk.MayListen;
+        _microphoneUse.On = _wakeStore.PauseInCall;
+        _talk.Quiet = _call.By is not null;
+        // A command that is being recorded ends first; the service knows of it before the window does.
+        _wake.On = WakeWanted && _talk.MayListen && (_call.By is null || _wake.Recording || _talk.Waking);
         _wakeItem.Checked = wanted;
         _wakeItem.Enabled = WakePossible;
-        _wakeItem.Text = WakeText.Menu(wanted, _gameMode.On, _talk.WakeUnknown, !_wakeModels.Has, _wake.State);
+        _wakeItem.Text = WakeText.Menu(wanted, _gameMode.On, _talk.WakeUnknown, !_wakeModels.Has, _wake.State, _call.By?.Replace("&", "&&", StringComparison.Ordinal));
         _wakeItem.ToolTipText = _settings.WakeWord ? _settings.PiUiProblem ?? (wanted && !_wakeModels.Has ? WakeText.NoModelHint : "") : $"{TraySettings.WakeWordKey} ile kapatıldı";
     }
 
@@ -918,6 +954,7 @@ public sealed class TrayApp : ApplicationContext
             _talkHotkey?.Dispose();
             _talk.Dispose();
             _wake.Dispose();
+            _microphoneUse.Dispose();
             _otherSounds.Dispose();
             _notify.Visible = false;
             _notify.Dispose();

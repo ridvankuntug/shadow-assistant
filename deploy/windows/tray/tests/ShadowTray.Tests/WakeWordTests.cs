@@ -735,6 +735,34 @@ public sealed class WakeStoreTests : IDisposable
         Assert.Empty(_log);
     }
 
+    [Fact]
+    public void Pauses_in_a_call_unless_switched_off_and_keeps_the_ignored_programs()
+    {
+        Directory.CreateDirectory(_dir);
+        // A file from before the switch.
+        System.IO.File.WriteAllText(File, """{"enabled":false,"head":null}""");
+        var store = Open();
+        Assert.True(store.PauseInCall);
+        Assert.Empty(store.Ignored);
+        store.SetPauseInCall(false);
+        store.SetIgnored("obs64", true);
+        store.SetIgnored("OBS64", true);
+        store.SetIgnored("Discord", true);
+        store = Open();
+        Assert.False(store.PauseInCall);
+        Assert.False(store.Enabled);
+        Assert.Equal(["OBS64", "Discord"], store.Ignored);
+        store.SetIgnored("obs64", false);
+        store.SetPauseInCall(true);
+        store = Open();
+        Assert.True(store.PauseInCall);
+        Assert.Equal(["Discord"], store.Ignored);
+        System.IO.File.WriteAllText(File, """{"pauseInCall":1,"ignoredPrograms":[2,"a"]}""");
+        Assert.True(Open().PauseInCall);
+        Assert.Equal(["a"], Open().Ignored);
+        Assert.Empty(_log);
+    }
+
     [Theory]
     [InlineData("nonsense")]
     [InlineData("[]")]
@@ -756,6 +784,14 @@ public sealed class WakeStoreTests : IDisposable
     [InlineData(true, false, false, true, WakeState.Off, "\"Hey Shadow\" ile uyandır (model yok)")]
     public void The_menu_says_whether_it_listens(bool wanted, bool gameMode, bool oldPage, bool noModel, WakeState state, string text) =>
         Assert.Equal(text, WakeText.Menu(wanted, gameMode, oldPage, noModel, state));
+
+    [Theory]
+    [InlineData(true, false, "Discord", "\"Hey Shadow\" ile uyandır (duraklatıldı: Discord mikrofonu kullanıyor)")]
+    [InlineData(true, false, "", "\"Hey Shadow\" ile uyandır (duraklatıldı: başka bir program mikrofonu kullanıyor)")]
+    [InlineData(true, true, "Discord", "\"Hey Shadow\" ile uyandır (oyun modunda kapalı)")]
+    [InlineData(false, false, "Discord", "\"Hey Shadow\" ile uyandır")]
+    public void The_menu_says_who_has_the_microphone(bool wanted, bool gameMode, string usedBy, string text) =>
+        Assert.Equal(text, WakeText.Menu(wanted, gameMode, false, false, WakeState.Off, usedBy));
 }
 
 public sealed class WakeModelStoreTests : IDisposable

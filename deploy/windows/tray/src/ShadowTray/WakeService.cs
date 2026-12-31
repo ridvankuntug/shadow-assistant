@@ -239,14 +239,16 @@ public sealed class WakeService : IDisposable
 }
 
 /// <summary>
-/// <c>%LOCALAPPDATA%\ShadowAssistant\wake.json</c>: the menu switch of this PC (default on) and the last personal head the
-/// page sent, so it is there before the page is. Missing or broken: on, without a personal head. UI thread, except
+/// <c>%LOCALAPPDATA%\ShadowAssistant\wake.json</c>: the menu switches of this PC (default on), the programs that do not
+/// count as a call, and the last personal head the page sent, so it is there before the page is. Missing or broken: on,
+/// without a personal head. UI thread, except
 /// <see cref="Head"/>.
 /// </summary>
 public sealed class WakeStore
 {
     private readonly string _path;
     private readonly Action<string> _log;
+    private readonly List<string> _ignored = [];
     private volatile WakeHead? _head;
 
     public WakeStore(string path, Action<string> log)
@@ -260,6 +262,9 @@ public sealed class WakeStore
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) throw new JsonException("not an object");
             Enabled = !root.TryGetProperty("enabled", out var on) || on.ValueKind != JsonValueKind.False;
+            PauseInCall = !root.TryGetProperty("pauseInCall", out var pause) || pause.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("ignoredPrograms", out var ignored) && ignored.ValueKind == JsonValueKind.Array)
+                _ignored.AddRange(ignored.EnumerateArray().Where(p => p.ValueKind == JsonValueKind.String).Select(p => p.GetString()!));
             if (root.TryGetProperty("head", out var head)) _head = WakeHead.Parse(head);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
@@ -270,12 +275,31 @@ public sealed class WakeStore
 
     public bool Enabled { get; private set; } = true;
 
+    /// <summary>Not listening and not speaking answers while another program uses the microphone (T105).</summary>
+    public bool PauseInCall { get; private set; } = true;
+
+    /// <summary>The programs (process names without ".exe") whose use of the microphone does not count.</summary>
+    public IReadOnlyList<string> Ignored => _ignored;
+
     /// <summary>The personal head; any thread.</summary>
     public WakeHead? Head => _head;
 
     public void SetEnabled(bool on)
     {
         Enabled = on;
+        Save();
+    }
+
+    public void SetPauseInCall(bool on)
+    {
+        PauseInCall = on;
+        Save();
+    }
+
+    public void SetIgnored(string program, bool on)
+    {
+        _ignored.RemoveAll(p => string.Equals(p, program, StringComparison.OrdinalIgnoreCase));
+        if (on) _ignored.Add(program);
         Save();
     }
 
@@ -289,7 +313,7 @@ public sealed class WakeStore
 
     private void Save() => TrayStateStore.TryWrite(_path, Json(), _log);
 
-    private string Json() => JsonSerializer.Serialize(new { enabled = Enabled, head = _head }, JsonSerializerOptions.Web);
+    private string Json() => JsonSerializer.Serialize(new { enabled = Enabled, pauseInCall = PauseInCall, ignoredPrograms = _ignored, head = _head }, JsonSerializerOptions.Web);
 }
 
 /// <summary>What the menu says about listening.</summary>
@@ -303,11 +327,13 @@ public static class WakeText
     /// <param name="wanted">The switch is on.</param>
     /// <param name="oldPage">The Pi's page does not know the wake word.</param>
     /// <param name="noModel">None is installed on the Core, or the tray has not got it yet.</param>
-    public static string Menu(bool wanted, bool gameMode, bool oldPage, bool noModel, WakeState state) => !wanted ? Item : $"{Item} ({state switch
+    /// <param name="usedBy"><see cref="CallPause.By"/>.</param>
+    public static string Menu(bool wanted, bool gameMode, bool oldPage, bool noModel, WakeState state, string? usedBy = null) => !wanted ? Item : $"{Item} ({state switch
     {
         _ when gameMode => "oyun modunda kapalı",
         _ when oldPage => "Pi'nin arayüzü eski",
         _ when noModel => "model yok",
+        _ when usedBy is not null => $"duraklatıldı: {(usedBy.Length > 0 ? usedBy : "başka bir program")} mikrofonu kullanıyor",
         WakeState.Listening => "dinliyor",
         WakeState.NoMicrophone => "mikrofon yok",
         WakeState.Denied => "Windows mikrofon izni vermiyor",

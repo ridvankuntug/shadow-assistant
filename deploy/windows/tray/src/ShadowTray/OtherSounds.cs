@@ -241,6 +241,79 @@ public sealed class WindowsSoundSessions : ISoundSessions
         return found;
     }
 
+    /// <summary>The processes that record from a microphone now, of any; opens none (T105). Asked every second, so it frees what it got.</summary>
+    public static IReadOnlyList<uint> Capturing()
+    {
+        List<uint> found = [];
+        Exception? failed = null;
+        var all = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+        IMMDeviceCollection? devices = null;
+        try
+        {
+            Check(all.EnumAudioEndpoints(EDataFlow.Capture, ActiveDevices, out devices));
+            Check(devices.GetCount(out var count));
+            for (var i = 0u; i < count; i++)
+            {
+                try
+                {
+                    Check(devices.Item(i, out var device));
+                    AddCapturing(device, found);
+                }
+                catch (Exception e)
+                {
+                    // One that does not answer must not hide a call on another one.
+                    failed = e;
+                }
+            }
+        }
+        finally
+        {
+            if (devices is not null) Marshal.ReleaseComObject(devices);
+            Marshal.ReleaseComObject(all);
+        }
+        return found.Count == 0 && failed is not null ? throw failed : found;
+    }
+
+    private static void AddCapturing(IMMDevice device, List<uint> to)
+    {
+        object? manager = null;
+        IAudioSessionEnumerator? sessions = null;
+        try
+        {
+            var iid = typeof(IAudioSessionManager2).GUID;
+            Check(device.Activate(ref iid, ClsCtxAll, IntPtr.Zero, out manager));
+            Check(((IAudioSessionManager2)manager).GetSessionEnumerator(out sessions));
+            Check(sessions.GetCount(out var count));
+            for (var i = 0; i < count; i++)
+            {
+                object? session = null;
+                try
+                {
+                    Check(sessions.GetSession(i, out session));
+                    if (session is not IAudioSessionControl2 control) continue;
+                    Check(control.GetState(out var state));
+                    if (state != ActiveSession) continue;
+                    Check(control.GetProcessId(out var process));
+                    to.Add(process);
+                }
+                catch (Exception)
+                {
+                    // Just ending.
+                }
+                finally
+                {
+                    if (session is not null) Marshal.ReleaseComObject(session);
+                }
+            }
+        }
+        finally
+        {
+            if (sessions is not null) Marshal.ReleaseComObject(sessions);
+            if (manager is not null) Marshal.ReleaseComObject(manager);
+            Marshal.ReleaseComObject(device);
+        }
+    }
+
     private static void Add(IMMDevice device, List<ISoundSession> to, bool onlyPlaying)
     {
         var iid = typeof(IAudioSessionManager2).GUID;
@@ -323,6 +396,7 @@ public sealed class WindowsSoundSessions : ISoundSessions
         [PreserveSig] int UnregisterAudioSessionNotification();
         [PreserveSig] int GetSessionIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string id);
         [PreserveSig] int GetSessionInstanceIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string id);
+        [PreserveSig] int GetProcessId(out uint id);
     }
 
     [ComImport]

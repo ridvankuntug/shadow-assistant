@@ -621,7 +621,8 @@ a small window of its own. After the move it shows:
   - *Esc* cancels; the tray holds that global key only from the press until the
     recording is sent.
   - *Page and tray* talk over WebView2 messages (`ui/src/mini/trayHost.ts`): `talk`,
-    `cancel` and `pointer` (over the window or not) to the page, `view` (what to show, its height, listening or not),
+    `cancel`, `pointer` (over the window or not) and `quiet` (another program uses the microphone: answers are
+    not spoken, [docs/20](20-wake-word.md#in-a-call); at a change, and after each `wakeBusy` while it is on) to the page, `view` (what to show, its height, listening or not),
     `open` and `microphone` back. `microphone` follows the page's own recording: `waiting`
     (neither audio nor an error), `audio` or `off`; after 12 s of `waiting` the tray shows the balloon
     "Mikrofon açılamıyor" (tray README). Without the message (older page) there is no balloon
@@ -652,8 +653,8 @@ a small window of its own. After the move it shows:
     every 4 h until they come; so also while the Core has no model). A page that does not answer `wake` (older UI) ends the
     listening until one does; the hidden load looks for that too.
   - *Not listening:* switched off (menu, `SHADOW_WAKE_WORD=off`), game mode, locked
-    session (nobody could see the window, anyone could talk to it): the microphone is
-    closed. While the user talks or a card is open it stays open and its sound is dropped.
+    session (nobody could see the window, anyone could talk to it), another program uses a
+    microphone ([docs/20](20-wake-word.md#in-a-call)): the microphone is closed. While the user talks or a card is open it stays open and its sound is dropped.
     While Shadow speaks too, unless the page says `speaking` in `wakeBusy`: then the user may
     cut in ([docs/20](20-wake-word.md#while-shadow-speaks)).
   - *Needs* the Visual C++ runtime on the PC (tray README).

@@ -94,6 +94,26 @@ public sealed class MiniTalkTests
     }
 
     [Fact]
+    public void Tells_the_page_of_a_call_at_a_change_and_after_every_load()
+    {
+        const string on = """{"type":"quiet","on":true}""", off = """{"type":"quiet","on":false}""", loaded = """{"type":"wakeBusy","busy":false}""";
+        _talk.Quiet = true; // no window yet
+        Open();
+        Window.Send(loaded);
+        Assert.Equal([on], Window.Posted);
+        _talk.Quiet = true;
+        Window.Send(loaded); // loaded again
+        Assert.Equal([on, on], Window.Posted);
+        _talk.Quiet = false;
+        Window.Send(loaded);
+        Assert.Equal([on, on, off], Window.Posted);
+        // The key works as always.
+        _talk.Quiet = true;
+        Press();
+        Assert.Equal("""{"type":"talk","end":"press"}""", Window.Posted[^1]);
+    }
+
+    [Fact]
     public void Follows_the_microphone_of_the_pages_recording()
     {
         void Microphone(string state) => Window.Send(JsonSerializer.Serialize(new { type = "microphone", state }));
