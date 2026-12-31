@@ -166,7 +166,7 @@ type Utterance = { mime: string; data: string; durationMs: number };
 - **Replies, streamed (Core with `speech_stream`).** After `welcome` lists the
   feature, the app sends `speech_prefs` ([02 §Streamed speech](02-core-protocol.md#streamed-speech)):
   `enabled` = the voice-replies switch, always mode `audio` (with the voice
-  from Settings → Ses; mode `text` is not used). It sends it again when the
+  from Settings → Ses; mode `text` only in the PC tray's mini window during a call, docs/20). It sends it again when the
   switch or the voice changes. The Core then sends the answer
   sentence by sentence as `speech_chunk` frames while the text streams, and the
   app does **not** send `speak` after `assistant_done` (that would speak twice).

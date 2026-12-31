@@ -225,6 +225,8 @@ type SpeechQueue = {
    * answer after it is spoken.
    */
   muted?: boolean;
+  /** T105: began while the controller was quiet: never spoken, also when that ends before the answer does. */
+  silent: boolean;
 };
 
 export interface CoreClientLike {
@@ -316,6 +318,8 @@ export class AssistantController {
   private readonly wakewordRequests = new Map<string, { resolve(m: WakewordAnswer): void; reject(e: WakewordRequestError): void; timer: ReturnType<typeof setTimeout> }>();
   /** Speak assistant replies aloud (user setting). */
   private voiceReplies = true;
+  /** T105: see `setQuiet`. */
+  private quiet = false;
   /** A server turn was cancelled and its `state: idle` has not arrived yet. */
   private cancelling = false;
   private queuedTurn: TurnFrame | null = null;
@@ -955,6 +959,17 @@ export class AssistantController {
   setVoiceReplies(enabled: boolean): void {
     this.voiceReplies = enabled;
     if (!enabled) this.clearAnnouncements();
+    this.syncSpeechPrefs();
+  }
+
+  /**
+   * T105: answers are shown and not spoken for now (the user is in a call). One that is already being spoken goes on, and
+   * urgent items are spoken as always; so this is not `setVoiceReplies(false)`, with which the Core would pick no such item
+   * for this device.
+   */
+  setQuiet(quiet: boolean): void {
+    this.quiet = quiet;
+    if (quiet && this.speech && !this.speech.started) this.speech.silent = true;
     this.syncSpeechPrefs();
   }
 
@@ -1770,7 +1785,7 @@ export class AssistantController {
           this.speechTurnEnded(msg.id, msg.text);
           break;
         }
-        if (this.voiceReplies && !isCancelled(this.state, msg.id) && !this.droppedSpeech.has(msg.id) && msg.text.trim()) {
+        if (this.voiceReplies && !this.quiet && !isCancelled(this.state, msg.id) && !this.droppedSpeech.has(msg.id) && msg.text.trim()) {
           this.speakReply(msg.id, msg.text);
         }
         break;
@@ -1831,7 +1846,7 @@ export class AssistantController {
         break;
       case "speech":
         // A whole clip cannot wait: the text stays.
-        if (this.speechHeld()) this.dispatch({ type: "speech_stopped" });
+        if (this.speechHeld() || (this.quiet && this.state.announcement?.id !== msg.id)) this.dispatch({ type: "speech_stopped" });
         else if (shouldPlaySpeech(this.state, msg.id)) this.play(msg.id, { mime: msg.mime, data: msg.data });
         break;
       case "confirm_request":
@@ -2030,12 +2045,13 @@ export class AssistantController {
 
   /**
    * Sends `speech_prefs` when the Core has `speech_stream` and the wanted
-   * prefs differ from the last ones sent. Always mode `audio` (the Core is the
-   * single voice) with the chosen voice, speed and quality; `text` mode is not used.
+   * prefs differ from the last ones sent. Mode `audio` (the Core is the
+   * single voice) with the chosen voice, speed and quality; `text` only while
+   * quiet, so the Core makes no speech that nobody plays.
    */
   private syncSpeechPrefs(): void {
     if (!this.connected || !hasFeature(this.state, "speech_stream")) return;
-    const prefs: SpeechPrefsMessage = { type: "speech_prefs", enabled: this.voiceReplies, mode: "audio", ...this.voiceFields(this.voice) };
+    const prefs: SpeechPrefsMessage = { type: "speech_prefs", enabled: this.voiceReplies, mode: this.quiet ? "text" : "audio", ...this.voiceFields(this.voice) };
     const last = this.sentPrefs;
     if (last && last.enabled === prefs.enabled && last.mode === prefs.mode && last.voice === prefs.voice && last.speed === prefs.speed && last.steps === prefs.steps) return;
     if (this.client?.send(prefs)) this.sentPrefs = prefs;
@@ -2115,6 +2131,7 @@ export class AssistantController {
       closed: false,
       audio: false,
       awaitingText: false,
+      silent: this.quiet,
     };
     this.speech = next;
     return next;
@@ -2161,6 +2178,7 @@ export class AssistantController {
   private pumpSpeech(): void {
     const q = this.speech;
     if (!q || q.closed || q.busy || this.speechHeld()) return;
+    if (q.silent) q.items = [];
     const item = q.items.shift();
     if (!item) {
       if (q.final && !q.awaitingText) this.finishSpeech(q);

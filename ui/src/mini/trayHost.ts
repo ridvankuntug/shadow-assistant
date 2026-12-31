@@ -51,6 +51,11 @@ export type TrayMessage =
   | { type: "talk"; end: "press" }
   | { type: "cancel" }
   | { type: "pointer"; over: boolean }
+  /**
+   * T105: another program uses the microphone (a call): answers are shown, not spoken. At every change, and after a
+   * `wakeBusy` while it is on, so a page that was loaded again learns it. An older tray never says it.
+   */
+  | { type: "quiet"; on: boolean }
   /** T42: the tray wants the file of the model named last. */
   | { type: "wakeModel"; state: "send" }
   /**
@@ -104,9 +109,10 @@ export function trayHost(win: MiniWindow): TrayHost | null {
 /** An end mode this page does not know starts nothing: the recording would never be sent. */
 function parse(data: unknown): TrayMessage | null {
   if (typeof data !== "object" || data === null) return null;
-  const m = data as { type?: unknown; end?: unknown; over?: unknown; state?: unknown; mime?: unknown; data?: unknown; report?: unknown };
+  const m = data as { type?: unknown; end?: unknown; over?: unknown; on?: unknown; state?: unknown; mime?: unknown; data?: unknown; report?: unknown };
   if (m.type === "cancel") return { type: "cancel" };
   if (m.type === "pointer" && typeof m.over === "boolean") return { type: "pointer", over: m.over };
+  if (m.type === "quiet" && typeof m.on === "boolean") return { type: "quiet", on: m.on };
   if (m.type === "wakeModel") return m.state === "send" ? { type: "wakeModel", state: "send" } : null;
   if (m.type === "wake") {
     if (m.state === "listening") return { type: "wake", state: "listening", report: m.report === true };

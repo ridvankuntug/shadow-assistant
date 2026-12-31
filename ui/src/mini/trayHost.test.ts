@@ -56,6 +56,14 @@ describe("tray host (mini window)", () => {
     expect(got.map((m) => (m as { report: boolean }).report)).toEqual([true, false, false]);
   });
 
+  it("passes on whether the user is in a call (T105)", () => {
+    const f = fakeWindow("?mini");
+    const got: unknown[] = [];
+    trayHost(f.win)?.onMessage((m) => got.push(m));
+    for (const data of [{ type: "quiet" }, { type: "quiet", on: 1 }, { type: "quiet", on: true }, { type: "quiet", on: false }]) f.receive(data);
+    expect(got).toEqual([{ type: "quiet", on: true }, { type: "quiet", on: false }]);
+  });
+
   it("passes on where the pointer is", () => {
     const f = fakeWindow("?mini");
     const got: unknown[] = [];

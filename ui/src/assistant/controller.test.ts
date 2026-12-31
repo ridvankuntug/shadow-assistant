@@ -1170,6 +1170,72 @@ describe("streamed speech (speech_stream)", () => {
     expect(old.sent).toEqual([]);
   });
 
+  describe("quiet: the user is in a call (T105)", () => {
+    const prefs = (mode: string) => ({ type: "speech_prefs", enabled: true, mode });
+
+    it("asks for no audio and plays none; the answer ends as one without speech, also after a reconnect", async () => {
+      const t = setup(undefined, STREAM);
+      t.controller.setQuiet(true);
+      t.controller.setQuiet(true);
+      expect(t.sent).toEqual([prefs("text")]);
+      t.drop();
+      t.connect(STREAM);
+      expect(t.sent).toContainEqual(prefs("text"));
+      t.controller.sendText("anlat");
+      t.receive({ type: "state", state: "thinking" });
+      t.receive({ type: "speech_chunk", id: "t1", seq: 0, final: false, text: "Bir." });
+      t.receive({ type: "assistant_done", id: "t1", text: "Bir. İki." });
+      t.receive({ type: "speech_chunk", id: "t1", seq: 1, final: true, text: "İki." });
+      t.receive({ type: "state", state: "idle" });
+      await flush();
+      expect(playedData(t)).toEqual([]);
+      expect(t.phase()).toBe("idle");
+      t.controller.setQuiet(false);
+      expect(t.sent[t.sent.length - 1]).toEqual(prefs("audio"));
+    });
+
+    it("a turn that already ran is silent to its end, also when the call ends before; the next one is spoken", () => {
+      const t = setup(undefined, STREAM);
+      t.controller.sendText("anlat");
+      t.controller.setQuiet(true);
+      t.receive(chunk("t1", 0, "A"));
+      t.controller.setQuiet(false);
+      t.receive(chunk("t1", 1, "B", true));
+      expect(playedData(t)).toEqual([]);
+      t.receive({ type: "assistant_done", id: "t1", text: "…" });
+      t.receive({ type: "state", state: "idle" });
+      t.controller.sendText("sonra");
+      t.receive(chunk("t2", 0, "C", true));
+      expect(playedData(t)).toEqual(["C"]);
+    });
+
+    it("an answer that is being spoken when the call starts goes on", async () => {
+      const t = setup(undefined, STREAM);
+      t.controller.sendText("anlat");
+      t.receive(chunk("t1", 0, "A"));
+      t.controller.setQuiet(true);
+      t.receive(chunk("t1", 1, "B", true));
+      t.finishPlayback();
+      await flush();
+      expect(playedData(t)).toEqual(["A", "B"]);
+    });
+
+    it("an older Core is not asked to speak the answer, and a clip still on its way is not played", () => {
+      const t = setup(undefined, ["memory"]);
+      t.controller.sendText("selam");
+      t.receive({ type: "assistant_done", id: "t1", text: "Merhaba" });
+      expect(t.sentTypes()).toEqual(["user_text", "speak"]);
+      t.controller.setQuiet(true);
+      t.receive({ type: "speech", id: "t1", mime: "audio/wav", data: "AAAA" });
+      expect(playedData(t)).toEqual([]);
+      expect(t.controller.getState().awaitingSpeech).toBeNull();
+      t.receive({ type: "state", state: "idle" });
+      t.controller.sendText("yine");
+      t.receive({ type: "assistant_done", id: "t2", text: "Merhaba" });
+      expect(t.sentTypes()).toEqual(["user_text", "speak", "user_text"]);
+    });
+  });
+
   it("an older Core: leaving for another app before assistant_done sends no speak for that turn", () => {
     const t = setup(undefined, ["memory"]);
     t.controller.sendText("selam");
@@ -2444,6 +2510,25 @@ describe("notification inbox (T7.w.5c)", () => {
     t.receive({ type: "notification", item: item("n-9", { urgency: "urgent", title: "Başlık", body: "Metin", spoken: "  " }), speak: true });
     await flush();
     expect(t.sent).toEqual([{ type: "speak", id: "t2", text: "Başlık. Metin" }]);
+  });
+
+  it("urgent items are spoken in a call too, after an answer that is not (T105)", async () => {
+    const t = inbox([], ["speech_stream"]);
+    t.controller.setQuiet(true);
+    t.controller.sendText("merhaba");
+    t.receive({ type: "notification", item: item("n-9", { urgency: "urgent", body: "" }), speak: true });
+    t.receive({ type: "state", state: "thinking" });
+    const turn = t.controller.getState().activeTurn?.id ?? "";
+    t.receive({ type: "assistant_done", id: turn, text: "Merhaba" });
+    t.receive({ type: "state", state: "idle" });
+    await flush();
+    expect(t.sentTypes()).not.toContain("speak"); // the answer's end is still to come
+    t.receive({ type: "speech_chunk", id: turn, seq: 0, final: true, text: "Merhaba" });
+    await flush();
+    const speak = t.sent[t.sent.length - 1];
+    expect(speak).toMatchObject({ type: "speak", text: "Başlık n-9" });
+    t.receive({ type: "speech", id: (speak as { id: string }).id, mime: "audio/wav", data: "AAAA" });
+    expect(t.adapter.playback.play).toHaveBeenCalledTimes(1);
   });
 
   it("urgent speech waits for a running turn and follows once it is idle", async () => {

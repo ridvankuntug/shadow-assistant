@@ -72,6 +72,10 @@ export function MiniApp({ adapter, controller, host }: Props) {
           setHover(message.over);
           return;
         }
+        if (message.type === "quiet") {
+          controller.setQuiet(message.on);
+          return;
+        }
         if (message.type === "wakeModel") {
           // Without an answer the tray asks again with a later page.
           controller.wakeword.model().then(
