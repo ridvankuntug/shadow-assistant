@@ -31,6 +31,7 @@ public sealed class MiniForm : Form, IMiniWindow
     private readonly string _userData;
     private readonly Action<string> _openInBrowser;
     private readonly Action<string> _log;
+    private readonly Action<uint> _browser;
     private readonly Label _opening;
     private readonly WebView2 _web;
     private bool _failed;
@@ -41,12 +42,14 @@ public sealed class MiniForm : Form, IMiniWindow
 
     /// <param name="userData">The WebView's own profile folder: it keeps the device key the user typed into the page.</param>
     /// <param name="openInBrowser">Opens a web address outside.</param>
-    public MiniForm(Uri uiBase, string userData, Action<string> openInBrowser, Action<string> log)
+    /// <param name="browser">Gets the id of the WebView's browser process, and 0 when the window is closed.</param>
+    public MiniForm(Uri uiBase, string userData, Action<string> openInBrowser, Action<string> log, Action<uint> browser)
     {
         _uiBase = uiBase ?? throw new ArgumentNullException(nameof(uiBase));
         _userData = userData ?? throw new ArgumentNullException(nameof(userData));
         _openInBrowser = openInBrowser ?? throw new ArgumentNullException(nameof(openInBrowser));
         _log = log ?? throw new ArgumentNullException(nameof(log));
+        _browser = browser ?? throw new ArgumentNullException(nameof(browser));
 
         Text = "Shadow";
         FormBorderStyle = FormBorderStyle.None;
@@ -99,6 +102,13 @@ public sealed class MiniForm : Form, IMiniWindow
         ArgumentNullException.ThrowIfNull(e);
         e.Cancel = e.CloseReason == CloseReason.UserClosing;
         base.OnFormClosing(e);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        // The id may be another program's soon.
+        if (disposing) _browser(0);
+        base.Dispose(disposing);
     }
 
     // ------------------------------------------------------------------ IMiniWindow
@@ -158,6 +168,7 @@ public sealed class MiniForm : Form, IMiniWindow
             var environment = await CoreWebView2Environment.CreateAsync(null, _userData, new CoreWebView2EnvironmentOptions(BrowserArguments));
             await _web.EnsureCoreWebView2Async(environment);
             if (IsDisposed) return;
+            _browser(_web.CoreWebView2.BrowserProcessId);
             Restrict(_web.CoreWebView2);
             _web.CoreWebView2.Navigate(MiniOrigin.PageUrl(_uiBase).AbsoluteUri);
         }

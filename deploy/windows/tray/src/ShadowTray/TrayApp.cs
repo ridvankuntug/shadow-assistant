@@ -72,6 +72,8 @@ public sealed class TrayApp : ApplicationContext
     /// <summary>Another program uses the microphone (T105).</summary>
     private readonly MicrophoneUse _microphoneUse;
     private readonly CallPause _call;
+    /// <summary>The browser process of the mini window, or 0; written by the UI thread, read by <see cref="_microphoneUse"/>'s.</summary>
+    private volatile uint _miniBrowser;
     private readonly WakeModelStore _wakeModels;
     private readonly ToolStripMenuItem _uiItem, _talkItem, _wakeItem, _callItem, _devUiItem, _devItem, _notificationsItem, _permissionsItem, _devSwitchItem,
         _dockerItem, _dockerUpItem, _dockerDownItem, _gameModeItem;
@@ -203,7 +205,7 @@ public sealed class TrayApp : ApplicationContext
                 () => _pcState.Current.Fullscreen, _log.Info));
         _wakeModels = new WakeModelStore(settings.WakeModelDir, OnWakeModelChanged, _log.Info);
         // "Shadow'a konuş" (T41.2).
-        _talk = new MiniTalk(ui => new MiniForm(ui, settings.MiniProfileDir, OpenUrl, _log.Info), () => _gameMode.On,
+        _talk = new MiniTalk(ui => new MiniForm(ui, settings.MiniProfileDir, OpenUrl, _log.Info, id => _miniBrowser = id), () => _gameMode.On,
             esc => HotkeyWindow.Register(Hotkey.Escape, esc, _log.Info), () => OpenPiUi(),
             text => _notify.ShowBalloonTip(5000, "Shadow Assistant", text, ToolTipIcon.Warning), _log.Info, () => _wake?.Cancel())
         {
@@ -217,7 +219,7 @@ public sealed class TrayApp : ApplicationContext
             sound => Post(() => OnWoke(sound)), wav => Post(() => _talk.WakeEnded(wav)), _log.Info);
         _otherSounds = new OtherSounds(new WindowsSoundSessions(), settings.LoweredSoundsFile, _log.Info);
         _microphoneUse = new MicrophoneUse(
-            () => MicrophoneUse.Others(WindowsSoundSessions.Capturing(), (uint)Environment.ProcessId, ProcessTable.Read), _log.Info);
+            () => MicrophoneUse.Others(WindowsSoundSessions.Capturing(), (uint)Environment.ProcessId, _miniBrowser, ProcessTable.Read), _log.Info);
         _call = new CallPause(_log.Info);
         _talk.WakeProfile += _wakeStore.SetHead;
         _talk.BusyChanged += () =>

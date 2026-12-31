@@ -127,7 +127,7 @@ Menu (right click):
   (`SHADOW_TALK_HOTKEY`, default Alt+Shift+Space): the first press listens, the next
   one sends. The **mini window** opens at the bottom right of the main monitor, on top
   of everything and without taking the keyboard: the Pi's UI at `?mini` in a WebView2.
-  It closes 8 s after the answer (not while the pointer is over it or a card waits);
+  It closes 8 s after the answer (up to a minute for a long one that a call kept silent; not while the pointer is over it or a card waits);
   Esc cancels while it listens; "Büyüt" opens the full UI. The page records, sends and
   speaks; the tray has no token, and audio only for "Hey Shadow" (below).
   - *First use:* the window asks for the device token once. It is kept in the window's
@@ -192,6 +192,11 @@ Menu (right click):
   - "… programını yok say" is there for the program that has the microphone now: for one that
     always keeps it open. Ignored programs stay in the list with a check mark; a click takes
     them off again. The switch and the list (`pauseInCall`, `ignoredPrograms`) are in `wake.json` too.
+  - **It pauses and resumes again and again?** A virtual microphone (NVIDIA Broadcast and the
+    like) may record the real one only while some program uses the virtual one. If that is the
+    default microphone, the tray's own listening makes it record, the pause ends that, and so
+    on. The log has a line with the program's name for each pause and its end. Remedy: "… programını yok
+    say" for the virtual microphone's program, there while it is paused; the calls themselves still count.
   - Windows' audio sessions say who records; looking opens no microphone. If they cannot be
     read, or give no answer for 10 s, the log says so and it goes on as without a call.
   - Without speech needs a UI on the Pi that knows it; an older one goes on speaking.

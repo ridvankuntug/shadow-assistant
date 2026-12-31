@@ -24,14 +24,22 @@ public sealed class MicrophoneUseTests
         [501] = new("msedgewebview2.exe", 500),
     };
 
-    private static IReadOnlyList<string> Others(params uint[] capturing) => MicrophoneUse.Others(capturing, Tray, () => Processes);
+    private static IReadOnlyList<string> Others(params uint[] capturing) => MicrophoneUse.Others(capturing, Tray, 0, () => Processes);
 
     [Fact]
     public void The_tray_its_mini_window_and_Windows_itself_do_not_count()
     {
         Assert.Empty(Others(Tray, 0, 101, 102));
         // The usual case, every second: no list of all processes for it.
-        Assert.Empty(MicrophoneUse.Others([Tray, 0], Tray, () => throw new InvalidOperationException()));
+        Assert.Empty(MicrophoneUse.Others([Tray, 0], Tray, 0, () => throw new InvalidOperationException()));
+    }
+
+    [Fact]
+    public void The_browser_of_the_mini_window_does_not_count_also_when_an_earlier_tray_started_it()
+    {
+        Dictionary<uint, Entry> all = new(Processes) { [401] = new("msedgewebview2.exe", 400) };
+        Assert.Equal(["msedgewebview2"], MicrophoneUse.Others([401], Tray, 0, () => all));
+        Assert.Equal(["ms-teams"], MicrophoneUse.Others([400, 401, 302], Tray, 400, () => all));
     }
 
     [Fact]
@@ -102,6 +110,24 @@ public sealed class CallPauseTests
         Assert.Equal("Discord", Tick([], CallPause.ResumeTicks - 1));
         Assert.Null(Tick([]));
         Assert.Equal(2, _log.Count);
+        Assert.All(_log, l => Assert.Contains("Discord", l));
+    }
+
+    [Fact]
+    public void One_look_counts_once_however_often_the_timer_ticks()
+    {
+        void Same(string[] programs)
+        {
+            for (var i = 0; i < CallPause.HungTicks - 1; i++) _call.Tick(new MicrophoneUse.Look(_count, programs), []);
+        }
+        Tick(["Discord"], CallPause.PauseTicks - 1);
+        Same(["Discord"]);
+        Assert.Null(_call.By);
+        Assert.Equal("Discord", Tick(["Discord"]));
+        Tick([], CallPause.ResumeTicks - 1);
+        Same([]);
+        Assert.Equal("Discord", _call.By);
+        Assert.Null(Tick([]));
     }
 
     [Fact]

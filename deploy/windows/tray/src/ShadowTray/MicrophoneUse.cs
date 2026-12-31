@@ -83,11 +83,12 @@ public sealed class MicrophoneUse : IDisposable
     /// </summary>
     /// <param name="capturing">Process ids; 0 is Windows itself.</param>
     /// <param name="own">The tray's process id.</param>
+    /// <param name="mini">The browser process of the mini window, 0 without one: after a restart of the tray it may be the one of before, whose parent is gone.</param>
     /// <param name="processes">All processes; only asked for when there is a program besides the tray.</param>
-    public static IReadOnlyList<string> Others(IEnumerable<uint> capturing, uint own, Func<IReadOnlyDictionary<uint, ProcessTable.Entry>> processes)
+    public static IReadOnlyList<string> Others(IEnumerable<uint> capturing, uint own, uint mini, Func<IReadOnlyDictionary<uint, ProcessTable.Entry>> processes)
     {
         ArgumentNullException.ThrowIfNull(processes);
-        uint[] others = [.. capturing.Where(p => p != 0 && p != own).Distinct()];
+        uint[] others = [.. capturing.Where(p => p != 0 && !IsOwn(p)).Distinct()];
         if (others.Length == 0) return [];
         var all = processes();
         List<string> names = [];
@@ -95,11 +96,12 @@ public sealed class MicrophoneUse : IDisposable
         {
             // A WebView2 records in a helper process: up to the program that shows it. Bounded, as a parent's id may be in use again.
             var id = other;
-            for (var i = 0; i < 8 && IsWebView(id) && all.ContainsKey(all[id].Parent); i++) id = all[id].Parent;
-            if (id != own) names.Add(all.TryGetValue(id, out var p) ? Path.GetFileNameWithoutExtension(p.File) : "");
+            for (var i = 0; i < 8 && !IsOwn(id) && IsWebView(id) && all.ContainsKey(all[id].Parent); i++) id = all[id].Parent;
+            if (!IsOwn(id)) names.Add(all.TryGetValue(id, out var p) ? Path.GetFileNameWithoutExtension(p.File) : "");
         }
         return [.. names.Distinct(StringComparer.OrdinalIgnoreCase)];
 
+        bool IsOwn(uint id) => id == own || (mini != 0 && id == mini);
         bool IsWebView(uint id) => all.TryGetValue(id, out var p) && string.Equals(p.File, "msedgewebview2.exe", StringComparison.OrdinalIgnoreCase);
     }
 }
@@ -126,9 +128,12 @@ public sealed class CallPause(Action<string> log)
     public void Tick(MicrophoneUse.Look look, IReadOnlyCollection<string> ignored)
     {
         ArgumentNullException.ThrowIfNull(look);
-        _silent = look.Count == _seen ? _silent + 1 : 0;
+        var isNew = look.Count != _seen;
+        _silent = isNew ? 0 : _silent + 1;
         _seen = look.Count;
         if (_silent == HungTicks) log("warning: microphone use: Windows does not answer; going on as if no program used it");
+        // The timer and the looks drift: one look must not count twice.
+        if (!isNew && _silent < HungTicks) return;
         string[] users = _silent >= HungTicks ? [] : [.. look.Programs.Where(p => !ignored.Contains(p, StringComparer.OrdinalIgnoreCase))];
         // The one that is named stays while it records, also when another one joins.
         if (By is not null && users.Length > 0 && !users.Contains(By)) By = users[0];
@@ -139,9 +144,12 @@ public sealed class CallPause(Action<string> log)
         }
         if (++_differs < (By is null ? PauseTicks : ResumeTicks)) return;
         _differs = 0;
+        var before = By;
         By = users.Length > 0 ? users[0] : null;
-        log(By is null ? "microphone free again" : $"microphone used by {(By.Length > 0 ? By : "another program")}: wake word paused, answers not spoken");
+        log(By is null ? $"microphone no longer used by {Name(before)}: pause over" : $"microphone used by {Name(By)}: wake word paused, answers not spoken");
     }
+
+    private static string Name(string? program) => string.IsNullOrEmpty(program) ? "another program" : program;
 
     /// <summary>Switched off: at once.</summary>
     public void Clear()

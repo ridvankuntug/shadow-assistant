@@ -117,7 +117,10 @@ ignores. `CallPause` waits about 2 s before the pause and 3 s before the end.
   `ui/src/assistant/controller.ts`). The page then asks the Core for `speech_prefs` mode `text`, so no
   speech is made, and plays nothing of an answer that begins meanwhile, also when the call ends before
   the answer does. What is being spoken when the call starts goes on. A confirmation is only
-  shown as well.
+  shown as well. The window stays as long as such an answer takes to read, 8 s to a minute.
+- **A virtual microphone** (NVIDIA Broadcast and the like) may record the real one only while a program uses
+  the virtual one. As the default microphone it then pauses the tray, which stops it, which resumes the tray, without
+  end. The tray does not guess: the user ignores that program ("yok say"); the log names it at each pause and its end.
 - **Urgent notifications** are spoken as always: speech stays `enabled` for the Core.
 - An older page ignores `quiet` and speaks; an older tray never says it.
 - Menu, switch and ignored programs: [tray README](../deploy/windows/tray/README.md).
